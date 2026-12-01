@@ -1,3 +1,4 @@
+import { Subject } from 'rxjs';
 import { LyricsService } from './lyrics.service';
 import { IMock, It, Mock, Times } from 'typemoq';
 import { EmbeddedLyricsGetter } from './embedded-lyrics-getter';
@@ -11,6 +12,8 @@ import { Logger } from '../../common/logger';
 import { LyricsServiceBase } from './lyrics.service.base';
 import { TrackModel } from '../track/track-model';
 import { SrtLyricsGetter } from './srt-lyrics-getter';
+import { PlaybackService } from '../playback/playback.service';
+import { PlaybackStarted } from '../playback/playback-started';
 
 describe('LyricsService', () => {
     let embeddedLyricsGetterMock: IMock<EmbeddedLyricsGetter>;
@@ -19,6 +22,8 @@ describe('LyricsService', () => {
     let onlineLyricsGetterMock: IMock<OnlineLyricsGetter>;
     let settingsMock: IMock<SettingsBase>;
     let loggerMock: IMock<Logger>;
+    let playbackServiceMock: IMock<PlaybackService>;
+    let playbackStartedSubject: Subject<PlaybackStarted>;
 
     let trackMock: TrackModel;
     let fullEmbeddedLyricsMock: LyricsModel;
@@ -40,6 +45,8 @@ describe('LyricsService', () => {
         onlineLyricsGetterMock = Mock.ofType<OnlineLyricsGetter>();
         settingsMock = Mock.ofType<SettingsBase>();
         loggerMock = Mock.ofType<Logger>();
+        playbackServiceMock = Mock.ofType<PlaybackService>();
+        playbackStartedSubject = new Subject<PlaybackStarted>();
 
         trackMock = MockCreator.createTrackModel('path', 'title', 'artists');
 
@@ -60,8 +67,15 @@ describe('LyricsService', () => {
         lrcLyricsGetterMock.setup((x) => x.getLyricsAsync(It.isAny())).returns(() => Promise.resolve(emptyLrcLyricsMock));
         embeddedLyricsGetterMock.setup((x) => x.getLyricsAsync(It.isAny())).returns(() => Promise.resolve(emptyEmbeddedLyricsMock));
         onlineLyricsGetterMock.setup((x) => x.getLyricsAsync(It.isAny())).returns(() => Promise.resolve(emptyOnlineLyricsMock));
+        onlineLyricsGetterMock.setup((x) => x.getLyricsAsync(It.isAny(), It.isAny())).returns(() => Promise.resolve(emptyOnlineLyricsMock));
+        onlineLyricsGetterMock.setup((x) => x.prefetchLrcLibLyricsAsync(It.isAny())).returns(() => Promise.resolve(emptyOnlineLyricsMock));
         settingsMock.setup((x) => x.showRichLyrics).returns(() => true);
         settingsMock.setup((x) => x.downloadLyricsOnline).returns(() => false);
+        playbackServiceMock.setup((x) => x.playbackStarted$).returns(() => playbackStartedSubject.asObservable());
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
     });
 
     function createSut(): LyricsServiceBase {
@@ -72,6 +86,7 @@ describe('LyricsService', () => {
             onlineLyricsGetterMock.object,
             settingsMock.object,
             loggerMock.object,
+            playbackServiceMock.object,
         );
     }
 
@@ -365,6 +380,152 @@ describe('LyricsService', () => {
             loggerMock.verify((x) => x.error(It.isAny(), It.isAny(), 'LyricsService', 'getLyricsAsync'), Times.once());
             expect(lyrics.sourceType).toEqual(LyricsSourceType.none);
             expect(lyrics.plainText).toEqual('');
+        });
+    });
+
+    describe('background LRCLIB prefetch on playbackStarted$', () => {
+        async function flushMicrotasks(): Promise<void> {
+            for (let i = 0; i < 6; i++) {
+                await Promise.resolve();
+            }
+        }
+
+        it('should prefetch LRCLIB after 1500ms when downloadLyricsOnline is true and cache result', async () => {
+            jest.useFakeTimers();
+            settingsMock.reset();
+            settingsMock.setup((x) => x.showRichLyrics).returns(() => true);
+            settingsMock.setup((x) => x.downloadLyricsOnline).returns(() => true);
+            onlineLyricsGetterMock.reset();
+            onlineLyricsGetterMock
+                .setup((x) => x.prefetchLrcLibLyricsAsync(trackMock))
+                .returns(() => Promise.resolve(fullOnlineLyricsMock));
+
+            const sut: LyricsServiceBase = createSut();
+            sut.initialize();
+
+            playbackStartedSubject.next(new PlaybackStarted(trackMock, false));
+            jest.advanceTimersByTime(1499);
+            await flushMicrotasks();
+            onlineLyricsGetterMock.verify((x) => x.prefetchLrcLibLyricsAsync(It.isAny()), Times.never());
+
+            jest.advanceTimersByTime(1);
+            await flushMicrotasks();
+            onlineLyricsGetterMock.verify((x) => x.prefetchLrcLibLyricsAsync(trackMock), Times.once());
+
+            const lyrics = await sut.getLyricsAsync(trackMock);
+            expect(lyrics.plainText).toEqual('online text');
+            onlineLyricsGetterMock.verify((x) => x.getLyricsAsync(It.isAny()), Times.never());
+        });
+
+        it('should not prefetch when downloadLyricsOnline is false', async () => {
+            jest.useFakeTimers();
+            const sut: LyricsServiceBase = createSut();
+            sut.initialize();
+
+            playbackStartedSubject.next(new PlaybackStarted(trackMock, false));
+            jest.advanceTimersByTime(2000);
+            await flushMicrotasks();
+
+            onlineLyricsGetterMock.verify((x) => x.prefetchLrcLibLyricsAsync(It.isAny()), Times.never());
+        });
+
+        it('should debounce rapid track changes and only prefetch the final track', async () => {
+            jest.useFakeTimers();
+            const track2 = MockCreator.createTrackModel('path2', 'title2', 'artists2');
+            settingsMock.reset();
+            settingsMock.setup((x) => x.showRichLyrics).returns(() => true);
+            settingsMock.setup((x) => x.downloadLyricsOnline).returns(() => true);
+            onlineLyricsGetterMock.reset();
+            onlineLyricsGetterMock
+                .setup((x) => x.prefetchLrcLibLyricsAsync(It.isAny()))
+                .returns(() => Promise.resolve(emptyOnlineLyricsMock));
+
+            const sut: LyricsServiceBase = createSut();
+            sut.initialize();
+
+            playbackStartedSubject.next(new PlaybackStarted(trackMock, false));
+            jest.advanceTimersByTime(500);
+            playbackStartedSubject.next(new PlaybackStarted(track2, false));
+            jest.advanceTimersByTime(1500);
+            await flushMicrotasks();
+
+            onlineLyricsGetterMock.verify((x) => x.prefetchLrcLibLyricsAsync(trackMock), Times.never());
+            onlineLyricsGetterMock.verify((x) => x.prefetchLrcLibLyricsAsync(track2), Times.once());
+        });
+
+        it('should skip online prefetch when local lyrics already exist', async () => {
+            jest.useFakeTimers();
+            settingsMock.reset();
+            settingsMock.setup((x) => x.showRichLyrics).returns(() => true);
+            settingsMock.setup((x) => x.downloadLyricsOnline).returns(() => true);
+            lrcLyricsGetterMock.reset();
+            lrcLyricsGetterMock.setup((x) => x.getLyricsAsync(trackMock)).returns(() => Promise.resolve(fullLrcLyricsMock));
+
+            const sut: LyricsServiceBase = createSut();
+            sut.initialize();
+
+            playbackStartedSubject.next(new PlaybackStarted(trackMock, false));
+            jest.advanceTimersByTime(1500);
+            await flushMicrotasks();
+
+            onlineLyricsGetterMock.verify((x) => x.prefetchLrcLibLyricsAsync(It.isAny()), Times.never());
+        });
+
+        it('should not re-prefetch the same track path twice in one session', async () => {
+            jest.useFakeTimers();
+            settingsMock.reset();
+            settingsMock.setup((x) => x.showRichLyrics).returns(() => true);
+            settingsMock.setup((x) => x.downloadLyricsOnline).returns(() => true);
+            onlineLyricsGetterMock.reset();
+            onlineLyricsGetterMock
+                .setup((x) => x.prefetchLrcLibLyricsAsync(trackMock))
+                .returns(() => Promise.resolve(emptyOnlineLyricsMock));
+
+            const sut: LyricsServiceBase = createSut();
+            sut.initialize();
+
+            playbackStartedSubject.next(new PlaybackStarted(trackMock, false));
+            jest.advanceTimersByTime(1500);
+            await flushMicrotasks();
+
+            playbackStartedSubject.next(new PlaybackStarted(trackMock, false));
+            jest.advanceTimersByTime(1500);
+            await flushMicrotasks();
+
+            onlineLyricsGetterMock.verify((x) => x.prefetchLrcLibLyricsAsync(trackMock), Times.once());
+        });
+
+        it('should join in-flight prefetch and fall back with skipLrcLib when prefetch returns empty', async () => {
+            jest.useFakeTimers();
+            let resolvePrefetch!: (value: LyricsModel) => void;
+            const pendingPrefetch = new Promise<LyricsModel>((resolve) => {
+                resolvePrefetch = resolve;
+            });
+            const fallbackLyrics = LyricsModel.plain(trackMock, 'AZLyrics', LyricsSourceType.online, 'az text');
+
+            settingsMock.reset();
+            settingsMock.setup((x) => x.showRichLyrics).returns(() => true);
+            settingsMock.setup((x) => x.downloadLyricsOnline).returns(() => true);
+            onlineLyricsGetterMock.reset();
+            onlineLyricsGetterMock.setup((x) => x.prefetchLrcLibLyricsAsync(trackMock)).returns(() => pendingPrefetch);
+            onlineLyricsGetterMock.setup((x) => x.getLyricsAsync(trackMock, true)).returns(() => Promise.resolve(fallbackLyrics));
+
+            const sut: LyricsServiceBase = createSut();
+            sut.initialize();
+
+            playbackStartedSubject.next(new PlaybackStarted(trackMock, false));
+            jest.advanceTimersByTime(1500);
+            await flushMicrotasks();
+
+            const getLyricsPromise = sut.getLyricsAsync(trackMock);
+            await flushMicrotasks();
+            resolvePrefetch(emptyOnlineLyricsMock);
+            const result = await getLyricsPromise;
+
+            expect(result.sourceName).toEqual('AZLyrics');
+            expect(result.plainText).toEqual('az text');
+            onlineLyricsGetterMock.verify((x) => x.getLyricsAsync(trackMock, true), Times.once());
+            onlineLyricsGetterMock.verify((x) => x.getLyricsAsync(trackMock), Times.never());
         });
     });
 });

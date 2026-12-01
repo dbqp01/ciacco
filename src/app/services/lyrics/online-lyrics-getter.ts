@@ -23,41 +23,28 @@ export class OnlineLyricsGetter implements ILyricsGetter {
         private logger: Logger,
     ) {}
 
-    public async getLyricsAsync(track: TrackModel): Promise<LyricsModel> {
-        let lyrics: Lyrics = Lyrics.empty();
-
+    public async prefetchLrcLibLyricsAsync(track: TrackModel): Promise<LyricsModel> {
         if (StringUtils.isNullOrWhiteSpace(track.rawFirstArtist) || StringUtils.isNullOrWhiteSpace(track.rawTitle)) {
             return LyricsModel.empty(track);
         }
 
-        try {
-            lyrics = await this.lrcLibApi.getLyricsAsync(
-                track.rawFirstArtist,
-                track.rawTitle,
-                track.rawAlbumTitle,
-                track.durationInMilliseconds / 1000,
-            );
-        } catch (e) {
-            this.logger.error(e, 'Could not get lyrics from LRCLIB', 'OnlineLyricsGetter', 'getLyricsAsync');
+        return await this.tryGetLrcLibLyricsAsync(track);
+    }
+
+    public async getLyricsAsync(track: TrackModel, skipLrcLib: boolean = false): Promise<LyricsModel> {
+        if (StringUtils.isNullOrWhiteSpace(track.rawFirstArtist) || StringUtils.isNullOrWhiteSpace(track.rawTitle)) {
+            return LyricsModel.empty(track);
         }
 
-        if (!StringUtils.isNullOrWhiteSpace(lyrics.text)) {
-            if (lyrics.isSynced) {
-                this.trySaveLrcFile(track.path, lyrics.text);
-                const parsedLyrics = this.lrcLyricsGetter.parseLrcLines(
-                    track,
-                    lyrics.text.replace(/^\uFEFF/, '').split(/\r?\n/),
-                    lyrics.sourceName,
-                    LyricsSourceType.online,
-                );
+        if (!skipLrcLib) {
+            const lrcLibLyrics = await this.tryGetLrcLibLyricsAsync(track);
 
-                if (!StringUtils.isNullOrWhiteSpace(parsedLyrics.plainText)) {
-                    return parsedLyrics;
-                }
+            if (!StringUtils.isNullOrWhiteSpace(lrcLibLyrics.plainText)) {
+                return lrcLibLyrics;
             }
-
-            return LyricsModel.plain(track, lyrics.sourceName, LyricsSourceType.online, lyrics.text);
         }
+
+        let lyrics: Lyrics = Lyrics.empty();
 
         try {
             lyrics = await this.azLyricsApi.getLyricsAsync(track.rawFirstArtist, track.rawTitle);
@@ -75,6 +62,41 @@ export class OnlineLyricsGetter implements ILyricsGetter {
 
         if (StringUtils.isNullOrWhiteSpace(lyrics.text)) {
             return LyricsModel.empty(track);
+        }
+
+        return LyricsModel.plain(track, lyrics.sourceName, LyricsSourceType.online, lyrics.text);
+    }
+
+    private async tryGetLrcLibLyricsAsync(track: TrackModel): Promise<LyricsModel> {
+        let lyrics: Lyrics = Lyrics.empty();
+
+        try {
+            lyrics = await this.lrcLibApi.getLyricsAsync(
+                track.rawFirstArtist,
+                track.rawTitle,
+                track.rawAlbumTitle,
+                track.durationInMilliseconds / 1000,
+            );
+        } catch (e) {
+            this.logger.error(e, 'Could not get lyrics from LRCLIB', 'OnlineLyricsGetter', 'getLyricsAsync');
+        }
+
+        if (StringUtils.isNullOrWhiteSpace(lyrics.text)) {
+            return LyricsModel.empty(track);
+        }
+
+        if (lyrics.isSynced) {
+            this.trySaveLrcFile(track.path, lyrics.text);
+            const parsedLyrics = this.lrcLyricsGetter.parseLrcLines(
+                track,
+                lyrics.text.replace(/^\uFEFF/, '').split(/\r?\n/),
+                lyrics.sourceName,
+                LyricsSourceType.online,
+            );
+
+            if (!StringUtils.isNullOrWhiteSpace(parsedLyrics.plainText)) {
+                return parsedLyrics;
+            }
         }
 
         return LyricsModel.plain(track, lyrics.sourceName, LyricsSourceType.online, lyrics.text);

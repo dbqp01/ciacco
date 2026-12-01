@@ -216,5 +216,60 @@ describe('OnlineLyricsGetter', () => {
             expect(lyricsModel.textLines).toEqual([]);
             fileAccessMock.verify((x) => x.writeToFile(It.isAny(), It.isAny()), Times.never());
         });
+
+        it('should skip LRCLIB and fall back to AZLyrics when skipLrcLib is true', async () => {
+            // Arrange
+            const track: TrackModel = MockCreator.createTrackModel('/music/song.mp3', 'Title', 'Artist');
+            azLyricsApiMock
+                .setup((x) => x.getLyricsAsync(track.rawFirstArtist, track.rawTitle))
+                .returns(() => Promise.resolve(new Lyrics('AZLyrics', 'Fallback text')));
+            const instance: OnlineLyricsGetter = createInstance();
+
+            // Act
+            const lyricsModel: LyricsModel = await instance.getLyricsAsync(track, true);
+
+            // Assert
+            lrcLibApiMock.verify((x) => x.getLyricsAsync(It.isAny(), It.isAny(), It.isAny(), It.isAny()), Times.never());
+            expect(lyricsModel.sourceName).toEqual('AZLyrics');
+            expect(lyricsModel.plainText).toEqual('Fallback text');
+        });
+    });
+
+    describe('prefetchLrcLibLyricsAsync', () => {
+        it('should fetch LRCLIB synced lyrics and save .lrc without calling AZLyrics or ChartLyrics', async () => {
+            // Arrange
+            const track: TrackModel = MockCreator.createTrackModel('/music/song.mp3', 'Title', 'Artist');
+            const synced = '[00:02.00]Prefetched line';
+            lrcLibApiMock.reset();
+            lrcLibApiMock
+                .setup((x) => x.getLyricsAsync(track.rawFirstArtist, track.rawTitle, track.rawAlbumTitle, 0))
+                .returns(() => Promise.resolve(new Lyrics('LRCLIB', synced, true)));
+            const instance: OnlineLyricsGetter = createInstance();
+
+            // Act
+            const lyricsModel: LyricsModel = await instance.prefetchLrcLibLyricsAsync(track);
+
+            // Assert
+            expect(lyricsModel.sourceName).toEqual('LRCLIB');
+            expect(lyricsModel.textLines).toEqual(['Prefetched line']);
+            fileAccessMock.verify((x) => x.writeToFile('/music/song.lrc', synced), Times.once());
+            azLyricsApiMock.verify((x) => x.getLyricsAsync(It.isAny(), It.isAny()), Times.never());
+            chartLyricsApiMock.verify((x) => x.getLyricsAsync(It.isAny(), It.isAny()), Times.never());
+        });
+
+        it('should return empty lyrics without calling AZLyrics or ChartLyrics when LRCLIB returns empty', async () => {
+            // Arrange
+            const track: TrackModel = MockCreator.createTrackModel('/music/song.mp3', 'Title', 'Artist');
+            const instance: OnlineLyricsGetter = createInstance();
+
+            // Act
+            const lyricsModel: LyricsModel = await instance.prefetchLrcLibLyricsAsync(track);
+
+            // Assert
+            expect(lyricsModel.sourceType).toEqual(LyricsSourceType.none);
+            expect(lyricsModel.plainText).toEqual('');
+            azLyricsApiMock.verify((x) => x.getLyricsAsync(It.isAny(), It.isAny()), Times.never());
+            chartLyricsApiMock.verify((x) => x.getLyricsAsync(It.isAny(), It.isAny()), Times.never());
+        });
     });
 });
