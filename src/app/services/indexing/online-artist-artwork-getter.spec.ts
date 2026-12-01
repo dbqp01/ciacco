@@ -1,4 +1,5 @@
 import { IMock, It, Mock } from 'typemoq';
+import { searchDeezerArtistImageUrlsAsync } from '../../common/api/deezer/deezer-image-search';
 import { LastfmArtist } from '../../common/api/lastfm/lastfm-artist';
 import { ImageProcessor } from '../../common/image-processor';
 import { Logger } from '../../common/logger';
@@ -7,6 +8,10 @@ import { LastfmApi } from '../../common/api/lastfm/lastfm.api';
 import { Constants } from '../../common/application/constants';
 import { MusicBrainzApi } from '../../common/api/musicbrainz/musicbrainz.api';
 import {FanartApi} from "../../common/api/fanart/fanart.api";
+
+jest.mock('../../common/api/deezer/deezer-image-search', () => ({
+    searchDeezerArtistImageUrlsAsync: jest.fn(),
+}));
 
 const artist = 'metallica';
 const expectedArtistArtwork: Buffer = Buffer.from([1, 2, 3]);
@@ -38,6 +43,8 @@ describe('OnlineArtistArtworkGetter', () => {
 
         lastfmArtist = new LastfmArtist();
         lastfmArtist.musicBrainzId = '123';
+        (searchDeezerArtistImageUrlsAsync as jest.Mock).mockReset();
+        (searchDeezerArtistImageUrlsAsync as jest.Mock).mockResolvedValue([]);
     });
 
     describe('getOnlineArtistArtworkAsync', () => {
@@ -112,6 +119,24 @@ describe('OnlineArtistArtworkGetter', () => {
 
             // Assert
             expect(actualArtistArtwork).toBeUndefined();
+        });
+
+        it('should fall back to Deezer when Fanart throws error and MusicBrainz returns empty', async () => {
+            // Arrange
+            lastfmApiMock.setup((x) => x.getArtistInfoAsync(It.isAnyString(), false, 'EN')).returns(() => Promise.resolve(lastfmArtist));
+            fanartApiMock.setup((x) => x.getAllArtistThumbnailsAsync(lastfmArtist.musicBrainzId)).throws(new Error('404 Not Found'));
+            musicBrainzApiMock.setup((x) => x.getMusicBrainzIdAsync(It.isAnyString())).returns(() => Promise.resolve(''));
+            (searchDeezerArtistImageUrlsAsync as jest.Mock).mockResolvedValue([imageUrl]);
+            imageProcessorMock
+                .setup((x) => x.convertOnlineImageToBufferAsync(imageUrl))
+                .returns(() => Promise.resolve(expectedArtistArtwork));
+
+            // Act
+            const actualArtistArtwork: Buffer | undefined = await onlineArtistArtworkGetter.getOnlineArtworkAsync(artist);
+
+            // Assert
+            expect(actualArtistArtwork).toEqual(expectedArtistArtwork);
+            expect(searchDeezerArtistImageUrlsAsync).toHaveBeenCalledWith(artist);
         });
 
         it('should return undefined if converting file to data throws error', async () => {

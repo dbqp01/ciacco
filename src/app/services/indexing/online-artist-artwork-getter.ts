@@ -1,4 +1,5 @@
 import { Injectable } from '@angular/core';
+import { searchDeezerArtistImageUrlsAsync } from '../../common/api/deezer/deezer-image-search';
 import { StringUtils } from '../../common/utils/string-utils';
 import { LastfmArtist } from '../../common/api/lastfm/lastfm-artist';
 import { Logger } from '../../common/logger';
@@ -50,10 +51,33 @@ export class OnlineArtistArtworkGetter {
             }
 
             // fallback to MusicBrainz API
-            const musicBrainzId: string = await this.musicBrainzApi.getMusicBrainzIdAsync(artistName);
+            let musicBrainzId: string = '';
+            try {
+                musicBrainzId = await this.musicBrainzApi.getMusicBrainzIdAsync(artistName);
+            } catch (error: unknown) {
+                this.logger.warn(
+                    `Could not get MusicBrainz ID for '${artistName}': ${String(error)}`,
+                    'OnlineArtistArtworkGetter',
+                    'getAllOnlineArtworkUrlsAsync',
+                );
+            }
             artistImageUrls = await this.getAllImageUrlsByMusicBrainzIdAsync(artistName, musicBrainzId);
             if (!ArrayUtils.isNullOrEmpty(artistImageUrls)) {
                 return artistImageUrls;
+            }
+
+            // fallback to Deezer public artist search
+            try {
+                artistImageUrls = await searchDeezerArtistImageUrlsAsync(artistName);
+                if (!ArrayUtils.isNullOrEmpty(artistImageUrls)) {
+                    return artistImageUrls;
+                }
+            } catch (error: unknown) {
+                this.logger.warn(
+                    `Could not get Deezer artist images for '${artistName}': ${String(error)}`,
+                    'OnlineArtistArtworkGetter',
+                    'getAllOnlineArtworkUrlsAsync',
+                );
             }
 
             this.logger.info(
@@ -86,13 +110,12 @@ export class OnlineArtistArtworkGetter {
             try {
                 return await this.fanartApi.getAllArtistThumbnailsAsync(musicBrainzId);
             } catch (error: unknown) {
-                this.logger.error(
-                    error,
-                    `Could not get artist image URL for '${artistName}'`,
+                this.logger.warn(
+                    `Could not get artist image URL from Fanart for '${artistName}': ${String(error)}`,
                     'OnlineArtistArtworkGetter',
                     'getAllImageUrlsByMusicBrainzIdAsync',
                 );
-                throw error;
+                return [];
             }
         }
 
