@@ -23,6 +23,7 @@ import { TrackRepositoryBase } from './data/repositories/track-repository.base';
 import { IndexingService } from './services/indexing/indexing.service';
 import { FolderServiceBase } from './services/folder/folder.service.base';
 import { Track } from './data/entities/track';
+import { LyricsServiceBase } from './services/lyrics/lyrics.service.base';
 
 describe('AppComponent', () => {
     let databaseMigratorMock: IMock<DatabaseMigratorBase>;
@@ -48,6 +49,7 @@ describe('AppComponent', () => {
     let trackRepositoryMock: IMock<TrackRepositoryBase>;
     let indexingServiceMock: IMock<IndexingService>;
     let folderServiceMock: IMock<FolderServiceBase>;
+    let lyricsServiceMock: IMock<LyricsServiceBase>;
 
     let showNowPlayingRequestedMock: Subject<void>;
     let showNowPlayingRequestedMock$: Observable<void>;
@@ -78,6 +80,7 @@ describe('AppComponent', () => {
             trackRepositoryMock.object,
             indexingServiceMock.object,
             folderServiceMock.object,
+            lyricsServiceMock.object,
         );
     }
 
@@ -103,6 +106,7 @@ describe('AppComponent', () => {
         trackRepositoryMock = Mock.ofType<TrackRepositoryBase>();
         indexingServiceMock = Mock.ofType<IndexingService>();
         folderServiceMock = Mock.ofType<FolderServiceBase>();
+        lyricsServiceMock = Mock.ofType<LyricsServiceBase>();
 
         ratingBackupServiceMock.setup((x) => x.createInitialBackupFromTracksAsync(It.isAny())).returns(async () => {});
         ratingBackupServiceMock.setup((x) => x.tryAutoRestoreOnStartupAsync(It.isAny())).returns(async () => 0);
@@ -278,6 +282,17 @@ describe('AppComponent', () => {
 
             // Assert
             scrobblingServiceMock.verify((x) => x.initialize(), Times.once());
+        });
+
+        it('should initialize LyricsService', async () => {
+            // Arrange
+            const app: AppComponent = createComponent();
+
+            // Act
+            await app.ngOnInit();
+
+            // Assert
+            lyricsServiceMock.verify((x) => x.initialize(), Times.once());
         });
 
         it('should initialize LifetimeService', async () => {

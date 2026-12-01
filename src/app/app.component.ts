@@ -27,6 +27,7 @@ import { RatingBackupService } from './services/rating-backup/rating-backup.serv
 import { TrackRepositoryBase } from './data/repositories/track-repository.base';
 import { IndexingService } from './services/indexing/indexing.service';
 import { FolderServiceBase } from './services/folder/folder.service.base';
+import { LyricsServiceBase } from './services/lyrics/lyrics.service.base';
 
 @Component({
     selector: 'app-root',
@@ -57,6 +58,7 @@ export class AppComponent implements OnInit {
         private trackRepository: TrackRepositoryBase,
         private indexingService: IndexingService,
         private folderService: FolderServiceBase,
+        private lyricsService: LyricsServiceBase,
     ) {
         log.create('renderer');
         log.transports.file.resolvePath = () => path.join(this.desktop.getApplicationDataDirectory(), 'logs', 'Dopamine.log');
@@ -123,6 +125,7 @@ export class AppComponent implements OnInit {
         this.mediaSessionService.initialize();
         this.dockService.initialize();
         this.scrobblingService.initialize();
+        this.lyricsService.initialize();
         this.eventListenerService.listenToEvents();
         this.lifetimeService.initialize();
         await this.navigationService.navigateToLoadingAsync();
