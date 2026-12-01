@@ -14,6 +14,8 @@ import { Track } from '../../data/entities/track';
 import { IpcProxyBase } from '../../common/io/ipc-proxy.base';
 import { DiscordApiCommand } from './discord-api-command';
 import { DiscordApiCommandType } from './discord-api-command-type';
+import { DiscordArtworkResolver } from './discord-artwork-resolver';
+import { PresenceArgs } from './presence-args';
 import { SettingsMock } from '../../testing/settings-mock';
 
 describe('DiscordService', () => {
@@ -24,6 +26,7 @@ describe('DiscordService', () => {
     let ipcProxyMock: IMock<IpcProxyBase>;
     let settingsMock: SettingsMock;
     let loggerMock: IMock<Logger>;
+    let discordArtworkResolverMock: IMock<DiscordArtworkResolver>;
 
     let playbackServicePlaybackStartedMock: Subject<PlaybackStarted>;
     let playbackServicePlaybackStoppedMock: Subject<void>;
@@ -31,6 +34,7 @@ describe('DiscordService', () => {
     let playbackServicePlaybackResumedMock: Subject<void>;
     let playbackServicePlaybackSkippedMock: Subject<void>;
 
+    let track: Track;
     let trackModel: TrackModel;
 
     beforeEach(() => {
@@ -41,12 +45,16 @@ describe('DiscordService', () => {
         ipcProxyMock = Mock.ofType<IpcProxyBase>();
         settingsMock = new SettingsMock();
         loggerMock = Mock.ofType<Logger>();
+        discordArtworkResolverMock = Mock.ofType<DiscordArtworkResolver>();
+
+        discordArtworkResolverMock.setup((x) => x.lookupCache(It.isAny())).returns(() => ({ hit: false, url: undefined }));
+        discordArtworkResolverMock.setup((x) => x.resolveArtworkUrlAsync(It.isAny())).returns(() => Promise.resolve(undefined));
 
         translatorServiceMock.setup((x) => x.get('playing')).returns(() => 'Playing');
         translatorServiceMock.setup((x) => x.get('paused')).returns(() => 'Paused');
         translatorServiceMock.setup((x) => x.get('playing-with-dopamine')).returns(() => 'Playing with Dopamine');
 
-        const track: Track = new Track('path');
+        track = new Track('path');
         track.trackTitle = 'title';
         track.artists = ';artist1;;artist2';
         trackModel = new TrackModel(track, dateTimeMock.object, translatorServiceMock.object, '');
@@ -55,7 +63,17 @@ describe('DiscordService', () => {
         dateProxyMock.setup((x) => x.now()).returns(() => 5000);
     });
 
-    function setUpPlaybackServiceMock(isPlaying: boolean, canPause: boolean): void {
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    function setUpPlaybackServiceMock(
+        isPlaying: boolean,
+        canPause: boolean,
+        progress: PlaybackProgress = new PlaybackProgress(2, 120),
+        playbackSpeed: number = 1,
+        getCurrentTrack: () => TrackModel = () => trackModel,
+    ): void {
         playbackServicePlaybackStartedMock = new Subject();
         const playbackServicePlaybackStartedMock$: Observable<PlaybackStarted> = playbackServicePlaybackStartedMock.asObservable();
         playbackServiceMock.setup((x) => x.playbackStarted$).returns(() => playbackServicePlaybackStartedMock$);
@@ -76,13 +94,13 @@ describe('DiscordService', () => {
         const playbackServicePlaybackSkippedMock$: Observable<void> = playbackServicePlaybackSkippedMock.asObservable();
         playbackServiceMock.setup((x) => x.playbackSkipped$).returns(() => playbackServicePlaybackSkippedMock$);
 
-        playbackServiceMock.setup((x) => x.currentTrack).returns(() => trackModel);
+        playbackServiceMock.setup((x) => x.currentTrack).returns(getCurrentTrack);
 
-        const progress: PlaybackProgress = new PlaybackProgress(2, 120);
         playbackServiceMock.setup((x) => x.progress).returns(() => progress);
 
         playbackServiceMock.setup((x) => x.isPlaying).returns(() => isPlaying);
         playbackServiceMock.setup((x) => x.canPause).returns(() => canPause);
+        playbackServiceMock.setup((x) => x.playbackSpeed).returns(() => playbackSpeed);
     }
 
     function createDiscordService(): DiscordService {
@@ -93,6 +111,7 @@ describe('DiscordService', () => {
             ipcProxyMock.object,
             settingsMock,
             loggerMock.object,
+            discordArtworkResolverMock.object,
         );
     }
 
@@ -130,7 +149,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(true, true);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'play',
@@ -139,7 +158,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: true,
                 startTime: 3000,
+                endTime: 123000,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -162,7 +183,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(false, true);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'play',
@@ -171,7 +192,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: true,
                 startTime: 3000,
+                endTime: 123000,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -197,7 +220,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(false, false);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'pause',
@@ -206,7 +229,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: false,
                 startTime: 0,
+                endTime: 0,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -232,7 +257,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(false, true);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'play',
@@ -241,7 +266,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: true,
                 startTime: 3000,
+                endTime: 123000,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -267,7 +294,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(false, true);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'play',
@@ -276,7 +303,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: true,
                 startTime: 3000,
+                endTime: 123000,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -302,7 +331,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(false, false);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'pause',
@@ -311,7 +340,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: false,
                 startTime: 0,
+                endTime: 0,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -496,7 +527,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(true, true);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'play',
@@ -505,7 +536,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: true,
                 startTime: 3000,
+                endTime: 123000,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -527,7 +560,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(false, true);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'play',
@@ -536,7 +569,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: true,
                 startTime: 3000,
+                endTime: 123000,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -561,7 +596,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(false, false);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'pause',
@@ -570,7 +605,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: false,
                 startTime: 0,
+                endTime: 0,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -595,7 +632,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(false, true);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'play',
@@ -604,7 +641,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: true,
                 startTime: 3000,
+                endTime: 123000,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -629,7 +668,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(false, true);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'play',
@@ -638,7 +677,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: true,
                 startTime: 3000,
+                endTime: 123000,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -663,7 +704,7 @@ describe('DiscordService', () => {
             setUpPlaybackServiceMock(false, false);
             const service: DiscordService = createDiscordService();
 
-            const args = {
+            const args: PresenceArgs = {
                 title: 'title',
                 artists: 'artist1, artist2',
                 smallImageKey: 'pause',
@@ -672,7 +713,9 @@ describe('DiscordService', () => {
                 largeImageText: 'Playing with Dopamine',
                 shouldSendTimestamps: false,
                 startTime: 0,
+                endTime: 0,
                 type: 2,
+                statusDisplayType: 2,
             };
 
             jest.useFakeTimers();
@@ -820,6 +863,570 @@ describe('DiscordService', () => {
 
             // Assert
             ipcProxyMock.verify((x) => x.sendToMainProcess('discord-api-command', It.isAny()), Times.never());
+        });
+    });
+
+    describe('presence edge cases', () => {
+        it('should cancel pending updatePresence timeout when playback stops within 1 second', () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            setUpPlaybackServiceMock(true, true);
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            // Act
+            service.initialize();
+            jest.advanceTimersByTime(500);
+            playbackServicePlaybackStoppedMock.next();
+            jest.runAllTimers();
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.ClearPresence, undefined)),
+                Times.once(),
+            );
+            ipcProxyMock.verify(
+                (x) =>
+                    x.sendToMainProcess(
+                        'discord-api-command',
+                        It.is((cmd: DiscordApiCommand) => cmd.commandType === DiscordApiCommandType.SetPresence),
+                    ),
+                Times.never(),
+            );
+        });
+
+        it('should cancel pending updatePresence timeout when Rich Presence is disabled within 1 second', () => {
+            // Arrange
+            setUpPlaybackServiceMock(true, true);
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            // Act
+            service.enableDiscordRichPresence = true;
+            jest.advanceTimersByTime(500);
+            service.enableDiscordRichPresence = false;
+            jest.runAllTimers();
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.ClearPresence, undefined)),
+                Times.once(),
+            );
+            ipcProxyMock.verify(
+                (x) =>
+                    x.sendToMainProcess(
+                        'discord-api-command',
+                        It.is((cmd: DiscordApiCommand) => cmd.commandType === DiscordApiCommandType.SetPresence),
+                    ),
+                Times.never(),
+            );
+        });
+
+        it('should not duplicate IPC sends on playback events when initialize is called twice while enabled', () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            setUpPlaybackServiceMock(false, true);
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            // Act
+            service.initialize();
+            service.initialize();
+            jest.runAllTimers();
+            ipcProxyMock.reset();
+
+            playbackServicePlaybackStartedMock.next(new PlaybackStarted(trackModel, false));
+            jest.runAllTimers();
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) =>
+                    x.sendToMainProcess(
+                        'discord-api-command',
+                        It.is((cmd: DiscordApiCommand) => cmd.commandType === DiscordApiCommandType.SetPresence),
+                    ),
+                Times.once(),
+            );
+        });
+
+        it('should calculate endTime using playbackSpeed when playing', () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            dateProxyMock.reset();
+            dateProxyMock.setup((x) => x.now()).returns(() => 20000);
+            setUpPlaybackServiceMock(true, true, new PlaybackProgress(10, 100), 1.5);
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            const args: PresenceArgs = {
+                title: 'title',
+                artists: 'artist1, artist2',
+                smallImageKey: 'play',
+                smallImageText: 'Playing',
+                largeImageKey: 'icon',
+                largeImageText: 'Playing with Dopamine',
+                shouldSendTimestamps: true,
+                startTime: 10000,
+                endTime: 80000,
+                type: 2,
+                statusDisplayType: 2,
+            };
+
+            // Act
+            service.initialize();
+            jest.runAllTimers();
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, args)),
+                Times.once(),
+            );
+        });
+
+        it('should fall back to playbackSpeed 1 when playbackSpeed is not positive', () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            setUpPlaybackServiceMock(true, true, new PlaybackProgress(2, 120), 0);
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            const args: PresenceArgs = {
+                title: 'title',
+                artists: 'artist1, artist2',
+                smallImageKey: 'play',
+                smallImageText: 'Playing',
+                largeImageKey: 'icon',
+                largeImageText: 'Playing with Dopamine',
+                shouldSendTimestamps: true,
+                startTime: 3000,
+                endTime: 123000,
+                type: 2,
+                statusDisplayType: 2,
+            };
+
+            // Act
+            service.initialize();
+            jest.runAllTimers();
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, args)),
+                Times.once(),
+            );
+        });
+
+        it('should set endTime to 0 when playing and totalSeconds is 0', () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            setUpPlaybackServiceMock(true, true, new PlaybackProgress(0, 0), 1);
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            const args: PresenceArgs = {
+                title: 'title',
+                artists: 'artist1, artist2',
+                smallImageKey: 'play',
+                smallImageText: 'Playing',
+                largeImageKey: 'icon',
+                largeImageText: 'Playing with Dopamine',
+                shouldSendTimestamps: true,
+                startTime: 5000,
+                endTime: 0,
+                type: 2,
+                statusDisplayType: 2,
+            };
+
+            // Act
+            service.initialize();
+            jest.runAllTimers();
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, args)),
+                Times.once(),
+            );
+        });
+
+        it('should set endTime to 0 when paused', () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            setUpPlaybackServiceMock(false, false, new PlaybackProgress(10, 100), 1.5);
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            const args: PresenceArgs = {
+                title: 'title',
+                artists: 'artist1, artist2',
+                smallImageKey: 'pause',
+                smallImageText: 'Paused',
+                largeImageKey: 'icon',
+                largeImageText: 'Playing with Dopamine',
+                shouldSendTimestamps: false,
+                startTime: 0,
+                endTime: 0,
+                type: 2,
+                statusDisplayType: 2,
+            };
+
+            // Act
+            service.initialize();
+            jest.runAllTimers();
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, args)),
+                Times.once(),
+            );
+        });
+
+        it('should set largeImageText to rawAlbumTitle when present', () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            track.albumTitle = 'My Album';
+            setUpPlaybackServiceMock(true, true);
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            const args: PresenceArgs = {
+                title: 'title',
+                artists: 'artist1, artist2',
+                smallImageKey: 'play',
+                smallImageText: 'Playing',
+                largeImageKey: 'icon',
+                largeImageText: 'My Album',
+                shouldSendTimestamps: true,
+                startTime: 3000,
+                endTime: 123000,
+                type: 2,
+                statusDisplayType: 2,
+            };
+
+            // Act
+            service.initialize();
+            jest.runAllTimers();
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, args)),
+                Times.once(),
+            );
+        });
+
+        it('should fall back largeImageText to playing-with-dopamine when rawAlbumTitle is empty', () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            track.albumTitle = '   ';
+            setUpPlaybackServiceMock(true, true);
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            const args: PresenceArgs = {
+                title: 'title',
+                artists: 'artist1, artist2',
+                smallImageKey: 'play',
+                smallImageText: 'Playing',
+                largeImageKey: 'icon',
+                largeImageText: 'Playing with Dopamine',
+                shouldSendTimestamps: true,
+                startTime: 3000,
+                endTime: 123000,
+                type: 2,
+                statusDisplayType: 2,
+            };
+
+            // Act
+            service.initialize();
+            jest.runAllTimers();
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, args)),
+                Times.once(),
+            );
+        });
+    });
+
+    describe('album artwork resolution', () => {
+        async function flushMicrotasksAsync(): Promise<void> {
+            await Promise.resolve();
+            await Promise.resolve();
+        }
+
+        it('should immediately send cached artwork URL without calling resolveArtworkUrlAsync', () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            settingsMock.downloadMissingAlbumCovers = true;
+            track.albumTitle = 'My Album';
+            setUpPlaybackServiceMock(true, true);
+
+            const cachedUrl: string = 'https://lastfm.freetls.fastly.net/i/u/300x300/cached.png';
+            discordArtworkResolverMock.reset();
+            discordArtworkResolverMock.setup((x) => x.lookupCache(trackModel)).returns(() => ({ hit: true, url: cachedUrl }));
+
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            const expectedArgs: PresenceArgs = {
+                title: 'title',
+                artists: 'artist1, artist2',
+                smallImageKey: 'play',
+                smallImageText: 'Playing',
+                largeImageKey: cachedUrl,
+                largeImageText: 'My Album',
+                shouldSendTimestamps: true,
+                startTime: 3000,
+                endTime: 123000,
+                type: 2,
+                statusDisplayType: 2,
+            };
+
+            // Act
+            service.initialize();
+            jest.runAllTimers();
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, expectedArgs)),
+                Times.once(),
+            );
+            discordArtworkResolverMock.verify((x) => x.resolveArtworkUrlAsync(It.isAny()), Times.never());
+        });
+
+        it('should immediately send icon then upgrade presence when artwork resolves asynchronously', async () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            settingsMock.downloadMissingAlbumCovers = true;
+            track.albumTitle = 'My Album';
+            setUpPlaybackServiceMock(true, true);
+
+            const resolvedUrl: string = 'https://lastfm.freetls.fastly.net/i/u/300x300/upgraded.png';
+            let nowCalls: number = 0;
+            dateProxyMock.reset();
+            dateProxyMock.setup((x) => x.now()).returns(() => (++nowCalls === 1 ? 5000 : 6500));
+
+            let resolveArtwork!: (url: string | undefined) => void;
+            discordArtworkResolverMock.reset();
+            discordArtworkResolverMock.setup((x) => x.lookupCache(trackModel)).returns(() => ({ hit: false, url: undefined }));
+            discordArtworkResolverMock
+                .setup((x) => x.resolveArtworkUrlAsync(trackModel))
+                .returns(
+                    () =>
+                        new Promise<string | undefined>((resolve) => {
+                            resolveArtwork = resolve;
+                        }),
+                );
+
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            // Act
+            service.initialize();
+            jest.runAllTimers();
+
+            const initialArgs: PresenceArgs = {
+                title: 'title',
+                artists: 'artist1, artist2',
+                smallImageKey: 'play',
+                smallImageText: 'Playing',
+                largeImageKey: 'icon',
+                largeImageText: 'My Album',
+                shouldSendTimestamps: true,
+                startTime: 3000,
+                endTime: 123000,
+                type: 2,
+                statusDisplayType: 2,
+            };
+
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, initialArgs)),
+                Times.once(),
+            );
+
+            resolveArtwork(resolvedUrl);
+            await flushMicrotasksAsync();
+
+            const upgradedArgs: PresenceArgs = {
+                title: 'title',
+                artists: 'artist1, artist2',
+                smallImageKey: 'play',
+                smallImageText: 'Playing',
+                largeImageKey: resolvedUrl,
+                largeImageText: 'My Album',
+                shouldSendTimestamps: true,
+                startTime: 4500,
+                endTime: 124500,
+                type: 2,
+                statusDisplayType: 2,
+            };
+
+            // Assert
+            ipcProxyMock.verify(
+                (x) => x.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, upgradedArgs)),
+                Times.once(),
+            );
+        });
+
+        it('should keep icon without re-fetching on negative cache hit and not send duplicate presence on miss', async () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            settingsMock.downloadMissingAlbumCovers = true;
+            track.albumTitle = 'My Album';
+            setUpPlaybackServiceMock(true, true);
+
+            // Case 1: negative cache hit
+            discordArtworkResolverMock.reset();
+            discordArtworkResolverMock.setup((x) => x.lookupCache(trackModel)).returns(() => ({ hit: true, url: undefined }));
+
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            service.initialize();
+            jest.runAllTimers();
+
+            discordArtworkResolverMock.verify((x) => x.resolveArtworkUrlAsync(It.isAny()), Times.never());
+            ipcProxyMock.verify(
+                (x) =>
+                    x.sendToMainProcess(
+                        'discord-api-command',
+                        It.is((cmd: DiscordApiCommand) => cmd.commandType === DiscordApiCommandType.SetPresence),
+                    ),
+                Times.once(),
+            );
+
+            // Case 2: cache miss resolving to undefined
+            ipcProxyMock.reset();
+            discordArtworkResolverMock.reset();
+            discordArtworkResolverMock.setup((x) => x.lookupCache(trackModel)).returns(() => ({ hit: false, url: undefined }));
+            discordArtworkResolverMock.setup((x) => x.resolveArtworkUrlAsync(trackModel)).returns(() => Promise.resolve(undefined));
+
+            playbackServicePlaybackStartedMock.next(new PlaybackStarted(trackModel, false));
+            jest.runAllTimers();
+            await flushMicrotasksAsync();
+
+            ipcProxyMock.verify(
+                (x) =>
+                    x.sendToMainProcess(
+                        'discord-api-command',
+                        It.is((cmd: DiscordApiCommand) => cmd.commandType === DiscordApiCommandType.SetPresence),
+                    ),
+                Times.once(),
+            );
+        });
+
+        it('should ignore stale async artwork resolution after rapid track skip', async () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            settingsMock.downloadMissingAlbumCovers = true;
+            track.albumTitle = 'Album 1';
+
+            const track2: Track = new Track('path-2');
+            track2.trackTitle = 'title 2';
+            track2.artists = 'artist 2';
+            track2.albumTitle = 'Album 2';
+            const trackModel2: TrackModel = new TrackModel(track2, dateTimeMock.object, translatorServiceMock.object, '');
+
+            let currentTrack: TrackModel = trackModel;
+            setUpPlaybackServiceMock(true, true, new PlaybackProgress(2, 120), 1, () => currentTrack);
+
+            let resolveTrack1Artwork!: (url: string | undefined) => void;
+            discordArtworkResolverMock.reset();
+            discordArtworkResolverMock.setup((x) => x.lookupCache(It.isAny())).returns(() => ({ hit: false, url: undefined }));
+            discordArtworkResolverMock
+                .setup((x) => x.resolveArtworkUrlAsync(trackModel))
+                .returns(
+                    () =>
+                        new Promise<string | undefined>((resolve) => {
+                            resolveTrack1Artwork = resolve;
+                        }),
+                );
+            discordArtworkResolverMock
+                .setup((x) => x.resolveArtworkUrlAsync(trackModel2))
+                .returns(() => Promise.resolve(undefined));
+
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            // Act: start track 1 and allow debounce to fire
+            service.initialize();
+            jest.runAllTimers();
+            ipcProxyMock.reset();
+
+            // Rapid skip to track 2 before track 1 artwork finishes resolving
+            currentTrack = trackModel2;
+            playbackServicePlaybackStartedMock.next(new PlaybackStarted(trackModel2, false));
+
+            // Track 1 artwork finishes while track 2 is still in debounce window
+            resolveTrack1Artwork('https://lastfm.freetls.fastly.net/i/u/300x300/stale.png');
+            await flushMicrotasksAsync();
+
+            // Assert: stale artwork for track 1 is never sent
+            ipcProxyMock.verify(
+                (x) =>
+                    x.sendToMainProcess(
+                        'discord-api-command',
+                        It.is(
+                            (cmd: DiscordApiCommand) =>
+                                cmd.commandType === DiscordApiCommandType.SetPresence &&
+                                (cmd.args as PresenceArgs).largeImageKey === 'https://lastfm.freetls.fastly.net/i/u/300x300/stale.png',
+                        ),
+                    ),
+                Times.never(),
+            );
+
+            // Track 2 debounce fires with icon
+            jest.runAllTimers();
+            await flushMicrotasksAsync();
+
+            ipcProxyMock.verify(
+                (x) =>
+                    x.sendToMainProcess(
+                        'discord-api-command',
+                        It.is(
+                            (cmd: DiscordApiCommand) =>
+                                cmd.commandType === DiscordApiCommandType.SetPresence &&
+                                (cmd.args as PresenceArgs).title === 'title 2' &&
+                                (cmd.args as PresenceArgs).largeImageKey === 'icon',
+                        ),
+                    ),
+                Times.once(),
+            );
+        });
+
+        it('should still resolve artwork when downloadMissingAlbumCovers is false as long as Discord Rich Presence is enabled', async () => {
+            // Arrange
+            settingsMock.enableDiscordRichPresence = true;
+            settingsMock.downloadMissingAlbumCovers = false;
+            track.albumTitle = 'My Album';
+            setUpPlaybackServiceMock(true, true);
+
+            const resolvedUrl: string = 'https://cdn-images.dzcdn.net/images/cover/abc/500x500-000000-80-0-0.jpg';
+            discordArtworkResolverMock.reset();
+            discordArtworkResolverMock.setup((x) => x.lookupCache(trackModel)).returns(() => ({ hit: false, url: undefined }));
+            discordArtworkResolverMock.setup((x) => x.resolveArtworkUrlAsync(trackModel)).returns(() => Promise.resolve(resolvedUrl));
+
+            const service: DiscordService = createDiscordService();
+            jest.useFakeTimers();
+
+            // Act
+            service.initialize();
+            jest.runAllTimers();
+            await flushMicrotasksAsync();
+
+            // Assert
+            discordArtworkResolverMock.verify((x) => x.lookupCache(trackModel), Times.once());
+            discordArtworkResolverMock.verify((x) => x.resolveArtworkUrlAsync(trackModel), Times.once());
+            ipcProxyMock.verify(
+                (x) =>
+                    x.sendToMainProcess(
+                        'discord-api-command',
+                        It.is(
+                            (cmd: DiscordApiCommand) =>
+                                cmd.commandType === DiscordApiCommandType.SetPresence &&
+                                (cmd.args as PresenceArgs).largeImageKey === resolvedUrl,
+                        ),
+                    ),
+                Times.once(),
+            );
         });
     });
 });
