@@ -6,6 +6,8 @@ import { SettingsBase } from '../../common/settings/settings.base';
 import { PlaybackService } from '../playback/playback.service';
 import { TranslatorServiceBase } from '../translator/translator.service.base';
 import { IpcProxyBase } from '../../common/io/ipc-proxy.base';
+import { TrackModel } from '../track/track-model';
+import { ArtworkCacheLookupResult, DiscordArtworkResolver } from './discord-artwork-resolver';
 import { DiscordApiCommandType } from './discord-api-command-type';
 import { DiscordApiCommand } from './discord-api-command';
 import { PresenceArgs } from './presence-args';
@@ -13,8 +15,9 @@ import { PresenceArgs } from './presence-args';
 @Injectable({ providedIn: 'root' })
 export class DiscordService {
     private _subscription: Subscription | undefined;
-    private _updatePresenceTimeout: ReturnType<typeof setTimeout>;
+    private _updatePresenceTimeout: ReturnType<typeof setTimeout> | undefined;
     private _updatePresenceTimeoutMillis: number = 1000;
+    private _presenceGeneration: number = 0;
 
     public constructor(
         private playbackService: PlaybackService,
@@ -23,6 +26,7 @@ export class DiscordService {
         private ipcProxy: IpcProxyBase,
         private settings: SettingsBase,
         private logger: Logger,
+        private discordArtworkResolver: DiscordArtworkResolver,
     ) {}
 
     public get enableDiscordRichPresence(): boolean {
@@ -45,6 +49,8 @@ export class DiscordService {
     }
 
     private addSubscriptions(): void {
+        this.removeSubscriptions();
+
         this._subscription = new Subscription();
 
         this._subscription.add(
@@ -79,8 +85,11 @@ export class DiscordService {
     }
 
     private removeSubscriptions(): void {
+        this._presenceGeneration++;
+
         if (this._subscription) {
             this._subscription.unsubscribe();
+            this._subscription = undefined;
         }
     }
 
@@ -88,48 +97,120 @@ export class DiscordService {
         return this.playbackService.progress.progressSeconds * 1000;
     }
 
+    private clearUpdatePresenceTimeout(): void {
+        if (this._updatePresenceTimeout) {
+            clearTimeout(this._updatePresenceTimeout);
+            this._updatePresenceTimeout = undefined;
+        }
+    }
+
     private clearPresence(): void {
+        this._presenceGeneration++;
+        this.clearUpdatePresenceTimeout();
         this.ipcProxy.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.ClearPresence, undefined));
     }
 
     private updatePresence(): void {
-        if (this._updatePresenceTimeout) {
-            clearTimeout(this._updatePresenceTimeout);
-        }
+        this._presenceGeneration++;
+        this.clearUpdatePresenceTimeout();
 
         this._updatePresenceTimeout = setTimeout(() => {
-            if (this.playbackService.currentTrack == undefined) {
+            this._updatePresenceTimeout = undefined;
+            const generation: number = ++this._presenceGeneration;
+            const track: TrackModel | undefined = this.playbackService.currentTrack;
+
+            if (track == undefined) {
                 this.logger.info(`No currentTrack was found. Not setting Discord Rich Presence.`, 'DiscordService', 'updatePresence');
                 return;
             }
 
-            let smallImageKey: string = 'pause';
-            let smallImageText: string = this.translatorService.get('paused');
-            const largeImageKey: string = 'icon';
-            const largeImageText: string = this.translatorService.get('playing-with-dopamine');
-            let startTime: number = 0;
-            let shouldSendTimestamps: boolean = false;
+            const shouldResolveArtwork: boolean = this.settings.enableDiscordRichPresence;
+            let largeImageKey: string = 'icon';
+            let shouldFetchAsync: boolean = false;
 
-            if (this.playbackService.canPause) {
-                startTime = this.dateProxy.now() - this.calculateElapsedTimeInMilliseconds();
-                shouldSendTimestamps = true;
-                smallImageKey = 'play';
-                smallImageText = this.translatorService.get('playing');
+            if (shouldResolveArtwork) {
+                const cacheLookup: ArtworkCacheLookupResult = this.discordArtworkResolver.lookupCache(track);
+
+                if (cacheLookup.hit) {
+                    if (cacheLookup.url != undefined) {
+                        largeImageKey = cacheLookup.url;
+                    }
+                } else {
+                    shouldFetchAsync = true;
+                }
             }
 
-            const args: PresenceArgs = {
-                title: this.playbackService.currentTrack.title,
-                artists: this.playbackService.currentTrack.artists,
-                smallImageKey: smallImageKey,
-                smallImageText: smallImageText,
-                largeImageKey: largeImageKey,
-                largeImageText: largeImageText,
-                shouldSendTimestamps: shouldSendTimestamps,
-                startTime: startTime,
-                type: 2,
-            };
-
+            const args: PresenceArgs = this.buildPresenceArgs(track, largeImageKey);
             this.ipcProxy.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, args));
+
+            if (shouldFetchAsync) {
+                void this.resolveAndApplyCoverAsync(track, generation);
+            }
         }, this._updatePresenceTimeoutMillis);
+    }
+
+    private async resolveAndApplyCoverAsync(track: TrackModel, generation: number): Promise<void> {
+        try {
+            const trackPath: string = track.path;
+            const resolvedUrl: string | undefined = await this.discordArtworkResolver.resolveArtworkUrlAsync(track);
+
+            if (resolvedUrl == undefined) {
+                return;
+            }
+
+            const currentTrack: TrackModel | undefined = this.playbackService.currentTrack;
+
+            if (
+                generation !== this._presenceGeneration ||
+                !this.settings.enableDiscordRichPresence ||
+                currentTrack == undefined ||
+                currentTrack.path !== trackPath
+            ) {
+                return;
+            }
+
+            const args: PresenceArgs = this.buildPresenceArgs(currentTrack, resolvedUrl);
+            this.ipcProxy.sendToMainProcess('discord-api-command', new DiscordApiCommand(DiscordApiCommandType.SetPresence, args));
+        } catch (e: unknown) {
+            this.logger.warn(`Failed to apply Discord artwork: ${String(e)}`, 'DiscordService', 'resolveAndApplyCoverAsync');
+        }
+    }
+
+    private buildPresenceArgs(track: TrackModel, largeImageKey: string): PresenceArgs {
+        let smallImageKey: string = 'pause';
+        let smallImageText: string = this.translatorService.get('paused');
+        const rawAlbumTitle: string = track.rawAlbumTitle;
+        const largeImageText: string = rawAlbumTitle.length > 0 ? rawAlbumTitle : this.translatorService.get('playing-with-dopamine');
+        let startTime: number = 0;
+        let endTime: number = 0;
+        let shouldSendTimestamps: boolean = false;
+
+        if (this.playbackService.canPause) {
+            const now: number = this.dateProxy.now();
+            startTime = now - this.calculateElapsedTimeInMilliseconds();
+
+            if (this.playbackService.progress.totalSeconds > 0) {
+                const playbackSpeed: number = this.playbackService.playbackSpeed > 0 ? this.playbackService.playbackSpeed : 1;
+                endTime = now + Math.round(this.playbackService.progress.timeRemainingInMilliSeconds / playbackSpeed);
+            }
+
+            shouldSendTimestamps = true;
+            smallImageKey = 'play';
+            smallImageText = this.translatorService.get('playing');
+        }
+
+        return {
+            title: track.title,
+            artists: track.artists,
+            smallImageKey: smallImageKey,
+            smallImageText: smallImageText,
+            largeImageKey: largeImageKey,
+            largeImageText: largeImageText,
+            shouldSendTimestamps: shouldSendTimestamps,
+            startTime: startTime,
+            endTime: endTime,
+            type: 2,
+            statusDisplayType: 2,
+        };
     }
 }
