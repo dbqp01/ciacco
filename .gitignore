@@ -1,17 +1,17 @@
-/.angular/cache
-.idea/
-.VSCodeCounter/
+# Dependencies
 node_modules/
+
+# Frontend build output
 dist/
-release/
-coverage/
+.svelte-kit/
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/
+
+# OS & editor files
 .DS_Store
-main.js
-main.js.map
-main/api/discord/*.js
-!main/api/discord/*.spec.js
-main/api/discord/*.js.map
-main/common/application/*.js
-main/common/application/*.js.map
-main/common/settings/*.js
-main/common/settings/*.js.map
+Thumbs.db
+*.log
+.vscode/*
+!.vscode/extensions.json
