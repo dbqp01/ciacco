@@ -17,10 +17,29 @@ interface DeezerAlbumItem {
 }
 
 interface DeezerArtistItem {
+    id?: number;
     name?: string;
+    link?: string;
+    nb_fan?: number;
+    nb_album?: number;
     picture_xl?: string;
     picture_big?: string;
     picture_medium?: string;
+}
+
+export interface DeezerSimilarArtist {
+    name: string;
+    url: string;
+    imageUrl: string;
+}
+
+export interface DeezerArtistProfile {
+    name: string;
+    url: string;
+    imageUrl: string;
+    fanCount: number;
+    albumCount: number;
+    similarArtists: DeezerSimilarArtist[];
 }
 
 const DEEZER_TIMEOUT_MS = 4000;
@@ -72,4 +91,46 @@ export async function searchDeezerArtistImageUrlsAsync(artistName: string): Prom
     const match = results.find((r) => r.name?.trim().toLowerCase() === normalizedArtist) ?? results[0];
 
     return pickNonEmptyUrls([match.picture_xl, match.picture_big, match.picture_medium]);
+}
+
+export async function searchDeezerArtistProfileAsync(artistName: string, relatedLimit: number = 6): Promise<DeezerArtistProfile | undefined> {
+    const results = await fetchDeezerResultsAsync<DeezerArtistItem>('artist', artistName, 5);
+    if (results.length === 0) {
+        return undefined;
+    }
+
+    const normalizedArtist = artistName.trim().toLowerCase();
+    const match = results.find((r) => r.name?.trim().toLowerCase() === normalizedArtist) ?? results[0];
+    const imageUrl = pickNonEmptyUrls([match.picture_xl, match.picture_big, match.picture_medium])[0] ?? '';
+
+    let similarArtists: DeezerSimilarArtist[] = [];
+    if (match.id != undefined) {
+        try {
+            const url = `https://api.deezer.com/artist/${match.id}/related?limit=${relatedLimit}`;
+            const response: FetchLikeResponse = await typedFetch(url, { method: 'GET', timeout: DEEZER_TIMEOUT_MS });
+            if (response.ok) {
+                const json = (await response.json()) as { data?: unknown };
+                if (Array.isArray(json?.data)) {
+                    similarArtists = (json.data as DeezerArtistItem[])
+                        .filter((item) => !StringUtils.isNullOrWhiteSpace(item.name))
+                        .map((item) => ({
+                            name: item.name!.trim(),
+                            url: item.link ?? '',
+                            imageUrl: pickNonEmptyUrls([item.picture_medium, item.picture_big, item.picture_xl])[0] ?? '',
+                        }));
+                }
+            }
+        } catch {
+            similarArtists = [];
+        }
+    }
+
+    return {
+        name: match.name?.trim() || artistName.trim(),
+        url: match.link ?? '',
+        imageUrl,
+        fanCount: match.nb_fan ?? 0,
+        albumCount: match.nb_album ?? 0,
+        similarArtists,
+    };
 }

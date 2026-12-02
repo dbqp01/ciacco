@@ -199,6 +199,7 @@ describe('DiscordArtworkResolver', () => {
         const promise1: Promise<string | undefined> = resolver.resolveArtworkUrlAsync(track1);
         const promise2: Promise<string | undefined> = resolver.resolveArtworkUrlAsync(track2);
 
+        await Promise.resolve();
         resolveRequest(createLastfmAlbum({ large: expectedUrl }));
 
         const [result1, result2] = await Promise.all([promise1, promise2]);

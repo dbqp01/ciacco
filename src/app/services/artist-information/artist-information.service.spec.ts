@@ -1,3 +1,10 @@
+jest.mock('../../common/api/deezer/deezer-image-search', () => ({
+    searchDeezerArtistProfileAsync: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('../../common/api/wikipedia/wikipedia-artist-biography', () => ({
+    fetchWikipediaArtistBiographyAsync: jest.fn().mockResolvedValue(undefined),
+}));
+
 import { IMock, It, Mock, Times } from 'typemoq';
 import { LastfmArtist } from '../../common/api/lastfm/lastfm-artist';
 import { LastfmBiography } from '../../common/api/lastfm/lastfm-biography';
@@ -113,6 +120,7 @@ describe('ArtistInformationService', () => {
     }
 
     beforeEach(() => {
+        localStorage.clear();
         translatorServiceMock = Mock.ofType<TranslatorServiceBase>();
         artistInformationFactoryMock = Mock.ofType<ArtistInformationFactory>();
         onlineArtistImageGetterMock = Mock.ofType<OnlineArtistImageGetter>();

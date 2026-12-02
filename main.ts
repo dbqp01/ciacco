@@ -489,7 +489,6 @@ function createMainWindow(): void {
             if (settings.get('playerType') === 'full') {
                 const windowPositionSizeMaximizedAsString: string = settings.get('fullPlayerPositionSizeMaximized');
                 const windowPositionSizeMaximized: number[] = windowPositionSizeMaximizedAsString.split(';').map(Number);
-                console.log(windowPositionSizeMaximized);
                 settings.set(
                     'fullPlayerPositionSizeMaximized',
                     `${windowPositionSizeMaximized[0]};${windowPositionSizeMaximized[1]};${windowPositionSizeMaximized[2]};${windowPositionSizeMaximized[3]};1`,

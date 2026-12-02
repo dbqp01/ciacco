@@ -1,9 +1,22 @@
-import { ChangeDetectorRef, Component, Input, OnChanges, OnDestroy, SimpleChanges, ViewEncapsulation } from '@angular/core';
+import {
+    ChangeDetectorRef,
+    Component,
+    ElementRef,
+    Input,
+    NgZone,
+    OnChanges,
+    OnDestroy,
+    OnInit,
+    QueryList,
+    SimpleChanges,
+    ViewChildren,
+    ViewEncapsulation,
+} from '@angular/core';
+import { Subscription } from 'rxjs';
+import { SettingsBase } from '../../../../../common/settings/settings.base';
 import { LyricsModel } from '../../../../../services/lyrics/lyrics-model';
 import { PlaybackService } from '../../../../../services/playback/playback.service';
-import { SettingsBase } from '../../../../../common/settings/settings.base';
 import { RichLyricsCalculator } from './rich-lyrics-calculator';
-import { Subscription } from 'rxjs';
 
 @Component({
     selector: 'app-rich-lyrics',
@@ -12,27 +25,31 @@ import { Subscription } from 'rxjs';
     styleUrls: ['./rich-lyrics.component.scss'],
     encapsulation: ViewEncapsulation.None,
 })
-export class RichLyricsComponent implements OnChanges, OnDestroy {
-    private readonly minimumRichLyricSize: number = 0.5;
-
+export class RichLyricsComponent implements OnInit, OnChanges, OnDestroy {
     @Input() public lyrics!: LyricsModel;
+    @ViewChildren('lyricLine') private lyricLineElements?: QueryList<ElementRef<HTMLElement>>;
 
-    public cText: string = '';
-    public nText: string = '';
-    public pText: string = '';
-    public mainRichLyricSize: number = 2;
-    public sideRichLyricSize: number = 2;
+    public activeIndex: number = 0;
+    public fontSizeVmin: number = 3;
 
     private calculator: RichLyricsCalculator = new RichLyricsCalculator();
     private lyricInterval: ReturnType<typeof setInterval> | undefined;
-    private percentInterval: ReturnType<typeof setInterval> | undefined;
+    private percentRafId: number | undefined;
+    private lastPercentFrameTime: number = 0;
+    private lastRenderedPercentage: number = -1;
+    private userScrollUntil: number = 0;
     private subscription: Subscription = new Subscription();
 
     public constructor(
         private playbackService: PlaybackService,
         private cd: ChangeDetectorRef,
         private settings: SettingsBase,
+        private ngZone: NgZone,
     ) {}
+
+    public get lines(): string[] {
+        return this.lyrics?.textLines ?? [];
+    }
 
     public get percentage(): string {
         return String(this.calculator.percentage);
@@ -42,11 +59,35 @@ export class RichLyricsComponent implements OnChanges, OnDestroy {
         return this.lyrics?.endTimeStamps != undefined && this.lyrics.endTimeStamps.length > 0;
     }
 
+    public get canSeek(): boolean {
+        return this.lyrics?.startTimeStamps != undefined && this.lyrics.startTimeStamps.length > 0;
+    }
+
+    public ngOnInit(): void {
+        this.subscription.add(
+            this.playbackService.playbackSkipped$.subscribe(() => {
+                this.calculator.reset();
+                this.syncLyricPosition(true);
+            }),
+        );
+
+        this.subscription.add(
+            this.playbackService.playbackStarted$.subscribe(() => {
+                this.calculator.reset();
+                this.syncLyricPosition(true);
+            }),
+        );
+    }
+
     public ngOnChanges(changes: SimpleChanges): void {
         if (changes['lyrics']) {
             this.stopTimers();
             this.calculator.reset();
-            this.setRichLyricSize();
+            this.activeIndex = 0;
+            this.lastRenderedPercentage = -1;
+            this.userScrollUntil = 0;
+            this.fontSizeVmin = (this.settings.richLyricsFontSize || 2) * 1.5;
+            this.syncLyricPosition(true);
             this.startTimers();
         }
     }
@@ -56,50 +97,107 @@ export class RichLyricsComponent implements OnChanges, OnDestroy {
         this.subscription.unsubscribe();
     }
 
+    public trackByIndex(index: number): number {
+        return index;
+    }
+
+    public onUserWheel(): void {
+        this.userScrollUntil = Date.now() + 3000;
+    }
+
+    public async seekToLineAsync(index: number): Promise<void> {
+        const startTime = this.lyrics?.startTimeStamps?.[index];
+        const totalSeconds = this.playbackService.getCurrentProgress()?.totalSeconds ?? 0;
+
+        if (startTime == undefined || totalSeconds <= 0) {
+            return;
+        }
+
+        this.userScrollUntil = 0;
+        const fraction = Math.min(Math.max(startTime / totalSeconds, 0), 0.999);
+        await this.playbackService.skipByFractionOfTotalSecondsAsync(fraction);
+        this.calculator.reset();
+        this.syncLyricPosition(true);
+    }
+
     private startTimers(): void {
-        this.subscription.add(
-            this.playbackService.playbackSkipped$.subscribe(() => {
-                this.calculator.reset();
-            }),
-        );
+        if (this.lyrics == undefined) {
+            return;
+        }
 
-        this.subscription.add(
-            this.playbackService.playbackStarted$.subscribe(() => {
-                this.calculator.reset();
-            }),
-        );
+        // Run outside Angular so idle ticks trigger zero change detection
+        this.ngZone.runOutsideAngular(() => {
+            this.lyricInterval = setInterval(() => {
+                this.syncLyricPosition(false);
+            }, 200);
 
-        this.lyricInterval = setInterval(() => {
-            if (this.lyrics == undefined) {
-                return;
+            if (this.hasEndTimes && typeof requestAnimationFrame === 'function') {
+                const tickPercent = (timestamp: number): void => {
+                    if (this.lyrics == undefined || !this.hasEndTimes) {
+                        this.percentRafId = undefined;
+                        return;
+                    }
+
+                    if (timestamp - this.lastPercentFrameTime >= 33) {
+                        this.lastPercentFrameTime = timestamp;
+                        const currentTime = this.playbackService.getCurrentProgress().progressSeconds;
+                        this.calculator.calculatePercentage(this.lyrics, currentTime);
+                        const rounded = Math.round(this.calculator.percentage);
+
+                        if (rounded !== this.lastRenderedPercentage) {
+                            this.lastRenderedPercentage = rounded;
+                            this.cd.detectChanges();
+                        }
+                    }
+
+                    this.percentRafId = requestAnimationFrame(tickPercent);
+                };
+
+                this.percentRafId = requestAnimationFrame(tickPercent);
             }
+        });
+    }
 
-            const currentTime = this.playbackService.getCurrentProgress().progressSeconds;
-            this.calculator.updateCurrentLyric(this.lyrics, currentTime);
-            this.cText = this.calculator.getCurrentText(this.lyrics);
+    private syncLyricPosition(forceUpdate: boolean): void {
+        if (this.lyrics == undefined) {
+            return;
+        }
 
-            const lineCount = this.settings.richLyricsLineCount;
-            const totalLines = this.lyrics.textLines?.length ?? 0;
-            const currentIdx = this.calculator.currentIndex;
-            const availablePrev = Math.min(lineCount, currentIdx);
-            const availableNext = Math.min(lineCount, totalLines - 1 - currentIdx);
-            const prevCount = Math.min(lineCount + (lineCount - availableNext), currentIdx);
-            const nextCount = Math.min(lineCount + (lineCount - availablePrev), totalLines - 1 - currentIdx);
+        const currentTime = this.playbackService.getCurrentProgress().progressSeconds;
+        const currentStart = this.lyrics.startTimeStamps?.[this.calculator.currentIndex];
+        if (currentStart != undefined && currentTime < currentStart) {
+            this.calculator.reset();
+        }
 
-            this.nText = this.calculator.getNextLines(this.lyrics, nextCount);
-            this.pText = this.calculator.getPreviousLines(this.lyrics, prevCount);
-            this.calculateFontSize();
+        this.calculator.updateCurrentLyric(this.lyrics, currentTime);
+        const nextIndex = this.calculator.currentIndex;
+
+        if (forceUpdate || nextIndex !== this.activeIndex) {
+            this.activeIndex = nextIndex;
             this.cd.detectChanges();
-        }, 250);
+            this.scrollToActiveLine();
+        }
+    }
 
-        this.percentInterval = setInterval(() => {
-            if (this.lyrics == undefined || !this.hasEndTimes) {
-                return;
-            }
+    private scrollToActiveLine(): void {
+        if (Date.now() < this.userScrollUntil) {
+            return;
+        }
 
-            const currentTime = this.playbackService.getCurrentProgress().progressSeconds;
-            this.calculator.calculatePercentage(this.lyrics, currentTime);
-        }, 10);
+        const target = this.lyricLineElements?.get(this.activeIndex)?.nativeElement;
+        if (target == undefined || typeof target.scrollIntoView !== 'function') {
+            return;
+        }
+
+        const prefersReducedMotion =
+            typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        target.scrollIntoView({
+            behavior: prefersReducedMotion ? 'auto' : 'smooth',
+            block: 'center',
+        });
     }
 
     private stopTimers(): void {
@@ -108,26 +206,9 @@ export class RichLyricsComponent implements OnChanges, OnDestroy {
             this.lyricInterval = undefined;
         }
 
-        if (this.percentInterval != undefined) {
-            clearInterval(this.percentInterval);
-            this.percentInterval = undefined;
-        }
-    }
-
-    private setRichLyricSize(): void {
-        this.mainRichLyricSize = this.settings.richLyricsFontSize;
-        this.sideRichLyricSize = this.settings.richLyricsFontSize;
-    }
-
-    private calculateFontSize(): void {
-        const main = document.getElementsByClassName('rich-main')[0] as HTMLElement;
-        const parent = document.getElementsByClassName('rich-contain')[0];
-
-        if (main != undefined && parent != undefined) {
-            while (this.mainRichLyricSize > this.minimumRichLyricSize && main.offsetWidth < main.scrollWidth) {
-                this.mainRichLyricSize = Math.max(this.minimumRichLyricSize, this.mainRichLyricSize - 0.05);
-                this.cd.detectChanges();
-            }
+        if (this.percentRafId != undefined && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this.percentRafId);
+            this.percentRafId = undefined;
         }
     }
 }

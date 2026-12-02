@@ -51,7 +51,7 @@ export class LastfmApi {
             parameters.set('lang', languageCode);
         }
 
-        const jsonResponse: any = await this.performGetRequestAsync(method, parameters, false);
+        const jsonResponse: any = await this.performGetRequestAsync(method, parameters, true);
         const lastfmArtist: LastfmArtist = new LastfmArtist();
 
         if (this.isJsonResponseValid(jsonResponse)) {

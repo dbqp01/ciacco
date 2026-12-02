@@ -1,17 +1,22 @@
-<div class="rich-contain">
-    <div *ngIf="this.pText" class="rich-side secondary-text" [style.font-size]="this.sideRichLyricSize * 1.5 + 'vmin'">
-        {{ this.pText }}
-    </div>
-    <div
-        class="rich-main"
-        [style.font-size]="this.mainRichLyricSize * 2 + 'vmin'"
-        [style.background-image]="
-            'linear-gradient(to right, var(--theme-accent-color) ' + this.percentage + '%, var(--theme-highlight-foreground) 1%)'
-        "
-    >
-        {{ this.cText }}
-    </div>
-    <div *ngIf="this.nText" class="rich-side secondary-text" [style.font-size]="this.sideRichLyricSize * 1.5 + 'vmin'">
-        {{ this.nText }}
+<div class="rich-lyrics-shell">
+    <div class="rich-contain" (wheel)="this.onUserWheel()">
+        <div class="rich-spacer"></div>
+        <button
+            *ngFor="let line of this.lines; let i = index; trackBy: this.trackByIndex"
+            #lyricLine
+            type="button"
+            class="rich-line"
+            [class.rich-line--active]="i === this.activeIndex"
+            [class.rich-line--past]="i < this.activeIndex"
+            [class.rich-line--upcoming]="i > this.activeIndex"
+            [class.rich-line--karaoke]="i === this.activeIndex && this.hasEndTimes"
+            [disabled]="!this.canSeek"
+            [style.font-size]="this.fontSizeVmin + 'vmin'"
+            [style.--lyric-progress]="i === this.activeIndex && this.hasEndTimes ? this.percentage + '%' : null"
+            (click)="this.seekToLineAsync(i)"
+        >
+            {{ line }}
+        </button>
+        <div class="rich-spacer"></div>
     </div>
 </div>

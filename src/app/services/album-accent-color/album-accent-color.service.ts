@@ -13,6 +13,10 @@ export class AlbumAccentColorService {
     public async getAlbumAccentColorAsync(albumKey: string): Promise<string> {
         const albumArtworkPath: string = this.metadataService.getAlbumArtworkPath(albumKey);
 
+        if (!albumArtworkPath) {
+            return '';
+        }
+
         try {
             const palette = await Vibrant.from(`file://${albumArtworkPath}`).getPalette();
             return palette.Vibrant?.getHex() ?? '';

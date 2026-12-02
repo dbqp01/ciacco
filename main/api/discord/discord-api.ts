@@ -142,9 +142,9 @@ export class DiscordApi {
         this._lastPresence = args;
 
         if (!this._isReady || !this._client) {
-            log.warn('[DiscordApi] [setPresence] Discord client is not ready. Attempting connect.');
             this._presenceToSetWhenReady = args;
             if (!this._isConnecting && !this._reconnectTimer) {
+                log.info('[DiscordApi] [setPresence] Discord client is not ready. Attempting connect.');
                 void this.connect();
             }
             return;

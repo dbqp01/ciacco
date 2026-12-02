@@ -135,22 +135,6 @@ export class DiscordArtworkResolver {
         let hadError: boolean = false;
 
         try {
-            const lastfmAlbum: LastfmAlbum = await this.lastfmApi.getAlbumInfoAsync(artist, album, false, 'EN');
-            const lastfmUrl: string | undefined = this.selectValidArtworkUrl(lastfmAlbum);
-
-            if (lastfmUrl != undefined) {
-                return { url: lastfmUrl, hadError: false };
-            }
-        } catch (e: unknown) {
-            hadError = true;
-            this.logger.warn(
-                `Last.fm Discord artwork lookup failed for artist='${artist}' and album='${album}': ${String(e)}`,
-                'DiscordArtworkResolver',
-                'resolveFromSourcesAsync',
-            );
-        }
-
-        try {
             const deezerCandidates: string[] = await searchDeezerAlbumCoverUrlsAsync(artist, album);
             const deezerUrl: string | undefined = this.pickFirstSanitizedUrl(deezerCandidates);
 
@@ -160,7 +144,23 @@ export class DiscordArtworkResolver {
         } catch (e: unknown) {
             hadError = true;
             this.logger.warn(
-                `Deezer Discord artwork fallback failed for artist='${artist}' and album='${album}': ${String(e)}`,
+                `Deezer Discord artwork lookup failed for artist='${artist}' and album='${album}': ${String(e)}`,
+                'DiscordArtworkResolver',
+                'resolveFromSourcesAsync',
+            );
+        }
+
+        try {
+            const lastfmAlbum: LastfmAlbum = await this.lastfmApi.getAlbumInfoAsync(artist, album, false, 'EN');
+            const lastfmUrl: string | undefined = this.selectValidArtworkUrl(lastfmAlbum);
+
+            if (lastfmUrl != undefined) {
+                return { url: lastfmUrl, hadError: false };
+            }
+        } catch (e: unknown) {
+            hadError = true;
+            this.logger.warn(
+                `Last.fm Discord artwork fallback failed for artist='${artist}' and album='${album}': ${String(e)}`,
                 'DiscordArtworkResolver',
                 'resolveFromSourcesAsync',
             );

@@ -49,14 +49,22 @@ export class OnlineLyricsGetter implements ILyricsGetter {
         try {
             lyrics = await this.azLyricsApi.getLyricsAsync(track.rawFirstArtist, track.rawTitle);
         } catch (e) {
-            this.logger.error(e, 'Could not get lyrics from AZLyrics', 'OnlineLyricsGetter', 'getLyricsAsync');
+            this.logger.warn(
+                `Could not get lyrics from AZLyrics: ${this.formatError(e)}`,
+                'OnlineLyricsGetter',
+                'getLyricsAsync',
+            );
         }
 
         if (StringUtils.isNullOrWhiteSpace(lyrics.text)) {
             try {
                 lyrics = await this.chartLyricsApi.getLyricsAsync(track.rawFirstArtist, track.rawTitle);
             } catch (e) {
-                this.logger.error(e, 'Could not get lyrics from ChartLyrics', 'OnlineLyricsGetter', 'getLyricsAsync');
+                this.logger.warn(
+                    `Could not get lyrics from ChartLyrics: ${this.formatError(e)}`,
+                    'OnlineLyricsGetter',
+                    'getLyricsAsync',
+                );
             }
         }
 
@@ -122,5 +130,15 @@ export class OnlineLyricsGetter implements ILyricsGetter {
         } catch (e) {
             this.logger.error(e, 'Could not save .lrc file next to track', 'OnlineLyricsGetter', 'trySaveLrcFile');
         }
+    }
+
+    private formatError(error: unknown): string {
+        if (error instanceof Error) {
+            return error.message;
+        }
+        if (typeof error === 'object' && error !== null && 'message' in error) {
+            return String((error as { message: unknown }).message);
+        }
+        return String(error);
     }
 }
