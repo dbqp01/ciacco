@@ -1,9 +1,52 @@
 <script lang="ts">
-    import { Minus, Moon, Music2, Search, Square, Sun, X } from 'lucide-svelte';
+    import { Tooltip } from 'bits-ui';
+    import {
+        Headphones,
+        Minus,
+        Moon,
+        Search,
+        Settings,
+        Square,
+        Sun,
+        X,
+    } from 'lucide-svelte';
+    import { onDestroy } from 'svelte';
     import { closeWindow, minimizeWindow, toggleMaximizeWindow } from '../api';
     import { appStore } from '../stores/app.svelte';
+    import type { NavSection } from '../types';
+
+    interface Props {
+        onToggleSettings: () => void;
+    }
+
+    let { onToggleSettings }: Props = $props();
 
     let searchInput = $state<HTMLInputElement | null>(null);
+    let localQuery = $state(appStore.searchQuery);
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const navTabs: { id: NavSection; label: string }[] = [
+        { id: 'artists', label: 'Artists' },
+        { id: 'genres', label: 'Genres' },
+        { id: 'albums', label: 'Albums' },
+        { id: 'tracks', label: 'Tracks' },
+        { id: 'folders', label: 'Folders' },
+        { id: 'playlists', label: 'Playlists' },
+    ];
+
+    function handleSearchInput(val: string) {
+        localQuery = val;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+            appStore.searchQuery = val;
+        }, 120);
+    }
+
+    function clearSearch() {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        localQuery = '';
+        appStore.searchQuery = '';
+    }
 
     function handleKeydown(e: KeyboardEvent) {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -12,63 +55,97 @@
             searchInput?.select();
         }
     }
+
+    onDestroy(() => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+    });
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
 
-<header class="titlebar" data-tauri-drag-region>
-    <div class="brand" data-tauri-drag-region>
-        <div class="logo accent-transition">
-            <Music2 size={16} />
-        </div>
-        <span class="title">Dopamine</span>
+<header class="top-bar">
+    <!-- Crisp Dopamine headphones mark (no decorative glow) -->
+    <div class="brand" data-tauri-drag-region aria-label="Dopamine">
+        <Headphones size={17} strokeWidth={2} />
     </div>
 
-    <div class="search-wrap">
-        <Search size={14} class="search-icon" />
-        <input
-            bind:this={searchInput}
-            type="text"
-            class="search-input"
-            placeholder="Search albums, artists, tracks… (Ctrl+K)"
-            value={appStore.searchQuery}
-            oninput={(e) => {
-                appStore.searchQuery = e.currentTarget.value;
-            }}
-        />
-        {#if appStore.searchQuery}
+    <!-- Horizontal Dopamine collection tabs -->
+    <nav class="nav-tabs" aria-label="Collection sections">
+        {#each navTabs as tab (tab.id)}
             <button
-                class="clear-btn"
-                title="Clear search"
-                aria-label="Clear search"
-                onclick={() => {
-                    appStore.searchQuery = '';
-                    searchInput?.focus();
-                }}
+                class="nav-tab"
+                class:active={appStore.activeSection === tab.id}
+                onclick={() => appStore.setSection(tab.id)}
             >
-                <X size={13} />
+                <span>{tab.label}</span>
             </button>
-        {/if}
-    </div>
+        {/each}
+    </nav>
 
-    <div class="actions">
-        <button
-            class="icon-btn"
-            title={appStore.effectiveTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            aria-label="Toggle theme"
-            onclick={() => appStore.toggleTheme()}
-        >
-            {#if appStore.effectiveTheme === 'dark'}
-                <Sun size={15} />
-            {:else}
-                <Moon size={15} />
+    <!-- Draggable frameless window area -->
+    <div class="drag-spacer" data-tauri-drag-region></div>
+
+    <!-- Right-aligned compact search + quick actions + window controls -->
+    <div class="right-cluster">
+        <div class="search-box">
+            <Search size={13} class="search-icon" />
+            <input
+                bind:this={searchInput}
+                type="text"
+                class="search-input"
+                placeholder="Search… (Ctrl+K)"
+                aria-label="Search library"
+                value={localQuery}
+                oninput={(e) => handleSearchInput(e.currentTarget.value)}
+            />
+            {#if localQuery}
+                <button
+                    class="clear-btn"
+                    aria-label="Clear search"
+                    onclick={clearSearch}
+                >
+                    <X size={12} />
+                </button>
             {/if}
-        </button>
+        </div>
+
+        <Tooltip.Root>
+            <Tooltip.Trigger
+                class="tool-btn"
+                aria-label="Toggle theme"
+                onclick={() => appStore.toggleTheme()}
+            >
+                {#if appStore.effectiveTheme === 'dark'}
+                    <Sun size={15} />
+                {:else}
+                    <Moon size={15} />
+                {/if}
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+                <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
+                    {appStore.effectiveTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+                </Tooltip.Content>
+            </Tooltip.Portal>
+        </Tooltip.Root>
+
+        <Tooltip.Root>
+            <Tooltip.Trigger
+                class="tool-btn {appStore.activeSection === 'settings' ? 'active' : ''}"
+                aria-label="Settings"
+                onclick={onToggleSettings}
+            >
+                <Settings size={15} />
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+                <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
+                    Settings
+                </Tooltip.Content>
+            </Tooltip.Portal>
+        </Tooltip.Root>
 
         <div class="win-controls">
             <button
                 class="win-btn"
-                title="Minimize"
                 aria-label="Minimize window"
                 onclick={() => void minimizeWindow()}
             >
@@ -76,92 +153,114 @@
             </button>
             <button
                 class="win-btn"
-                title="Maximize / Restore"
-                aria-label="Maximize or restore window"
+                aria-label="Maximize window"
                 onclick={() => void toggleMaximizeWindow()}
             >
-                <Square size={12} />
+                <Square size={11} />
             </button>
             <button
                 class="win-btn close"
-                title="Close"
                 aria-label="Close window"
                 onclick={() => void closeWindow()}
             >
-                <X size={15} />
+                <X size={14} />
             </button>
         </div>
     </div>
 </header>
 
 <style>
-    .titlebar {
-        height: 46px;
-        display: grid;
-        grid-template-columns: 210px minmax(220px, 440px) 1fr;
-        align-items: center;
-        padding: 0 8px 0 14px;
-        background: var(--bg-secondary);
+    .top-bar {
+        height: var(--titlebar-height);
+        display: flex;
+        align-items: stretch;
+        background: var(--bg-header);
         border-bottom: 1px solid var(--border-subtle);
-        gap: 12px;
         flex-shrink: 0;
+        z-index: 40;
     }
 
     .brand {
+        width: 44px;
         display: flex;
         align-items: center;
-        gap: 10px;
+        justify-content: center;
+        flex-shrink: 0;
+        color: var(--accent-color);
     }
 
-    .logo {
-        width: 26px;
-        height: 26px;
-        border-radius: 7px;
-        display: grid;
-        place-items: center;
-        background: var(--accent-color);
-        color: #fff;
-        box-shadow: 0 2px 10px var(--accent-color-muted);
+    .nav-tabs {
+        display: flex;
+        align-items: stretch;
+        gap: 2px;
     }
 
-    .title {
-        font-size: 14px;
-        font-weight: 600;
-        letter-spacing: -0.02em;
-    }
-
-    .search-wrap {
+    .nav-tab {
         position: relative;
         display: flex;
         align-items: center;
-        width: 100%;
+        padding: 0 18px;
+        font-size: 13.5px;
+        font-weight: 400;
+        color: var(--text-secondary);
+        border-bottom: 2px solid transparent;
     }
 
-    .search-wrap :global(.search-icon) {
+    .nav-tab:hover {
+        color: var(--text-primary);
+        background: var(--bg-hover);
+    }
+
+    .nav-tab.active {
+        color: var(--text-primary);
+        font-weight: 600;
+        border-bottom-color: var(--accent-color);
+    }
+
+    .drag-spacer {
+        flex: 1;
+        min-width: 32px;
+    }
+
+    .right-cluster {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        flex-shrink: 0;
+    }
+
+    .search-box {
+        position: relative;
+        display: flex;
+        align-items: center;
+        width: 210px;
+        margin-right: 6px;
+    }
+
+    .search-box :global(.search-icon) {
         position: absolute;
-        left: 10px;
+        left: 9px;
         color: var(--text-muted);
         pointer-events: none;
     }
 
     .search-input {
         width: 100%;
-        height: 30px;
-        padding: 0 28px 0 32px;
+        height: 28px;
+        padding: 0 24px 0 28px;
         border-radius: 999px;
         border: 1px solid var(--border-subtle);
         background: var(--bg-primary);
+        font-size: 12px;
         color: var(--text-primary);
-        font-size: 12.5px;
         outline: none;
         transition:
-            border-color 180ms ease,
-            box-shadow 180ms ease;
+            border-color 150ms var(--ease-out-quart),
+            background-color 150ms var(--ease-out-quart);
     }
 
     .search-input:focus {
         border-color: var(--accent-color);
-        box-shadow: 0 0 0 2px var(--accent-color-muted);
     }
 
     .search-input::placeholder {
@@ -171,8 +270,8 @@
     .clear-btn {
         position: absolute;
         right: 6px;
-        width: 20px;
-        height: 20px;
+        width: 18px;
+        height: 18px;
         border-radius: 50%;
         display: grid;
         place-items: center;
@@ -180,54 +279,58 @@
     }
 
     .clear-btn:hover {
-        background: var(--bg-hover);
+        background: var(--bg-active);
         color: var(--text-primary);
     }
 
-    .actions {
-        display: flex;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 6px;
-    }
-
-    .icon-btn {
-        width: 30px;
-        height: 30px;
-        border-radius: var(--radius-sm);
+    .right-cluster :global(.tool-btn) {
+        width: 36px;
+        height: var(--titlebar-height);
         display: grid;
         place-items: center;
         color: var(--text-secondary);
     }
 
-    .icon-btn:hover {
+    .right-cluster :global(.tool-btn:hover) {
         background: var(--bg-hover);
         color: var(--text-primary);
     }
 
+    .right-cluster :global(.tool-btn.active) {
+        color: var(--accent-color);
+    }
+
     .win-controls {
         display: flex;
-        align-items: center;
-        gap: 2px;
-        margin-left: 4px;
+        align-items: stretch;
+        margin-left: 2px;
     }
 
     .win-btn {
-        width: 34px;
-        height: 30px;
-        border-radius: var(--radius-sm);
+        width: 46px;
+        height: var(--titlebar-height);
         display: grid;
         place-items: center;
         color: var(--text-secondary);
     }
 
     .win-btn:hover {
-        background: var(--bg-hover);
-        color: var(--text-primary);
+        background: var(--accent-color);
+        color: var(--color-on-accent);
     }
 
     .win-btn.close:hover {
-        background: #e5484d;
-        color: #ffffff;
+        background: var(--color-danger);
+        color: var(--color-on-accent);
+    }
+
+    @media (max-width: 980px) {
+        .nav-tab {
+            padding: 0 12px;
+            font-size: 13px;
+        }
+        .search-box {
+            width: 155px;
+        }
     }
 </style>

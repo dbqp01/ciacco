@@ -1,7 +1,11 @@
 <script lang="ts">
+    import { Slider, Tooltip } from 'bits-ui';
     import {
+        Activity,
+        Disc3,
         Heart,
         ListMusic,
+        MessageSquareQuote,
         Pause,
         Play,
         Repeat,
@@ -9,210 +13,357 @@
         Shuffle,
         SkipBack,
         SkipForward,
+        UserRound,
         Volume1,
         Volume2,
         VolumeX,
     } from 'lucide-svelte';
-    import { formatTrackArtist } from '../api';
+    import { formatDuration, formatTrackArtist } from '../api';
     import { appStore } from '../stores/app.svelte';
+    import type { NowPlayingTab } from '../types';
     import CoverArt from './CoverArt.svelte';
     import WavyProgressBar from './WavyProgressBar.svelte';
 
-    let currentTrack = $derived(appStore.playback.currentTrack);
+    interface Props {
+        mode?: 'collection' | 'now-playing';
+    }
+
+    let { mode = 'collection' }: Props = $props();
+
+    let track = $derived(appStore.playback.currentTrack);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
-    let volumePercent = $derived(Math.round(appStore.playback.volume * 100));
+    let volume = $derived(appStore.playback.volume);
+
+    const npTabs: { id: NowPlayingTab; label: string }[] = [
+        { id: 'cover', label: 'Showcase' },
+        { id: 'lyrics', label: 'Synced lyrics' },
+        { id: 'artist', label: 'Artist info' },
+        { id: 'visualizer', label: 'FFT visualizer' },
+    ];
 </script>
 
-<footer class="playback-bar">
-    <div class="track-section">
-        <button
-            class="track-trigger"
-            title="Open Now Playing"
-            onclick={() => appStore.openNowPlaying()}
-        >
-            <CoverArt
-                artworkId={currentTrack?.artworkId}
-                alt={currentTrack?.albumTitle ?? 'No track'}
-                size={48}
-                rounded="md"
-            />
-            <div class="track-meta">
-                <div class="track-title truncate">
-                    {currentTrack ? currentTrack.title || currentTrack.fileName : 'Not Playing'}
+<footer class="playback-pane" class:translucent={mode === 'now-playing'}>
+    <!-- Full-width wavy progress bar flush along top edge -->
+    <WavyProgressBar
+        positionMs={appStore.playback.positionMs}
+        durationMs={appStore.playback.durationMs}
+        {isPlaying}
+        onSeek={(ms) => void appStore.seek(ms)}
+    />
+
+    <div class="controls-row">
+        <!-- Left zone -->
+        <div class="zone-left">
+            {#if mode === 'now-playing'}
+                <!-- Dopamine's iconic bottom-left Now Playing sub-view icon strip -->
+                <div class="np-strip" role="tablist" aria-label="Now Playing views">
+                    {#each npTabs as tab (tab.id)}
+                        <Tooltip.Root>
+                            <Tooltip.Trigger
+                                class="np-icon-btn {appStore.nowPlayingTab === tab.id ? 'active' : ''}"
+                                role="tab"
+                                aria-selected={appStore.nowPlayingTab === tab.id}
+                                aria-label={tab.label}
+                                onclick={() => {
+                                    appStore.nowPlayingTab = tab.id;
+                                }}
+                            >
+                                {#if tab.id === 'cover'}
+                                    <Disc3 size={18} />
+                                {:else if tab.id === 'lyrics'}
+                                    <MessageSquareQuote size={18} />
+                                {:else if tab.id === 'artist'}
+                                    <UserRound size={18} />
+                                {:else}
+                                    <Activity size={18} />
+                                {/if}
+                            </Tooltip.Trigger>
+                            <Tooltip.Portal>
+                                <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                                    {tab.label}
+                                </Tooltip.Content>
+                            </Tooltip.Portal>
+                        </Tooltip.Root>
+                    {/each}
                 </div>
-                <div class="track-artist truncate">
-                    {currentTrack ? formatTrackArtist(currentTrack) : 'Select a track to listen'}
+            {:else if track}
+                <button
+                    class="now-playing-trigger"
+                    onclick={() => appStore.openNowPlaying()}
+                >
+                    <CoverArt
+                        artworkId={track.artworkId}
+                        alt={track.albumTitle || track.title}
+                        size={56}
+                        rounded="sm"
+                        shadow="sm"
+                    />
+                    <div class="track-meta">
+                        <div class="track-title truncate">{track.title || track.fileName}</div>
+                        <div class="track-artist truncate">{formatTrackArtist(track)}</div>
+                    </div>
+                </button>
+
+                <Tooltip.Root>
+                    <Tooltip.Trigger
+                        class="icon-btn love-btn {track.love === 1 ? 'loved' : ''}"
+                        aria-label={track.love === 1 ? 'Remove from loved' : 'Love track'}
+                        onclick={() => void appStore.toggleTrackLove(track)}
+                    >
+                        <Heart size={15} fill={track.love === 1 ? 'currentColor' : 'none'} />
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                            {track.love === 1 ? 'Remove from loved' : 'Love track'}
+                        </Tooltip.Content>
+                    </Tooltip.Portal>
+                </Tooltip.Root>
+            {:else}
+                <div class="idle-info">
+                    <CoverArt artworkId={null} size={52} rounded="sm" />
+                    <div class="track-meta">
+                        <div class="track-title muted">Nothing playing</div>
+                        <div class="track-artist">Select a track to play</div>
+                    </div>
                 </div>
-            </div>
-        </button>
+            {/if}
+        </div>
 
-        {#if currentTrack}
-            <button
-                class="icon-btn love-btn"
-                class:loved={currentTrack.love === 1}
-                title={currentTrack.love === 1 ? 'Remove from favorites' : 'Love track'}
-                aria-label="Love track"
-                onclick={() => void appStore.toggleTrackLove(currentTrack)}
-            >
-                <Heart size={16} fill={currentTrack.love === 1 ? 'currentColor' : 'none'} />
-            </button>
-        {/if}
-    </div>
+        <!-- Center zone: Repeat / Prev / Play-Pause / Next / Shuffle -->
+        <div class="zone-center">
+            <Tooltip.Root>
+                <Tooltip.Trigger
+                    class="ctrl-btn {appStore.playback.loopMode !== 'none' ? 'active' : ''}"
+                    aria-label="Cycle repeat mode"
+                    onclick={() => appStore.cycleLoopMode()}
+                >
+                    {#if appStore.playback.loopMode === 'one'}
+                        <Repeat1 size={16} />
+                    {:else}
+                        <Repeat size={16} />
+                    {/if}
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        Repeat: {appStore.playback.loopMode}
+                    </Tooltip.Content>
+                </Tooltip.Portal>
+            </Tooltip.Root>
 
-    <div class="center-section">
-        <div class="controls">
-            <button
-                class="ctrl-btn"
-                class:active={appStore.playback.isShuffled}
-                title="Shuffle"
-                aria-label="Toggle shuffle"
-                onclick={() => appStore.toggleShuffle()}
-            >
-                <Shuffle size={15} />
-            </button>
-
-            <button
-                class="ctrl-btn"
-                title="Previous track"
-                aria-label="Previous track"
-                disabled={!currentTrack}
-                onclick={() => void appStore.prevTrack()}
-            >
-                <SkipBack size={18} />
-            </button>
+            <Tooltip.Root>
+                <Tooltip.Trigger
+                    class="ctrl-btn"
+                    aria-label="Previous track"
+                    onclick={() => void appStore.prevTrack()}
+                >
+                    <SkipBack size={18} />
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        Previous
+                    </Tooltip.Content>
+                </Tooltip.Portal>
+            </Tooltip.Root>
 
             <button
                 class="play-btn accent-transition"
-                title={isPlaying ? 'Pause' : 'Play'}
                 aria-label={isPlaying ? 'Pause' : 'Play'}
                 onclick={() => void appStore.togglePlayPause()}
             >
                 {#if isPlaying}
                     <Pause size={18} fill="currentColor" />
                 {:else}
-                    <Play size={18} fill="currentColor" class="play-offset" />
+                    <Play size={18} fill="currentColor" class="play-nudge" />
                 {/if}
             </button>
 
-            <button
-                class="ctrl-btn"
-                title="Next track"
-                aria-label="Next track"
-                disabled={!currentTrack}
-                onclick={() => void appStore.nextTrack()}
-            >
-                <SkipForward size={18} />
-            </button>
+            <Tooltip.Root>
+                <Tooltip.Trigger
+                    class="ctrl-btn"
+                    aria-label="Next track"
+                    onclick={() => void appStore.nextTrack()}
+                >
+                    <SkipForward size={18} />
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        Next
+                    </Tooltip.Content>
+                </Tooltip.Portal>
+            </Tooltip.Root>
 
-            <button
-                class="ctrl-btn"
-                class:active={appStore.playback.loopMode !== 'none'}
-                title={`Repeat: ${appStore.playback.loopMode}`}
-                aria-label="Cycle repeat mode"
-                onclick={() => appStore.cycleLoopMode()}
-            >
-                {#if appStore.playback.loopMode === 'one'}
-                    <Repeat1 size={15} />
-                {:else}
-                    <Repeat size={15} />
-                {/if}
-            </button>
+            <Tooltip.Root>
+                <Tooltip.Trigger
+                    class="ctrl-btn {appStore.playback.isShuffled ? 'active' : ''}"
+                    aria-label="Toggle shuffle"
+                    onclick={() => appStore.toggleShuffle()}
+                >
+                    <Shuffle size={16} />
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        Shuffle
+                    </Tooltip.Content>
+                </Tooltip.Portal>
+            </Tooltip.Root>
         </div>
 
-        <WavyProgressBar
-            positionMs={appStore.playback.positionMs}
-            durationMs={appStore.playback.durationMs}
-            {isPlaying}
-            onSeek={(ms) => void appStore.seek(ms)}
-        />
-    </div>
+        <!-- Right zone: Time / Queue / Volume (bits-ui Slider) -->
+        <div class="zone-right">
+            <div class="time-readout tabular-num" aria-label="Playback time">
+                <span>{formatDuration(appStore.playback.positionMs)}</span>
+                <span class="time-sep">/</span>
+                <span class="time-total">{formatDuration(appStore.playback.durationMs)}</span>
+            </div>
 
-    <div class="right-section">
-        <div class="volume-wrap">
-            <button
-                class="icon-btn"
-                title={appStore.playback.isMuted || volumePercent === 0 ? 'Unmute' : 'Mute'}
-                aria-label="Toggle mute"
-                onclick={() => void appStore.toggleMute()}
-            >
-                {#if appStore.playback.isMuted || volumePercent === 0}
-                    <VolumeX size={16} />
-                {:else if volumePercent < 50}
-                    <Volume1 size={16} />
-                {:else}
-                    <Volume2 size={16} />
-                {/if}
-            </button>
-            <input
-                type="range"
-                min="0"
-                max="100"
-                value={volumePercent}
-                class="volume-slider"
-                aria-label="Volume"
-                oninput={(e) => {
-                    const val = Number(e.currentTarget.value) / 100;
-                    void appStore.setVolume(val);
-                }}
-            />
+            <Tooltip.Root>
+                <Tooltip.Trigger
+                    class="icon-btn {appStore.queueDrawerOpen ? 'active' : ''}"
+                    aria-label="Toggle playback queue"
+                    onclick={() => {
+                        appStore.queueDrawerOpen = !appStore.queueDrawerOpen;
+                    }}
+                >
+                    <ListMusic size={17} />
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        Playback queue
+                    </Tooltip.Content>
+                </Tooltip.Portal>
+            </Tooltip.Root>
+
+            <div class="volume-wrap">
+                <Tooltip.Root>
+                    <Tooltip.Trigger
+                        class="icon-btn"
+                        aria-label="Toggle mute"
+                        onclick={() => void appStore.toggleMute()}
+                    >
+                        {#if appStore.playback.isMuted || volume === 0}
+                            <VolumeX size={17} />
+                        {:else if volume < 0.5}
+                            <Volume1 size={17} />
+                        {:else}
+                            <Volume2 size={17} />
+                        {/if}
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                            {appStore.playback.isMuted || volume === 0
+                                ? 'Unmute'
+                                : `Volume ${Math.round(volume * 100)}%`}
+                        </Tooltip.Content>
+                    </Tooltip.Portal>
+                </Tooltip.Root>
+
+                <Slider.Root
+                    type="single"
+                    class="vol-slider-root"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={volume}
+                    onValueChange={(v) => void appStore.setVolume(v)}
+                >
+                    {#snippet children()}
+                        <span class="vol-track">
+                            <Slider.Range class="vol-range" />
+                        </span>
+                        <Slider.Thumb index={0} class="vol-thumb" aria-label="Volume" />
+                    {/snippet}
+                </Slider.Root>
+            </div>
         </div>
-
-        <button
-            class="icon-btn queue-btn"
-            class:active={appStore.queueDrawerOpen}
-            title="Playback queue"
-            aria-label="Toggle playback queue"
-            onclick={() => {
-                appStore.queueDrawerOpen = !appStore.queueDrawerOpen;
-            }}
-        >
-            <ListMusic size={17} />
-            {#if appStore.playback.queue.length > 0}
-                <span class="queue-count">{appStore.playback.queue.length}</span>
-            {/if}
-        </button>
     </div>
 </footer>
 
 <style>
-    .playback-bar {
-        height: 82px;
+    .playback-pane {
+        height: var(--footer-height);
+        display: flex;
+        flex-direction: column;
+        background: var(--bg-footer);
         flex-shrink: 0;
-        background: var(--bg-secondary);
-        border-top: 1px solid var(--border-subtle);
-        display: grid;
-        grid-template-columns: minmax(210px, 290px) 1fr minmax(180px, 240px);
-        align-items: center;
-        gap: 16px;
-        padding: 0 16px;
-        z-index: 20;
+        position: relative;
+        z-index: 30;
     }
 
-    .track-section {
+    .playback-pane.translucent {
+        background: color-mix(in srgb, var(--bg-footer) 74%, transparent);
+        backdrop-filter: blur(18px);
+    }
+
+    .controls-row {
+        flex: 1;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        align-items: center;
+        padding: 0 18px 0 12px;
+        gap: 12px;
+        min-height: 0;
+    }
+
+    .zone-left {
         display: flex;
         align-items: center;
         gap: 8px;
         min-width: 0;
     }
 
-    .track-trigger {
+    .np-strip {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding-left: 6px;
+    }
+
+    .np-strip :global(.np-icon-btn) {
+        width: 38px;
+        height: 38px;
+        border-radius: var(--radius-md);
+        display: grid;
+        place-items: center;
+        color: var(--text-secondary);
+    }
+
+    .np-strip :global(.np-icon-btn:hover) {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+    }
+
+    .np-strip :global(.np-icon-btn.active) {
+        color: var(--accent-color);
+        background: var(--accent-color-subtle);
+    }
+
+    .now-playing-trigger {
         display: flex;
         align-items: center;
         gap: 12px;
         min-width: 0;
-        flex: 1;
-        text-align: left;
-        padding: 4px;
+        padding: 4px 8px 4px 4px;
         border-radius: var(--radius-md);
+        text-align: left;
     }
 
-    .track-trigger:hover {
+    .now-playing-trigger:hover {
         background: var(--bg-hover);
     }
 
+    .idle-info {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 4px;
+        opacity: 0.72;
+    }
+
     .track-meta {
+        display: flex;
+        flex-direction: column;
         min-width: 0;
-        flex: 1;
+        gap: 1px;
     }
 
     .track-title {
@@ -221,55 +372,50 @@
         color: var(--text-primary);
     }
 
+    .track-title.muted {
+        color: var(--text-secondary);
+        font-weight: 500;
+    }
+
     .track-artist {
         font-size: 12px;
         color: var(--text-secondary);
     }
 
-    .center-section {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 4px;
-        max-width: 620px;
-        width: 100%;
-        margin: 0 auto;
-    }
-
-    .controls {
+    .zone-center {
         display: flex;
         align-items: center;
+        justify-content: center;
         gap: 10px;
     }
 
-    .ctrl-btn {
-        width: 30px;
-        height: 30px;
+    .zone-center :global(.ctrl-btn) {
+        width: 34px;
+        height: 34px;
         border-radius: 50%;
         display: grid;
         place-items: center;
         color: var(--text-secondary);
     }
 
-    .ctrl-btn:hover:not(:disabled) {
+    .zone-center :global(.ctrl-btn:hover) {
         background: var(--bg-hover);
         color: var(--text-primary);
     }
 
-    .ctrl-btn.active {
+    .zone-center :global(.ctrl-btn.active) {
         color: var(--accent-color);
-        background: var(--accent-color-subtle);
     }
 
     .play-btn {
-        width: 38px;
-        height: 38px;
+        width: 42px;
+        height: 42px;
         border-radius: 50%;
         display: grid;
         place-items: center;
         background: var(--accent-color);
-        color: #ffffff;
-        box-shadow: 0 4px 14px var(--accent-color-muted);
+        color: var(--color-on-accent);
+        box-shadow: var(--shadow-sm);
     }
 
     .play-btn:hover {
@@ -278,66 +424,109 @@
     }
 
     .play-btn:active {
-        transform: scale(0.97);
+        transform: scale(0.95);
     }
 
-    .play-btn :global(.play-offset) {
-        margin-left: 2px;
+    .play-btn :global(.play-nudge) {
+        transform: translateX(1px);
     }
 
-    .right-section {
+    .zone-right {
         display: flex;
         align-items: center;
         justify-content: flex-end;
         gap: 10px;
     }
 
-    .volume-wrap {
-        display: flex;
-        align-items: center;
-        gap: 6px;
+    .time-readout {
+        font-size: 12px;
+        color: var(--text-secondary);
+        margin-right: 4px;
+        white-space: nowrap;
     }
 
-    .volume-slider {
-        width: 92px;
-        accent-color: var(--accent-color);
-        cursor: pointer;
+    .time-sep {
+        margin: 0 3px;
+        color: var(--text-muted);
     }
 
-    .icon-btn {
+    .time-total {
+        color: var(--text-muted);
+    }
+
+    .playback-pane :global(.icon-btn) {
         width: 32px;
         height: 32px;
         border-radius: var(--radius-sm);
         display: grid;
         place-items: center;
         color: var(--text-secondary);
-        position: relative;
     }
 
-    .icon-btn:hover {
+    .playback-pane :global(.icon-btn:hover) {
         background: var(--bg-hover);
         color: var(--text-primary);
     }
 
-    .icon-btn.active {
+    .playback-pane :global(.icon-btn.active) {
         color: var(--accent-color);
-        background: var(--accent-color-muted);
     }
 
-    .love-btn.loved {
-        color: #f43f5e;
+    .playback-pane :global(.love-btn.loved) {
+        color: var(--color-love);
     }
 
-    .queue-btn {
-        width: auto;
-        padding: 0 8px;
+    .volume-wrap {
         display: flex;
         align-items: center;
-        gap: 5px;
+        gap: 8px;
     }
 
-    .queue-count {
-        font-size: 11px;
-        font-weight: 600;
+    .volume-wrap :global(.vol-slider-root) {
+        position: relative;
+        display: flex;
+        align-items: center;
+        width: 92px;
+        height: 20px;
+        touch-action: none;
+        cursor: pointer;
+    }
+
+    .vol-track {
+        position: relative;
+        flex: 1;
+        height: 4px;
+        border-radius: 999px;
+        background: var(--border-strong);
+        overflow: hidden;
+    }
+
+    .volume-wrap :global(.vol-range) {
+        position: absolute;
+        height: 100%;
+        background: var(--accent-color);
+        border-radius: 999px;
+    }
+
+    .volume-wrap :global(.vol-thumb) {
+        display: block;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--text-primary);
+        border: 2px solid var(--accent-color);
+        box-shadow: var(--shadow-sm);
+        transition: transform 120ms var(--ease-out-quart);
+    }
+
+    .volume-wrap :global(.vol-thumb:hover),
+    .volume-wrap :global(.vol-thumb:focus-visible) {
+        transform: scale(1.18);
+    }
+
+    @media (max-width: 880px) {
+        .time-readout {
+            display: none;
+        }
     }
 </style>

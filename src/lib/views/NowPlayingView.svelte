@@ -1,367 +1,615 @@
 <script lang="ts">
-    import { AudioLines, Disc3, Heart, Mic2, Sparkles, Star } from 'lucide-svelte';
-    import { formatDuration, formatTrackArtist, resolveArtworkUrl } from '../api';
+    import {
+        ArrowLeft,
+        Disc3,
+        Heart,
+        Minus,
+        Square,
+        X,
+    } from 'lucide-svelte';
+    import {
+        closeWindow,
+        formatTrackArtist,
+        minimizeWindow,
+        resolveArtworkUrl,
+        toggleMaximizeWindow,
+    } from '../api';
     import ArtistInfoPanel from '../components/ArtistInfoPanel.svelte';
     import CoverArt from '../components/CoverArt.svelte';
+    import PlaybackBar from '../components/PlaybackBar.svelte';
+    import QueueDrawer from '../components/QueueDrawer.svelte';
     import SyncedLyrics from '../components/SyncedLyrics.svelte';
     import VisualizerCanvas from '../components/VisualizerCanvas.svelte';
     import { appStore } from '../stores/app.svelte';
-    import type { NowPlayingTab } from '../types';
+
+    interface Props {
+        onBack: () => void;
+    }
+
+    let { onBack }: Props = $props();
+
+    let coverLightboxOpen = $state(false);
 
     let track = $derived(appStore.playback.currentTrack);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
     let primaryArtist = $derived(track ? track.artists[0] ?? track.albumArtists[0] ?? '' : '');
-    let bgArtUrl = $derived(resolveArtworkUrl(track?.artworkId));
+    let backdropUrl = $derived(resolveArtworkUrl(track?.artworkId));
 
     let localArtistStats = $derived.by(() => {
-        if (!primaryArtist) return { albums: 0, tracks: 0 };
-        const matched = appStore.artists.find(
-            (a) => a.name.toLowerCase() === primaryArtist.toLowerCase(),
+        if (!primaryArtist) return { albumCount: 0, trackCount: 0 };
+        const target = primaryArtist.toLowerCase();
+        const found = appStore.artists.find((a) => a.name.toLowerCase() === target);
+        if (found) return { albumCount: found.albumCount, trackCount: found.trackCount };
+        const tracks = appStore.tracks.filter(
+            (t) =>
+                t.artists.some((ar) => ar.toLowerCase() === target) ||
+                t.albumArtists.some((ar) => ar.toLowerCase() === target),
         );
-        return {
-            albums: matched?.albumCount ?? 0,
-            tracks: matched?.trackCount ?? 0,
-        };
+        const albums = new Set(tracks.map((t) => t.albumKey));
+        return { albumCount: albums.size, trackCount: tracks.length };
     });
 
-    const tabs: { id: NowPlayingTab; label: string }[] = [
-        { id: 'cover', label: 'Cover' },
-        { id: 'lyrics', label: 'Synced Lyrics' },
-        { id: 'artist', label: 'Artist Info' },
-        { id: 'visualizer', label: 'Visualizer' },
-    ];
+    let lyricsSourceLabel = $derived.by(() => {
+        const lyr = appStore.lyrics;
+        if (!lyr || lyr.source === 'none') return 'No lyrics';
+        if (lyr.source === 'embedded') return 'Embedded lyrics';
+        if (lyr.source === 'lrc') return 'Local .lrc';
+        return 'LRCLIB';
+    });
 </script>
 
-<section class="now-playing">
-    {#if bgArtUrl}
-        <div class="ambient-bg" style="background-image: url('{bgArtUrl}')"></div>
-    {/if}
-    <div class="ambient-scrim"></div>
+<div class="now-playing-shell">
+    <!-- Full-screen blurred album art backdrop + translucent scrim -->
+    <div class="backdrop-layer" aria-hidden="true">
+        {#if backdropUrl}
+            <div
+                class="backdrop-img"
+                class:light={appStore.effectiveTheme === 'light'}
+                style={`background-image: url("${backdropUrl.replace(/"/g, '\\"')}")`}
+            ></div>
+        {:else}
+            <div class="backdrop-fallback"></div>
+        {/if}
+        <div class="backdrop-scrim" class:light={appStore.effectiveTheme === 'light'}></div>
+    </div>
 
-    <div class="np-content">
-        <div class="tab-bar">
-            {#each tabs as tab (tab.id)}
-                {#if tab.id !== 'visualizer' || appStore.settings.showVisualizer}
-                    <button
-                        class="tab-btn accent-transition"
-                        class:active={appStore.nowPlayingTab === tab.id}
-                        onclick={() => {
-                            appStore.nowPlayingTab = tab.id;
-                        }}
-                    >
-                        {#if tab.id === 'cover'}
-                            <Disc3 size={15} />
-                        {:else if tab.id === 'lyrics'}
-                            <Sparkles size={15} />
-                        {:else if tab.id === 'artist'}
-                            <Mic2 size={15} />
-                        {:else}
-                            <AudioLines size={15} />
-                        {/if}
-                        <span>{tab.label}</span>
-                    </button>
-                {/if}
-            {/each}
+    <!-- Floating minimalist top bar: iconic square ← back button + drag area + window controls -->
+    <header class="np-topbar">
+        <button
+            class="square-btn back-btn"
+            title="Back to Collection (Esc)"
+            aria-label="Back to Collection"
+            onclick={onBack}
+        >
+            <ArrowLeft size={18} />
+        </button>
+
+        <div class="drag-region" data-tauri-drag-region></div>
+
+        <div class="win-controls">
+            <button
+                class="square-btn"
+                title="Minimize"
+                aria-label="Minimize window"
+                onclick={() => void minimizeWindow()}
+            >
+                <Minus size={14} />
+            </button>
+            <button
+                class="square-btn"
+                title="Maximize / Restore"
+                aria-label="Maximize window"
+                onclick={() => void toggleMaximizeWindow()}
+            >
+                <Square size={11} />
+            </button>
+            <button
+                class="square-btn close"
+                title="Close"
+                aria-label="Close window"
+                onclick={() => void closeWindow()}
+            >
+                <X size={14} />
+            </button>
         </div>
+    </header>
 
-        <div class="tab-body">
+    <!-- Main Now Playing stage + optional QueueDrawer -->
+    <div class="np-workspace">
+        <main class="np-stage">
             {#if !track}
-                <div class="empty-np">
-                    <Disc3 size={56} strokeWidth={1.3} />
+                <div class="nothing-playing">
+                    <Disc3 size={64} strokeWidth={1.2} />
                     <h2>Nothing Playing</h2>
-                    <p>Choose an album, artist, or track from your library to start listening.</p>
+                    <p>Choose any track from your collection to enjoy the full Now Playing view.</p>
+                    <button class="return-btn accent-transition" onclick={onBack}>
+                        Browse Collection
+                    </button>
                 </div>
             {:else if appStore.nowPlayingTab === 'cover'}
-                <div class="cover-stage">
-                    <div class="cover-card">
-                        <CoverArt
-                            artworkId={track.artworkId}
-                            alt={track.albumTitle}
-                            size={296}
-                            rounded="lg"
-                            className="hero-cover"
-                        />
-                    </div>
-                    <div class="track-details">
-                        <div class="title-row">
-                            <h1>{track.title || track.fileName}</h1>
-                            <button
-                                class="love-btn"
-                                class:loved={track.love === 1}
-                                aria-label="Toggle love"
-                                onclick={() => void appStore.toggleTrackLove(track)}
-                            >
-                                <Heart
-                                    size={20}
-                                    fill={track.love === 1 ? 'currentColor' : 'none'}
-                                />
-                            </button>
-                        </div>
-                        <p class="artist">{formatTrackArtist(track)}</p>
-                        <p class="album">
-                            {track.albumTitle || 'Unknown Album'}
-                            {#if track.year > 0}
-                                · {track.year}
-                            {/if}
-                        </p>
+                <!-- Sub-view 1: Dopamine Showcase (Cover) -->
+                <div class="showcase-view">
+                    <div class="showcase-inner">
+                        <button
+                            class="showcase-cover"
+                            title="View full cover art"
+                            onclick={() => {
+                                if (backdropUrl) coverLightboxOpen = true;
+                            }}
+                        >
+                            <CoverArt
+                                artworkId={track.artworkId}
+                                alt={track.albumTitle || track.title}
+                                rounded="md"
+                                shadow="lg"
+                            />
+                        </button>
 
-                        <div class="rating-row" aria-label="Track rating">
-                            {#each [1, 2, 3, 4, 5] as star (star)}
-                                {@const filled = track.rating >= star * 2}
+                        <div class="showcase-meta">
+                            <h1 class="sc-title">{track.title || track.fileName}</h1>
+                            <div class="sc-artist">{formatTrackArtist(track)}</div>
+                            <div class="sc-album">
+                                {track.albumTitle || 'Unknown Album'}
+                                {#if track.year > 0}
+                                    <span> · {track.year}</span>
+                                {/if}
+                            </div>
+
+                            <div class="sc-actions">
                                 <button
-                                    class="star-btn"
-                                    class:filled
-                                    title={`Rate ${star} star${star === 1 ? '' : 's'}`}
-                                    onclick={() =>
-                                        void appStore.setTrackRatingValue(
-                                            track,
-                                            track.rating === star * 2 ? 0 : star * 2,
-                                        )}
+                                    class="love-pill"
+                                    class:loved={track.love === 1}
+                                    onclick={() => void appStore.toggleTrackLove(track)}
                                 >
-                                    <Star size={16} fill={filled ? 'currentColor' : 'none'} />
+                                    <Heart
+                                        size={15}
+                                        fill={track.love === 1 ? 'currentColor' : 'none'}
+                                    />
+                                    <span>{track.love === 1 ? 'Loved' : 'Love'}</span>
                                 </button>
-                            {/each}
-                        </div>
-
-                        <div class="tech-pills">
-                            {#if track.mimeType}
-                                <span class="pill">{track.mimeType.replace('audio/', '').toUpperCase()}</span>
-                            {/if}
-                            {#if track.bitRate > 0}
-                                <span class="pill">{track.bitRate} kbps</span>
-                            {/if}
-                            {#if track.sampleRate > 0}
-                                <span class="pill">{(track.sampleRate / 1000).toFixed(1)} kHz</span>
-                            {/if}
-                            <span class="pill">{formatDuration(track.durationMs)}</span>
+                            </div>
                         </div>
                     </div>
                 </div>
             {:else if appStore.nowPlayingTab === 'lyrics'}
-                <SyncedLyrics
-                    lyrics={appStore.lyrics}
-                    loading={appStore.lyricsLoading}
-                    positionMs={appStore.playback.positionMs}
-                    onSeek={(ms) => void appStore.seek(ms)}
-                    onRefresh={() => void appStore.fetchLyricsForTrack(track, true)}
-                />
+                <!-- Sub-view 2: Synced Lyrics (Dopamine + Deezer 2-column style) -->
+                <div class="lyrics-split">
+                    <div class="lyrics-left">
+                        <div class="lyrics-cover">
+                            <CoverArt
+                                artworkId={track.artworkId}
+                                alt={track.albumTitle || track.title}
+                                rounded="md"
+                                shadow="lg"
+                            />
+                        </div>
+                        <div class="source-badge">{lyricsSourceLabel}</div>
+                        <h2 class="lyrics-title">{track.title || track.fileName}</h2>
+                        <div class="lyrics-artist">{formatTrackArtist(track)}</div>
+                    </div>
+
+                    <div class="lyrics-right">
+                        <SyncedLyrics
+                            lyrics={appStore.lyrics}
+                            loading={appStore.lyricsLoading}
+                            positionMs={appStore.playback.positionMs}
+                            onSeek={(ms) => void appStore.seek(ms)}
+                            onRefresh={() => void appStore.fetchLyricsForTrack(track, true)}
+                        />
+                    </div>
+                </div>
             {:else if appStore.nowPlayingTab === 'artist'}
+                <!-- Sub-view 3: Artist Info (Dopamine 2-column style) -->
                 <ArtistInfoPanel
                     artistName={primaryArtist}
                     artistInfo={appStore.artistInfo}
                     loading={appStore.artistInfoLoading}
-                    localAlbumCount={localArtistStats.albums}
-                    localTrackCount={localArtistStats.tracks}
-                    onRefresh={() => void appStore.fetchArtistInfo(primaryArtist, true)}
+                    localAlbumCount={localArtistStats.albumCount}
+                    localTrackCount={localArtistStats.trackCount}
+                    onRefresh={() => {
+                        if (primaryArtist) void appStore.fetchArtistInfo(primaryArtist, true);
+                    }}
                 />
             {:else}
-                <VisualizerCanvas
-                    active={appStore.activeSection === 'now-playing' &&
-                        appStore.nowPlayingTab === 'visualizer'}
-                    {isPlaying}
-                />
+                <!-- Sub-view 4: Real-Time FFT Visualizer -->
+                <div class="visualizer-stage">
+                    <div class="viz-caption">
+                        <div class="viz-title truncate">{track.title || track.fileName}</div>
+                        <div class="viz-artist truncate">{formatTrackArtist(track)}</div>
+                    </div>
+                    <div class="viz-canvas-wrap">
+                        <VisualizerCanvas
+                            active={appStore.nowPlayingTab === 'visualizer'}
+                            {isPlaying}
+                        />
+                    </div>
+                </div>
             {/if}
-        </div>
+        </main>
+
+        <QueueDrawer />
     </div>
-</section>
+
+    <!-- Translucent minimalist bottom bar with flush wavy progress bar + 4 sub-view icons -->
+    <PlaybackBar mode="now-playing" />
+
+    <!-- Optional full-size cover art lightbox -->
+    {#if coverLightboxOpen && backdropUrl}
+        <div
+            class="lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Cover art preview"
+            tabindex="-1"
+            onclick={() => {
+                coverLightboxOpen = false;
+            }}
+            onkeydown={(e) => {
+                if (e.key === 'Escape') coverLightboxOpen = false;
+            }}
+        >
+            <img src={backdropUrl} alt={track?.albumTitle || 'Cover art'} draggable="false" />
+        </div>
+    {/if}
+</div>
 
 <style>
-    .now-playing {
+    .now-playing-shell {
         position: relative;
-        height: 100%;
         width: 100%;
-        overflow: hidden;
+        height: 100%;
         display: flex;
         flex-direction: column;
+        overflow: hidden;
+        background: var(--bg-primary);
     }
 
-    .ambient-bg {
+    /* Full-screen blurred album art backdrop */
+    .backdrop-layer {
         position: absolute;
-        inset: -40px;
-        background-size: cover;
-        background-position: center;
-        filter: blur(52px) saturate(1.3);
-        opacity: 0.22;
+        inset: 0;
+        z-index: 0;
+        overflow: hidden;
         pointer-events: none;
-        transform: scale(1.1);
     }
 
-    .ambient-scrim {
+    .backdrop-img {
+        position: absolute;
+        inset: -48px;
+        background-position: center;
+        background-size: cover;
+        background-repeat: no-repeat;
+        filter: blur(48px) brightness(0.32) saturate(1.18);
+        transform: scale(1.08);
+        transition:
+            background-image 480ms ease,
+            filter 240ms ease;
+    }
+
+    .backdrop-img.light {
+        filter: blur(48px) brightness(1.05) saturate(1.1);
+        opacity: 0.32;
+    }
+
+    .backdrop-fallback {
         position: absolute;
         inset: 0;
         background: radial-gradient(
-            circle at 50% 25%,
-            var(--accent-color-subtle),
-            var(--bg-primary) 72%
+            circle at 30% 30%,
+            var(--accent-color-muted),
+            var(--bg-primary) 70%
         );
-        opacity: 0.85;
-        pointer-events: none;
     }
 
-    .np-content {
+    .backdrop-scrim {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+            180deg,
+            var(--scrim-top) 0%,
+            var(--scrim-mid) 50%,
+            var(--scrim-bot) 100%
+        );
+    }
+
+    /* Floating top bar */
+    .np-topbar {
         position: relative;
-        z-index: 1;
+        z-index: 20;
+        height: var(--titlebar-height);
         display: flex;
-        flex-direction: column;
-        height: 100%;
-        overflow: hidden;
-    }
-
-    .tab-bar {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        padding: 14px 16px 10px;
+        align-items: stretch;
         flex-shrink: 0;
     }
 
-    .tab-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        padding: 7px 14px;
-        border-radius: 999px;
-        color: var(--text-secondary);
-        font-size: 13px;
-        font-weight: 500;
-        background: var(--bg-card);
-        border: 1px solid var(--border-subtle);
+    .drag-region {
+        flex: 1;
     }
 
-    .tab-btn:hover {
+    .win-controls {
+        display: flex;
+        align-items: stretch;
+    }
+
+    .square-btn {
+        width: 46px;
+        height: var(--titlebar-height);
+        display: grid;
+        place-items: center;
+        color: var(--text-primary);
+        opacity: 0.82;
+    }
+
+    .square-btn:hover {
+        opacity: 1;
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+    }
+
+    .square-btn.close:hover {
+        background: var(--color-danger);
+        color: var(--color-on-accent);
+    }
+
+    .np-workspace {
+        position: relative;
+        z-index: 10;
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        overflow: hidden;
+    }
+
+    .np-stage {
+        flex: 1;
+        min-width: 0;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    /* Nothing playing */
+    .nothing-playing {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        text-align: center;
+        color: var(--text-secondary);
+        padding: 32px;
+    }
+
+    .nothing-playing h2 {
+        font-size: 22px;
+        font-weight: 700;
+        color: var(--text-primary);
+    }
+
+    .return-btn {
+        margin-top: 6px;
+        padding: 8px 18px;
+        border-radius: 999px;
+        background: var(--accent-color);
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+    .return-btn:hover {
+        background: var(--accent-color-hover);
+    }
+
+    /* Sub-view 1: Showcase */
+    .showcase-view {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 32px 72px;
+        overflow: hidden;
+    }
+
+    .showcase-inner {
+        display: flex;
+        align-items: flex-end;
+        gap: 44px;
+        max-width: 980px;
+        width: 100%;
+    }
+
+    .showcase-cover {
+        --cover-size: clamp(220px, min(32vw, 52vh), 360px);
+        width: var(--cover-size);
+        height: var(--cover-size);
+        flex-shrink: 0;
+        cursor: zoom-in;
+    }
+
+    .showcase-cover:hover {
+        transform: scale(1.015);
+    }
+
+    .showcase-meta {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding-bottom: 6px;
+    }
+
+    .sc-title {
+        font-size: clamp(26px, 3.2vw, 40px);
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        line-height: 1.15;
+        color: var(--text-primary);
+    }
+
+    .sc-artist {
+        font-size: clamp(16px, 1.8vw, 22px);
+        font-weight: 400;
+        color: var(--text-secondary);
+    }
+
+    .sc-album {
+        font-size: 14px;
+        color: var(--text-muted);
+    }
+
+    .sc-actions {
+        margin-top: 10px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    .love-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: var(--bg-hover);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+        font-size: 12.5px;
+        font-weight: 500;
+    }
+
+    .love-pill:hover {
         color: var(--text-primary);
         border-color: var(--border-strong);
     }
 
-    .tab-btn.active {
-        background: var(--accent-color);
-        border-color: var(--accent-color);
-        color: #ffffff;
-        box-shadow: 0 4px 16px var(--accent-color-muted);
+    .love-pill.loved {
+        color: var(--color-love);
+        border-color: var(--color-love-border);
+        background: var(--color-love-bg);
     }
 
-    .tab-body {
+    /* Sub-view 2: Synced Lyrics (2-column) */
+    .lyrics-split {
         flex: 1;
         min-height: 0;
-        overflow: hidden;
         display: flex;
+        flex-direction: row;
+        gap: 48px;
+        padding: 36px 64px 20px;
+        max-width: 1180px;
+        width: 100%;
+        margin: 0 auto;
     }
 
-    .cover-stage {
-        flex: 1;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 44px;
-        padding: 24px 40px;
-        flex-wrap: wrap;
-        overflow-y: auto;
-    }
-
-    .cover-card :global(.hero-cover) {
-        box-shadow: var(--shadow-lg);
-    }
-
-    .track-details {
-        max-width: 420px;
-        min-width: 240px;
+    .lyrics-left {
+        --lcover-size: clamp(180px, min(24vw, 38vh), 280px);
+        flex: 0 0 var(--lcover-size);
+        width: var(--lcover-size);
         display: flex;
         flex-direction: column;
-        gap: 8px;
-    }
-
-    .title-row {
-        display: flex;
-        align-items: flex-start;
-        gap: 12px;
-    }
-
-    h1 {
-        font-size: 26px;
-        font-weight: 700;
-        letter-spacing: -0.025em;
-        line-height: 1.2;
-        flex: 1;
-    }
-
-    .love-btn {
-        width: 36px;
-        height: 36px;
-        border-radius: 50%;
-        display: grid;
-        place-items: center;
-        color: var(--text-secondary);
-        flex-shrink: 0;
-    }
-
-    .love-btn:hover {
-        background: var(--bg-hover);
-    }
-
-    .love-btn.loved {
-        color: #f43f5e;
-    }
-
-    .artist {
-        font-size: 16px;
-        font-weight: 500;
-        color: var(--accent-color);
-    }
-
-    .album {
-        font-size: 13.5px;
-        color: var(--text-secondary);
-    }
-
-    .rating-row {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        margin-top: 6px;
-    }
-
-    .star-btn {
-        padding: 3px;
-        color: var(--text-muted);
-    }
-
-    .star-btn.filled,
-    .star-btn:hover {
-        color: #f59e0b;
-    }
-
-    .tech-pills {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin-top: 10px;
-    }
-
-    .pill {
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--text-secondary);
-        background: var(--bg-card);
-        border: 1px solid var(--border-subtle);
-        padding: 3px 9px;
-        border-radius: 999px;
-    }
-
-    .empty-np {
-        flex: 1;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
         justify-content: center;
         gap: 10px;
-        color: var(--text-muted);
-        text-align: center;
-        padding: 32px;
     }
 
-    .empty-np h2 {
-        color: var(--text-primary);
-        font-size: 18px;
+    .lyrics-cover {
+        width: var(--lcover-size);
+        height: var(--lcover-size);
+    }
+
+    .source-badge {
+        display: inline-flex;
+        align-self: flex-start;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--accent-color);
+        background: var(--accent-color-subtle);
+        padding: 3px 9px;
+        border-radius: 999px;
+        margin-top: 4px;
+    }
+
+    .lyrics-title {
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        line-height: 1.25;
+    }
+
+    .lyrics-artist {
+        font-size: 14px;
+        color: var(--text-secondary);
+    }
+
+    .lyrics-right {
+        flex: 1;
+        min-width: 0;
+        height: 100%;
+        overflow: hidden;
+    }
+
+    /* Sub-view 4: Visualizer */
+    .visualizer-stage {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        padding: 24px 48px 16px;
+    }
+
+    .viz-caption {
+        text-align: center;
+        margin-bottom: 12px;
+    }
+
+    .viz-title {
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+    }
+
+    .viz-artist {
+        font-size: 14px;
+        color: var(--text-secondary);
+    }
+
+    .viz-canvas-wrap {
+        flex: 1;
+        min-height: 0;
+    }
+
+    /* Full-cover lightbox */
+    .lightbox {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        background: rgba(0, 0, 0, 0.86);
+        display: grid;
+        place-items: center;
+        cursor: zoom-out;
+        padding: 40px;
+    }
+
+    .lightbox img {
+        max-width: min(86vw, 680px);
+        max-height: 82vh;
+        border-radius: 12px;
+        object-fit: contain;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    @media (max-width: 820px) {
+        .showcase-view {
+            padding: 24px 28px;
+        }
+        .showcase-inner {
+            gap: 24px;
+        }
+        .lyrics-split {
+            padding: 20px 28px;
+            gap: 24px;
+        }
     }
 </style>

@@ -10,7 +10,9 @@
         <div class="drawer-header">
             <div>
                 <h3>Play Queue</h3>
-                <span class="sub">{appStore.playback.queue.length} tracks</span>
+                <span class="sub tabular-num">
+                    {appStore.playback.queue.length} track{appStore.playback.queue.length === 1 ? '' : 's'}
+                </span>
             </div>
             <div class="header-actions">
                 {#if appStore.playback.queue.length > 1}
@@ -19,13 +21,12 @@
                         title="Clear upcoming queue"
                         onclick={() => appStore.clearQueue()}
                     >
-                        <Trash2 size={14} />
+                        <Trash2 size={13} />
                         <span>Clear</span>
                     </button>
                 {/if}
                 <button
                     class="icon-btn"
-                    title="Close queue"
                     aria-label="Close queue"
                     onclick={() => {
                         appStore.queueDrawerOpen = false;
@@ -52,11 +53,10 @@
                                 <div class="title truncate">{track.title || track.fileName}</div>
                                 <div class="artist truncate">{formatTrackArtist(track)}</div>
                             </div>
-                            <span class="dur">{formatDuration(track.durationMs)}</span>
+                            <span class="dur tabular-num">{formatDuration(track.durationMs)}</span>
                         </button>
                         <button
                             class="remove-btn"
-                            title="Remove from queue"
                             aria-label="Remove from queue"
                             onclick={() => appStore.removeFromQueue(i)}
                         >
@@ -71,14 +71,16 @@
 
 <style>
     .queue-drawer {
-        width: 320px;
+        width: 310px;
         flex-shrink: 0;
-        background: var(--bg-secondary);
+        background: color-mix(in srgb, var(--bg-side-pane) 92%, transparent);
+        backdrop-filter: blur(18px);
         border-left: 1px solid var(--border-subtle);
         display: flex;
         flex-direction: column;
         height: 100%;
         overflow: hidden;
+        z-index: 25;
     }
 
     .drawer-header {
@@ -156,6 +158,8 @@
         gap: 4px;
         border-radius: var(--radius-sm);
         padding-right: 4px;
+        content-visibility: auto;
+        contain-intrinsic-size: auto 48px;
     }
 
     .queue-item:hover {
@@ -163,7 +167,7 @@
     }
 
     .queue-item.current {
-        background: var(--accent-color-muted);
+        background: var(--accent-color-subtle);
     }
 
     .item-main {
@@ -199,7 +203,6 @@
     .dur {
         font-size: 11px;
         color: var(--text-muted);
-        font-variant-numeric: tabular-nums;
     }
 
     .remove-btn {

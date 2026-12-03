@@ -6,39 +6,45 @@
         artworkId: string | null | undefined;
         alt?: string;
         size?: number;
-        rounded?: 'sm' | 'md' | 'lg' | 'full';
+        rounded?: 'none' | 'sm' | 'md' | 'lg' | 'full';
+        shadow?: 'none' | 'sm' | 'lg';
         className?: string;
     }
 
-    let { artworkId, alt = 'Cover art', size, rounded = 'md', className = '' }: Props = $props();
+    let {
+        artworkId,
+        alt = 'Cover art',
+        size,
+        rounded = 'sm',
+        shadow = 'none',
+        className = '',
+    }: Props = $props();
 
-    let failed = $state(false);
+    // Track failed URL directly — zero $effect overhead per CoverArt instance
+    let failedSrc = $state<string | null>(null);
     let src = $derived(resolveArtworkUrl(artworkId));
-
-    $effect(() => {
-        // Reset error state whenever source changes
-        void src;
-        failed = false;
-    });
 </script>
 
 <div
-    class="cover-art rounded-{rounded} {className}"
+    class="cover-art rounded-{rounded} shadow-{shadow} {className}"
     style={size ? `width:${size}px;height:${size}px;` : undefined}
 >
-    {#if src && !failed}
+    {#if src && failedSrc !== src}
         <img
             {src}
             {alt}
+            width={size}
+            height={size}
             loading="lazy"
             decoding="async"
+            draggable="false"
             onerror={() => {
-                failed = true;
+                failedSrc = src;
             }}
         />
     {:else}
         <div class="placeholder">
-            <Disc3 size={size ? Math.max(16, Math.round(size * 0.42)) : 36} strokeWidth={1.5} />
+            <Disc3 size={size ? Math.max(16, Math.round(size * 0.42)) : 36} strokeWidth={1.35} />
         </div>
     {/if}
 </div>
@@ -50,7 +56,11 @@
         background: var(--bg-elevated);
         flex-shrink: 0;
         aspect-ratio: 1 / 1;
-        border: 1px solid var(--border-subtle);
+        contain: strict;
+    }
+
+    .rounded-none {
+        border-radius: 0;
     }
 
     .rounded-sm {
@@ -69,6 +79,14 @@
         border-radius: 9999px;
     }
 
+    .shadow-sm {
+        box-shadow: var(--picture-shadow);
+    }
+
+    .shadow-lg {
+        box-shadow: var(--picture-shadow-lg);
+    }
+
     img {
         width: 100%;
         height: 100%;
@@ -82,10 +100,10 @@
         display: grid;
         place-items: center;
         color: var(--text-muted);
-        background: radial-gradient(
-            circle at 30% 25%,
-            var(--accent-color-muted),
-            var(--bg-elevated) 72%
+        background: linear-gradient(
+            135deg,
+            var(--accent-color-subtle),
+            var(--bg-elevated) 75%
         );
     }
 </style>

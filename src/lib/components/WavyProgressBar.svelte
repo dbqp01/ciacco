@@ -1,6 +1,6 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
-    import { formatDuration } from '../api';
+    import { onMount, untrack } from 'svelte';
+    import { appStore } from '../stores/app.svelte';
 
     interface Props {
         positionMs: number;
@@ -14,9 +14,17 @@
     let canvasEl = $state<HTMLCanvasElement | null>(null);
     let containerEl = $state<HTMLDivElement | null>(null);
     let isDragging = $state(false);
+    let isHovering = $state(false);
     let dragRatio = $state(0);
     let reducedMotion = $state(false);
     let phase = 0;
+
+    // Cached dimensions & theme colors — zero getBoundingClientRect / getComputedStyle inside 30fps RAF
+    let cachedW = 0;
+    let cachedH = 0;
+    let cachedDpr = 1;
+    let cachedAccent = '#1d7dd4';
+    let cachedTrackColor = 'rgba(255,255,255,0.14)';
 
     let displayPositionMs = $derived(
         isDragging ? dragRatio * Math.max(durationMs, 1) : positionMs,
@@ -28,107 +36,140 @@
             : 0,
     );
 
-    function getAccentColor(): string {
-        if (typeof window === 'undefined') return '#1d7dd4';
-        const val = getComputedStyle(document.documentElement)
-            .getPropertyValue('--accent-color')
-            .trim();
-        return val || '#1d7dd4';
+    function refreshCachedColors() {
+        if (typeof window === 'undefined') return;
+        const styles = getComputedStyle(document.documentElement);
+        cachedAccent = styles.getPropertyValue('--accent-color').trim() || '#1d7dd4';
+        cachedTrackColor =
+            styles.getPropertyValue('--border-strong').trim() || 'rgba(255,255,255,0.14)';
     }
 
-    function getTrackColor(): string {
-        if (typeof window === 'undefined') return 'rgba(255,255,255,0.16)';
-        const val = getComputedStyle(document.documentElement)
-            .getPropertyValue('--border-strong')
-            .trim();
-        return val || 'rgba(255,255,255,0.16)';
+    function syncCanvasSize() {
+        const canvas = canvasEl;
+        const container = containerEl;
+        if (!canvas || !container) return;
+        const rect = container.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        cachedDpr = Math.min(window.devicePixelRatio || 1, 2);
+        cachedW = Math.round(rect.width * cachedDpr);
+        cachedH = Math.round(rect.height * cachedDpr);
+        if (canvas.width !== cachedW || canvas.height !== cachedH) {
+            canvas.width = cachedW;
+            canvas.height = cachedH;
+        }
     }
 
     function drawWave(currentRatio: number, animated: boolean) {
         const canvas = canvasEl;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
-
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const w = Math.round(rect.width * dpr);
-        const h = Math.round(rect.height * dpr);
-        if (canvas.width !== w || canvas.height !== h) {
-            canvas.width = w;
-            canvas.height = h;
-        }
+        if (!canvas || cachedW <= 0 || cachedH <= 0) return;
 
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
+        const w = cachedW;
+        const h = cachedH;
+        const dpr = cachedDpr;
+
         ctx.clearRect(0, 0, w, h);
         const midY = h / 2;
-        const padX = 6 * dpr;
-        const usableW = Math.max(1, w - padX * 2);
-        const progressX = padX + usableW * currentRatio;
+        const progressX = Math.max(0, Math.min(w, w * currentRatio));
 
-        // Remaining track (flat line)
+        // Remaining track (subtle flat rail)
         ctx.beginPath();
-        ctx.strokeStyle = getTrackColor();
-        ctx.lineWidth = 3 * dpr;
-        ctx.lineCap = 'round';
+        ctx.strokeStyle = cachedTrackColor;
+        ctx.lineWidth = 2 * dpr;
         ctx.moveTo(progressX, midY);
-        ctx.lineTo(padX + usableW, midY);
+        ctx.lineTo(w, midY);
         ctx.stroke();
 
-        // Played track (wavy when playing & motion allowed, flat otherwise)
-        const accent = getAccentColor();
+        // Played track (wavy while playing & motion allowed, crisp flat line otherwise)
         ctx.beginPath();
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 3 * dpr;
+        ctx.strokeStyle = cachedAccent;
+        ctx.lineWidth = (isHovering || isDragging ? 3 : 2.5) * dpr;
         ctx.lineCap = 'round';
 
-        const amp = animated && !reducedMotion ? 3.2 * dpr : 0;
-        const wavelength = 22 * dpr;
+        const amp = animated && !reducedMotion ? 2.6 * dpr : 0;
+        const wavelength = 24 * dpr;
         const step = 2 * dpr;
 
-        if (amp > 0 && progressX > padX + 2) {
-            for (let x = padX; x <= progressX; x += step) {
-                const distFromEnd = Math.min(x - padX, progressX - x);
-                const edgeTaper = Math.min(1, distFromEnd / (12 * dpr));
+        if (amp > 0 && progressX > 4 * dpr) {
+            for (let x = 0; x <= progressX; x += step) {
+                const distFromEnd = Math.min(x, progressX - x);
+                const edgeTaper = Math.min(1, distFromEnd / (14 * dpr));
                 const y = midY + Math.sin((x / wavelength) * Math.PI * 2 - phase) * amp * edgeTaper;
-                if (x === padX) ctx.moveTo(x, y);
+                if (x === 0) ctx.moveTo(x, y);
                 else ctx.lineTo(x, y);
             }
-        } else {
-            ctx.moveTo(padX, midY);
+        } else if (progressX > 0) {
+            ctx.moveTo(0, midY);
             ctx.lineTo(progressX, midY);
         }
         ctx.stroke();
 
         // Seek thumb
-        ctx.beginPath();
-        ctx.fillStyle = accent;
-        ctx.arc(progressX, midY, (isDragging ? 6 : 4.5) * dpr, 0, Math.PI * 2);
-        ctx.fill();
+        if (durationMs > 0 && (isHovering || isDragging || currentRatio > 0)) {
+            const thumbR = isDragging ? 5.5 : isHovering ? 4.5 : 3;
+            const thumbX = Math.max(thumbR * dpr, Math.min(w - thumbR * dpr, progressX));
+            ctx.beginPath();
+            ctx.fillStyle = cachedAccent;
+            ctx.arc(thumbX, midY, thumbR * dpr, 0, Math.PI * 2);
+            ctx.fill();
+        }
     }
 
     onMount(() => {
+        refreshCachedColors();
+        syncCanvasSize();
+        drawWave(progressRatio, isPlaying && !reducedMotion);
+
+        let ro: ResizeObserver | null = null;
+        if (containerEl && typeof ResizeObserver !== 'undefined') {
+            ro = new ResizeObserver(() => {
+                syncCanvasSize();
+                drawWave(progressRatio, isPlaying && !reducedMotion);
+            });
+            ro.observe(containerEl);
+        }
+
+        let mq: MediaQueryList | null = null;
+        const onMotionChange = (e: MediaQueryListEvent) => {
+            reducedMotion = e.matches;
+        };
         if (window.matchMedia) {
-            const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+            mq = window.matchMedia('(prefers-reduced-motion: reduce)');
             reducedMotion = mq.matches;
-            const onChange = (e: MediaQueryListEvent) => {
-                reducedMotion = e.matches;
-            };
-            mq.addEventListener('change', onChange);
-            return () => mq.removeEventListener('change', onChange);
+            mq.addEventListener('change', onMotionChange);
+        }
+
+        return () => {
+            ro?.disconnect();
+            mq?.removeEventListener('change', onMotionChange);
+        };
+    });
+
+    // Refresh cached CSS vars ONLY when theme or accent color changes
+    $effect(() => {
+        void appStore.effectiveTheme;
+        void appStore.activeAccentColor;
+        refreshCachedColors();
+        untrack(() => {
+            drawWave(progressRatio, isPlaying && !reducedMotion);
+        });
+    });
+
+    // Static redraw when ratio/hover/drag changes while NOT in the RAF loop
+    $effect(() => {
+        const ratio = progressRatio;
+        void isHovering;
+        void isDragging;
+        if (!isPlaying || reducedMotion) {
+            drawWave(ratio, false);
         }
     });
 
-    // ~30fps animation loop ONLY while playing and motion is allowed; single redraw otherwise
+    // ~30fps RAF loop ONLY depends on isPlaying & reducedMotion (never torn down on 250ms ticks!)
     $effect(() => {
-        const playing = isPlaying;
-        const ratio = progressRatio;
-        const reduced = reducedMotion;
-
-        drawWave(ratio, playing && !reduced);
-
-        if (!playing || reduced) return;
+        if (!isPlaying || reducedMotion) return;
 
         let rafId = 0;
         let lastFrame = performance.now();
@@ -138,7 +179,7 @@
             if (now - lastFrame >= frameInterval) {
                 const dt = (now - lastFrame) / 1000;
                 lastFrame = now;
-                phase += dt * 5.2;
+                phase += dt * 5.0;
                 drawWave(progressRatio, true);
             }
             rafId = requestAnimationFrame(loop);
@@ -177,62 +218,53 @@
     }
 </script>
 
-<div class="wavy-progress">
-    <span class="time">{formatDuration(displayPositionMs)}</span>
-    <div
-        bind:this={containerEl}
-        class="canvas-wrap"
-        role="slider"
-        tabindex="0"
-        aria-label="Seek playback position"
-        aria-valuemin={0}
-        aria-valuemax={Math.round(durationMs / 1000)}
-        aria-valuenow={Math.round(displayPositionMs / 1000)}
-        onpointerdown={onPointerDown}
-        onpointermove={onPointerMove}
-        onpointerup={onPointerUp}
-        onpointercancel={() => {
-            isDragging = false;
-        }}
-        onkeydown={(e) => {
-            if (durationMs <= 0) return;
-            if (e.key === 'ArrowRight') onSeek(Math.min(durationMs, positionMs + 5000));
-            if (e.key === 'ArrowLeft') onSeek(Math.max(0, positionMs - 5000));
-        }}
-    >
-        <canvas bind:this={canvasEl} class="wave-canvas"></canvas>
-    </div>
-    <span class="time">{formatDuration(durationMs)}</span>
+<div
+    bind:this={containerEl}
+    class="wavy-flush"
+    role="slider"
+    tabindex="0"
+    aria-label="Seek playback position"
+    aria-valuemin={0}
+    aria-valuemax={Math.round(durationMs / 1000)}
+    aria-valuenow={Math.round(displayPositionMs / 1000)}
+    onpointerenter={() => {
+        isHovering = true;
+    }}
+    onpointerleave={() => {
+        isHovering = false;
+    }}
+    onpointerdown={onPointerDown}
+    onpointermove={onPointerMove}
+    onpointerup={onPointerUp}
+    onpointercancel={() => {
+        isDragging = false;
+    }}
+    onkeydown={(e) => {
+        if (durationMs <= 0) return;
+        if (e.key === 'ArrowRight') onSeek(Math.min(durationMs, positionMs + 5000));
+        if (e.key === 'ArrowLeft') onSeek(Math.max(0, positionMs - 5000));
+    }}
+>
+    <canvas bind:this={canvasEl} class="wave-canvas"></canvas>
 </div>
 
 <style>
-    .wavy-progress {
-        display: flex;
-        align-items: center;
-        gap: 10px;
+    .wavy-flush {
         width: 100%;
-    }
-
-    .time {
-        font-size: 11px;
-        font-variant-numeric: tabular-nums;
-        color: var(--text-muted);
-        min-width: 36px;
-        text-align: center;
-    }
-
-    .canvas-wrap {
-        flex: 1;
-        height: 22px;
+        height: 16px;
         cursor: pointer;
         display: flex;
         align-items: center;
         touch-action: none;
+        position: relative;
+        z-index: 5;
+        margin-top: -8px;
+        margin-bottom: -8px;
     }
 
     .wave-canvas {
         width: 100%;
-        height: 22px;
+        height: 16px;
         display: block;
     }
 </style>

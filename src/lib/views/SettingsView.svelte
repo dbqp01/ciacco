@@ -1,6 +1,13 @@
 <script lang="ts">
-    import { FolderPlus, RefreshCw, Trash2 } from 'lucide-svelte';
+    import { Select, Switch } from 'bits-ui';
+    import { ArrowLeft, Check, ChevronDown, FolderPlus, RefreshCw, Trash2 } from 'lucide-svelte';
     import { appStore } from '../stores/app.svelte';
+
+    interface Props {
+        onClose?: () => void;
+    }
+
+    let { onClose }: Props = $props();
 
     let newFolderPath = $state('');
 
@@ -15,6 +22,26 @@
         '#06b6d4',
     ];
 
+    const themeItems = [
+        { value: 'dark', label: 'Dark' },
+        { value: 'light', label: 'Light' },
+        { value: 'system', label: 'System' },
+    ];
+
+    const replayGainItems = [
+        { value: 'off', label: 'Off' },
+        { value: 'track', label: 'Track' },
+        { value: 'album', label: 'Album' },
+    ];
+
+    let themeLabel = $derived(
+        themeItems.find((i) => i.value === appStore.settings.theme)?.label ?? 'Dark',
+    );
+
+    let replayGainLabel = $derived(
+        replayGainItems.find((i) => i.value === appStore.settings.replayGainMode)?.label ?? 'Off',
+    );
+
     async function handleAddFolder(e: Event) {
         e.preventDefault();
         if (!newFolderPath.trim()) return;
@@ -26,12 +53,23 @@
 
 <section class="settings-view">
     <div class="settings-inner">
-        <h1>Settings</h1>
+        <div class="settings-head">
+            {#if onClose}
+                <button class="back-btn" onclick={onClose} title="Back to Collection">
+                    <ArrowLeft size={15} />
+                    <span>Back</span>
+                </button>
+            {/if}
+            <h1>Settings</h1>
+            {#if appStore.statusMessage}
+                <span class="status-pill">{appStore.statusMessage}</span>
+            {/if}
+        </div>
 
         <div class="card">
             <div class="card-head">
                 <div>
-                    <h2>Music Folders &amp; Indexing</h2>
+                    <h2>Music folders &amp; indexing</h2>
                     <p>Manage directories scanned into your Dopamine library.</p>
                 </div>
                 <button
@@ -51,11 +89,7 @@
                     placeholder="Add folder path (e.g. C:\Users\You\Music)"
                     bind:value={newFolderPath}
                 />
-                <button
-                    type="submit"
-                    class="secondary-btn"
-                    disabled={!newFolderPath.trim()}
-                >
+                <button type="submit" class="secondary-btn" disabled={!newFolderPath.trim()}>
                     <FolderPlus size={14} />
                     <span>Add</span>
                 </button>
@@ -68,7 +102,6 @@
                             <span class="truncate">{folder.path}</span>
                             <button
                                 class="icon-btn danger"
-                                title="Remove folder"
                                 aria-label="Remove folder"
                                 onclick={() => void appStore.removeMusicFolder(folder.id)}
                             >
@@ -90,39 +123,58 @@
                     <div class="label">Theme</div>
                     <div class="desc">Choose dark, light, or follow your OS theme.</div>
                 </div>
-                <select
-                    class="select-input"
+                <Select.Root
+                    type="single"
                     value={appStore.settings.theme}
-                    onchange={(e) => {
-                        const val = e.currentTarget.value as 'dark' | 'light' | 'system';
-                        void appStore.updateSettings({ theme: val });
+                    items={themeItems}
+                    onValueChange={(val) => {
+                        void appStore.updateSettings({ theme: val as 'dark' | 'light' | 'system' });
                     }}
                 >
-                    <option value="dark">Dark</option>
-                    <option value="light">Light</option>
-                    <option value="system">System</option>
-                </select>
+                    <Select.Trigger class="dopamine-select-trigger" aria-label="Theme">
+                        <span>{themeLabel}</span>
+                        <ChevronDown size={13} />
+                    </Select.Trigger>
+                    <Select.Portal>
+                        <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
+                            {#each themeItems as item (item.value)}
+                                <Select.Item
+                                    value={item.value}
+                                    label={item.label}
+                                    class="dopamine-menu-item"
+                                >
+                                    {#snippet children({ selected })}
+                                        <span>{item.label}</span>
+                                        {#if selected}
+                                            <Check size={13} />
+                                        {/if}
+                                    {/snippet}
+                                </Select.Item>
+                            {/each}
+                        </Select.Content>
+                    </Select.Portal>
+                </Select.Root>
             </div>
 
             <div class="setting-row">
                 <div>
-                    <div class="label">Dynamic Album Cover Accent</div>
+                    <div class="label">Dynamic album cover accent</div>
                     <div class="desc">Automatically adapt accent color to the current album art.</div>
                 </div>
-                <input
-                    type="checkbox"
-                    class="toggle"
+                <Switch.Root
+                    class="dp-switch"
                     checked={appStore.settings.followAlbumCoverColor}
-                    onchange={(e) =>
-                        void appStore.updateSettings({
-                            followAlbumCoverColor: e.currentTarget.checked,
-                        })}
-                />
+                    aria-label="Dynamic album cover accent"
+                    onCheckedChange={(checked) =>
+                        void appStore.updateSettings({ followAlbumCoverColor: checked })}
+                >
+                    <Switch.Thumb class="dp-switch-thumb" />
+                </Switch.Root>
             </div>
 
             <div class="setting-row">
                 <div>
-                    <div class="label">Fallback Accent Color</div>
+                    <div class="label">Fallback accent color</div>
                     <div class="desc">Used when no cover art is active or dynamic accent is off.</div>
                 </div>
                 <div class="swatches">
@@ -132,7 +184,6 @@
                             class:selected={appStore.settings.accentColor.toLowerCase() ===
                                 hex.toLowerCase()}
                             style="background:{hex}"
-                            title={hex}
                             aria-label={`Accent color ${hex}`}
                             onclick={() => void appStore.updateSettings({ accentColor: hex })}
                         ></button>
@@ -142,106 +193,106 @@
         </div>
 
         <div class="card">
-            <h2>Integrations &amp; Online Metadata</h2>
+            <h2>Integrations &amp; online metadata</h2>
 
             <div class="setting-row">
                 <div>
                     <div class="label">Discord Rich Presence</div>
                     <div class="desc">Show your currently playing track and album cover on Discord.</div>
                 </div>
-                <input
-                    type="checkbox"
-                    class="toggle"
+                <Switch.Root
+                    class="dp-switch"
                     checked={appStore.settings.enableDiscordRichPresence}
-                    onchange={(e) =>
-                        void appStore.updateSettings({
-                            enableDiscordRichPresence: e.currentTarget.checked,
-                        })}
-                />
+                    aria-label="Discord Rich Presence"
+                    onCheckedChange={(checked) =>
+                        void appStore.updateSettings({ enableDiscordRichPresence: checked })}
+                >
+                    <Switch.Thumb class="dp-switch-thumb" />
+                </Switch.Root>
             </div>
 
             <div class="setting-row">
                 <div>
-                    <div class="label">Download Lyrics Online (LRCLIB)</div>
+                    <div class="label">Download lyrics online (LRCLIB)</div>
                     <div class="desc">Fetch synced lyrics when not embedded or in a local .lrc file.</div>
                 </div>
-                <input
-                    type="checkbox"
-                    class="toggle"
+                <Switch.Root
+                    class="dp-switch"
                     checked={appStore.settings.downloadLyricsOnline}
-                    onchange={(e) =>
-                        void appStore.updateSettings({
-                            downloadLyricsOnline: e.currentTarget.checked,
-                        })}
-                />
+                    aria-label="Download lyrics online"
+                    onCheckedChange={(checked) =>
+                        void appStore.updateSettings({ downloadLyricsOnline: checked })}
+                >
+                    <Switch.Thumb class="dp-switch-thumb" />
+                </Switch.Root>
             </div>
 
             <div class="setting-row">
                 <div>
-                    <div class="label">Auto-save Downloaded Lyrics to .lrc</div>
+                    <div class="label">Auto-save downloaded lyrics to .lrc</div>
                     <div class="desc">Save fetched synced lyrics next to the audio file for offline use.</div>
                 </div>
-                <input
-                    type="checkbox"
-                    class="toggle"
+                <Switch.Root
+                    class="dp-switch"
                     checked={appStore.settings.saveLyricsToLrc}
-                    onchange={(e) =>
-                        void appStore.updateSettings({
-                            saveLyricsToLrc: e.currentTarget.checked,
-                        })}
-                />
+                    aria-label="Auto-save downloaded lyrics"
+                    onCheckedChange={(checked) =>
+                        void appStore.updateSettings({ saveLyricsToLrc: checked })}
+                >
+                    <Switch.Thumb class="dp-switch-thumb" />
+                </Switch.Root>
             </div>
 
             <div class="setting-row">
                 <div>
-                    <div class="label">Artist Info &amp; Similar Artists</div>
+                    <div class="label">Artist info &amp; similar artists</div>
                     <div class="desc">Fetch artist portraits, biographies, and similar artists.</div>
                 </div>
-                <input
-                    type="checkbox"
-                    class="toggle"
+                <Switch.Root
+                    class="dp-switch"
                     checked={appStore.settings.downloadArtistInformation}
-                    onchange={(e) =>
-                        void appStore.updateSettings({
-                            downloadArtistInformation: e.currentTarget.checked,
-                        })}
-                />
+                    aria-label="Artist info and similar artists"
+                    onCheckedChange={(checked) =>
+                        void appStore.updateSettings({ downloadArtistInformation: checked })}
+                >
+                    <Switch.Thumb class="dp-switch-thumb" />
+                </Switch.Root>
             </div>
         </div>
 
         <div class="card">
-            <h2>Playback &amp; Experience</h2>
+            <h2>Playback &amp; experience</h2>
 
             <div class="setting-row">
                 <div>
-                    <div class="label">Real-Time FFT Visualizer</div>
+                    <div class="label">Real-time FFT visualizer</div>
                     <div class="desc">Enable the spectrum visualizer tab in Now Playing.</div>
                 </div>
-                <input
-                    type="checkbox"
-                    class="toggle"
+                <Switch.Root
+                    class="dp-switch"
                     checked={appStore.settings.showVisualizer}
-                    onchange={(e) =>
-                        void appStore.updateSettings({
-                            showVisualizer: e.currentTarget.checked,
-                        })}
-                />
+                    aria-label="Real-time FFT visualizer"
+                    onCheckedChange={(checked) =>
+                        void appStore.updateSettings({ showVisualizer: checked })}
+                >
+                    <Switch.Thumb class="dp-switch-thumb" />
+                </Switch.Root>
             </div>
 
             <div class="setting-row">
                 <div>
-                    <div class="label">Gapless Playback</div>
+                    <div class="label">Gapless playback</div>
                     <div class="desc">Preload the next track in the queue for seamless transitions.</div>
                 </div>
-                <input
-                    type="checkbox"
-                    class="toggle"
+                <Switch.Root
+                    class="dp-switch"
                     checked={appStore.settings.gaplessPlayback}
-                    onchange={(e) =>
-                        void appStore.updateSettings({
-                            gaplessPlayback: e.currentTarget.checked,
-                        })}
-                />
+                    aria-label="Gapless playback"
+                    onCheckedChange={(checked) =>
+                        void appStore.updateSettings({ gaplessPlayback: checked })}
+                >
+                    <Switch.Thumb class="dp-switch-thumb" />
+                </Switch.Root>
             </div>
 
             <div class="setting-row">
@@ -249,18 +300,39 @@
                     <div class="label">ReplayGain</div>
                     <div class="desc">Normalize perceived loudness across tracks or albums.</div>
                 </div>
-                <select
-                    class="select-input"
+                <Select.Root
+                    type="single"
                     value={appStore.settings.replayGainMode}
-                    onchange={(e) => {
-                        const val = e.currentTarget.value as 'off' | 'track' | 'album';
-                        void appStore.updateSettings({ replayGainMode: val });
+                    items={replayGainItems}
+                    onValueChange={(val) => {
+                        void appStore.updateSettings({
+                            replayGainMode: val as 'off' | 'track' | 'album',
+                        });
                     }}
                 >
-                    <option value="off">Off</option>
-                    <option value="track">Track</option>
-                    <option value="album">Album</option>
-                </select>
+                    <Select.Trigger class="dopamine-select-trigger" aria-label="ReplayGain">
+                        <span>{replayGainLabel}</span>
+                        <ChevronDown size={13} />
+                    </Select.Trigger>
+                    <Select.Portal>
+                        <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
+                            {#each replayGainItems as item (item.value)}
+                                <Select.Item
+                                    value={item.value}
+                                    label={item.label}
+                                    class="dopamine-menu-item"
+                                >
+                                    {#snippet children({ selected })}
+                                        <span>{item.label}</span>
+                                        {#if selected}
+                                            <Check size={13} />
+                                        {/if}
+                                    {/snippet}
+                                </Select.Item>
+                            {/each}
+                        </Select.Content>
+                    </Select.Portal>
+                </Select.Root>
             </div>
         </div>
     </div>
@@ -270,36 +342,69 @@
     .settings-view {
         height: 100%;
         overflow-y: auto;
-        padding: 22px 26px 36px;
+        padding: 20px 26px 36px;
+        background: var(--bg-primary);
     }
 
     .settings-inner {
-        max-width: 760px;
+        max-width: 740px;
         margin: 0 auto;
         display: flex;
         flex-direction: column;
-        gap: 18px;
+        gap: 16px;
+    }
+
+    .settings-head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .back-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: var(--radius-sm);
+        background: var(--bg-side-pane);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+        font-size: 12.5px;
+    }
+
+    .back-btn:hover {
+        color: var(--text-primary);
+        border-color: var(--accent-color);
+    }
+
+    .status-pill {
+        margin-left: auto;
+        font-size: 12px;
+        color: var(--accent-color);
+        background: var(--accent-color-subtle);
+        padding: 3px 10px;
+        border-radius: 999px;
     }
 
     h1 {
-        font-size: 22px;
+        font-size: 20px;
         font-weight: 700;
         letter-spacing: -0.02em;
     }
 
     h2 {
-        font-size: 15px;
+        font-size: 14.5px;
         font-weight: 600;
     }
 
     .card {
-        background: var(--bg-card);
+        background: var(--bg-side-pane);
         border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-lg);
-        padding: 18px 20px;
+        border-radius: var(--radius-md);
+        padding: 16px 18px;
         display: flex;
         flex-direction: column;
-        gap: 14px;
+        gap: 12px;
     }
 
     .card-head {
@@ -310,7 +415,7 @@
     }
 
     .card-head p {
-        font-size: 12.5px;
+        font-size: 12px;
         color: var(--text-muted);
         margin-top: 2px;
     }
@@ -319,10 +424,10 @@
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 7px 14px;
+        padding: 6px 14px;
         border-radius: var(--radius-sm);
         background: var(--accent-color);
-        color: #ffffff;
+        color: var(--color-on-accent);
         font-size: 12.5px;
         font-weight: 500;
         flex-shrink: 0;
@@ -378,7 +483,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding: 8px 10px;
+        padding: 7px 10px;
         border-radius: var(--radius-sm);
         background: var(--bg-primary);
         border: 1px solid var(--border-subtle);
@@ -396,7 +501,7 @@
 
     .icon-btn.danger:hover {
         background: var(--bg-hover);
-        color: #ef4444;
+        color: var(--color-danger);
     }
 
     .muted-note {
@@ -414,7 +519,7 @@
     }
 
     .label {
-        font-size: 13.5px;
+        font-size: 13px;
         font-weight: 500;
     }
 
@@ -423,20 +528,40 @@
         color: var(--text-muted);
     }
 
-    .select-input {
-        height: 32px;
-        padding: 0 10px;
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--border-subtle);
-        background: var(--bg-primary);
-        outline: none;
+    /* bits-ui Switch */
+    .setting-row :global(.dp-switch) {
+        position: relative;
+        width: 38px;
+        height: 22px;
+        border-radius: 999px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-strong);
+        flex-shrink: 0;
+        padding: 2px;
+        display: inline-flex;
+        align-items: center;
+        transition:
+            background-color 180ms var(--ease-out-quart),
+            border-color 180ms var(--ease-out-quart);
     }
 
-    .toggle {
-        width: 18px;
-        height: 18px;
-        accent-color: var(--accent-color);
-        cursor: pointer;
+    .setting-row :global(.dp-switch[data-state='checked']) {
+        background: var(--accent-color);
+        border-color: var(--accent-color);
+    }
+
+    .setting-row :global(.dp-switch-thumb) {
+        display: block;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: var(--color-on-accent);
+        transform: translateX(0);
+        transition: transform 180ms var(--ease-out-quart);
+    }
+
+    .setting-row :global(.dp-switch[data-state='checked'] .dp-switch-thumb) {
+        transform: translateX(16px);
     }
 
     .swatches {
@@ -446,8 +571,8 @@
     }
 
     .swatch {
-        width: 22px;
-        height: 22px;
+        width: 21px;
+        height: 21px;
         border-radius: 50%;
         border: 2px solid transparent;
     }

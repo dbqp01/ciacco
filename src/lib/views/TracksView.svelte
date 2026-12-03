@@ -1,6 +1,8 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
-    import { ArrowDown, ArrowUp, Heart, Play, Plus } from 'lucide-svelte';
+    import { DropdownMenu } from 'bits-ui';
+    import { ArrowDown, ArrowUp, FolderPlus, Heart, Music, Play, Plus, Shuffle } from 'lucide-svelte';
+    import { untrack } from 'svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import { appStore } from '../stores/app.svelte';
@@ -13,13 +15,14 @@
         onBack?: () => void;
     }
 
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
     let { tracks, title = 'Tracks', subtitle, onBack }: Props = $props();
 
     type SortKey = 'title' | 'artist' | 'album' | 'year' | 'duration';
     let sortKey = $state<SortKey>('title');
     let sortDir = $state<'asc' | 'desc'>('asc');
     let scrollEl = $state<HTMLDivElement | null>(null);
-    let playlistMenuTrackId = $state<number | null>(null);
 
     let sourceTracks = $derived(tracks ?? appStore.filteredTracks);
 
@@ -29,11 +32,11 @@
         list.sort((a, b) => {
             switch (sortKey) {
                 case 'title':
-                    return (a.title || a.fileName).localeCompare(b.title || b.fileName) * mul;
+                    return collator.compare(a.title || a.fileName, b.title || b.fileName) * mul;
                 case 'artist':
-                    return formatTrackArtist(a).localeCompare(formatTrackArtist(b)) * mul;
+                    return collator.compare(formatTrackArtist(a), formatTrackArtist(b)) * mul;
                 case 'album':
-                    return a.albumTitle.localeCompare(b.albumTitle) * mul;
+                    return collator.compare(a.albumTitle, b.albumTitle) * mul;
                 case 'year':
                     return (a.year - b.year) * mul;
                 case 'duration':
@@ -46,14 +49,26 @@
     const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
         count: 0,
         getScrollElement: () => scrollEl,
-        estimateSize: () => 48,
-        overscan: 12,
+        estimateSize: () => 44,
+        overscan: 6,
     });
 
+    let lastCount = -1;
+    let lastScrollEl: HTMLDivElement | null = null;
+
+    // CRITICAL: Never read $virtualizer as a dependency inside $effect — setOptions() writes to
+    // the virtualizer store, which otherwise creates an infinite reactive scroll freeze in WebView2.
     $effect(() => {
-        $virtualizer.setOptions({
-            count: sortedTracks.length,
-            getScrollElement: () => scrollEl,
+        const count = sortedTracks.length;
+        const el = scrollEl;
+        if (count === lastCount && el === lastScrollEl) return;
+        lastCount = count;
+        lastScrollEl = el;
+        untrack(() => {
+            $virtualizer.setOptions({
+                count,
+                getScrollElement: () => el,
+            });
         });
     });
 
@@ -65,6 +80,13 @@
             sortDir = 'asc';
         }
     }
+
+    function playShuffled() {
+        if (sortedTracks.length === 0) return;
+        const idx = Math.floor(Math.random() * sortedTracks.length);
+        if (!appStore.playback.isShuffled) appStore.toggleShuffle();
+        void appStore.playTracks(sortedTracks, idx);
+    }
 </script>
 
 <section class="tracks-view">
@@ -73,22 +95,29 @@
             {#if onBack}
                 <button class="back-btn" onclick={onBack}>← Back</button>
             {/if}
-            <div>
+            <div class="title-group">
+                <span class="count-accent tabular-num">{sortedTracks.length.toLocaleString()}</span>
                 <h1>{title}</h1>
-                <p class="sub">
-                    {subtitle ?? `${sortedTracks.length.toLocaleString()} track${sortedTracks.length === 1 ? '' : 's'}`}
-                </p>
+                {#if subtitle}
+                    <span class="sub">{subtitle}</span>
+                {/if}
             </div>
         </div>
 
         {#if sortedTracks.length > 0}
-            <button
-                class="play-all-btn accent-transition"
-                onclick={() => void appStore.playTracks(sortedTracks, 0)}
-            >
-                <Play size={14} fill="currentColor" />
-                <span>Play All</span>
-            </button>
+            <div class="header-actions">
+                <button
+                    class="play-all-btn accent-transition"
+                    onclick={() => void appStore.playTracks(sortedTracks, 0)}
+                >
+                    <Play size={13} fill="currentColor" />
+                    <span>Play All</span>
+                </button>
+                <button class="shuffle-btn" title="Shuffle all" onclick={playShuffled}>
+                    <Shuffle size={13} />
+                    <span>Shuffle</span>
+                </button>
+            </div>
         {/if}
     </div>
 
@@ -127,23 +156,35 @@
         <span class="col-actions"></span>
     </div>
 
-    {#if sortedTracks.length === 0}
+    {#if appStore.isLoadingLibrary}
+        <div class="skeleton-list">
+            {#each Array(10) as _, idx (idx)}
+                <div class="skeleton-row"></div>
+            {/each}
+        </div>
+    {:else if sortedTracks.length === 0}
         <div class="empty">
-            No tracks found. Add a music folder in Settings and index your library.
+            <Music size={34} strokeWidth={1.3} />
+            <p class="empty-title">No tracks in your library</p>
+            <p class="empty-desc">Add a music folder to scan and index your audio collection.</p>
+            <button
+                class="empty-cta accent-transition"
+                onclick={() => appStore.setSection('folders')}
+            >
+                <FolderPlus size={14} />
+                <span>Add Music Folder</span>
+            </button>
         </div>
     {:else}
         <div bind:this={scrollEl} class="virtual-scroll">
-            <div
-                class="virtual-inner"
-                style="height: {$virtualizer.getTotalSize()}px;"
-            >
+            <div class="virtual-inner" style="height: {$virtualizer.getTotalSize()}px;">
                 {#each $virtualizer.getVirtualItems() as row (row.key)}
                     {@const track = sortedTracks[row.index]}
                     {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
                     <div
                         class="track-row"
                         class:current={isCurrent}
-                        style="height: {row.size}px; transform: translateY({row.start}px);"
+                        style="height: {row.size}px; transform: translate3d(0, {row.start}px, 0);"
                         role="button"
                         tabindex="0"
                         onclick={() => void appStore.playTracks(sortedTracks, row.index)}
@@ -154,15 +195,19 @@
                             }
                         }}
                     >
-                        <span class="col-num">{row.index + 1}</span>
+                        <span class="col-num tabular-num">{row.index + 1}</span>
                         <div class="col-title">
-                            <CoverArt artworkId={track.artworkId} size={32} rounded="sm" />
+                            <CoverArt artworkId={track.artworkId} size={30} rounded="sm" />
                             <span class="title-text truncate">{track.title || track.fileName}</span>
                         </div>
                         <span class="col-text truncate">{formatTrackArtist(track)}</span>
                         <span class="col-text truncate">{track.albumTitle || 'Unknown Album'}</span>
-                        <span class="col-right muted">{track.year > 0 ? track.year : '—'}</span>
-                        <span class="col-right muted">{formatDuration(track.durationMs)}</span>
+                        <span class="col-right muted tabular-num">
+                            {track.year > 0 ? track.year : '—'}
+                        </span>
+                        <span class="col-right muted tabular-num">
+                            {formatDuration(track.durationMs)}
+                        </span>
                         <div
                             class="col-actions"
                             role="presentation"
@@ -171,47 +216,44 @@
                             <button
                                 class="row-icon"
                                 class:loved={track.love === 1}
-                                title={track.love === 1 ? 'Unlove' : 'Love'}
-                                aria-label="Toggle love"
+                                aria-label={track.love === 1 ? 'Unlove track' : 'Love track'}
                                 onclick={() => void appStore.toggleTrackLove(track)}
                             >
                                 <Heart
-                                    size={14}
+                                    size={13}
                                     fill={track.love === 1 ? 'currentColor' : 'none'}
                                 />
                             </button>
                             {#if appStore.customPlaylists.length > 0}
-                                <div class="pl-wrap">
-                                    <button
+                                <DropdownMenu.Root>
+                                    <DropdownMenu.Trigger
                                         class="row-icon"
-                                        title="Add to playlist"
                                         aria-label="Add to playlist"
-                                        onclick={() => {
-                                            playlistMenuTrackId =
-                                                playlistMenuTrackId === track.id ? null : track.id;
-                                        }}
                                     >
                                         <Plus size={14} />
-                                    </button>
-                                    {#if playlistMenuTrackId === track.id}
-                                        <div class="pl-menu">
+                                    </DropdownMenu.Trigger>
+                                    <DropdownMenu.Portal>
+                                        <DropdownMenu.Content
+                                            class="dopamine-menu-content"
+                                            sideOffset={6}
+                                            align="end"
+                                        >
                                             {#each appStore.customPlaylists as pl (pl.id)}
-                                                <button
-                                                    class="pl-menu-item truncate"
-                                                    onclick={() => {
+                                                <DropdownMenu.Item
+                                                    class="dopamine-menu-item truncate"
+                                                    onSelect={() => {
                                                         appStore.addTrackToCustomPlaylist(
                                                             pl.id,
                                                             track.id,
                                                         );
-                                                        playlistMenuTrackId = null;
                                                     }}
                                                 >
                                                     + {pl.name}
-                                                </button>
+                                                </DropdownMenu.Item>
                                             {/each}
-                                        </div>
-                                    {/if}
-                                </div>
+                                        </DropdownMenu.Content>
+                                    </DropdownMenu.Portal>
+                                </DropdownMenu.Root>
                             {/if}
                         </div>
                     </div>
@@ -226,15 +268,16 @@
         display: flex;
         flex-direction: column;
         height: 100%;
-        padding: 18px 22px 0;
+        padding: 14px 20px 0;
         overflow: hidden;
+        background: var(--bg-primary);
     }
 
     .view-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin-bottom: 14px;
+        margin-bottom: 10px;
         gap: 12px;
         flex-shrink: 0;
     }
@@ -242,15 +285,27 @@
     .heading-left {
         display: flex;
         align-items: center;
-        gap: 12px;
+        gap: 10px;
+    }
+
+    .title-group {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+    }
+
+    .count-accent {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--accent-color);
     }
 
     .back-btn {
-        padding: 6px 10px;
+        padding: 5px 10px;
         border-radius: var(--radius-sm);
         background: var(--bg-elevated);
         color: var(--text-secondary);
-        font-size: 12.5px;
+        font-size: 12px;
     }
 
     .back-btn:hover {
@@ -258,25 +313,31 @@
     }
 
     h1 {
-        font-size: 20px;
-        font-weight: 700;
-        letter-spacing: -0.02em;
+        font-size: 15px;
+        font-weight: 500;
+        color: var(--text-secondary);
     }
 
     .sub {
-        font-size: 12.5px;
+        font-size: 12px;
         color: var(--text-muted);
+    }
+
+    .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
     }
 
     .play-all-btn {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 7px 14px;
+        padding: 5px 14px;
         border-radius: 999px;
         background: var(--accent-color);
-        color: #ffffff;
-        font-size: 12.5px;
+        color: var(--color-on-accent, #ffffff);
+        font-size: 12px;
         font-weight: 600;
     }
 
@@ -284,21 +345,36 @@
         background: var(--accent-color-hover);
     }
 
+    .shuffle-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: var(--bg-side-pane);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+        font-size: 12px;
+    }
+
+    .shuffle-btn:hover {
+        color: var(--text-primary);
+        border-color: var(--border-strong);
+    }
+
     .table-head,
     .track-row {
         display: grid;
-        grid-template-columns: 44px minmax(180px, 2.2fr) minmax(120px, 1.4fr) minmax(120px, 1.4fr) 62px 64px 66px;
+        grid-template-columns: 42px minmax(180px, 2.2fr) minmax(120px, 1.4fr) minmax(120px, 1.4fr) 58px 66px 64px;
         align-items: center;
         gap: 10px;
-        padding: 0 12px;
+        padding: 0 10px;
     }
 
     .table-head {
-        height: 34px;
-        font-size: 11.5px;
+        height: 32px;
+        font-size: 12px;
         font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
         color: var(--text-muted);
         border-bottom: 1px solid var(--border-subtle);
         flex-shrink: 0;
@@ -319,20 +395,20 @@
     .col-right {
         justify-content: flex-end;
         text-align: right;
-        font-variant-numeric: tabular-nums;
     }
 
     .col-num {
         text-align: right;
         color: var(--text-muted);
-        font-size: 12px;
-        font-variant-numeric: tabular-nums;
+        font-size: 11.5px;
     }
 
     .virtual-scroll {
         flex: 1;
         overflow-y: auto;
         position: relative;
+        overflow-anchor: none;
+        contain: strict;
     }
 
     .virtual-inner {
@@ -347,6 +423,8 @@
         width: 100%;
         border-radius: var(--radius-sm);
         cursor: pointer;
+        contain: layout style paint;
+        will-change: transform;
     }
 
     .track-row:hover {
@@ -354,7 +432,7 @@
     }
 
     .track-row.current {
-        background: var(--accent-color-muted);
+        background: var(--accent-color-subtle);
     }
 
     .track-row.current .title-text,
@@ -382,7 +460,7 @@
 
     .muted {
         color: var(--text-muted);
-        font-size: 12.5px;
+        font-size: 12px;
     }
 
     .col-actions {
@@ -392,7 +470,7 @@
         gap: 4px;
     }
 
-    .row-icon {
+    .col-actions :global(.row-icon) {
         width: 26px;
         height: 26px;
         border-radius: var(--radius-sm);
@@ -401,55 +479,60 @@
         color: var(--text-muted);
     }
 
-    .row-icon:hover {
+    .col-actions :global(.row-icon:hover) {
         background: var(--bg-active);
         color: var(--text-primary);
     }
 
-    .row-icon.loved {
-        color: #f43f5e;
+    .col-actions :global(.row-icon.loved) {
+        color: var(--color-love, #f43f5e);
     }
 
-    .pl-wrap {
-        position: relative;
-    }
-
-    .pl-menu {
-        position: absolute;
-        right: 0;
-        top: 28px;
-        min-width: 150px;
-        max-width: 200px;
-        background: var(--bg-elevated);
-        border: 1px solid var(--border-strong);
-        border-radius: var(--radius-sm);
-        box-shadow: var(--shadow-md);
-        padding: 4px;
-        z-index: 30;
+    .skeleton-list {
+        flex: 1;
         display: flex;
         flex-direction: column;
-        gap: 2px;
-    }
-
-    .pl-menu-item {
-        padding: 6px 8px;
-        border-radius: 4px;
-        font-size: 12px;
-        text-align: left;
-        color: var(--text-primary);
-    }
-
-    .pl-menu-item:hover {
-        background: var(--accent-color-muted);
-        color: var(--accent-color);
+        gap: 8px;
+        padding: 12px 4px;
     }
 
     .empty {
         flex: 1;
-        display: grid;
-        place-items: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
         color: var(--text-muted);
         padding: 32px;
         text-align: center;
+    }
+
+    .empty-title {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--text-primary);
+    }
+
+    .empty-desc {
+        font-size: 12.5px;
+        max-width: 340px;
+    }
+
+    .empty-cta {
+        margin-top: 6px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: var(--accent-color);
+        color: var(--color-on-accent, #ffffff);
+        font-size: 12.5px;
+        font-weight: 600;
+    }
+
+    .empty-cta:hover {
+        background: var(--accent-color-hover);
     }
 </style>

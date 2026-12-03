@@ -60,7 +60,6 @@
         }, 3000);
     }
 
-    // Auto-center active line when it changes (unless user manually scrolled in the last 3s)
     $effect(() => {
         const idx = activeLineIndex;
         const paused = manualScrollPaused;
@@ -79,7 +78,6 @@
         });
     });
 
-    // Reset auto-scroll tracker when lyrics object changes
     $effect(() => {
         void lyrics;
         lastAutoScrolledIndex = -1;
@@ -122,18 +120,12 @@
             {/each}
             <div class="lyrics-spacer"></div>
         </div>
-        <div class="lyrics-meta">
-            <span>Source: {lyrics.source.toUpperCase()}</span>
-            {#if manualScrollPaused}
-                <span class="pause-pill">Auto-scroll paused</span>
-            {/if}
-        </div>
+        {#if manualScrollPaused}
+            <div class="pause-pill">Auto-scroll paused</div>
+        {/if}
     {:else if lyrics && lyrics.text.trim().length > 0}
         <div class="unsynced-viewport">
             <pre class="plain-lyrics">{lyrics.text}</pre>
-            <div class="lyrics-meta">
-                <span>Source: {lyrics.source.toUpperCase()} (Unsynced)</span>
-            </div>
         </div>
     {:else}
         <div class="state-box">
@@ -159,28 +151,28 @@
     .synced-viewport {
         flex: 1;
         overflow-y: auto;
-        padding: 0 28px;
+        padding: 0 24px;
         display: flex;
         flex-direction: column;
-        align-items: center;
-        gap: 14px;
+        align-items: flex-start;
+        gap: 16px;
         scrollbar-width: none;
         -webkit-mask-image: linear-gradient(
             to bottom,
             transparent 0%,
-            rgba(0, 0, 0, 0.9) 16%,
-            #000000 32%,
-            #000000 68%,
-            rgba(0, 0, 0, 0.9) 84%,
+            rgba(0, 0, 0, 0.9) 14%,
+            #000000 30%,
+            #000000 70%,
+            rgba(0, 0, 0, 0.9) 86%,
             transparent 100%
         );
         mask-image: linear-gradient(
             to bottom,
             transparent 0%,
-            rgba(0, 0, 0, 0.9) 16%,
-            #000000 32%,
-            #000000 68%,
-            rgba(0, 0, 0, 0.9) 84%,
+            rgba(0, 0, 0, 0.9) 14%,
+            #000000 30%,
+            #000000 70%,
+            rgba(0, 0, 0, 0.9) 86%,
             transparent 100%
         );
     }
@@ -190,24 +182,22 @@
     }
 
     .lyrics-spacer {
-        height: 38%;
+        height: 40%;
         flex-shrink: 0;
     }
 
     .lyric-line {
-        max-width: 680px;
         width: 100%;
-        text-align: center;
-        font-size: 23px;
+        text-align: left;
+        font-size: 26px;
         font-weight: 700;
-        line-height: 1.35;
+        line-height: 1.32;
         letter-spacing: -0.02em;
         color: var(--text-primary);
-        padding: 6px 12px;
-        border-radius: var(--radius-md);
+        padding: 4px 0;
         opacity: 0.34;
-        transform: scale(0.94);
-        transform-origin: center center;
+        transform: scale(0.96);
+        transform-origin: left center;
         will-change: transform, opacity;
         transition:
             transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -224,48 +214,35 @@
 
     .lyric-line.active {
         opacity: 1;
-        transform: scale(1.04);
+        transform: scale(1.03);
         color: var(--text-primary);
-        text-shadow: 0 2px 20px var(--accent-color-muted);
+        text-shadow: 0 2px 24px var(--accent-color-muted);
     }
 
     .unsynced-viewport {
         flex: 1;
         overflow-y: auto;
-        padding: 24px 32px;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
+        padding: 16px 24px 36px;
     }
 
     .plain-lyrics {
-        max-width: 640px;
-        width: 100%;
         white-space: pre-wrap;
         font-family: inherit;
-        font-size: 16px;
-        line-height: 1.75;
+        font-size: 17px;
+        line-height: 1.8;
         color: var(--text-primary);
-        text-align: center;
-    }
-
-    .lyrics-meta {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 12px;
-        padding: 8px 16px;
-        font-size: 11px;
-        color: var(--text-muted);
-        flex-shrink: 0;
     }
 
     .pause-pill {
-        padding: 2px 8px;
+        position: absolute;
+        bottom: 12px;
+        right: 20px;
+        padding: 4px 10px;
         border-radius: 999px;
         background: var(--accent-color-muted);
         color: var(--accent-color);
-        font-weight: 500;
+        font-size: 11.5px;
+        font-weight: 600;
     }
 
     .state-box {
@@ -284,7 +261,7 @@
         gap: 6px;
         padding: 7px 14px;
         border-radius: var(--radius-sm);
-        background: var(--bg-elevated);
+        background: var(--bg-hover);
         border: 1px solid var(--border-subtle);
         color: var(--text-primary);
         font-size: 12.5px;

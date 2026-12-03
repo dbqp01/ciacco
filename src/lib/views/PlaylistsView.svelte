@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { ListMusic, Play, Plus, Trash2, X } from 'lucide-svelte';
+    import { ListMusic, Play, Plus, Shuffle, Trash2, X } from 'lucide-svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import { appStore } from '../stores/app.svelte';
@@ -50,12 +50,20 @@
         appStore.createCustomPlaylist(newPlaylistName);
         newPlaylistName = '';
     }
+
+    function playShuffled() {
+        if (selectedTracks.length === 0) return;
+        const idx = Math.floor(Math.random() * selectedTracks.length);
+        if (!appStore.playback.isShuffled) appStore.toggleShuffle();
+        void appStore.playTracks(selectedTracks, idx);
+    }
 </script>
 
-<section class="playlists-view">
-    <div class="sidebar-col">
-        <div class="col-header">
-            <h1>Playlists</h1>
+<section class="playlists-split">
+    <aside class="sidebar-col">
+        <div class="pane-head">
+            <span class="pane-count">{appStore.customPlaylists.length}</span>
+            <span class="pane-title">Playlists</span>
         </div>
 
         <form class="create-form" onsubmit={handleCreate}>
@@ -96,7 +104,7 @@
                         if (e.key === 'Enter') appStore.selectedPlaylistId = pl.id;
                     }}
                 >
-                    <ListMusic size={16} />
+                    <ListMusic size={15} />
                     <div class="pl-meta">
                         <div class="pl-name truncate">{pl.name}</div>
                         <div class="pl-count">{pl.trackIds.length} tracks</div>
@@ -119,7 +127,7 @@
                 <div class="section-divider">Library Playlists</div>
                 {#each appStore.backendPlaylists as bpl (bpl.path)}
                     <div class="pl-item readonly">
-                        <ListMusic size={16} />
+                        <ListMusic size={15} />
                         <div class="pl-meta">
                             <div class="pl-name truncate">{bpl.name}</div>
                             <div class="pl-count">{bpl.trackCount} tracks · {bpl.folderName}</div>
@@ -128,14 +136,16 @@
                 {/each}
             {/if}
         </div>
-    </div>
+    </aside>
 
     <div class="detail-col">
         {#if selectedCustom}
             <div class="detail-header">
                 <div>
                     <h2>{selectedCustom.name}</h2>
-                    <p class="sub">{selectedTracks.length} track{selectedTracks.length === 1 ? '' : 's'}</p>
+                    <p class="sub">
+                        {selectedTracks.length} track{selectedTracks.length === 1 ? '' : 's'}
+                    </p>
                 </div>
                 <div class="detail-actions">
                     <button
@@ -144,16 +154,24 @@
                             showTrackPicker = !showTrackPicker;
                         }}
                     >
-                        <Plus size={14} />
-                        <span>{showTrackPicker ? 'Done Adding' : 'Add Tracks'}</span>
+                        <Plus size={13} />
+                        <span>{showTrackPicker ? 'Done' : 'Add Tracks'}</span>
                     </button>
                     {#if selectedTracks.length > 0}
                         <button
                             class="play-btn accent-transition"
                             onclick={() => void appStore.playTracks(selectedTracks, 0)}
                         >
-                            <Play size={14} fill="currentColor" />
-                            <span>Play All</span>
+                            <Play size={13} fill="currentColor" />
+                            <span>Play</span>
+                        </button>
+                        <button
+                            class="shuffle-icon"
+                            title="Shuffle playlist"
+                            aria-label="Shuffle playlist"
+                            onclick={playShuffled}
+                        >
+                            <Shuffle size={14} />
                         </button>
                     {/if}
                 </div>
@@ -188,7 +206,7 @@
                                                 track.id,
                                             )}
                                     >
-                                        <Plus size={13} />
+                                        <Plus size={12} />
                                         <span>Add</span>
                                     </button>
                                 </div>
@@ -200,13 +218,15 @@
 
             {#if selectedTracks.length === 0}
                 <div class="empty">
-                    This playlist is empty. Click "Add Tracks" above or use the + icon in the Tracks view.
+                    This playlist is empty. Click "Add Tracks" above or use the + icon in Tracks.
                 </div>
             {:else}
                 <div class="track-list">
                     {#each selectedTracks as track, i (`${track.id}-${i}`)}
+                        {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
                         <div
                             class="track-row"
+                            class:current={isCurrent}
                             role="button"
                             tabindex="0"
                             onclick={() => void appStore.playTracks(selectedTracks, i)}
@@ -215,7 +235,7 @@
                             }}
                         >
                             <span class="num">{i + 1}</span>
-                            <CoverArt artworkId={track.artworkId} size={34} rounded="sm" />
+                            <CoverArt artworkId={track.artworkId} size={32} rounded="sm" />
                             <div class="t-meta">
                                 <div class="t-title truncate">{track.title || track.fileName}</div>
                                 <div class="t-artist truncate">{formatTrackArtist(track)}</div>
@@ -233,7 +253,7 @@
                                     );
                                 }}
                             >
-                                <X size={14} />
+                                <X size={13} />
                             </button>
                         </div>
                     {/each}
@@ -246,30 +266,45 @@
 </section>
 
 <style>
-    .playlists-view {
+    .playlists-split {
         display: grid;
         grid-template-columns: 260px 1fr;
         height: 100%;
+        width: 100%;
         overflow: hidden;
     }
 
     .sidebar-col {
+        background: var(--bg-side-pane);
         border-right: 1px solid var(--border-subtle);
-        padding: 18px 14px;
+        padding: 14px 10px;
         display: flex;
         flex-direction: column;
-        gap: 12px;
+        gap: 10px;
         overflow: hidden;
     }
 
-    h1 {
-        font-size: 20px;
+    .pane-head {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        padding: 0 6px;
+    }
+
+    .pane-count {
+        font-size: 13px;
         font-weight: 700;
-        letter-spacing: -0.02em;
+        color: var(--accent-color);
+    }
+
+    .pane-title {
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--text-secondary);
     }
 
     h2 {
-        font-size: 18px;
+        font-size: 17px;
         font-weight: 700;
     }
 
@@ -281,17 +316,19 @@
     .create-form {
         display: flex;
         gap: 6px;
+        padding: 0 4px;
     }
 
     .name-input {
         flex: 1;
-        height: 34px;
+        height: 32px;
         padding: 0 10px;
         border-radius: var(--radius-sm);
         border: 1px solid var(--border-subtle);
-        background: var(--bg-secondary);
+        background: var(--bg-primary);
         outline: none;
         min-width: 0;
+        font-size: 12.5px;
     }
 
     .name-input:focus {
@@ -299,8 +336,8 @@
     }
 
     .create-btn {
-        width: 34px;
-        height: 34px;
+        width: 32px;
+        height: 32px;
         border-radius: var(--radius-sm);
         background: var(--accent-color);
         color: #ffffff;
@@ -314,22 +351,22 @@
         overflow-y: auto;
         display: flex;
         flex-direction: column;
-        gap: 4px;
+        gap: 2px;
     }
 
     .section-divider {
-        font-size: 11px;
+        font-size: 10.5px;
         text-transform: uppercase;
-        letter-spacing: 0.05em;
+        letter-spacing: 0.06em;
         color: var(--text-muted);
-        padding: 10px 6px 4px;
+        padding: 10px 8px 4px;
     }
 
     .pl-item {
         display: flex;
         align-items: center;
         gap: 10px;
-        padding: 8px 10px;
+        padding: 7px 10px;
         border-radius: var(--radius-sm);
         color: var(--text-secondary);
         cursor: pointer;
@@ -379,10 +416,11 @@
     }
 
     .detail-col {
-        padding: 18px 22px;
+        background: var(--bg-primary);
+        padding: 16px 20px;
         display: flex;
         flex-direction: column;
-        gap: 14px;
+        gap: 12px;
         overflow: hidden;
     }
 
@@ -391,6 +429,8 @@
         align-items: center;
         justify-content: space-between;
         gap: 12px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--border-subtle);
     }
 
     .detail-actions {
@@ -403,11 +443,11 @@
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        padding: 7px 12px;
+        padding: 5px 12px;
         border-radius: 999px;
-        background: var(--bg-elevated);
+        background: var(--bg-side-pane);
         border: 1px solid var(--border-subtle);
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 500;
     }
 
@@ -419,39 +459,54 @@
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 7px 14px;
+        padding: 5px 14px;
         border-radius: 999px;
         background: var(--accent-color);
         color: #ffffff;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
+    }
+
+    .shuffle-icon {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        color: var(--text-secondary);
+    }
+
+    .shuffle-icon:hover {
+        background: var(--bg-hover);
+        color: var(--text-primary);
     }
 
     .picker-panel {
         border: 1px solid var(--border-subtle);
-        background: var(--bg-secondary);
+        background: var(--bg-side-pane);
         border-radius: var(--radius-md);
         padding: 10px;
         display: flex;
         flex-direction: column;
         gap: 8px;
-        max-height: 240px;
+        max-height: 230px;
     }
 
     .picker-search {
-        height: 32px;
+        height: 30px;
         padding: 0 10px;
         border-radius: var(--radius-sm);
         border: 1px solid var(--border-subtle);
         background: var(--bg-primary);
         outline: none;
+        font-size: 12.5px;
     }
 
     .picker-list {
         overflow-y: auto;
         display: flex;
         flex-direction: column;
-        gap: 4px;
+        gap: 3px;
     }
 
     .picker-row {
@@ -507,8 +562,8 @@
     .track-row {
         display: flex;
         align-items: center;
-        gap: 12px;
-        padding: 7px 10px;
+        gap: 10px;
+        padding: 6px 8px;
         border-radius: var(--radius-sm);
         cursor: pointer;
     }
@@ -517,11 +572,22 @@
         background: var(--bg-hover);
     }
 
+    .track-row.current {
+        background: var(--accent-color-subtle);
+    }
+
+    .track-row.current .t-title,
+    .track-row.current .num {
+        color: var(--accent-color);
+        font-weight: 600;
+    }
+
     .num {
         width: 24px;
         text-align: right;
-        font-size: 12px;
+        font-size: 11.5px;
         color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
     }
 
     .t-meta {
@@ -530,27 +596,33 @@
     }
 
     .t-title {
+        font-size: 13px;
         font-weight: 500;
     }
 
     .t-artist {
-        font-size: 12px;
-        color: var(--text-secondary);
+        font-size: 11.5px;
+        color: var(--text-muted);
     }
 
     .t-dur {
-        font-size: 12px;
+        font-size: 11.5px;
         color: var(--text-muted);
         font-variant-numeric: tabular-nums;
     }
 
     .rm-btn {
-        width: 26px;
-        height: 26px;
+        width: 24px;
+        height: 24px;
         border-radius: var(--radius-sm);
         display: grid;
         place-items: center;
         color: var(--text-muted);
+        opacity: 0;
+    }
+
+    .track-row:hover .rm-btn {
+        opacity: 1;
     }
 
     .rm-btn:hover {

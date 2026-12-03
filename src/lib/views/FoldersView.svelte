@@ -1,165 +1,444 @@
 <script lang="ts">
-    import { FolderOpen, FolderPlus, Play, Trash2 } from 'lucide-svelte';
+    import {
+        ChevronRight,
+        CornerLeftUp,
+        Folder as FolderIcon,
+        FolderOpen,
+        FolderPlus,
+        Heart,
+        Play,
+        Shuffle,
+        Trash2,
+    } from 'lucide-svelte';
+    import { formatDuration, formatTrackArtist } from '../api';
+    import CoverArt from '../components/CoverArt.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Folder, Track } from '../types';
-    import TracksView from './TracksView.svelte';
 
     let newFolderPath = $state('');
-    let folders = $derived(appStore.filteredFolders);
+    let showAddForm = $state(false);
+    let currentSubPath = $state('');
+    let includeSubfolders = $state(true);
 
-    let selectedFolder = $derived<Folder | null>(
+    let folders = $derived(appStore.folders);
+
+    let activeRoot = $derived<Folder | null>(
         appStore.selectedFolderPath
-            ? appStore.folders.find((f) => f.path === appStore.selectedFolderPath) ?? null
-            : null,
+            ? folders.find((f) => f.path === appStore.selectedFolderPath) ?? folders[0] ?? null
+            : folders[0] ?? null,
     );
 
     function normalizePath(p: string): string {
-        return p.replace(/\\/g, '/').toLowerCase();
+        return p.replace(/\\/g, '/').replace(/\/+$/, '');
     }
 
-    function getFolderTracks(folderPath: string): Track[] {
-        const prefix = normalizePath(folderPath);
-        return appStore.tracks.filter((t) => normalizePath(t.path).startsWith(prefix));
+    function folderDisplayName(p: string): string {
+        const norm = normalizePath(p);
+        const idx = norm.lastIndexOf('/');
+        return idx >= 0 ? norm.slice(idx + 1) || norm : norm;
     }
 
-    let selectedFolderTracks = $derived<Track[]>(
-        selectedFolder ? getFolderTracks(selectedFolder.path) : [],
-    );
+    // All tracks under the active root folder
+    let rootTracks = $derived.by<Track[]>(() => {
+        if (!activeRoot) return [];
+        const rootNorm = normalizePath(activeRoot.path).toLowerCase();
+        const rootPrefix = rootNorm + '/';
+        return appStore.filteredTracks.filter((t) => {
+            const norm = normalizePath(t.path).toLowerCase();
+            return norm.startsWith(rootPrefix) || norm === rootNorm;
+        });
+    });
+
+    interface SubfolderEntry {
+        name: string;
+        relPath: string;
+        trackCount: number;
+    }
+
+    // Immediate child subdirectories of (activeRoot + currentSubPath)
+    let childSubfolders = $derived.by<SubfolderEntry[]>(() => {
+        if (!activeRoot) return [];
+        const rootNorm = normalizePath(activeRoot.path);
+        const baseNorm = currentSubPath ? `${rootNorm}/${currentSubPath}` : rootNorm;
+        const baseLower = baseNorm.toLowerCase() + '/';
+
+        const counts = new Map<string, { name: string; relPath: string; count: number }>();
+
+        for (const t of rootTracks) {
+            const fullNorm = normalizePath(t.path);
+            const fullLower = fullNorm.toLowerCase();
+            if (!fullLower.startsWith(baseLower)) continue;
+
+            const remainder = fullNorm.slice(baseNorm.length + 1);
+            const slashIdx = remainder.indexOf('/');
+            if (slashIdx === -1) continue; // direct file, not inside a subfolder
+
+            const childName = remainder.slice(0, slashIdx);
+            const key = childName.toLowerCase();
+            const relPath = currentSubPath ? `${currentSubPath}/${childName}` : childName;
+            const existing = counts.get(key);
+            if (existing) {
+                existing.count += 1;
+            } else {
+                counts.set(key, { name: childName, relPath, count: 1 });
+            }
+        }
+
+        return Array.from(counts.values())
+            .map((v) => ({ name: v.name, relPath: v.relPath, trackCount: v.count }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+    });
+
+    // Breadcrumb segments inside activeRoot
+    let breadcrumbs = $derived.by<{ label: string; relPath: string }[]>(() => {
+        if (!activeRoot) return [];
+        const crumbs: { label: string; relPath: string }[] = [
+            { label: folderDisplayName(activeRoot.path), relPath: '' },
+        ];
+        if (!currentSubPath) return crumbs;
+        const parts = currentSubPath.split('/').filter(Boolean);
+        let acc = '';
+        for (const part of parts) {
+            acc = acc ? `${acc}/${part}` : part;
+            crumbs.push({ label: part, relPath: acc });
+        }
+        return crumbs;
+    });
+
+    // Tracks matching the currently browsed folder/subfolder
+    let activeTracks = $derived.by<Track[]>(() => {
+        if (!activeRoot) return [];
+        const rootNorm = normalizePath(activeRoot.path);
+        const baseNorm = currentSubPath ? `${rootNorm}/${currentSubPath}` : rootNorm;
+        const baseLower = baseNorm.toLowerCase() + '/';
+
+        return rootTracks
+            .filter((t) => {
+                const fullNorm = normalizePath(t.path);
+                const fullLower = fullNorm.toLowerCase();
+                if (!fullLower.startsWith(baseLower)) return false;
+                if (includeSubfolders) return true;
+                const remainder = fullNorm.slice(baseNorm.length + 1);
+                return !remainder.includes('/');
+            })
+            .sort((a, b) => a.path.localeCompare(b.path));
+    });
+
+    function selectRoot(folder: Folder) {
+        appStore.selectedFolderPath = folder.path;
+        currentSubPath = '';
+    }
+
+    function navigateUp() {
+        if (!currentSubPath) return;
+        const idx = currentSubPath.lastIndexOf('/');
+        currentSubPath = idx >= 0 ? currentSubPath.slice(0, idx) : '';
+    }
 
     async function handleAddFolder(e: Event) {
         e.preventDefault();
         if (!newFolderPath.trim()) return;
         const path = newFolderPath.trim();
         newFolderPath = '';
+        showAddForm = false;
         await appStore.addMusicFolder(path);
+        appStore.selectedFolderPath = path;
+        currentSubPath = '';
+    }
+
+    function playShuffled() {
+        if (activeTracks.length === 0) return;
+        const idx = Math.floor(Math.random() * activeTracks.length);
+        if (!appStore.playback.isShuffled) appStore.toggleShuffle();
+        void appStore.playTracks(activeTracks, idx);
     }
 </script>
 
-{#if selectedFolder}
-    <TracksView
-        tracks={selectedFolderTracks}
-        title={selectedFolder.path}
-        subtitle={`${selectedFolderTracks.length} track${selectedFolderTracks.length === 1 ? '' : 's'}`}
-        onBack={() => {
-            appStore.selectedFolderPath = null;
-        }}
-    />
-{:else}
-    <section class="folders-view">
-        <div class="view-header">
-            <div>
-                <h1>Folders</h1>
-                <p class="sub">{folders.length} monitored music folder{folders.length === 1 ? '' : 's'}</p>
+<section class="folders-split">
+    <!-- Left pane: Monitored root folders & nested subfolder browser -->
+    <aside class="folder-pane">
+        <div class="pane-head">
+            <div class="head-left">
+                <span class="pane-count">{folders.length}</span>
+                <span class="pane-title">Folders</span>
             </div>
+            <button
+                class="add-toggle-btn"
+                title="Add music folder"
+                aria-label="Add music folder"
+                onclick={() => {
+                    showAddForm = !showAddForm;
+                }}
+            >
+                <FolderPlus size={15} />
+            </button>
         </div>
 
-        <form class="add-form" onsubmit={handleAddFolder}>
-            <input
-                type="text"
-                class="path-input"
-                placeholder="Enter music folder path (e.g. C:\Users\You\Music)"
-                bind:value={newFolderPath}
-            />
-            <button type="submit" class="add-btn accent-transition" disabled={!newFolderPath.trim()}>
-                <FolderPlus size={15} />
-                <span>Add Folder</span>
-            </button>
-        </form>
+        {#if showAddForm || folders.length === 0}
+            <form class="add-form" onsubmit={handleAddFolder}>
+                <input
+                    type="text"
+                    class="path-input"
+                    placeholder="C:\Users\You\Music"
+                    bind:value={newFolderPath}
+                />
+                <button
+                    type="submit"
+                    class="add-submit accent-transition"
+                    disabled={!newFolderPath.trim()}
+                >
+                    Add
+                </button>
+            </form>
+        {/if}
 
         {#if folders.length === 0}
-            <div class="empty">
-                No music folders added yet. Enter a folder path above to index your audio files.
+            <div class="empty-pane">
+                No music folders added yet. Enter a folder path above to scan your collection.
             </div>
         {:else}
-            <div class="folder-list">
+            <!-- Root folders selector strip -->
+            <div class="roots-section">
+                <div class="section-label">Monitored Roots</div>
                 {#each folders as folder (folder.id)}
-                    {@const count = getFolderTracks(folder.path).length}
+                    {@const isActive = activeRoot?.id === folder.id}
                     <div
-                        class="folder-row"
+                        class="root-row"
+                        class:active={isActive}
                         role="button"
                         tabindex="0"
-                        onclick={() => {
-                            appStore.selectedFolderPath = folder.path;
-                        }}
+                        title={folder.path}
+                        onclick={() => selectRoot(folder)}
                         onkeydown={(e) => {
-                            if (e.key === 'Enter') appStore.selectedFolderPath = folder.path;
+                            if (e.key === 'Enter') selectRoot(folder);
                         }}
                     >
-                        <div class="folder-icon">
-                            <FolderOpen size={18} />
-                        </div>
-                        <div class="folder-meta">
-                            <div class="folder-path truncate" title={folder.path}>{folder.path}</div>
-                            <div class="folder-sub">{count} track{count === 1 ? '' : 's'}</div>
-                        </div>
-                        <div
-                            class="row-actions"
-                            role="presentation"
-                            onclick={(e) => e.stopPropagation()}
+                        <FolderOpen size={15} class="folder-glyph" />
+                        <span class="truncate root-name">{folderDisplayName(folder.path)}</span>
+                        <button
+                            class="rm-root-btn"
+                            title="Remove root folder"
+                            aria-label={`Remove ${folder.path}`}
+                            onclick={(e) => {
+                                e.stopPropagation();
+                                void appStore.removeMusicFolder(folder.id);
+                                if (activeRoot?.id === folder.id) {
+                                    appStore.selectedFolderPath = null;
+                                    currentSubPath = '';
+                                }
+                            }}
                         >
-                            {#if count > 0}
-                                <button
-                                    class="icon-btn"
-                                    title="Play folder"
-                                    aria-label="Play folder"
-                                    onclick={() => {
-                                        const list = getFolderTracks(folder.path);
-                                        if (list.length > 0) void appStore.playTracks(list, 0);
-                                    }}
-                                >
-                                    <Play size={14} fill="currentColor" />
-                                </button>
-                            {/if}
-                            <button
-                                class="icon-btn danger"
-                                title="Remove folder"
-                                aria-label="Remove folder"
-                                onclick={() => void appStore.removeMusicFolder(folder.id)}
-                            >
-                                <Trash2 size={14} />
-                            </button>
-                        </div>
+                            <Trash2 size={13} />
+                        </button>
                     </div>
                 {/each}
             </div>
+
+            <!-- Nested subfolders inside the selected root -->
+            <div class="subfolders-section">
+                <div class="section-label">Subfolders</div>
+                <div class="subfolder-list">
+                    {#if currentSubPath}
+                        <button class="sub-row up-row" onclick={navigateUp}>
+                            <CornerLeftUp size={14} />
+                            <span>..</span>
+                        </button>
+                    {/if}
+
+                    {#if childSubfolders.length === 0}
+                        <div class="no-subs">No nested subfolders here.</div>
+                    {:else}
+                        {#each childSubfolders as sub (sub.relPath)}
+                            <button
+                                class="sub-row"
+                                onclick={() => {
+                                    currentSubPath = sub.relPath;
+                                }}
+                            >
+                                <FolderIcon size={15} class="folder-glyph" />
+                                <span class="truncate sub-name">{sub.name}</span>
+                                <span class="sub-count">{sub.trackCount}</span>
+                            </button>
+                        {/each}
+                    {/if}
+                </div>
+            </div>
         {/if}
-    </section>
-{/if}
+    </aside>
+
+    <!-- Right pane: Breadcrumbs + Tracks inside active folder/subfolder -->
+    <div class="tracks-pane">
+        {#if activeRoot}
+            <div class="tracks-header">
+                <nav class="breadcrumbs" aria-label="Folder breadcrumbs">
+                    {#each breadcrumbs as crumb, idx (crumb.relPath)}
+                        {#if idx > 0}
+                            <ChevronRight size={13} class="crumb-sep" />
+                        {/if}
+                        <button
+                            class="crumb-btn"
+                            class:current={idx === breadcrumbs.length - 1}
+                            onclick={() => {
+                                currentSubPath = crumb.relPath;
+                            }}
+                        >
+                            {crumb.label}
+                        </button>
+                    {/each}
+                </nav>
+
+                <div class="tracks-actions">
+                    <label class="nested-toggle">
+                        <input type="checkbox" bind:checked={includeSubfolders} />
+                        <span>Subfolders</span>
+                    </label>
+
+                    {#if activeTracks.length > 0}
+                        <button
+                            class="play-btn accent-transition"
+                            onclick={() => void appStore.playTracks(activeTracks, 0)}
+                        >
+                            <Play size={12} fill="currentColor" />
+                            <span>Play ({activeTracks.length})</span>
+                        </button>
+                        <button
+                            class="shuffle-icon"
+                            title="Shuffle folder"
+                            aria-label="Shuffle folder"
+                            onclick={playShuffled}
+                        >
+                            <Shuffle size={14} />
+                        </button>
+                    {/if}
+                </div>
+            </div>
+
+            {#if activeTracks.length === 0}
+                <div class="empty-pane">
+                    No audio tracks in this folder{includeSubfolders ? '' : ' (try enabling Subfolders)'}.
+                </div>
+            {:else}
+                <div class="track-list">
+                    {#each activeTracks as track, i (`${track.id}-${i}`)}
+                        {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
+                        <div
+                            class="track-row"
+                            class:current={isCurrent}
+                            role="button"
+                            tabindex="0"
+                            onclick={() => void appStore.playTracks(activeTracks, i)}
+                            onkeydown={(e) => {
+                                if (e.key === 'Enter') void appStore.playTracks(activeTracks, i);
+                            }}
+                        >
+                            <span class="t-num">{i + 1}</span>
+                            <CoverArt artworkId={track.artworkId} size={32} rounded="sm" />
+                            <div class="t-info">
+                                <div class="t-title truncate">{track.title || track.fileName}</div>
+                                <div class="t-sub truncate">
+                                    {formatTrackArtist(track)}
+                                    {#if track.albumTitle}
+                                        · {track.albumTitle}
+                                    {/if}
+                                </div>
+                            </div>
+                            <button
+                                class="love-btn"
+                                class:loved={track.love === 1}
+                                title={track.love === 1 ? 'Unlove' : 'Love'}
+                                aria-label="Toggle love"
+                                onclick={(e) => {
+                                    e.stopPropagation();
+                                    void appStore.toggleTrackLove(track);
+                                }}
+                            >
+                                <Heart size={13} fill={track.love === 1 ? 'currentColor' : 'none'} />
+                            </button>
+                            <span class="t-dur">{formatDuration(track.durationMs)}</span>
+                        </div>
+                    {/each}
+                </div>
+            {/if}
+        {:else}
+            <div class="empty-pane">Add a music folder on the left to browse by directory.</div>
+        {/if}
+    </div>
+</section>
 
 <style>
-    .folders-view {
+    .folders-split {
+        display: grid;
+        grid-template-columns: 290px 1fr;
+        height: 100%;
+        width: 100%;
+        overflow: hidden;
+    }
+
+    .folder-pane {
+        background: var(--bg-side-pane);
+        border-right: 1px solid var(--border-subtle);
         display: flex;
         flex-direction: column;
         height: 100%;
-        padding: 18px 22px;
-        overflow-y: auto;
-        gap: 16px;
+        overflow: hidden;
     }
 
-    h1 {
-        font-size: 20px;
+    .pane-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 14px 10px 16px;
+        flex-shrink: 0;
+    }
+
+    .head-left {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+    }
+
+    .pane-count {
+        font-size: 13px;
         font-weight: 700;
-        letter-spacing: -0.02em;
+        color: var(--accent-color);
     }
 
-    .sub {
-        font-size: 12.5px;
-        color: var(--text-muted);
+    .pane-title {
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--text-secondary);
+    }
+
+    .add-toggle-btn {
+        width: 28px;
+        height: 28px;
+        border-radius: var(--radius-sm);
+        display: grid;
+        place-items: center;
+        color: var(--text-secondary);
+    }
+
+    .add-toggle-btn:hover {
+        background: var(--bg-hover);
+        color: var(--accent-color);
     }
 
     .add-form {
         display: flex;
-        gap: 8px;
-        max-width: 680px;
+        gap: 6px;
+        padding: 0 12px 10px;
+        flex-shrink: 0;
     }
 
     .path-input {
         flex: 1;
-        height: 36px;
-        padding: 0 12px;
+        min-width: 0;
+        height: 30px;
+        padding: 0 9px;
         border-radius: var(--radius-sm);
         border: 1px solid var(--border-subtle);
-        background: var(--bg-secondary);
+        background: var(--bg-primary);
+        font-size: 12px;
         outline: none;
     }
 
@@ -167,99 +446,326 @@
         border-color: var(--accent-color);
     }
 
-    .add-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 0 14px;
+    .add-submit {
+        padding: 0 11px;
+        height: 30px;
         border-radius: var(--radius-sm);
         background: var(--accent-color);
-        color: #ffffff;
-        font-weight: 500;
+        color: var(--color-on-accent);
+        font-size: 12px;
+        font-weight: 600;
     }
 
-    .add-btn:hover:not(:disabled) {
-        background: var(--accent-color-hover);
+    .section-label {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--text-muted);
+        padding: 6px 14px 4px;
     }
 
-    .folder-list {
+    .roots-section {
         display: flex;
         flex-direction: column;
-        gap: 8px;
-        max-width: 780px;
-    }
-
-    .folder-row {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 12px 14px;
-        border-radius: var(--radius-md);
-        background: var(--bg-card);
-        border: 1px solid var(--border-subtle);
-        cursor: pointer;
-    }
-
-    .folder-row:hover {
-        background: var(--bg-hover);
-        border-color: var(--border-strong);
-    }
-
-    .folder-icon {
-        width: 36px;
-        height: 36px;
-        border-radius: var(--radius-sm);
-        background: var(--accent-color-muted);
-        color: var(--accent-color);
-        display: grid;
-        place-items: center;
+        gap: 2px;
+        padding: 0 6px 10px;
+        border-bottom: 1px solid var(--border-subtle);
+        max-height: 38%;
+        overflow-y: auto;
         flex-shrink: 0;
     }
 
-    .folder-meta {
+    .root-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: var(--radius-sm);
+        cursor: pointer;
+        color: var(--text-secondary);
+    }
+
+    .root-row:hover {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+    }
+
+    .root-row.active {
+        background: var(--accent-color-muted);
+        color: var(--accent-color);
+        font-weight: 600;
+    }
+
+    .root-name {
         flex: 1;
-        min-width: 0;
+        font-size: 13px;
     }
 
-    .folder-path {
-        font-weight: 500;
-        font-size: 13.5px;
+    .rm-root-btn {
+        width: 22px;
+        height: 22px;
+        border-radius: var(--radius-sm);
+        display: grid;
+        place-items: center;
+        color: var(--text-muted);
+        opacity: 0;
     }
 
-    .folder-sub {
+    .root-row:hover .rm-root-btn {
+        opacity: 1;
+    }
+
+    .rm-root-btn:hover {
+        color: var(--color-danger);
+    }
+
+    .subfolders-section {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        padding-top: 6px;
+    }
+
+    .subfolder-list {
+        flex: 1;
+        overflow-y: auto;
+        padding: 0 6px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .sub-row {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: var(--radius-sm);
+        font-size: 13px;
+        color: var(--text-primary);
+        text-align: left;
+    }
+
+    .sub-row:hover {
+        background: var(--bg-hover);
+    }
+
+    .up-row {
+        color: var(--accent-color);
+        font-weight: 600;
+    }
+
+    .sub-name {
+        flex: 1;
+    }
+
+    .sub-count {
+        font-size: 11px;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .folder-pane :global(.folder-glyph) {
+        color: var(--accent-color);
+        flex-shrink: 0;
+    }
+
+    .no-subs {
+        padding: 14px 10px;
         font-size: 12px;
         color: var(--text-muted);
     }
 
-    .row-actions {
+    .tracks-pane {
         display: flex;
-        align-items: center;
-        gap: 4px;
+        flex-direction: column;
+        height: 100%;
+        min-width: 0;
+        overflow: hidden;
+        background: var(--bg-primary);
     }
 
-    .icon-btn {
-        width: 30px;
-        height: 30px;
+    .tracks-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 18px;
+        border-bottom: 1px solid var(--border-subtle);
+        flex-shrink: 0;
+    }
+
+    .breadcrumbs {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .breadcrumbs :global(.crumb-sep) {
+        color: var(--text-muted);
+        flex-shrink: 0;
+    }
+
+    .crumb-btn {
+        padding: 3px 7px;
         border-radius: var(--radius-sm);
+        font-size: 13px;
+        color: var(--text-secondary);
+    }
+
+    .crumb-btn:hover {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+    }
+
+    .crumb-btn.current {
+        color: var(--text-primary);
+        font-weight: 600;
+    }
+
+    .tracks-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-shrink: 0;
+    }
+
+    .nested-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 12px;
+        color: var(--text-secondary);
+        cursor: pointer;
+    }
+
+    .nested-toggle input {
+        accent-color: var(--accent-color);
+    }
+
+    .play-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    .play-btn:hover {
+        background: var(--accent-color-hover);
+    }
+
+    .shuffle-icon {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
         display: grid;
         place-items: center;
         color: var(--text-secondary);
     }
 
-    .icon-btn:hover {
-        background: var(--bg-active);
+    .shuffle-icon:hover {
+        background: var(--bg-hover);
         color: var(--text-primary);
     }
 
-    .icon-btn.danger:hover {
-        color: #ef4444;
+    .track-list {
+        flex: 1;
+        overflow-y: auto;
+        padding: 8px 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
     }
 
-    .empty {
+    .track-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 6px 8px;
+        border-radius: var(--radius-sm);
+        cursor: pointer;
+    }
+
+    .track-row:hover {
+        background: var(--bg-hover);
+    }
+
+    .track-row.current {
+        background: var(--accent-color-subtle);
+    }
+
+    .track-row.current .t-title,
+    .track-row.current .t-num {
+        color: var(--accent-color);
+        font-weight: 600;
+    }
+
+    .t-num {
+        width: 26px;
+        text-align: right;
+        font-size: 11.5px;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+        flex-shrink: 0;
+    }
+
+    .t-info {
         flex: 1;
+        min-width: 0;
+    }
+
+    .t-title {
+        font-size: 13px;
+        font-weight: 500;
+    }
+
+    .t-sub {
+        font-size: 11.5px;
+        color: var(--text-muted);
+    }
+
+    .love-btn {
+        width: 24px;
+        height: 24px;
+        border-radius: var(--radius-sm);
         display: grid;
         place-items: center;
         color: var(--text-muted);
+        opacity: 0;
+        flex-shrink: 0;
+    }
+
+    .track-row:hover .love-btn,
+    .love-btn.loved {
+        opacity: 1;
+    }
+
+    .love-btn.loved {
+        color: var(--color-love);
+    }
+
+    .t-dur {
+        font-size: 11.5px;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+        flex-shrink: 0;
+    }
+
+    .empty-pane {
+        flex: 1;
+        display: grid;
+        place-items: center;
+        padding: 28px;
         text-align: center;
+        font-size: 12.5px;
+        color: var(--text-muted);
     }
 </style>

@@ -63,19 +63,19 @@ const DEFAULT_SETTINGS: AppSettings = {
     replayGainMode: 'off',
 };
 
-const DEFAULT_PLAYBACK: PlaybackState = {
-    isPlaying: false,
-    isPaused: false,
-    currentTrack: null,
-    positionMs: 0,
-    durationMs: 0,
-    volume: 0.75,
-    isMuted: false,
-    isShuffled: false,
-    loopMode: 'none',
-    queue: [],
-    queueIndex: null,
-};
+class ReactivePlaybackState implements PlaybackState {
+    isPlaying = $state(false);
+    isPaused = $state(false);
+    currentTrack = $state.raw<Track | null>(null);
+    positionMs = $state(0);
+    durationMs = $state(0);
+    volume = $state(0.75);
+    isMuted = $state(false);
+    isShuffled = $state(false);
+    loopMode = $state<LoopMode>('none');
+    queue = $state.raw<Track[]>([]);
+    queueIndex = $state<number | null>(null);
+}
 
 function loadStoredJson<T>(key: string, fallback: T): T {
     if (typeof localStorage === 'undefined') return fallback;
@@ -109,13 +109,13 @@ class AppStore {
     selectedFolderPath = $state<string | null>(null);
     selectedPlaylistId = $state<string | null>(null);
 
-    // Library
-    tracks = $state<Track[]>([]);
-    albums = $state<Album[]>([]);
-    artists = $state<Artist[]>([]);
-    genres = $state<Genre[]>([]);
-    folders = $state<Folder[]>([]);
-    backendPlaylists = $state<Playlist[]>([]);
+    // Library (shallow $state.raw avoids deep-proxying thousands of Track objects)
+    tracks = $state.raw<Track[]>([]);
+    albums = $state.raw<Album[]>([]);
+    artists = $state.raw<Artist[]>([]);
+    genres = $state.raw<Genre[]>([]);
+    folders = $state.raw<Folder[]>([]);
+    backendPlaylists = $state.raw<Playlist[]>([]);
     customPlaylists = $state<CustomPlaylist[]>(loadStoredJson<CustomPlaylist[]>(CUSTOM_PLAYLISTS_KEY, []));
     isLoadingLibrary = $state(false);
     isIndexing = $state(false);
@@ -123,7 +123,7 @@ class AppStore {
     errorMessage = $state<string | null>(null);
 
     // Playback
-    playback = $state<PlaybackState>({ ...DEFAULT_PLAYBACK });
+    playback = new ReactivePlaybackState();
     private preMuteVolume = 0.75;
     private originalQueue: Track[] = [];
     private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -208,6 +208,25 @@ class AppStore {
         const q = this.searchQuery.trim().toLowerCase();
         if (!q) return this.folders;
         return this.folders.filter((f) => f.path.toLowerCase().includes(q));
+    });
+
+    // O(1) pre-sorted tracks lookup by albumKey for AlbumsView / ArtistsView / GenresView
+    tracksByAlbumKey = $derived.by(() => {
+        const map = new Map<string, Track[]>();
+        for (const t of this.tracks) {
+            const list = map.get(t.albumKey);
+            if (list) list.push(t);
+            else map.set(t.albumKey, [t]);
+        }
+        for (const list of map.values()) {
+            list.sort(
+                (a, b) =>
+                    a.discNumber - b.discNumber ||
+                    a.trackNumber - b.trackNumber ||
+                    a.title.localeCompare(b.title),
+            );
+        }
+        return map;
     });
 
     async init(): Promise<void> {
