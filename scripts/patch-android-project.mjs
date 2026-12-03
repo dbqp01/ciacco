@@ -146,7 +146,9 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import java.io.File
 
 class PlaybackForegroundService : Service() {
@@ -189,6 +191,12 @@ class PlaybackForegroundService : Service() {
         @JvmStatic
         external fun nativeOnMediaAction(action: Int, seekMs: Long)
 
+        // Live instance: updates go straight to it instead of startForegroundService(),
+        // which Android 12+ rejects from the background (e.g. resuming after Instagram).
+        @Volatile
+        private var instance: PlaybackForegroundService? = null
+        private val mainHandler = Handler(Looper.getMainLooper())
+
         private fun safeNativeAction(action: Int, seekMs: Long) {
             try {
                 nativeOnMediaAction(action, seekMs)
@@ -223,7 +231,10 @@ class PlaybackForegroundService : Service() {
                     putExtra(EXTRA_DURATION_MS, durationMs)
                 }
 
-                if (isPlaying) {
+                val live = instance
+                if (live != null) {
+                    mainHandler.post { live.onStartCommand(intent, 0, 0) }
+                } else if (isPlaying) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         appCtx.startForegroundService(intent)
                     } else {
@@ -265,8 +276,10 @@ class PlaybackForegroundService : Service() {
                     safeNativeAction(NATIVE_ACTION_PAUSE, 0L)
                 }
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                // Notification sounds: keep playing, the system ducks us. Pausing here muted music on every ping.
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 if (currentIsPlaying) {
                     pausedByTransientFocusLoss = true
                     safeNativeAction(NATIVE_ACTION_PAUSE, 0L)
@@ -295,6 +308,7 @@ class PlaybackForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createNotificationChannel()
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
@@ -403,6 +417,15 @@ class PlaybackForegroundService : Service() {
                 // Gracefully ignore OEM foreground restrictions.
             }
             return START_STICKY
+        } else if (pausedByTransientFocusLoss) {
+            // Paused by another app (call, video): stay foreground so the auto-resume on focus gain
+            // isn't blocked by background-start limits and the media card keeps tracking state.
+            try {
+                getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
+            } catch (_: Throwable) {
+                // Ignore notification update errors.
+            }
+            return START_STICKY
         } else {
             // Paused: detach from foreground so the media card stays visible on the lock
             // screen / notification shade and can be resumed or dismissed cleanly.
@@ -423,6 +446,7 @@ class PlaybackForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        instance = null
         abandonAudioFocus()
         if (noisyReceiverRegistered) {
             try {
