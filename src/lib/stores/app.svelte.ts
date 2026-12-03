@@ -1,3 +1,4 @@
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
     addFolder,
     clearDiscordPresenceCmd,
@@ -179,6 +180,7 @@ class AppStore {
     private lastDiscordSyncMs = 0;
     private advancingTrack = false;
     private playRecordedForTrackId: number | null = null;
+    private unlistenMediaControl: UnlistenFn | null = null;
 
     // Sleep Timer
     sleepTimerMode = $state<SleepTimerMode>('off');
@@ -392,11 +394,57 @@ class AppStore {
             if ((this.settings.crossfadeSeconds ?? 0) > 0) {
                 void setCrossfadeCmd(this.settings.crossfadeSeconds ?? 0).catch(() => {});
             }
+            try {
+                this.unlistenMediaControl?.();
+                this.unlistenMediaControl = await listen<string>('media-control-action', (event) => {
+                    void this.handleMediaControlAction(event.payload);
+                });
+            } catch {
+                // Event listener unavailable in non-Tauri / restricted environments
+            }
         }
 
         this.applyThemeToDom();
 
         await this.loadLibrary();
+    }
+
+    private async handleMediaControlAction(action: string): Promise<void> {
+        switch (action) {
+            case 'next':
+                await this.nextTrack(true);
+                break;
+            case 'previous':
+                await this.prevTrack();
+                break;
+            case 'play':
+            case 'pause':
+            case 'toggle':
+            case 'stop': {
+                if (!isTauriRuntime()) return;
+                try {
+                    const state = await getPlaybackStateCmd();
+                    this.mergeBackendPlaybackState(state);
+                    if (action === 'play' && !state.isPlaying && this.playback.currentTrack) {
+                        await this.startTrackInternal(this.playback.currentTrack);
+                        return;
+                    }
+                    if (state.isPlaying && !state.isPaused) {
+                        this.ensurePolling();
+                    } else {
+                        this.stopPolling();
+                    }
+                    if (action === 'stop') {
+                        void clearDiscordPresenceCmd().catch(() => {});
+                    } else {
+                        void this.syncDiscordPresence(true);
+                    }
+                } catch {
+                    // Ignore sync errors
+                }
+                break;
+            }
+        }
     }
 
     applyThemeToDom(): void {
@@ -1554,6 +1602,8 @@ class AppStore {
     }
 
     destroy(): void {
+        this.unlistenMediaControl?.();
+        this.unlistenMediaControl = null;
         this.stopPolling();
         if (this.sleepTimerInterval) {
             clearInterval(this.sleepTimerInterval);

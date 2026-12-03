@@ -1,15 +1,25 @@
 //! Incremental music library indexer powered by `walkdir`, `lofty`, and `image`.
+//!
+//! Optimized for both Android and Desktop:
+//! - Parallel tag scanning via `std::thread::scope` (capped at `min(cpus, 6)`).
+//! - Skips cover art decoding during tag scan (`ParseOptions::read_cover_art(false)`) and
+//!   extracts/resizes artwork once per unique unseen `album_key` using fast `FilterType::Triangle`.
+//! - Commits all track upserts, `FolderTrack` links, and `AlbumArtwork` rows in a single
+//!   batched SQLite transaction.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::ExtendedColorType;
+use lofty::config::ParseOptions;
 use lofty::picture::PictureType;
 use lofty::prelude::*;
+use lofty::probe::Probe;
 use walkdir::WalkDir;
 
 use crate::db::schema::{
@@ -38,6 +48,7 @@ const FOLDER_COVER_CANDIDATES: &[&str] = &[
 
 const COVER_MAX_DIMENSION: u32 = 360;
 const COVER_JPEG_QUALITY: u8 = 80;
+const MAX_SCAN_THREADS: usize = 6;
 
 #[derive(Debug, Clone)]
 pub(crate) struct IndexedTrackData {
@@ -69,6 +80,14 @@ pub(crate) struct IndexedTrackData {
     pub replay_gain_track_peak: Option<f64>,
     pub replay_gain_album_gain: Option<f64>,
     pub replay_gain_album_peak: Option<f64>,
+}
+
+struct ScanJob {
+    path: PathBuf,
+    folder_id: i64,
+    file_size: i64,
+    date_created: i64,
+    date_modified: i64,
 }
 
 /// Scans configured music folders with `walkdir` and extracts tags/artwork via `lofty`.
@@ -113,8 +132,11 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
     let cover_art_dir = db.cover_art_dir();
 
     let mut seen_safe_paths: HashSet<String> = HashSet::new();
-    let mut indexed_count: usize = 0;
+    let mut unchanged_links: Vec<(i64, i64)> = Vec::new();
+    let mut artwork_candidates: Vec<(String, PathBuf)> = Vec::new();
+    let mut scan_jobs: Vec<ScanJob> = Vec::new();
 
+    // Phase 1: Walk active folders and stat audio files.
     for folder in &active_folders {
         let folder_path = Path::new(&folder.path);
         if !folder_path.exists() {
@@ -155,61 +177,153 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
                 if existing_entry.date_file_modified == date_modified
                     && existing_entry.file_size == file_size
                 {
-                    if let Err(err) =
-                        db.ensure_folder_track_link(folder.id, existing_entry.track_id)
-                    {
-                        log::warn!(
-                            "[Indexer] Failed to link folder {} to track {}: {err}",
-                            folder.id,
-                            existing_entry.track_id
-                        );
-                    }
-                    // Unchanged file: ensure artwork exists if missing, otherwise skip.
+                    unchanged_links.push((folder.id, existing_entry.track_id));
                     if !existing_entry.album_key.is_empty()
                         && !existing_artwork.contains(&existing_entry.album_key)
                     {
-                        if let Some(artwork_id) = extract_and_save_cover_art(
-                            path,
-                            &existing_entry.album_key,
-                            &cover_art_dir,
-                            None,
-                        ) {
-                            let _ = db.upsert_album_artwork(&existing_entry.album_key, &artwork_id);
-                            existing_artwork.insert(existing_entry.album_key.clone());
-                        }
+                        artwork_candidates
+                            .push((existing_entry.album_key.clone(), path.to_path_buf()));
                     }
                     continue;
                 }
             }
 
-            let (track_data, embedded_art) =
-                extract_track_metadata(path, folder.id, file_size, date_created, date_modified);
-
-            let album_key = track_data.album_key.clone();
-            if let Err(err) = db.upsert_indexed_track(&track_data) {
-                log::warn!("[Indexer] Failed to upsert {}: {err}", path.display());
-                continue;
-            }
-            indexed_count += 1;
-
-            if !album_key.is_empty() && !existing_artwork.contains(&album_key) {
-                if let Some(artwork_id) = extract_and_save_cover_art(
-                    path,
-                    &album_key,
-                    &cover_art_dir,
-                    embedded_art.as_deref(),
-                ) {
-                    if let Err(err) = db.upsert_album_artwork(&album_key, &artwork_id) {
-                        log::warn!("[Indexer] Failed to upsert artwork for {album_key}: {err}");
-                    } else {
-                        existing_artwork.insert(album_key);
-                    }
-                }
-            }
+            scan_jobs.push(ScanJob {
+                path: path.to_path_buf(),
+                folder_id: folder.id,
+                file_size,
+                date_created,
+                date_modified,
+            });
         }
     }
 
-    // Remove missing files that belong to scanned folders (or no longer exist on disk).
+    let num_workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(1, MAX_SCAN_THREADS);
+
+    // Phase 2: Parallel tag scanning (without reading cover art bytes on every track).
+    let scanned_tracks: Vec<IndexedTrackData> = if scan_jobs.is_empty() {
+        Vec::new()
+    } else if scan_jobs.len() < 4 || num_workers == 1 {
+        scan_jobs
+            .iter()
+            .map(|job| {
+                extract_track_metadata(
+                    &job.path,
+                    job.folder_id,
+                    job.file_size,
+                    job.date_created,
+                    job.date_modified,
+                )
+            })
+            .collect()
+    } else {
+        let workers = num_workers.min(scan_jobs.len());
+        let next_idx = AtomicUsize::new(0);
+        let jobs_ref = &scan_jobs;
+        let next_idx_ref = &next_idx;
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                        if idx >= jobs_ref.len() {
+                            break;
+                        }
+                        let job = &jobs_ref[idx];
+                        local.push(extract_track_metadata(
+                            &job.path,
+                            job.folder_id,
+                            job.file_size,
+                            job.date_created,
+                            job.date_modified,
+                        ));
+                    }
+                    local
+                }));
+            }
+
+            let mut all = Vec::with_capacity(jobs_ref.len());
+            for handle in handles {
+                if let Ok(part) = handle.join() {
+                    all.extend(part);
+                }
+            }
+            all
+        })
+    };
+
+    // Phase 3: Deduplicate unseen albums and extract cover art ONCE per unique album_key.
+    let mut unique_artwork_jobs: Vec<(String, PathBuf)> = Vec::new();
+    for (album_key, sample_path) in artwork_candidates {
+        if !album_key.is_empty() && existing_artwork.insert(album_key.clone()) {
+            unique_artwork_jobs.push((album_key, sample_path));
+        }
+    }
+    for track in &scanned_tracks {
+        if !track.album_key.is_empty() && existing_artwork.insert(track.album_key.clone()) {
+            unique_artwork_jobs.push((track.album_key.clone(), PathBuf::from(&track.path)));
+        }
+    }
+
+    let new_artworks: Vec<(String, String)> = if unique_artwork_jobs.is_empty() {
+        Vec::new()
+    } else if unique_artwork_jobs.len() == 1 || num_workers == 1 {
+        unique_artwork_jobs
+            .iter()
+            .filter_map(|(album_key, sample_path)| {
+                extract_and_save_cover_art(sample_path, album_key, &cover_art_dir, None)
+                    .map(|artwork_id| (album_key.clone(), artwork_id))
+            })
+            .collect()
+    } else {
+        let workers = num_workers.min(unique_artwork_jobs.len());
+        let next_idx = AtomicUsize::new(0);
+        let jobs_ref = &unique_artwork_jobs;
+        let next_idx_ref = &next_idx;
+        let cover_dir_ref = &cover_art_dir;
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                        if idx >= jobs_ref.len() {
+                            break;
+                        }
+                        let (album_key, sample_path) = &jobs_ref[idx];
+                        if let Some(artwork_id) =
+                            extract_and_save_cover_art(sample_path, album_key, cover_dir_ref, None)
+                        {
+                            local.push((album_key.clone(), artwork_id));
+                        }
+                    }
+                    local
+                }));
+            }
+
+            let mut all = Vec::new();
+            for handle in handles {
+                if let Ok(part) = handle.join() {
+                    all.extend(part);
+                }
+            }
+            all
+        })
+    };
+
+    // Phase 4: Commit all track upserts, folder links, and album artwork in ONE transaction.
+    let indexed_count =
+        db.commit_indexed_batch(&scanned_tracks, &unchanged_links, &new_artworks)?;
+
+    // Phase 5: Remove missing files that belong to scanned folders (or no longer exist on disk).
     let active_folder_prefixes: Vec<String> = active_folders
         .iter()
         .map(|f| safe_path(&f.path))
@@ -233,8 +347,9 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
     }
 
     log::info!(
-        "[Indexer] Completed scan: {} indexed/updated, {} removed",
+        "[Indexer] Completed scan: {} indexed/updated, {} artworks cached, {} removed",
         indexed_count,
+        new_artworks.len(),
         to_remove.len()
     );
     Ok(indexed_count)
@@ -275,7 +390,7 @@ fn extract_track_metadata(
     file_size: i64,
     date_file_created: i64,
     date_file_modified: i64,
-) -> (IndexedTrackData, Option<Vec<u8>>) {
+) -> IndexedTrackData {
     let path_str = path.to_string_lossy().to_string();
     let sp = safe_path(&path_str);
     let file_name = path
@@ -304,13 +419,20 @@ fn extract_track_metadata(
     let mut bit_rate: i64 = 0;
     let mut sample_rate: i64 = 0;
     let mut has_lyrics = has_adjacent_lrc(path);
-    let mut embedded_art: Option<Vec<u8>> = None;
     let mut rg_track_gain: Option<f64> = None;
     let mut rg_track_peak: Option<f64> = None;
     let mut rg_album_gain: Option<f64> = None;
     let mut rg_album_peak: Option<f64> = None;
 
-    match lofty::read_from_path(path) {
+    let parse_opts = ParseOptions::new()
+        .read_properties(true)
+        .read_cover_art(false);
+
+    let read_result = Probe::open(path)
+        .map_err(|e| e.to_string())
+        .and_then(|probe| probe.options(parse_opts).read().map_err(|e| e.to_string()));
+
+    match read_result {
         Ok(tagged_file) => {
             let props = tagged_file.properties();
             duration_ms = props.duration().as_millis() as i64;
@@ -352,17 +474,6 @@ fn extract_track_metadata(
                 rg_track_peak = parse_replay_gain(tag.get_string(&ItemKey::ReplayGainTrackPeak));
                 rg_album_gain = parse_replay_gain(tag.get_string(&ItemKey::ReplayGainAlbumGain));
                 rg_album_peak = parse_replay_gain(tag.get_string(&ItemKey::ReplayGainAlbumPeak));
-
-                let pictures = tag.pictures();
-                if let Some(pic) = pictures
-                    .iter()
-                    .find(|p| p.pic_type() == PictureType::CoverFront)
-                    .or_else(|| pictures.first())
-                {
-                    if !pic.data().is_empty() {
-                        embedded_art = Some(pic.data().to_vec());
-                    }
-                }
             }
         }
         Err(err) => {
@@ -379,39 +490,36 @@ fn extract_track_metadata(
     let album_artists_delimited = format_delimited(&album_artists);
     let genres_delimited = format_delimited(&genres);
 
-    (
-        IndexedTrackData {
-            folder_id,
-            path: path_str,
-            safe_path: sp,
-            file_name,
-            mime_type,
-            file_size,
-            bit_rate,
-            sample_rate,
-            track_title,
-            artists_delimited,
-            artists_key,
-            genres_delimited,
-            album_title,
-            album_artists_delimited,
-            album_key,
-            track_number,
-            track_count,
-            disc_number,
-            disc_count,
-            duration_ms,
-            year,
-            has_lyrics,
-            date_file_created,
-            date_file_modified,
-            replay_gain_track_gain: rg_track_gain,
-            replay_gain_track_peak: rg_track_peak,
-            replay_gain_album_gain: rg_album_gain,
-            replay_gain_album_peak: rg_album_peak,
-        },
-        embedded_art,
-    )
+    IndexedTrackData {
+        folder_id,
+        path: path_str,
+        safe_path: sp,
+        file_name,
+        mime_type,
+        file_size,
+        bit_rate,
+        sample_rate,
+        track_title,
+        artists_delimited,
+        artists_key,
+        genres_delimited,
+        album_title,
+        album_artists_delimited,
+        album_key,
+        track_number,
+        track_count,
+        disc_number,
+        disc_count,
+        duration_ms,
+        year,
+        has_lyrics,
+        date_file_created,
+        date_file_modified,
+        replay_gain_track_gain: rg_track_gain,
+        replay_gain_track_peak: rg_track_peak,
+        replay_gain_album_gain: rg_album_gain,
+        replay_gain_album_peak: rg_album_peak,
+    }
 }
 
 fn collect_tag_values<'a>(iter: impl Iterator<Item = &'a str>) -> Vec<String> {
@@ -447,8 +555,8 @@ fn has_adjacent_lrc(audio_path: &Path) -> bool {
 }
 
 /// Extracts embedded cover art (or folder cover art `cover.jpg`/`folder.jpg`/`front.jpg`),
-/// resizes to max 360px JPEG (quality 80), writes `<cover_art_dir>/<ArtworkID>.jpg`,
-/// and returns `<ArtworkID>`.
+/// resizes to max 360px JPEG (quality 80) using fast `FilterType::Triangle`, writes
+/// `<cover_art_dir>/<ArtworkID>.jpg`, and returns `<ArtworkID>`.
 pub(crate) fn extract_and_save_cover_art(
     audio_path: &Path,
     album_key: &str,
@@ -471,7 +579,7 @@ pub(crate) fn extract_and_save_cover_art(
         decoded.resize(
             COVER_MAX_DIMENSION,
             COVER_MAX_DIMENSION,
-            FilterType::Lanczos3,
+            FilterType::Triangle,
         )
     } else {
         decoded
@@ -493,7 +601,14 @@ pub(crate) fn extract_and_save_cover_art(
 }
 
 fn read_embedded_art_from_file(audio_path: &Path) -> Option<Vec<u8>> {
-    let tagged = lofty::read_from_path(audio_path).ok()?;
+    let parse_opts = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(true);
+    let tagged = Probe::open(audio_path)
+        .ok()?
+        .options(parse_opts)
+        .read()
+        .ok()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     let pic = tag
         .pictures()

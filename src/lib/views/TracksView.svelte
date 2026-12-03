@@ -4,7 +4,6 @@
     import {
         ArrowDown,
         ArrowUp,
-        FolderPlus,
         Heart,
         MoreVertical,
         Music,
@@ -15,6 +14,7 @@
     import { onMount, untrack } from 'svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
+    import EmptyState from '../components/EmptyState.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
     import { isMobileViewport } from '../mobile';
     import { appStore } from '../stores/app.svelte';
@@ -193,16 +193,15 @@
         </div>
     {:else if sortedTracks.length === 0}
         <div class="empty">
-            <Music size={34} strokeWidth={1.3} />
-            <p class="empty-title">No tracks in your library</p>
-            <p class="empty-desc">Add a music folder to scan and index your audio collection.</p>
-            <button
-                class="empty-cta accent-transition"
-                onclick={() => appStore.setSection('folders')}
+            <EmptyState
+                title="No tracks in your library"
+                description="Add a music folder to scan and index your audio collection."
+                onaction={() => appStore.setSection('folders')}
             >
-                <FolderPlus size={14} />
-                <span>Add Music Folder</span>
-            </button>
+                {#snippet icon()}
+                    <Music size={34} strokeWidth={1.3} />
+                {/snippet}
+            </EmptyState>
         </div>
     {:else}
         <div bind:this={scrollEl} class="virtual-scroll">
@@ -351,15 +350,13 @@
     }
 
     .back-btn {
-        padding: 5px 10px;
-        border-radius: var(--radius-sm);
-        background: var(--bg-elevated);
-        color: var(--text-secondary);
+        padding: 5px 4px;
+        color: var(--accent-color);
         font-size: 12px;
     }
 
     .back-btn:hover {
-        color: var(--text-primary);
+        color: var(--accent-color-hover);
     }
 
     h1 {
@@ -387,7 +384,7 @@
         padding: 5px 14px;
         border-radius: 999px;
         background: var(--accent-color);
-        color: var(--color-on-accent, #ffffff);
+        color: var(--color-on-accent);
         font-size: 12px;
         font-weight: 600;
     }
@@ -536,7 +533,7 @@
     }
 
     .col-actions :global(.row-icon.loved) {
-        color: var(--color-love, #f43f5e);
+        color: var(--color-love);
     }
 
     .skeleton-list {
@@ -553,38 +550,8 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 8px;
-        color: var(--text-muted);
         padding: 32px;
         text-align: center;
-    }
-
-    .empty-title {
-        font-size: 15px;
-        font-weight: 600;
-        color: var(--text-primary);
-    }
-
-    .empty-desc {
-        font-size: 12.5px;
-        max-width: 340px;
-    }
-
-    .empty-cta {
-        margin-top: 6px;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 7px 14px;
-        border-radius: 999px;
-        background: var(--accent-color);
-        color: var(--color-on-accent, #ffffff);
-        font-size: 12.5px;
-        font-weight: 600;
-    }
-
-    .empty-cta:hover {
-        background: var(--accent-color-hover);
     }
 
     .title-stack {

@@ -103,6 +103,7 @@
                 <button
                     class="mini-ctrl-btn primary"
                     aria-label={isPlaying ? 'Pause' : 'Play'}
+                    disabled={!track}
                     onclick={() => void appStore.togglePlayPause()}
                 >
                     {#if isPlaying}
@@ -114,6 +115,7 @@
                 <button
                     class="mini-ctrl-btn"
                     aria-label="Next track"
+                    disabled={!track}
                     onclick={() => void appStore.nextTrack(true)}
                 >
                     <SkipForward size={20} />
@@ -246,6 +248,7 @@
                 <Tooltip.Trigger
                     class="ctrl-btn"
                     aria-label="Previous track"
+                    disabled={!track}
                     onclick={() => void appStore.prevTrack()}
                 >
                     <SkipBack size={18} />
@@ -260,6 +263,7 @@
             <button
                 class="play-btn accent-transition"
                 aria-label={isPlaying ? 'Pause' : 'Play'}
+                disabled={!track}
                 onclick={() => void appStore.togglePlayPause()}
             >
                 {#if isPlaying}
@@ -273,6 +277,7 @@
                 <Tooltip.Trigger
                     class="ctrl-btn"
                     aria-label="Next track"
+                    disabled={!track}
                     onclick={() => void appStore.nextTrack(true)}
                 >
                     <SkipForward size={18} />
@@ -572,6 +577,25 @@
         transform: scale(0.95);
     }
 
+    .play-btn:disabled,
+    .zone-center :global(.ctrl-btn:disabled),
+    .mini-ctrl-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+        box-shadow: none;
+    }
+
+    .play-btn:disabled:hover,
+    .play-btn:disabled:active {
+        background: var(--accent-color);
+        transform: none;
+    }
+
+    .zone-center :global(.ctrl-btn:disabled:hover) {
+        background: none;
+        color: var(--text-secondary);
+    }
+
     .play-btn :global(.play-nudge) {
         transform: translateX(1px);
     }
@@ -648,10 +672,8 @@
     .menu-caption {
         padding: 4px 10px 6px;
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 500;
         color: var(--text-muted);
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
     }
 
     .playback-pane :global(.love-btn.loved) {

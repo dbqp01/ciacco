@@ -131,16 +131,164 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
+import java.io.File
 
 class PlaybackForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "dopamine_playback_channel"
         const val NOTIFICATION_ID = 1001
+
+        const val ACTION_UPDATE = "${packageName}.ACTION_UPDATE_PLAYBACK"
         const val ACTION_STOP = "${packageName}.ACTION_STOP_PLAYBACK_SERVICE"
+        const val ACTION_MEDIA_PREV = "${packageName}.ACTION_MEDIA_PREV"
+        const val ACTION_MEDIA_TOGGLE = "${packageName}.ACTION_MEDIA_TOGGLE"
+        const val ACTION_MEDIA_NEXT = "${packageName}.ACTION_MEDIA_NEXT"
+
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_ARTIST = "artist"
+        const val EXTRA_ALBUM = "album"
+        const val EXTRA_ARTWORK_PATH = "artwork_path"
+        const val EXTRA_IS_PLAYING = "is_playing"
+        const val EXTRA_IS_PAUSED = "is_paused"
+        const val EXTRA_POSITION_MS = "position_ms"
+        const val EXTRA_DURATION_MS = "duration_ms"
+
+        private const val NATIVE_ACTION_PLAY = 1
+        private const val NATIVE_ACTION_PAUSE = 2
+        private const val NATIVE_ACTION_TOGGLE = 3
+        private const val NATIVE_ACTION_STOP = 4
+        private const val NATIVE_ACTION_NEXT = 5
+        private const val NATIVE_ACTION_PREVIOUS = 6
+        private const val NATIVE_ACTION_SEEK = 7
+
+        private const val SUPPORTED_ACTIONS =
+            PlaybackState.ACTION_PLAY or
+                PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_SKIP_TO_NEXT or
+                PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                PlaybackState.ACTION_SEEK_TO or
+                PlaybackState.ACTION_STOP
+
+        @JvmStatic
+        external fun nativeOnMediaAction(action: Int, seekMs: Long)
+
+        private fun safeNativeAction(action: Int, seekMs: Long) {
+            try {
+                nativeOnMediaAction(action, seekMs)
+            } catch (_: Throwable) {
+                // Ignore if native library is not loaded yet or shutting down.
+            }
+        }
+
+        @JvmStatic
+        fun updateFromRust(
+            context: Context,
+            title: String,
+            artist: String,
+            album: String,
+            artworkPath: String,
+            isPlaying: Boolean,
+            isPaused: Boolean,
+            positionMs: Long,
+            durationMs: Long,
+        ) {
+            try {
+                val appCtx = context.applicationContext ?: context
+                val intent = Intent(appCtx, PlaybackForegroundService::class.java).apply {
+                    action = if (!isPlaying && !isPaused) ACTION_STOP else ACTION_UPDATE
+                    putExtra(EXTRA_TITLE, title)
+                    putExtra(EXTRA_ARTIST, artist)
+                    putExtra(EXTRA_ALBUM, album)
+                    putExtra(EXTRA_ARTWORK_PATH, artworkPath)
+                    putExtra(EXTRA_IS_PLAYING, isPlaying)
+                    putExtra(EXTRA_IS_PAUSED, isPaused)
+                    putExtra(EXTRA_POSITION_MS, positionMs)
+                    putExtra(EXTRA_DURATION_MS, durationMs)
+                }
+
+                if (isPlaying) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        appCtx.startForegroundService(intent)
+                    } else {
+                        appCtx.startService(intent)
+                    }
+                } else {
+                    appCtx.startService(intent)
+                }
+            } catch (_: Throwable) {
+                // Gracefully ignore OS background/foreground service restrictions.
+            }
+        }
+    }
+
+    private var mediaSession: MediaSession? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+    private var noisyReceiverRegistered = false
+
+    private var currentTitle = "Dopamine"
+    private var currentArtist = ""
+    private var currentAlbum = ""
+    private var currentArtworkPath = ""
+    private var cachedArtworkPath = ""
+    private var cachedArtworkBitmap: Bitmap? = null
+    private var currentIsPlaying = false
+    private var currentIsPaused = false
+    private var currentPositionMs = 0L
+    private var currentDurationMs = 0L
+    private var pausedByTransientFocusLoss = false
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                pausedByTransientFocusLoss = false
+                if (currentIsPlaying) {
+                    safeNativeAction(NATIVE_ACTION_PAUSE, 0L)
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (currentIsPlaying) {
+                    pausedByTransientFocusLoss = true
+                    safeNativeAction(NATIVE_ACTION_PAUSE, 0L)
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                if (pausedByTransientFocusLoss && currentIsPaused) {
+                    pausedByTransientFocusLoss = false
+                    safeNativeAction(NATIVE_ACTION_PLAY, 0L)
+                }
+            }
+        }
+    }
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && currentIsPlaying) {
+                pausedByTransientFocusLoss = false
+                safeNativeAction(NATIVE_ACTION_PAUSE, 0L)
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -148,24 +296,286 @@ class PlaybackForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+        try {
+            val session = MediaSession(this, "DopamineMediaSession")
+            session.setCallback(object : MediaSession.Callback() {
+                override fun onPlay() {
+                    pausedByTransientFocusLoss = false
+                    safeNativeAction(NATIVE_ACTION_PLAY, 0L)
+                }
+
+                override fun onPause() {
+                    pausedByTransientFocusLoss = false
+                    safeNativeAction(NATIVE_ACTION_PAUSE, 0L)
+                }
+
+                override fun onSkipToNext() {
+                    safeNativeAction(NATIVE_ACTION_NEXT, 0L)
+                }
+
+                override fun onSkipToPrevious() {
+                    safeNativeAction(NATIVE_ACTION_PREVIOUS, 0L)
+                }
+
+                override fun onSeekTo(pos: Long) {
+                    safeNativeAction(NATIVE_ACTION_SEEK, pos)
+                }
+
+                override fun onStop() {
+                    pausedByTransientFocusLoss = false
+                    safeNativeAction(NATIVE_ACTION_STOP, 0L)
+                }
+            })
+            mediaSession = session
+        } catch (_: Throwable) {
+            mediaSession = null
+        }
+
+        try {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(becomingNoisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(becomingNoisyReceiver, filter)
+            }
+            noisyReceiverRegistered = true
+        } catch (_: Throwable) {
+            noisyReceiverRegistered = false
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        when (intent?.action) {
+            ACTION_MEDIA_PREV -> {
+                safeNativeAction(NATIVE_ACTION_PREVIOUS, 0L)
+                return START_NOT_STICKY
+            }
+            ACTION_MEDIA_TOGGLE -> {
+                pausedByTransientFocusLoss = false
+                safeNativeAction(NATIVE_ACTION_TOGGLE, 0L)
+                return START_NOT_STICKY
+            }
+            ACTION_MEDIA_NEXT -> {
+                safeNativeAction(NATIVE_ACTION_NEXT, 0L)
+                return START_NOT_STICKY
+            }
+            ACTION_STOP -> {
+                handleStop()
+                return START_NOT_STICKY
+            }
+        }
+
+        if (intent != null && intent.hasExtra(EXTRA_IS_PLAYING)) {
+            currentTitle = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Dopamine"
+            currentArtist = intent.getStringExtra(EXTRA_ARTIST) ?: ""
+            currentAlbum = intent.getStringExtra(EXTRA_ALBUM) ?: ""
+            currentArtworkPath = intent.getStringExtra(EXTRA_ARTWORK_PATH) ?: ""
+            currentIsPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, false)
+            currentIsPaused = intent.getBooleanExtra(EXTRA_IS_PAUSED, false)
+            currentPositionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L)
+            currentDurationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L)
+        }
+
+        if (!currentIsPlaying && !currentIsPaused) {
+            handleStop()
             return START_NOT_STICKY
         }
 
+        val artworkBitmap = loadArtworkBitmap(currentArtworkPath)
+        updateMediaSession(artworkBitmap)
+        val notification = buildMediaNotification(artworkBitmap)
+
+        if (currentIsPlaying) {
+            requestAudioFocus()
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+            } catch (_: Throwable) {
+                // Gracefully ignore OEM foreground restrictions.
+            }
+            return START_STICKY
+        } else {
+            // Paused: detach from foreground so the media card stays visible on the lock
+            // screen / notification shade and can be resumed or dismissed cleanly.
+            try {
+                val manager = getSystemService(NotificationManager::class.java)
+                manager?.notify(NOTIFICATION_ID, notification)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_DETACH)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(false)
+                }
+            } catch (_: Throwable) {
+                // Ignore notification update errors.
+            }
+            return START_NOT_STICKY
+        }
+    }
+
+    override fun onDestroy() {
+        abandonAudioFocus()
+        if (noisyReceiverRegistered) {
+            try {
+                unregisterReceiver(becomingNoisyReceiver)
+            } catch (_: Throwable) {
+                // Ignore receiver unregister errors.
+            }
+            noisyReceiverRegistered = false
+        }
+        try {
+            mediaSession?.isActive = false
+            mediaSession?.release()
+        } catch (_: Throwable) {
+            // Ignore release errors.
+        }
+        mediaSession = null
+        cachedArtworkBitmap = null
+        super.onDestroy()
+    }
+
+    private fun handleStop() {
+        currentIsPlaying = false
+        currentIsPaused = false
+        pausedByTransientFocusLoss = false
+        abandonAudioFocus()
+        try {
+            val stoppedState = PlaybackState.Builder()
+                .setActions(SUPPORTED_ACTIONS)
+                .setState(PlaybackState.STATE_STOPPED, 0L, 0f)
+                .build()
+            mediaSession?.setPlaybackState(stoppedState)
+            mediaSession?.isActive = false
+        } catch (_: Throwable) {
+            // Ignore session cleanup errors.
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        } catch (_: Throwable) {
+            // Ignore stopForeground errors.
+        }
+        stopSelf()
+    }
+
+    private fun loadArtworkBitmap(path: String): Bitmap? {
+        if (path.isBlank()) {
+            cachedArtworkPath = ""
+            cachedArtworkBitmap = null
+            return null
+        }
+        if (path == cachedArtworkPath) {
+            return cachedArtworkBitmap
+        }
+        cachedArtworkPath = path
+        cachedArtworkBitmap = try {
+            val file = File(path)
+            if (file.isFile && file.canRead()) {
+                BitmapFactory.decodeFile(path)
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        return cachedArtworkBitmap
+    }
+
+    private fun updateMediaSession(artworkBitmap: Bitmap?) {
+        val session = mediaSession ?: return
+        try {
+            val metadataBuilder = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs)
+            if (artworkBitmap != null) {
+                metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artworkBitmap)
+            }
+            session.setMetadata(metadataBuilder.build())
+
+            val stateCode = when {
+                currentIsPlaying -> PlaybackState.STATE_PLAYING
+                currentIsPaused -> PlaybackState.STATE_PAUSED
+                else -> PlaybackState.STATE_STOPPED
+            }
+            val speed = if (currentIsPlaying) 1.0f else 0.0f
+            val playbackState = PlaybackState.Builder()
+                .setActions(SUPPORTED_ACTIONS)
+                .setState(stateCode, currentPositionMs, speed)
+                .build()
+            session.setPlaybackState(playbackState)
+            session.isActive = currentIsPlaying || currentIsPaused
+        } catch (_: Throwable) {
+            // Ignore MediaSession update errors.
+        }
+    }
+
+    private fun buildMediaNotification(artworkBitmap: Bitmap?): Notification {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        val pendingIntent = PendingIntent.getActivity(
+        val contentIntent = PendingIntent.getActivity(
             this,
             0,
             launchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+
+        val prevIntent = PendingIntent.getService(
+            this,
+            101,
+            Intent(this, PlaybackForegroundService::class.java).apply { action = ACTION_MEDIA_PREV },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val toggleIntent = PendingIntent.getService(
+            this,
+            102,
+            Intent(this, PlaybackForegroundService::class.java).apply { action = ACTION_MEDIA_TOGGLE },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val nextIntent = PendingIntent.getService(
+            this,
+            103,
+            Intent(this, PlaybackForegroundService::class.java).apply { action = ACTION_MEDIA_NEXT },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val toggleIconRes = if (currentIsPlaying) {
+            android.R.drawable.ic_media_pause
+        } else {
+            android.R.drawable.ic_media_play
+        }
+        val toggleLabel = if (currentIsPlaying) "Pause" else "Play"
+
+        val prevAction = Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+            "Previous",
+            prevIntent,
+        ).build()
+        val toggleAction = Notification.Action.Builder(
+            Icon.createWithResource(this, toggleIconRes),
+            toggleLabel,
+            toggleIntent,
+        ).build()
+        val nextAction = Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_media_next),
+            "Next",
+            nextIntent,
+        ).build()
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -174,25 +584,78 @@ class PlaybackForegroundService : Service() {
             Notification.Builder(this)
         }
 
-        val notification = builder
-            .setContentTitle("Dopamine")
-            .setContentText("Audio playback active")
-            .setSmallIcon(applicationInfo.icon)
-            .setOngoing(true)
-            .setContentIntent(pendingIntent)
-            .build()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        val mediaStyle = Notification.MediaStyle()
+            .setShowActionsInCompactView(0, 1, 2)
+        mediaSession?.sessionToken?.let { token ->
+            mediaStyle.setMediaSession(token)
         }
 
-        return START_STICKY
+        builder
+            .setContentTitle(currentTitle)
+            .setContentText(currentArtist.ifBlank { currentAlbum.ifBlank { "Dopamine" } })
+            .setSubText(currentAlbum.takeIf { it.isNotBlank() && currentArtist.isNotBlank() })
+            .setSmallIcon(applicationInfo.icon)
+            .setContentIntent(contentIntent)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setOngoing(currentIsPlaying)
+            .setShowWhen(false)
+            .addAction(prevAction)
+            .addAction(toggleAction)
+            .addAction(nextAction)
+            .setStyle(mediaStyle)
+
+        if (artworkBitmap != null) {
+            builder.setLargeIcon(artworkBitmap)
+        }
+
+        return builder.build()
+    }
+
+    private fun requestAudioFocus() {
+        if (hasAudioFocus) return
+        val manager = audioManager ?: return
+        try {
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build(),
+                    )
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build()
+                audioFocusRequest = req
+                manager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                manager.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN,
+                )
+            }
+            hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } catch (_: Throwable) {
+            hasAudioFocus = false
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val manager = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { manager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                manager.abandonAudioFocus(audioFocusListener)
+            }
+        } catch (_: Throwable) {
+            // Ignore audio focus errors.
+        }
+        hasAudioFocus = false
     }
 
     private fun createNotificationChannel() {
@@ -202,8 +665,9 @@ class PlaybackForegroundService : Service() {
                 "Dopamine Playback",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Keeps Dopamine audio playback active in the background"
+                description = "Media playback controls and background audio persistence"
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             val manager = getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(channel)

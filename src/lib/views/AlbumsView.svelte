@@ -5,7 +5,6 @@
         Check,
         ChevronDown,
         Disc3,
-        FolderPlus,
         Heart,
         MoreVertical,
         Play,
@@ -13,6 +12,7 @@
     } from 'lucide-svelte';
     import { formatAlbumArtist, formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
+    import EmptyState from '../components/EmptyState.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Album, Track } from '../types';
@@ -119,16 +119,15 @@
             </div>
         {:else if albums.length === 0}
             <div class="empty-state">
-                <Disc3 size={34} strokeWidth={1.3} />
-                <p class="empty-title">No albums yet</p>
-                <p class="empty-desc">Add a music folder to browse your albums by cover art.</p>
-                <button
-                    class="empty-cta accent-transition"
-                    onclick={() => appStore.setSection('folders')}
+                <EmptyState
+                    title="No albums yet"
+                    description="Add a music folder to browse your albums."
+                    onaction={() => appStore.setSection('folders')}
                 >
-                    <FolderPlus size={14} />
-                    <span>Add Music Folder</span>
-                </button>
+                    {#snippet icon()}
+                        <Disc3 size={34} strokeWidth={1.3} />
+                    {/snippet}
+                </EmptyState>
             </div>
         {:else}
             <div class="grid-scroll">
@@ -395,17 +394,8 @@
         color: var(--color-on-accent);
         display: grid;
         place-items: center;
-        opacity: 0;
-        transform: translateY(4px);
         box-shadow: var(--shadow-sm);
-        transition:
-            opacity 160ms var(--ease-out-quart),
-            transform 160ms var(--ease-out-quart);
-    }
-
-    .album-card:hover .hover-play {
-        opacity: 1;
-        transform: translateY(0);
+        transition: transform 160ms var(--ease-out-quart);
     }
 
     .hover-play:hover {
@@ -614,34 +604,6 @@
         text-align: center;
         color: var(--text-muted);
         font-size: 13px;
-    }
-
-    .empty-title {
-        font-size: 15px;
-        font-weight: 600;
-        color: var(--text-primary);
-    }
-
-    .empty-desc {
-        font-size: 12.5px;
-        max-width: 300px;
-    }
-
-    .empty-cta {
-        margin-top: 6px;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 7px 14px;
-        border-radius: 999px;
-        background: var(--accent-color);
-        color: var(--color-on-accent);
-        font-size: 12.5px;
-        font-weight: 600;
-    }
-
-    .empty-cta:hover {
-        background: var(--accent-color-hover);
     }
 
     .mobile-back-bar,

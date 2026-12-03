@@ -14,6 +14,7 @@
     } from 'lucide-svelte';
     import { formatDuration, formatTrackArtist, pickNativeFolder } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
+    import EmptyState from '../components/EmptyState.svelte';
     import FolderPickerModal from '../components/FolderPickerModal.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
     import { isMobile } from '../mobile';
@@ -181,7 +182,11 @@
     }
 </script>
 
-<section class="folders-split" class:mobile-tracks={mobileTracksOpen && Boolean(activeRoot)}>
+<section
+    class="folders-split"
+    class:mobile-tracks={mobileTracksOpen && Boolean(activeRoot)}
+    class:no-folders={folders.length === 0}
+>
     <!-- Left pane: Monitored root folders & nested subfolder browser -->
     <aside class="folder-pane">
         <div class="pane-head">
@@ -189,16 +194,18 @@
                 <span class="pane-count">{folders.length}</span>
                 <span class="pane-title">Folders</span>
             </div>
-            <button
-                type="button"
-                class="browse-pill-btn accent-transition"
-                title="Browse music folder"
-                aria-label="Browse music folder"
-                onclick={() => void handleBrowseFolder()}
-            >
-                <FolderPlus size={14} />
-                <span>Browse</span>
-            </button>
+            {#if folders.length > 0}
+                <button
+                    type="button"
+                    class="browse-pill-btn accent-transition"
+                    title="Browse music folder"
+                    aria-label="Browse music folder"
+                    onclick={() => void handleBrowseFolder()}
+                >
+                    <FolderPlus size={14} />
+                    <span>Browse</span>
+                </button>
+            {/if}
         </div>
 
         {#if showAddForm}
@@ -221,15 +228,15 @@
 
         {#if folders.length === 0}
             <div class="empty-pane empty-folders">
-                <p>No music folders added yet.</p>
-                <button
-                    type="button"
-                    class="empty-browse-btn accent-transition"
-                    onclick={() => void handleBrowseFolder()}
+                <EmptyState
+                    title="No music folders yet"
+                    description="Add a folder to start building your library."
+                    onaction={() => void handleBrowseFolder()}
                 >
-                    <FolderOpen size={15} />
-                    <span>Browse Folder</span>
-                </button>
+                    {#snippet icon()}
+                        <FolderOpen size={34} strokeWidth={1.3} />
+                    {/snippet}
+                </EmptyState>
                 <button
                     type="button"
                     class="manual-link-btn"
@@ -312,7 +319,7 @@
     </aside>
 
     <!-- Right pane: Breadcrumbs + Tracks inside active folder/subfolder -->
-    <div class="tracks-pane">
+    <div class="tracks-pane" class:hidden={!activeRoot}>
         {#if activeRoot}
             <div class="mobile-back-bar">
                 <button
@@ -455,8 +462,6 @@
                     {/each}
                 </div>
             {/if}
-        {:else}
-            <div class="empty-pane">Add a music folder on the left to browse by directory.</div>
         {/if}
     </div>
 </section>
@@ -545,22 +550,6 @@
         align-items: center;
         justify-content: center;
         gap: 12px;
-    }
-
-    .empty-browse-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 8px 16px;
-        border-radius: var(--radius-sm);
-        background: var(--accent-color);
-        color: var(--color-on-accent);
-        font-size: 13px;
-        font-weight: 600;
-    }
-
-    .empty-browse-btn:hover {
-        background: var(--accent-color-hover);
     }
 
     .manual-link-btn {
@@ -728,6 +717,10 @@
         color: var(--text-muted);
     }
 
+    .folders-split.no-folders {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
     .tracks-pane {
         display: flex;
         flex-direction: column;
@@ -735,6 +728,10 @@
         min-width: 0;
         overflow: hidden;
         background: var(--bg-primary);
+    }
+
+    .tracks-pane.hidden {
+        display: none;
     }
 
     .tracks-header {
@@ -912,8 +909,11 @@
 
     .empty-pane {
         flex: 1;
-        display: grid;
-        place-items: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
         padding: 28px;
         text-align: center;
         font-size: 12.5px;
@@ -955,12 +955,6 @@
             height: 36px;
             padding: 0 12px;
             font-size: 13px;
-        }
-
-        .empty-browse-btn {
-            min-height: 42px;
-            padding: 0 18px;
-            font-size: 14px;
         }
 
         .root-row,

@@ -1,3 +1,9 @@
+/* Hallmark · checked: 2026-12-03 · genre: atmospheric (inferred) · shape: app screen
+ * floor: 0 FAIL · fixed: 15 (7a, 19, 20, 40, 48, 50, 54, 62, 63, 67) · structural: 0
+ * built: the project · redesign: polish · v2.0.1 */
+/* Hallmark · answered F24 · the hairline defines the menu edge in both themes; the shadow only lifts it */
+/* Hallmark · dismissed 49 · long player labels already run through the shared .truncate utility */
+
 :root,
 :root[data-theme='dark'] {
     color-scheme: dark;
@@ -34,19 +40,20 @@
     /* Crisp calibrated ink steps */
     --text-primary: #f3f3f4;
     --text-secondary: rgba(255, 255, 255, 0.58);
-    --text-muted: rgba(255, 255, 255, 0.38);
+    --text-muted: rgba(255, 255, 255, 0.46);
 
     /* Ultra-delicate hairlines (used sparingly; panes breathe via tonal layering) */
     --border-subtle: rgba(255, 255, 255, 0.06);
     --border-strong: rgba(255, 255, 255, 0.13);
+    --field-edge: rgba(255, 255, 255, 0.4);
 
     /* Semantic signal tokens */
-    --color-on-accent: #ffffff;
+    --color-on-accent: #fbfcff;
     --color-love: #f43f5e;
     --color-love-bg: rgba(244, 63, 94, 0.12);
     --color-love-border: rgba(244, 63, 94, 0.32);
     --color-danger: #e81123;
-    --color-on-danger: #ffffff;
+    --color-on-danger: #fdfbfb;
     --color-danger-soft: rgba(239, 68, 68, 0.14);
     --color-danger-border: rgba(239, 68, 68, 0.28);
     --color-danger-text: #fca5a5;
@@ -109,23 +116,24 @@
 
     /* Crisp Dopamine light layers: pure #fdfdfd chrome framing #f0f0f2 rails & #f7f7f8 canvas */
     --bg-primary: #f7f7f8;
-    --bg-secondary: #ffffff;
+    --bg-secondary: #fdfdfe;
     --bg-side-pane: #f0f0f2;
-    --bg-elevated: #ffffff;
+    --bg-elevated: #fdfdfe;
     --bg-input: #efefef;
     --bg-cover: #e6e6ea;
-    --bg-card: #ffffff;
-    --bg-header: #fdfdfd;
-    --bg-footer: #fdfdfd;
+    --bg-card: #fdfdfe;
+    --bg-header: #fcfcfd;
+    --bg-footer: #fcfcfd;
     --bg-hover: rgba(0, 0, 0, 0.042);
     --bg-active: rgba(0, 0, 0, 0.082);
 
     --text-primary: #18181b;
-    --text-secondary: rgba(24, 24, 27, 0.62);
-    --text-muted: rgba(24, 24, 27, 0.42);
+    --text-secondary: rgba(24, 24, 27, 0.72);
+    --text-muted: rgba(24, 24, 27, 0.61);
 
     --border-subtle: rgba(0, 0, 0, 0.065);
     --border-strong: rgba(0, 0, 0, 0.13);
+    --field-edge: rgba(24, 24, 27, 0.5);
 
     --color-danger-text: #b91c1c;
 
@@ -352,6 +360,16 @@ a {
 
 ::-webkit-scrollbar-thumb:hover {
     background: var(--scrollbar-thumb-hover);
+}
+
+::selection {
+    background: var(--accent-color-muted);
+    color: var(--text-primary);
+}
+
+:root {
+    caret-color: var(--accent-color);
+    scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 /* Silky GPU-only view & cover animations (transform + opacity only) */

@@ -354,7 +354,7 @@
         height: 28px;
         padding: 0 24px 0 30px;
         border-radius: 999px;
-        border: 1px solid transparent;
+        border: 1px solid var(--field-edge);
         background: var(--bg-input);
         font-size: 12px;
         color: var(--text-primary);

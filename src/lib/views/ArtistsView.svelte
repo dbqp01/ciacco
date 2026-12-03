@@ -1,9 +1,10 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
-    import { ArrowLeft, ChevronRight, FolderPlus, Heart, MoreVertical, Play, Shuffle } from 'lucide-svelte';
+    import { ArrowLeft, ChevronRight, Heart, MoreVertical, Play, Shuffle, UserRound } from 'lucide-svelte';
     import { onMount, untrack } from 'svelte';
     import { formatAlbumArtist, formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
+    import EmptyState from '../components/EmptyState.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
     import { isMobileViewport } from '../mobile';
     import { appStore } from '../stores/app.svelte';
@@ -169,27 +170,28 @@
         {/if}
 
         <div bind:this={artistListEl} class="pane-scroll">
-            <button
-                class="list-row"
-                class:selected={selectedArtist === null}
-                onclick={() => selectArtist(null)}
-            >
-                <span class="truncate">All Artists</span>
-                <span class="row-right">
-                    <span class="row-count tabular-num">{appStore.artists.length}</span>
-                    <ChevronRight size={15} class="mobile-chevron" />
-                </span>
-            </button>
-
             {#if artists.length === 0}
-                <div class="empty-inline">
-                    <p>No artists found.</p>
-                    <button class="inline-cta" onclick={() => appStore.setSection('folders')}>
-                        <FolderPlus size={13} />
-                        <span>Add Folder</span>
-                    </button>
-                </div>
+                <EmptyState
+                    title="No artists yet"
+                    description="Add a music folder to browse your artists."
+                    onaction={() => appStore.setSection('folders')}
+                >
+                    {#snippet icon()}
+                        <UserRound size={34} strokeWidth={1.3} />
+                    {/snippet}
+                </EmptyState>
             {:else}
+                <button
+                    class="list-row"
+                    class:selected={selectedArtist === null}
+                    onclick={() => selectArtist(null)}
+                >
+                    <span class="truncate">All Artists</span>
+                    <span class="row-right">
+                        <span class="row-count tabular-num">{appStore.artists.length}</span>
+                        <ChevronRight size={15} class="mobile-chevron" />
+                    </span>
+                </button>
                 {#each groupedArtists as [letter, group] (letter)}
                     <div class="letter-header" data-letter={letter}>{letter}</div>
                     {#each group as artist (artist.name)}
@@ -472,7 +474,7 @@
         padding: 4px 10px;
         border-radius: 999px;
         background: var(--accent-color);
-        color: var(--color-on-accent, #ffffff);
+        color: var(--color-on-accent);
         font-size: 11.5px;
         font-weight: 600;
     }
@@ -697,7 +699,7 @@
     }
 
     .love-btn.loved {
-        color: var(--color-love, #f43f5e);
+        color: var(--color-love);
     }
 
     .t-dur {
@@ -715,22 +717,6 @@
         flex-direction: column;
         align-items: center;
         gap: 8px;
-    }
-
-    .inline-cta {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        padding: 5px 10px;
-        border-radius: 999px;
-        background: var(--accent-color-subtle);
-        color: var(--accent-color);
-        font-size: 12px;
-        font-weight: 600;
-    }
-
-    .inline-cta:hover {
-        background: var(--accent-color-muted);
     }
 
     .row-right {

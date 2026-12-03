@@ -6,14 +6,30 @@ pub mod models;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "android"))]
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 #[cfg(not(target_os = "android"))]
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
+
+static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Emits a `"media-control-action"` event to the Svelte frontend so queue, UI,
+/// and native OS / Android media session controls stay in sync.
+pub fn emit_media_control_action(action: &str) {
+    if let Some(handle) = APP_HANDLE.get() {
+        let _ = handle.emit("media-control-action", action);
+    }
+}
+
+/// Returns the cached application data directory initialized during Tauri setup.
+pub fn app_data_dir_cached() -> Option<&'static PathBuf> {
+    APP_DATA_DIR.get()
+}
 
 use crate::audio::AudioEngine;
 use crate::db::{Database, Indexer};
@@ -684,7 +700,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            let _ = APP_HANDLE.set(app.handle().clone());
             let app_data_dir = resolve_app_data_dir(app);
+            let _ = APP_DATA_DIR.set(app_data_dir.clone());
             let db = Database::open_at(app_data_dir.clone())
                 .expect("failed to initialize Dopamine database handle");
 

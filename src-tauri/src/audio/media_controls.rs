@@ -1,8 +1,10 @@
-//! Native OS media controls integration via `souvlaki` (Windows SMTC / Linux MPRIS / macOS),
-//! with a clean no-op stub on Android.
+//! Native OS media controls integration:
+//! - Desktop (Windows SMTC / Linux MPRIS / macOS) via `souvlaki`.
+//! - Android via JNI bridge to `com.digimezzo.dopamine.PlaybackForegroundService`
+//!   (`MediaSession` + `Notification.MediaStyle` + Bluetooth/lockscreen controls).
 //!
 //! Gracefully degrades with a warning log when running headless or when no platform
-//! window handle is available — never panics.
+//! handle is available — never panics.
 
 use std::ffi::c_void;
 use std::sync::mpsc::Sender;
@@ -86,21 +88,27 @@ impl OsMediaControls {
         if let Err(err) = controls.attach(move |event: MediaControlEvent| match event {
             MediaControlEvent::Play => {
                 let _ = event_tx.send(MediaEvent::Play);
+                crate::emit_media_control_action("play");
             }
             MediaControlEvent::Pause => {
                 let _ = event_tx.send(MediaEvent::Pause);
+                crate::emit_media_control_action("pause");
             }
             MediaControlEvent::Toggle => {
                 let _ = event_tx.send(MediaEvent::Toggle);
+                crate::emit_media_control_action("toggle");
             }
             MediaControlEvent::Stop => {
                 let _ = event_tx.send(MediaEvent::Stop);
+                crate::emit_media_control_action("stop");
             }
             MediaControlEvent::Next => {
                 let _ = event_tx.send(MediaEvent::Next);
+                crate::emit_media_control_action("next");
             }
             MediaControlEvent::Previous => {
                 let _ = event_tx.send(MediaEvent::Previous);
+                crate::emit_media_control_action("previous");
             }
             MediaControlEvent::SetPosition(pos) => {
                 let _ = event_tx.send(MediaEvent::Seek(pos.0.as_millis() as u64));
@@ -184,24 +192,284 @@ impl OsMediaControls {
 }
 
 #[cfg(target_os = "android")]
-/// No-op OS media controls stub on Android (background playback is managed by Android Foreground Service).
-pub struct OsMediaControls;
+mod android_impl {
+    use super::*;
+    use std::path::Path;
+    use std::sync::{Mutex, OnceLock};
+
+    use jni::objects::{GlobalRef, JClass, JObject, JValue};
+    use jni::sys::{jboolean, jclass, jint, jlong};
+    use jni::{JNIEnv, JavaVM};
+
+    static ANDROID_EVENT_TX: OnceLock<Mutex<Option<Sender<MediaEvent>>>> = OnceLock::new();
+    static SERVICE_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
+
+    const SERVICE_CLASS_DOT: &str = "com.digimezzo.dopamine.PlaybackForegroundService";
+    const UPDATE_METHOD_SIG: &str =
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZJJ)V";
+
+    /// Native Android media controls bridge driving `PlaybackForegroundService`
+    /// (`MediaSession` + `Notification.MediaStyle` + audio focus + lockscreen controls).
+    pub struct OsMediaControls {
+        title: String,
+        artist: String,
+        album: String,
+        artwork_path: String,
+        duration_ms: u64,
+        is_playing: bool,
+        is_paused: bool,
+        position_ms: u64,
+    }
+
+    impl OsMediaControls {
+        pub fn try_new(event_tx: Sender<MediaEvent>) -> Self {
+            Self::try_new_with_hwnd(event_tx, None)
+        }
+
+        pub fn try_new_with_hwnd(event_tx: Sender<MediaEvent>, _hwnd: Option<*mut c_void>) -> Self {
+            let lock = ANDROID_EVENT_TX.get_or_init(|| Mutex::new(None));
+            if let Ok(mut guard) = lock.lock() {
+                *guard = Some(event_tx);
+            }
+            log::info!("[MediaControls] Android MediaSession JNI bridge initialized");
+            Self {
+                title: String::new(),
+                artist: String::new(),
+                album: String::new(),
+                artwork_path: String::new(),
+                duration_ms: 0,
+                is_playing: false,
+                is_paused: false,
+                position_ms: 0,
+            }
+        }
+
+        pub fn is_active(&self) -> bool {
+            true
+        }
+
+        pub fn update_metadata(&mut self, track: &Track) {
+            self.title = if track.title.is_empty() {
+                track.file_name.clone()
+            } else {
+                track.title.clone()
+            };
+            self.artist = track.artists.join(", ");
+            self.album = track.album_title.clone();
+            self.artwork_path = resolve_android_artwork_path(track.artwork_id.as_deref());
+            self.duration_ms = track.duration_ms;
+
+            if self.is_playing || self.is_paused {
+                self.push_to_android();
+            }
+        }
+
+        pub fn update_playback(&mut self, is_playing: bool, is_paused: bool, position_ms: u64) {
+            self.is_playing = is_playing;
+            self.is_paused = is_paused;
+            self.position_ms = position_ms;
+            self.push_to_android();
+        }
+
+        fn push_to_android(&self) {
+            let ctx = ndk_context::android_context();
+            let vm_ptr = ctx.vm();
+            let context_ptr = ctx.context();
+            if vm_ptr.is_null() || context_ptr.is_null() {
+                log::warn!("[MediaControls] Android ndk_context not initialized yet");
+                return;
+            }
+
+            let vm = match unsafe { JavaVM::from_raw(vm_ptr.cast()) } {
+                Ok(vm) => vm,
+                Err(err) => {
+                    log::warn!("[MediaControls] Failed to obtain JavaVM: {err}");
+                    return;
+                }
+            };
+
+            let mut env = match vm.attach_current_thread() {
+                Ok(env) => env,
+                Err(err) => {
+                    log::warn!("[MediaControls] Failed to attach JNI thread: {err}");
+                    return;
+                }
+            };
+
+            if let Err(err) = self.invoke_update_from_rust(&mut env, context_ptr) {
+                log::warn!("[MediaControls] JNI updateFromRust failed: {err}");
+                clear_jni_exception(&mut env);
+            }
+        }
+
+        fn invoke_update_from_rust(
+            &self,
+            env: &mut JNIEnv<'_>,
+            context_ptr: *mut c_void,
+        ) -> Result<(), String> {
+            let context_obj = unsafe { JObject::from_raw(context_ptr.cast()) };
+            let service_cls_ref = get_or_load_service_class(env, &context_obj)?;
+
+            let title_j = env
+                .new_string(&self.title)
+                .map_err(|e| format!("new_string(title): {e}"))?;
+            let artist_j = env
+                .new_string(&self.artist)
+                .map_err(|e| format!("new_string(artist): {e}"))?;
+            let album_j = env
+                .new_string(&self.album)
+                .map_err(|e| format!("new_string(album): {e}"))?;
+            let artwork_j = env
+                .new_string(&self.artwork_path)
+                .map_err(|e| format!("new_string(artwork_path): {e}"))?;
+
+            let cls = unsafe { JClass::from_raw(service_cls_ref.as_raw() as jclass) };
+            let is_playing_j: jboolean = if self.is_playing { 1 } else { 0 };
+            let is_paused_j: jboolean = if self.is_paused { 1 } else { 0 };
+
+            env.call_static_method(
+                &cls,
+                "updateFromRust",
+                UPDATE_METHOD_SIG,
+                &[
+                    JValue::Object(&context_obj),
+                    JValue::Object(&title_j),
+                    JValue::Object(&artist_j),
+                    JValue::Object(&album_j),
+                    JValue::Object(&artwork_j),
+                    JValue::Bool(is_playing_j),
+                    JValue::Bool(is_paused_j),
+                    JValue::Long(self.position_ms as jlong),
+                    JValue::Long(self.duration_ms as jlong),
+                ],
+            )
+            .map_err(|e| format!("call_static_method(updateFromRust): {e}"))?;
+
+            clear_jni_exception(env);
+            Ok(())
+        }
+    }
+
+    fn resolve_android_artwork_path(raw: Option<&str>) -> String {
+        let Some(id) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return String::new();
+        };
+        let p = Path::new(id);
+        if p.is_absolute() {
+            return id.to_string();
+        }
+        if let Some(app_dir) = crate::app_data_dir_cached() {
+            let file_name =
+                if id.ends_with(".jpg") || id.ends_with(".jpeg") || id.ends_with(".png") {
+                    id.to_string()
+                } else {
+                    format!("{id}.jpg")
+                };
+            return app_dir
+                .join("Cache")
+                .join("CoverArt")
+                .join(file_name)
+                .to_string_lossy()
+                .into_owned();
+        }
+        id.to_string()
+    }
+
+    /// Loads `PlaybackForegroundService` via the app `Context`'s `ClassLoader`
+    /// (required from native Rust background threads where `FindClass` uses the
+    /// boot classloader and cannot see app classes) and caches a `GlobalRef`.
+    fn get_or_load_service_class<'a>(
+        env: &mut JNIEnv<'a>,
+        context_obj: &JObject<'a>,
+    ) -> Result<&'static GlobalRef, String> {
+        if let Some(cached) = SERVICE_CLASS_REF.get() {
+            return Ok(cached);
+        }
+
+        let class_loader = env
+            .call_method(context_obj, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .and_then(|v| v.l())
+            .map_err(|e| format!("getClassLoader failed: {e}"))?;
+
+        let class_name = env
+            .new_string(SERVICE_CLASS_DOT)
+            .map_err(|e| format!("new_string(class_name): {e}"))?;
+
+        let loaded_cls = env
+            .call_method(
+                &class_loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&class_name)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| format!("loadClass({SERVICE_CLASS_DOT}) failed: {e}"))?;
+
+        let global = env
+            .new_global_ref(loaded_cls)
+            .map_err(|e| format!("new_global_ref failed: {e}"))?;
+
+        let _ = SERVICE_CLASS_REF.set(global);
+        SERVICE_CLASS_REF
+            .get()
+            .ok_or_else(|| "Failed to retrieve cached service class".to_string())
+    }
+
+    fn clear_jni_exception(env: &mut JNIEnv<'_>) {
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+        }
+    }
+
+    /// JNI callback invoked by `PlaybackForegroundService.nativeOnMediaAction(action, seekMs)`.
+    ///
+    /// Action codes:
+    /// - `1` = Play
+    /// - `2` = Pause
+    /// - `3` = Toggle
+    /// - `4` = Stop
+    /// - `5` = Next
+    /// - `6` = Previous
+    /// - `7` = Seek (`seek_ms`)
+    #[no_mangle]
+    pub extern "system" fn Java_com_digimezzo_dopamine_PlaybackForegroundService_nativeOnMediaAction(
+        _env: JNIEnv,
+        _class: JClass,
+        action: jint,
+        seek_ms: jlong,
+    ) {
+        let (event, action_name) = match action {
+            1 => (Some(MediaEvent::Play), Some("play")),
+            2 => (Some(MediaEvent::Pause), Some("pause")),
+            3 => (Some(MediaEvent::Toggle), Some("toggle")),
+            4 => (Some(MediaEvent::Stop), Some("stop")),
+            5 => (Some(MediaEvent::Next), Some("next")),
+            6 => (Some(MediaEvent::Previous), Some("previous")),
+            7 => (Some(MediaEvent::Seek(seek_ms.max(0) as u64)), None),
+            _ => {
+                log::warn!("[MediaControls] Unknown Android media action code: {action}");
+                (None, None)
+            }
+        };
+
+        if let Some(ev) = event {
+            if let Some(lock) = ANDROID_EVENT_TX.get() {
+                if let Ok(guard) = lock.lock() {
+                    if let Some(tx) = guard.as_ref() {
+                        let _ = tx.send(ev);
+                    }
+                }
+            }
+        }
+
+        if let Some(name) = action_name {
+            crate::emit_media_control_action(name);
+        }
+    }
+}
 
 #[cfg(target_os = "android")]
-impl OsMediaControls {
-    pub fn try_new(_event_tx: Sender<MediaEvent>) -> Self {
-        Self
-    }
-
-    pub fn try_new_with_hwnd(_event_tx: Sender<MediaEvent>, _hwnd: Option<*mut c_void>) -> Self {
-        Self
-    }
-
-    pub fn is_active(&self) -> bool {
-        false
-    }
-
-    pub fn update_metadata(&mut self, _track: &Track) {}
-
-    pub fn update_playback(&mut self, _is_playing: bool, _is_paused: bool, _position_ms: u64) {}
-}
+pub use android_impl::{
+    Java_com_digimezzo_dopamine_PlaybackForegroundService_nativeOnMediaAction, OsMediaControls,
+};

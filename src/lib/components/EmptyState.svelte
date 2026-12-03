@@ -1,0 +1,77 @@
+<script lang="ts">
+    import { FolderPlus } from 'lucide-svelte';
+    import type { Snippet } from 'svelte';
+
+    let {
+        icon,
+        title,
+        description = '',
+        onaction,
+    }: {
+        icon: Snippet;
+        title: string;
+        description?: string;
+        onaction: () => void;
+    } = $props();
+</script>
+
+<div class="empty-state">
+    <span class="empty-icon" aria-hidden="true">{@render icon()}</span>
+    <p class="empty-title">{title}</p>
+    {#if description}
+        <p class="empty-desc">{description}</p>
+    {/if}
+    <button class="empty-cta accent-transition" onclick={onaction}>
+        <FolderPlus size={15} />
+        <span>Add Music Folder</span>
+    </button>
+</div>
+
+<style>
+    .empty-state {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        padding: 32px;
+        text-align: center;
+    }
+
+    .empty-icon {
+        display: grid;
+        place-items: center;
+        color: var(--text-muted);
+    }
+
+    .empty-title {
+        font-size: 16px;
+        font-weight: 600;
+        color: var(--text-primary);
+        text-wrap: balance;
+    }
+
+    .empty-desc {
+        max-width: 320px;
+        font-size: 12.5px;
+        color: var(--text-secondary);
+        text-wrap: pretty;
+    }
+
+    .empty-cta {
+        margin-top: 6px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+        font-size: 12.5px;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+
+    .empty-cta:hover {
+        background: var(--accent-color-hover);
+    }
+</style>

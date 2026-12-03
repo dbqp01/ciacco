@@ -4,15 +4,15 @@
         ChevronRight,
         Clock,
         Flame,
-        FolderPlus,
+        Headphones,
         Heart,
         MoreVertical,
         Play,
         Shuffle,
-        Sparkles,
     } from 'lucide-svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
+    import EmptyState from '../components/EmptyState.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Track } from '../types';
@@ -54,54 +54,54 @@
 
 <section class="home-view">
     <div class="home-inner">
-        <!-- Hero quick-actions strip -->
-        <header class="hero-strip">
-            <div class="hero-left">
-                <div class="hero-eyebrow">
-                    <Sparkles size={13} />
-                    <span>For You</span>
-                </div>
-                <h1>Your Music</h1>
-                <p class="library-summary tabular-num">
-                    {stats.trackCount.toLocaleString()} tracks · {stats.albumCount.toLocaleString()} albums · {stats.artistCount.toLocaleString()} artists · {stats.totalHours} hrs
-                </p>
-            </div>
-
-            <div class="hero-actions">
-                <button
-                    class="hero-primary accent-transition"
-                    disabled={appStore.tracks.length === 0}
-                    onclick={shuffleAll}
-                >
-                    <Shuffle size={15} />
-                    <span>Shuffle All</span>
-                </button>
-                <button
-                    class="hero-secondary"
-                    disabled={lovedTracks.length === 0}
-                    onclick={playFavorites}
-                >
-                    <Heart size={14} fill={lovedTracks.length > 0 ? 'currentColor' : 'none'} />
-                    <span>Play Favorites ({lovedTracks.length})</span>
-                </button>
-            </div>
-        </header>
-
         {#if appStore.tracks.length === 0 && !appStore.isLoadingLibrary}
             <div class="empty-home">
-                <p class="empty-title">Welcome to Dopamine</p>
-                <p class="empty-desc">
-                    Add your music folders to unlock Recently Played, Heavy Rotation, synced lyrics, and 10-band EQ.
-                </p>
-                <button
-                    class="hero-primary accent-transition"
-                    onclick={() => appStore.setSection('folders')}
+                <EmptyState
+                    title="Welcome to Dopamine"
+                    description="Add your music folders to get Recently Played, Heavy Rotation, synced lyrics and a 10-band EQ."
+                    onaction={() => appStore.setSection('folders')}
                 >
-                    <FolderPlus size={15} />
-                    <span>Add Music Folder</span>
-                </button>
+                    {#snippet icon()}
+                        <Headphones size={34} strokeWidth={1.3} />
+                    {/snippet}
+                </EmptyState>
             </div>
         {:else}
+            <!-- Hero quick-actions strip -->
+            <header class="hero-strip">
+                <div class="hero-left">
+                    <h1>Your Music</h1>
+                    <p class="library-summary tabular-num">
+                        <span>{stats.trackCount.toLocaleString()} tracks</span>
+                        <span>{stats.albumCount.toLocaleString()} albums</span>
+                        <span>{stats.artistCount.toLocaleString()} artists</span>
+                        <span>{stats.totalHours} hrs</span>
+                    </p>
+                </div>
+
+                <div class="hero-actions">
+                    <button
+                        class="hero-primary accent-transition"
+                        disabled={appStore.tracks.length === 0}
+                        onclick={shuffleAll}
+                    >
+                        <Shuffle size={15} />
+                        <span>Shuffle All</span>
+                    </button>
+                    <button
+                        class="hero-secondary"
+                        disabled={lovedTracks.length === 0}
+                        onclick={playFavorites}
+                    >
+                        <Heart
+                            size={14}
+                            fill={lovedTracks.length > 0 ? 'currentColor' : 'none'}
+                        />
+                        <span>Favorites ({lovedTracks.length})</span>
+                    </button>
+                </div>
+            </header>
+
             <!-- Recently Played horizontal cover rail -->
             {#if recentTracks.length > 0}
                 <section class="home-section">
@@ -325,6 +325,7 @@
 
     .home-inner {
         max-width: 1220px;
+        min-height: 100%;
         margin: 0 auto;
         display: flex;
         flex-direction: column;
@@ -347,29 +348,29 @@
         border: 1px solid var(--border-subtle);
     }
 
-    .hero-eyebrow {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        font-size: 11px;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        color: var(--accent-color);
-        margin-bottom: 4px;
-    }
-
     h1 {
         font-size: 26px;
         font-weight: 300;
         letter-spacing: -0.02em;
         line-height: 1.15;
+        text-wrap: balance;
+        overflow-wrap: break-word;
+        min-width: 0;
     }
 
     .library-summary {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 10px;
         margin-top: 4px;
         font-size: 12px;
         color: var(--text-secondary);
+    }
+
+    .library-summary span + span {
+        padding-left: 10px;
+        border-left: 1px solid var(--border-strong);
     }
 
     .hero-actions {
@@ -388,6 +389,7 @@
         color: var(--color-on-accent);
         font-size: 12.5px;
         font-weight: 600;
+        white-space: nowrap;
         box-shadow: var(--shadow-sm);
     }
 
@@ -402,11 +404,12 @@
         gap: 7px;
         padding: 8px 16px;
         border-radius: 999px;
-        background: var(--bg-elevated);
-        border: 1px solid var(--border-subtle);
+        background: transparent;
+        border: 1px solid var(--border-strong);
         color: var(--text-primary);
         font-size: 12.5px;
         font-weight: 500;
+        white-space: nowrap;
     }
 
     .hero-secondary:hover:not(:disabled) {
@@ -445,6 +448,9 @@
         font-size: 17px;
         font-weight: 400;
         letter-spacing: -0.01em;
+        text-wrap: balance;
+        overflow-wrap: break-word;
+        min-width: 0;
     }
 
     .section-meta {
@@ -559,9 +565,8 @@
         border-radius: 999px;
         font-size: 10.5px;
         font-weight: 600;
-        background: rgba(12, 12, 14, 0.72);
-        color: #ffffff;
-        backdrop-filter: blur(8px);
+        background: var(--bg-header);
+        color: var(--text-primary);
     }
 
     .card-play {
@@ -575,18 +580,8 @@
         color: var(--color-on-accent);
         display: grid;
         place-items: center;
-        opacity: 0;
-        transform: translateY(4px) scale(0.92);
         box-shadow: var(--shadow-sm);
-        transition:
-            opacity 170ms var(--ease-out-quart),
-            transform 170ms var(--ease-out-quart);
-    }
-
-    .rail-card:hover .card-play,
-    .rotation-card:hover .card-play {
-        opacity: 1;
-        transform: translateY(0) scale(1);
+        transition: transform 170ms var(--ease-out-quart);
     }
 
     .card-play:hover {
@@ -689,27 +684,11 @@
     }
 
     .empty-home {
+        flex: 1;
         display: flex;
-        flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 10px;
-        padding: 56px 24px;
-        text-align: center;
-        border-radius: var(--radius-lg);
-        background: var(--bg-side-pane);
-    }
-
-    .empty-title {
-        font-size: 18px;
-        font-weight: 400;
-    }
-
-    .empty-desc {
-        max-width: 400px;
-        font-size: 13px;
-        color: var(--text-muted);
-        margin-bottom: 6px;
+        padding: 24px;
     }
 
     .mobile-more-btn {

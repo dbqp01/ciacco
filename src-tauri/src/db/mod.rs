@@ -1106,6 +1106,213 @@ impl Database {
         Ok(keys)
     }
 
+    /// Commits all newly scanned/updated tracks, unchanged `FolderTrack` links, and
+    /// newly extracted `AlbumArtwork` rows inside a single SQLite transaction.
+    pub(crate) fn commit_indexed_batch(
+        &self,
+        tracks: &[IndexedTrackData],
+        unchanged_links: &[(i64, i64)],
+        new_artworks: &[(String, String)],
+    ) -> DbResult<usize> {
+        if tracks.is_empty() && unchanged_links.is_empty() && new_artworks.is_empty() {
+            return Ok(0);
+        }
+
+        let now = now_millis();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+
+        {
+            let mut find_track_stmt =
+                tx.prepare("SELECT TrackID FROM Track WHERE SafePath = ?1")?;
+            let mut update_track_stmt = tx.prepare(
+                "UPDATE Track SET
+                    Artists = ?1,
+                    Genres = ?2,
+                    AlbumTitle = ?3,
+                    AlbumArtists = ?4,
+                    AlbumKey = ?5,
+                    Path = ?6,
+                    FileName = ?7,
+                    MimeType = ?8,
+                    FileSize = ?9,
+                    BitRate = ?10,
+                    SampleRate = ?11,
+                    TrackTitle = ?12,
+                    TrackNumber = ?13,
+                    TrackCount = ?14,
+                    DiscNumber = ?15,
+                    DiscCount = ?16,
+                    Duration = ?17,
+                    Year = ?18,
+                    HasLyrics = ?19,
+                    DateFileCreated = ?20,
+                    DateLastSynced = ?21,
+                    DateFileModified = ?22,
+                    NeedsIndexing = 0,
+                    NeedsAlbumArtworkIndexing = 0,
+                    IndexingSuccess = 1,
+                    IndexingFailureReason = NULL,
+                    ReplayGainTrackGain = ?23,
+                    ReplayGainTrackPeak = ?24,
+                    ReplayGainAlbumGain = ?25,
+                    ReplayGainAlbumPeak = ?26,
+                    ArtistsKey = ?27
+                 WHERE TrackID = ?28",
+            )?;
+            let mut insert_track_stmt = tx.prepare(
+                "INSERT INTO Track (
+                    Artists, Genres, AlbumTitle, AlbumArtists, AlbumKey,
+                    Path, SafePath, FileName, MimeType, FileSize,
+                    BitRate, SampleRate, TrackTitle, TrackNumber, TrackCount,
+                    DiscNumber, DiscCount, Duration, Year, HasLyrics,
+                    DateAdded, DateFileCreated, DateLastSynced, DateFileModified,
+                    NeedsIndexing, NeedsAlbumArtworkIndexing, IndexingSuccess, IndexingFailureReason,
+                    Rating, Love, PlayCount, SkipCount, DateLastPlayed,
+                    NewRating, ReplayGainTrackGain, ReplayGainTrackPeak,
+                    ReplayGainAlbumGain, ReplayGainAlbumPeak, ArtistsKey
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5,
+                    ?6, ?7, ?8, ?9, ?10,
+                    ?11, ?12, ?13, ?14, ?15,
+                    ?16, ?17, ?18, ?19, ?20,
+                    ?21, ?22, ?23, ?24,
+                    0, 0, 1, NULL,
+                    0, 0, 0, 0, 0,
+                    0, ?25, ?26,
+                    ?27, ?28, ?29
+                )",
+            )?;
+            let mut check_link_stmt = tx.prepare(
+                "SELECT 1 FROM FolderTrack WHERE FolderID = ?1 AND TrackID = ?2 LIMIT 1",
+            )?;
+            let mut insert_link_stmt =
+                tx.prepare("INSERT INTO FolderTrack (FolderID, TrackID) VALUES (?1, ?2)")?;
+            let mut find_art_stmt = tx.prepare(
+                "SELECT AlbumArtworkID, COALESCE(IsManuallySet, 0)
+                 FROM AlbumArtwork WHERE AlbumKey = ?1 LIMIT 1",
+            )?;
+            let mut update_art_stmt =
+                tx.prepare("UPDATE AlbumArtwork SET ArtworkID = ?1 WHERE AlbumArtworkID = ?2")?;
+            let mut insert_art_stmt = tx.prepare(
+                "INSERT INTO AlbumArtwork (AlbumKey, ArtworkID, IsManuallySet)
+                 VALUES (?1, ?2, 0)",
+            )?;
+
+            for data in tracks {
+                let existing_id: Option<i64> = find_track_stmt
+                    .query_row(params![data.safe_path], |row| col_i64(row, 0))
+                    .optional()?;
+
+                let track_id = if let Some(id) = existing_id {
+                    update_track_stmt.execute(params![
+                        data.artists_delimited,
+                        data.genres_delimited,
+                        data.album_title,
+                        data.album_artists_delimited,
+                        data.album_key,
+                        data.path,
+                        data.file_name,
+                        data.mime_type,
+                        data.file_size,
+                        data.bit_rate,
+                        data.sample_rate,
+                        data.track_title,
+                        data.track_number,
+                        data.track_count,
+                        data.disc_number,
+                        data.disc_count,
+                        data.duration_ms,
+                        data.year,
+                        if data.has_lyrics { 1 } else { 0 },
+                        data.date_file_created,
+                        now,
+                        data.date_file_modified,
+                        data.replay_gain_track_gain,
+                        data.replay_gain_track_peak,
+                        data.replay_gain_album_gain,
+                        data.replay_gain_album_peak,
+                        data.artists_key,
+                        id,
+                    ])?;
+                    id
+                } else {
+                    insert_track_stmt.execute(params![
+                        data.artists_delimited,
+                        data.genres_delimited,
+                        data.album_title,
+                        data.album_artists_delimited,
+                        data.album_key,
+                        data.path,
+                        data.safe_path,
+                        data.file_name,
+                        data.mime_type,
+                        data.file_size,
+                        data.bit_rate,
+                        data.sample_rate,
+                        data.track_title,
+                        data.track_number,
+                        data.track_count,
+                        data.disc_number,
+                        data.disc_count,
+                        data.duration_ms,
+                        data.year,
+                        if data.has_lyrics { 1 } else { 0 },
+                        now,
+                        data.date_file_created,
+                        now,
+                        data.date_file_modified,
+                        data.replay_gain_track_gain,
+                        data.replay_gain_track_peak,
+                        data.replay_gain_album_gain,
+                        data.replay_gain_album_peak,
+                        data.artists_key,
+                    ])?;
+                    tx.last_insert_rowid()
+                };
+
+                let link_exists: bool = check_link_stmt
+                    .query_row(params![data.folder_id, track_id], |_| Ok(true))
+                    .optional()?
+                    .unwrap_or(false);
+                if !link_exists {
+                    insert_link_stmt.execute(params![data.folder_id, track_id])?;
+                }
+            }
+
+            for &(folder_id, track_id) in unchanged_links {
+                let link_exists: bool = check_link_stmt
+                    .query_row(params![folder_id, track_id], |_| Ok(true))
+                    .optional()?
+                    .unwrap_or(false);
+                if !link_exists {
+                    insert_link_stmt.execute(params![folder_id, track_id])?;
+                }
+            }
+
+            for (album_key, artwork_id) in new_artworks {
+                let existing: Option<(i64, i64)> = find_art_stmt
+                    .query_row(params![album_key], |row| {
+                        Ok((col_i64(row, 0)?, col_i64(row, 1)?))
+                    })
+                    .optional()?;
+                match existing {
+                    Some((id, is_manual)) if is_manual == 0 => {
+                        update_art_stmt.execute(params![artwork_id, id])?;
+                    }
+                    Some(_) => {}
+                    None => {
+                        insert_art_stmt.execute(params![album_key, artwork_id])?;
+                    }
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(tracks.len())
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn upsert_indexed_track(&self, data: &IndexedTrackData) -> DbResult<i64> {
         let now = now_millis();
         let mut conn = self.lock_conn()?;
@@ -1264,6 +1471,7 @@ impl Database {
         Ok(track_id)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn ensure_folder_track_link(&self, folder_id: i64, track_id: i64) -> DbResult<()> {
         let conn = self.lock_conn()?;
         let link_exists: bool = conn
@@ -1284,6 +1492,7 @@ impl Database {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn upsert_album_artwork(&self, album_key: &str, artwork_id: &str) -> DbResult<()> {
         let conn = self.lock_conn()?;
         let existing: Option<(i64, i64)> = conn

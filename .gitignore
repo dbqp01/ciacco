@@ -9,6 +9,10 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 
+# Hallmark & browser QA artifacts
+.hallmark/
+.playwright-mcp/
+
 # OS & editor files
 .DS_Store
 Thumbs.db
