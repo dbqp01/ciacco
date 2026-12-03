@@ -211,8 +211,8 @@ fn set_volume(state: State<'_, AppState>, volume: f32) -> Result<PlaybackState, 
 }
 
 #[tauri::command]
-fn preload_next_track(state: State<'_, AppState>, path: Option<String>) -> Result<(), String> {
-    state.audio.preload_next(path).map_err(|e| e.to_string())
+fn preload_next_track(state: State<'_, AppState>, track: Option<Track>) -> Result<(), String> {
+    state.audio.preload_next(track).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -1347,15 +1347,15 @@ class AppStore {
             void preloadNextTrackCmd(null);
             return;
         }
-        let nextPath: string | null = null;
+        let nextTrack: Track | null = null;
         if (loopMode === 'one') {
-            nextPath = queue[queueIndex]?.path ?? null;
+            nextTrack = queue[queueIndex] ?? null;
         } else if (queueIndex + 1 < queue.length) {
-            nextPath = queue[queueIndex + 1]?.path ?? null;
+            nextTrack = queue[queueIndex + 1] ?? null;
         } else if (loopMode === 'all') {
-            nextPath = queue[0]?.path ?? null;
+            nextTrack = queue[0] ?? null;
         }
-        void preloadNextTrackCmd(nextPath).catch(() => {});
+        void preloadNextTrackCmd(nextTrack).catch(() => {});
     }
 
     private ensurePolling(): void {

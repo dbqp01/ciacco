@@ -148,7 +148,7 @@ enum EngineCommand {
         reply: Sender<AudioResult<PlaybackState>>,
     },
     PreloadNext {
-        path: Option<String>,
+        track: Option<Track>,
         reply: Sender<AudioResult<()>>,
     },
     InitMediaControls {
@@ -301,10 +301,10 @@ impl AudioEngine {
             .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
-    pub fn preload_next(&self, path: Option<String>) -> AudioResult<()> {
+    pub fn preload_next(&self, track: Option<Track>) -> AudioResult<()> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.send_command(EngineCommand::PreloadNext {
-            path,
+            track,
             reply: reply_tx,
         })?;
         reply_rx
@@ -946,36 +946,40 @@ impl WorkerContext {
         Ok(guard.clone())
     }
 
-    fn handle_preload_next(&mut self, path: Option<String>) -> AudioResult<()> {
-        match path {
+    fn handle_preload_next(&mut self, track: Option<Track>) -> AudioResult<()> {
+        match track {
             None => {
                 self.preloaded = None;
                 Ok(())
             }
-            Some(p) if p.is_empty() => {
+            Some(t) if t.path.is_empty() => {
                 self.preloaded = None;
                 Ok(())
             }
-            Some(p) => {
-                let dec = SymphoniaDecoder::open(&p)?;
-                let file_name = Path::new(&p)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                let title = Path::new(&p)
-                    .file_stem()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&file_name)
-                    .to_string();
-                let track = Track {
-                    path: p,
-                    file_name,
-                    title,
-                    duration_ms: dec.duration_ms(),
-                    sample_rate: dec.sample_rate(),
-                    ..Default::default()
-                };
+            Some(mut track) => {
+                let dec = SymphoniaDecoder::open(&track.path)?;
+                // Keep the caller's metadata (artists, album, artwork); fill what a
+                // bare path cannot know so gapless auto-advance never loses it.
+                if track.duration_ms == 0 {
+                    track.duration_ms = dec.duration_ms();
+                }
+                if track.sample_rate == 0 {
+                    track.sample_rate = dec.sample_rate();
+                }
+                if track.file_name.is_empty() {
+                    track.file_name = Path::new(&track.path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                }
+                if track.title.is_empty() {
+                    track.title = Path::new(&track.path)
+                        .file_stem()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&track.file_name)
+                        .to_string();
+                }
                 self.preloaded = Some((dec, track));
                 Ok(())
             }
@@ -1406,8 +1410,8 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         EngineCommand::SetVolume { volume, reply } => {
             let _ = reply.send(ctx.handle_set_volume(volume));
         }
-        EngineCommand::PreloadNext { path, reply } => {
-            let _ = reply.send(ctx.handle_preload_next(path));
+        EngineCommand::PreloadNext { track, reply } => {
+            let _ = reply.send(ctx.handle_preload_next(track));
         }
         EngineCommand::InitMediaControls { reply } => {
             if ctx.media_controls.is_none() {
@@ -1471,6 +1475,13 @@ mod tests {
         path
     }
 
+    fn preload_track(path: &Path) -> Track {
+        Track {
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn volume_clamping_bounds() {
         let engine = AudioEngine::new();
@@ -1532,7 +1543,7 @@ mod tests {
 
         assert!(engine.init_media_controls().is_ok());
         assert!(engine
-            .preload_next(Some(wav_path.to_string_lossy().into_owned()))
+            .preload_next(Some(preload_track(&wav_path)))
             .is_ok());
         assert!(engine.preload_next(None).is_ok());
 
@@ -1554,7 +1565,7 @@ mod tests {
         };
 
         engine
-            .preload_next(Some(wav_b.to_string_lossy().into_owned()))
+            .preload_next(Some(preload_track(&wav_b)))
             .expect("preload B");
         engine.play(track_a).expect("play A");
 
@@ -1645,7 +1656,7 @@ mod tests {
         };
 
         engine
-            .preload_next(Some(wav_b.to_string_lossy().into_owned()))
+            .preload_next(Some(preload_track(&wav_b)))
             .expect("preload B");
         engine.play(track_a).expect("play A");
 
@@ -1686,7 +1697,7 @@ mod tests {
         // 1. Gapless transition preserves volume
         engine.set_crossfade(0);
         engine
-            .preload_next(Some(wav_b.to_string_lossy().into_owned()))
+            .preload_next(Some(preload_track(&wav_b)))
             .expect("preload B");
         let play_st = engine
             .play(Track {
@@ -1733,7 +1744,7 @@ mod tests {
         // 2. Crossfade transition preserves volume
         engine.set_crossfade(1);
         engine
-            .preload_next(Some(wav_d.to_string_lossy().into_owned()))
+            .preload_next(Some(preload_track(&wav_d)))
             .expect("preload D");
         let cf_play = engine
             .play(Track {

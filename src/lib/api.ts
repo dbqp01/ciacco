@@ -224,9 +224,9 @@ export async function setVolumeCmd(volume: number): Promise<PlaybackState> {
     return invoke<PlaybackState>('set_volume', { volume: Math.max(0, Math.min(1, volume)) });
 }
 
-export async function preloadNextTrackCmd(path: string | null): Promise<void> {
+export async function preloadNextTrackCmd(track: Track | null): Promise<void> {
     if (!isTauriRuntime()) return;
-    return invoke<void>('preload_next_track', { path });
+    return invoke<void>('preload_next_track', { track });
 }
 
 export async function getPlaybackStateCmd(): Promise<PlaybackState> {
