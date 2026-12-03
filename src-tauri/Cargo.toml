@@ -1,6 +1,6 @@
 [package]
 name = "dopamine"
-version = "2.1.0"
+version = "2.2.0"
 description = "Dopamine v2 audio player (Tauri 2 + Rust + Svelte 5)"
 authors = ["Digimezzo"]
 license = "GPL-3.0"
