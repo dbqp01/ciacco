@@ -23,6 +23,7 @@
     } from '../api';
     import ArtistInfoPanel from '../components/ArtistInfoPanel.svelte';
     import CoverArt from '../components/CoverArt.svelte';
+    import BlurredArt from '../components/BlurredArt.svelte';
     import PlaybackBar from '../components/PlaybackBar.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
     import QueueDrawer from '../components/QueueDrawer.svelte';
@@ -278,11 +279,7 @@
         {#if appStore.nowPlayingBackdrop === 'blurred'}
             <div class="backdrop-base"></div>
             {#if backdropUrl}
-                <div
-                    class="backdrop-tile"
-                    class:light={appStore.effectiveTheme === 'light'}
-                    style={`background-image: url("${backdropUrl.replace(/"/g, '\\"')}")`}
-                ></div>
+                <BlurredArt src={backdropUrl} class="backdrop-tile {appStore.effectiveTheme === 'light' ? 'light' : ''}" />
             {/if}
             <div class="backdrop-scrim"></div>
         {:else if appStore.nowPlayingBackdrop === 'gradient'}
@@ -591,25 +588,12 @@
         background: var(--ambient);
     }
 
-    /* A 48px tile blurred then scaled: the blur runs on 2,304 pixels, not the whole window. */
-    .backdrop-tile {
-        position: absolute;
-        left: 50%;
-        top: 50%;
-        width: 48px;
-        height: 48px;
-        margin: -24px 0 0 -24px;
-        background-position: center;
-        background-size: cover;
-        filter: blur(3px) saturate(1.4) brightness(0.62);
-        transform: scale(64);
-        will-change: transform;
-        transition: opacity 600ms var(--ease-out-soft);
+    .backdrop-layer :global(.backdrop-tile) {
+        --art-opacity: 0.7;
     }
 
-    .backdrop-tile.light {
-        filter: blur(3px) saturate(1.2) brightness(1.08);
-        opacity: 0.32;
+    .backdrop-layer :global(.backdrop-tile.light) {
+        --art-opacity: 0.32;
     }
 
     .backdrop-scrim {
@@ -894,8 +878,6 @@
         cursor: zoom-in;
         border-radius: var(--cover-radius-lg);
         transition: transform 420ms var(--spring);
-        -webkit-box-reflect: below 6px
-            linear-gradient(transparent 88%, color-mix(in oklab, var(--text-primary) 14%, transparent));
     }
 
     .hero-cover:hover {
@@ -1203,8 +1185,13 @@
         color: var(--text-primary);
     }
 
+    /* In-page lyrics: short window so the spacer that centres the active line stays small. */
     .lyrics-box {
-        height: min(64vh, 520px);
+        height: min(44vh, 360px);
+    }
+
+    .lyrics-box :global(.lyrics-spacer) {
+        height: 30%;
     }
 
     /* Lightbox */

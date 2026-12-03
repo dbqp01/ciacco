@@ -56,6 +56,7 @@
                     {/if}
                 </div>
 
+                <div class="artist-meta">
                 <h2 class="artist-name">{artistInfo.name || artistName || 'Unknown Artist'}</h2>
                 <p class="local-stats tabular-num">
                     <span>{localAlbumCount} album{localAlbumCount === 1 ? '' : 's'}</span>
@@ -75,6 +76,7 @@
                     <button class="subtle-btn" onclick={onRefresh} title="Refresh artist info">
                         <RefreshCw size={13} />
                     </button>
+                </div>
                 </div>
             </div>
 
@@ -143,7 +145,7 @@
 <style>
     /* One column: sits in the Now Playing side pane (wide) or below the lyrics (narrow). */
     .np-artist-info {
-        height: 100%;
+        max-height: 100%;
         width: 100%;
         overflow-y: auto;
         display: flex;
@@ -159,19 +161,26 @@
         padding-bottom: 12px;
     }
 
+    /* Flex, not grid: a % width inside an auto grid track resolved cyclically and blew the header up. */
     .artist-left {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-        grid-template-rows: auto auto 1fr;
-        column-gap: 18px;
-        row-gap: 6px;
-        align-items: start;
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        min-width: 0;
+    }
+
+    .artist-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 0;
+        flex: 1;
     }
 
     .artist-picture {
-        grid-row: 1 / 4;
-        width: clamp(96px, 28%, 148px);
-        aspect-ratio: 1;
+        flex: none;
+        width: 112px;
+        height: 112px;
         border-radius: var(--radius-lg);
         overflow: hidden;
         box-shadow: var(--picture-shadow-lg);

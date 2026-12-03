@@ -1,4 +1,5 @@
 <script lang="ts">
+    import BlurredArt from '../components/BlurredArt.svelte';
     import { Play, Sparkles } from 'lucide-svelte';
     import { resolveArtworkUrl } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
@@ -65,11 +66,7 @@
 
 <section class="highlights-view">
     {#if backdropUrl}
-        <div
-            class="hl-backdrop"
-            style={`background-image:url("${backdropUrl.replace(/"/g, '\\"')}")`}
-            aria-hidden="true"
-        ></div>
+        <BlurredArt src={backdropUrl} class="hl-backdrop" />
     {/if}
     <div class="hl-scrim" aria-hidden="true"></div>
 
@@ -163,34 +160,12 @@
         padding: 0 clamp(20px, 4vw, 48px);
     }
 
-    /* Perf: blur a 48px box and scale it up; blurring a full-screen layer is costly on Android. */
-    .hl-backdrop {
-        position: absolute;
-        left: 50%;
-        top: 50%;
-        width: 48px;
-        height: 48px;
-        background-position: center;
-        background-size: cover;
-        filter: blur(3px) saturate(1.25) brightness(0.42);
-        opacity: 0.55;
-        transform: translate(-50%, -50%) scale(44);
-        animation: hl-drift 36s ease-in-out infinite alternate;
-        pointer-events: none;
+    .highlights-view :global(.hl-backdrop) {
+        --art-opacity: 0.4;
     }
 
-    :global([data-theme='light']) .hl-backdrop {
-        filter: blur(3px) saturate(1.1) brightness(1.06);
-        opacity: 0.18;
-    }
-
-    @keyframes hl-drift {
-        from {
-            transform: translate(-50%, -50%) scale(44);
-        }
-        to {
-            transform: translate(-48%, -52%) scale(48);
-        }
+    :global([data-theme='light']) .highlights-view :global(.hl-backdrop) {
+        --art-opacity: 0.18;
     }
 
     .hl-scrim {
@@ -392,7 +367,6 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
-        .hl-backdrop,
         .hl-tile {
             animation: none;
         }

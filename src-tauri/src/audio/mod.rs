@@ -32,7 +32,8 @@ use media_controls::{MediaEvent, OsMediaControls};
 use resampler::Resampler;
 use ring_buffer::{FftRingBuffer, PcmRingBuffer};
 
-const PCM_RING_CAPACITY: usize = 65_536;
+// ~2.7 s of stereo 48 kHz: rides out UI/GC stalls on phones without skewing position (counted at playback).
+const PCM_RING_CAPACITY: usize = 262_144;
 const FFT_RING_CAPACITY: usize = 2_048;
 const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 const DEFAULT_CHANNELS: usize = 2;
