@@ -8,6 +8,7 @@
         Library,
         ListMusic,
         Music,
+        Sparkles,
         Tag,
         UserRound,
     } from 'lucide-svelte';
@@ -22,26 +23,39 @@
     ];
 
     const moreTabs: { id: NavSection; label: string }[] = [
+        { id: 'highlights', label: 'Highlights' },
         { id: 'playlists', label: 'Playlists' },
         { id: 'folders', label: 'Folders' },
         { id: 'genres', label: 'Genres' },
     ];
 
     let moreActive = $derived(
-        appStore.activeSection === 'playlists' ||
+        appStore.activeSection === 'highlights' ||
+            appStore.activeSection === 'playlists' ||
             appStore.activeSection === 'folders' ||
             appStore.activeSection === 'genres',
     );
 
     let moreLabel = $derived.by(() => {
+        if (appStore.activeSection === 'highlights') return 'Highlights';
         if (appStore.activeSection === 'playlists') return 'Playlists';
         if (appStore.activeSection === 'folders') return 'Folders';
         if (appStore.activeSection === 'genres') return 'Genres';
         return 'Library';
     });
+
+    // Sliding underline: one indicator, moved by the active tab's grid column.
+    let activeTabIndex = $derived.by(() => {
+        const idx = primaryTabs.findIndex((t) => t.id === appStore.activeSection);
+        if (idx >= 0) return idx;
+        return moreActive ? primaryTabs.length : -1;
+    });
 </script>
 
 <nav class="mobile-bottom-nav" aria-label="Primary navigation">
+    {#if activeTabIndex >= 0}
+        <span class="m-nav-indicator" style="--i:{activeTabIndex}" aria-hidden="true"></span>
+    {/if}
     {#each primaryTabs as tab (tab.id)}
         {@const isActive = appStore.activeSection === tab.id}
         <button
@@ -71,7 +85,9 @@
             aria-label="Playlists, Folders and Genres"
         >
             <span class="m-nav-icon">
-                {#if appStore.activeSection === 'playlists'}
+                {#if appStore.activeSection === 'highlights'}
+                    <Sparkles size={20} strokeWidth={2.2} />
+                {:else if appStore.activeSection === 'playlists'}
                     <ListMusic size={20} strokeWidth={2.2} />
                 {:else if appStore.activeSection === 'folders'}
                     <Folder size={20} strokeWidth={2.2} />
@@ -97,7 +113,9 @@
                         onSelect={() => appStore.setSection(item.id)}
                     >
                         <span class="more-item-left">
-                            {#if item.id === 'playlists'}
+                            {#if item.id === 'highlights'}
+                                <Sparkles size={16} />
+                            {:else if item.id === 'playlists'}
                                 <ListMusic size={16} />
                             {:else if item.id === 'folders'}
                                 <Folder size={16} />
@@ -132,6 +150,27 @@
             border-top: 1px solid var(--border-subtle);
             flex-shrink: 0;
             z-index: 45;
+            position: relative;
+        }
+
+        .m-nav-indicator {
+            position: absolute;
+            left: 0;
+            bottom: calc(var(--safe-bottom) + 3px);
+            width: 20%;
+            display: flex;
+            justify-content: center;
+            pointer-events: none;
+            transition: transform 440ms var(--spring);
+            transform: translateX(calc(var(--i, 0) * 100%));
+        }
+
+        .m-nav-indicator::after {
+            content: '';
+            width: 18px;
+            height: 2px;
+            border-radius: 2px;
+            background: var(--accent-color);
         }
 
         .mobile-bottom-nav :global(.m-nav-item) {
@@ -156,11 +195,18 @@
             width: 32px;
             height: 24px;
             border-radius: 999px;
-            transition: background-color 160ms var(--ease-out-quart);
+            transition:
+                background-color 160ms var(--ease-out-quart),
+                transform 320ms var(--spring);
+        }
+
+        .mobile-bottom-nav :global(.m-nav-item:active .m-nav-icon) {
+            transform: scale(0.86);
         }
 
         .mobile-bottom-nav :global(.m-nav-item.active .m-nav-icon) {
             background: var(--accent-soft);
+            transform: translateY(-1px) scale(1.05);
         }
 
         .m-nav-label {
@@ -169,6 +215,11 @@
             letter-spacing: 0.01em;
             line-height: 1;
             white-space: nowrap;
+            transition: transform 320ms var(--spring);
+        }
+
+        .mobile-bottom-nav :global(.m-nav-item.active .m-nav-label) {
+            transform: translateY(-1px);
         }
     }
 

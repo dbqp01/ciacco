@@ -545,9 +545,15 @@
         color: var(--text-secondary);
     }
 
-    .zone-center :global(.ctrl-btn:hover) {
-        background: var(--bg-hover);
-        color: var(--text-primary);
+    @media (hover: hover) {
+        .zone-center :global(.ctrl-btn:hover) {
+            background: var(--bg-hover);
+            color: var(--text-primary);
+        }
+    }
+
+    .zone-center :global(.ctrl-btn:active:not(:disabled)) {
+        transform: scale(0.88);
     }
 
     .zone-center :global(.ctrl-btn.active) {
@@ -565,13 +571,15 @@
         box-shadow: var(--shadow-sm);
     }
 
-    .play-btn:hover {
-        background: var(--accent-color-hover);
-        transform: scale(1.04);
+    @media (hover: hover) {
+        .play-btn:hover {
+            background: var(--accent-color-hover);
+            transform: scale(1.04);
+        }
     }
 
-    .play-btn:active {
-        transform: scale(0.95);
+    .play-btn:active:not(:disabled) {
+        transform: scale(0.92);
     }
 
     .play-btn:disabled,
@@ -629,9 +637,15 @@
         color: var(--text-secondary);
     }
 
-    .playback-pane :global(.icon-btn:hover) {
-        background: var(--bg-hover);
-        color: var(--text-primary);
+    @media (hover: hover) {
+        .playback-pane :global(.icon-btn:hover) {
+            background: var(--bg-hover);
+            color: var(--text-primary);
+        }
+    }
+
+    .playback-pane :global(.icon-btn:active:not(:disabled)) {
+        transform: scale(0.88);
     }
 
     .playback-pane :global(.icon-btn.active) {
@@ -837,6 +851,10 @@
 
         .mini-ctrl-btn.primary {
             color: var(--accent-text);
+        }
+
+        .mini-ctrl-btn:active:not(:disabled) {
+            transform: scale(0.88);
         }
 
         /* Now Playing mode: spacious thumb-friendly transport bar */
