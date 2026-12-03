@@ -1,173 +1,55 @@
 ![Dopamine](Dopamine.full.png)
 
-# Dopamine
+# Dopamine v2
 
-Dopamine is an elegant audio player which tries to make organizing and listening to music as simple and pretty as possible. This version is written using Electron, Angular and Typescript and works on Windows, Linux and Mac.
+**Dopamine v2** is a lightweight, native rewrite of the Dopamine desktop audio player built with **Tauri 2**, **Rust**, and **Svelte 5**.
 
-[![Get it from the Snap Store](https://snapcraft.io/static/images/badges/en/snap-store-black.svg)](https://snapcraft.io/dopamine)
+## Stack
 
-[![Get it on FlatPark](https://flatpark.org/badges/get-it-on-flatpark.svg)](https://flatpark.org/apps/com.digimezzo.dopamine)
+- **Desktop Shell & Backend:** Tauri 2 + Rust
+- **Audio Engine:** Native Rust playback powered by `symphonia` (decoding), `cpal` (low-latency output), and `rustfft` (real-time spectrum/DSP)
+- **Library & Metadata:** SQLite (`rusqlite`) + `lofty` tag reader + fast cover art caching
+- **Frontend:** Svelte 5, TypeScript, Vite, `@tanstack/svelte-virtual`, `bits-ui`, and `lucide-svelte`
 
-<a href='https://ko-fi.com/S6S11K63U' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=2' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
+## Features
 
-Dopamine icons created by <a href="https://www.itssharl.ee/">Sharlee</a>.
+- **Native Audio Playback:** Gapless-ready decoding for FLAC, MP3, OGG, WAV, AAC/M4A, ALAC, and more with persisted volume and gain safety bounds.
+- **10-Band Equalizer & Crossfade:** Built-in biquad 10-band EQ with presets and configurable track crossfade.
+- **Fast Virtualized Library:** Smooth browsing across Tracks, Albums, Artists, Genres, Folders, Playlists, and a curated **Home** view with listening stats.
+- **Themes & Visual Polish:** Dopamine-faithful light/dark themes, OKLCH accent presets, cover-art color extraction, and GPU-accelerated animations.
+- **System Integrations:** Native OS media controls (SMTC / MPRIS / Now Playing via `souvlaki`), system tray integration, Discord Rich Presence, and lyrics support.
 
-[![Release](https://img.shields.io/github/release/digimezzo/dopamine.svg?style=flat-square&include_prereleases)](https://github.com/digimezzo/dopamine/releases/latest)
-[![GitHub Workflow Status](https://img.shields.io/github/workflow/status/digimezzo/dopamine/Nightly%20builds?style=flat-square)](https://github.com/digimezzo/dopamine/actions/workflows/nightly.yml)
-[![Issues](https://img.shields.io/github/issues/digimezzo/dopamine.svg?style=flat-square)](https://github.com/digimezzo/dopamine/issues)
-[![Donate](https://img.shields.io/badge/Donate-PayPal-green.svg)](https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=MQALEWTEZ7HX8)
+## Development & Build
 
-![Dopaminescreenshot.1](Dopamine.screenshot.1.png)
+### Prerequisites
 
-![Dopaminescreenshot 2](Dopamine.screenshot.2.png)
+- [Node.js](https://nodejs.org/) 20+
+- [Rust](https://rustup.rs/) (stable toolchain)
+- Platform Tauri 2 prerequisites (on Windows: WebView2 and MSVC Build Tools)
 
-![Dopaminescreenshot 4](Dopamine.screenshot.4.png)
-
-![Dopaminescreenshot 3](Dopamine.screenshot.5.png)
-
-![Dopaminescreenshot 3](Dopamine.screenshot.3.png)
-
-## Custom translations
-
-Dopamine creates a `Translations` directory inside its application data directory, next to `Dopamine.db`, and copies all bundled translations there. You can copy one of those JSON files to a new language code (such as `xx.json`) or edit an existing one. Dopamine adds missing bundled files again when the language menu opens, but never overwrites your edits. Use the same flat key/value format; include `language-name-english` and `language-name-localized` to label a new language in the welcome and appearance language menus. For example:
-
-```json
-{
-    "language-name-english": "Example language",
-    "language-name-localized": "Example name",
-    "welcome-to-dopamine": "Welcome!"
-}
-```
-
-The menu discovers new files when opened. A user file with the same name as a bundled language overrides that language's translations. Missing keys fall back to the default English translation (unless the file overrides English itself). To test edits to a translation that is already selected, select another language, then switch back to reload the file.
-
-## Debugging
-
-I recommend using JetBrains Rider or WebStorm to debug this project. The **.run** folder contains a debugging configuration **Debug renderer** that allows you to attach to the Dopamine instance that is started when running `npm start`. Most of the code runs in the Electron renderer. That is why only a renderer configuration is provided for now.
-
-## Build prerequisites
-
-- rpm: required to build rpm package
-- libarchive-tools: contains bsdtar, which is required to build pacman package.
-
-**Build prerequisites on Ubuntu:**
-
-- Install Node.js 22
-- Install your IDE of choice (Rider, WebStorm, Visual Studio Code, ...)
-- Install rpm (required to build rpm package) and libarchive-tools (contains bsdtar, which is required to build pacman package): `sudo apt install rpm libarchive-tools`
-
-Follow the build instructions below to start or build Dopamine for your platform.
-
-**Build prerequisites on Manjaro:**
-
-- Install Node.js 22:
-    - `yay -S nvm`
-    - `nvm install 22`
-- Install your IDE of choice (Rider, WebStorm, Visual Studio Code, ...)
-- Install rpm (required to build rpm package): `sudo pacman -S rpm-tools`
-
-Follow the build instructions below to start or build Dopamine for your platform.
-
-**Build prerequisites on Windows:**
-
-- Download and install Node.js 22 from https://nodejs.org (During the installation, select all features and check the box to install **Tools for Native Modules**).
-- After the installation of Node.js, restart computer to ensure that npm is added to the path.
-- Install your IDE of choice (Rider, WebStorm, Visual Studio Code, ...)
-- Download the Dopamine source code
-- Open the "dopamine" folder (the folder containing package.json) in your IDE
-
-Follow the build instructions below to start or build Dopamine for your platform.
-
-**Build prerequisites on MacOS:**
-
-- Install Node.js 22 from https://nodejs.org (During the installation, select all features and check the box to install Tools for Native Modules).
-- Make sure npm is accessible via the console
-    - Press command + space and search for console
-    - Write `npm --v` and press enter, this should give you the version number if npm is properly installed.
-- Install your IDE of choice (Rider, WebStorm, Visual Studio Code, ...)
-- Download the Dopamine source code
-- Open the "dopamine" folder (the folder containing package.json) in your IDE
-
-## Build instructions
-
-Due to the native dependency better-sqlite3, this project cannot be built for all platforms on GNU/Linux. The GNU/Linux packages must be built on GNU/Linux, the Windows package must be built on Windows and the MacOS package must be built on MacOS.
+### Commands
 
 ```bash
-$ git clone https://github.com/digimezzo/dopamine.git
-$ cd dopamine
-$ npm install                # Install dependencies
-$ npm start                  # Start Dopamine
-$ npm run electron:windows   # Build for Windows
-$ npm run electron:linux     # Build for Linux
-$ npm run electron:mac       # Build for Mac
+# Install frontend dependencies
+npm install
+
+# Run in development mode (Vite + Tauri)
+npm run tauri dev
+
+# Type-check Svelte & TypeScript
+npm run check
+
+# Build production desktop executable & installers
+npm run tauri build
 ```
 
-## Pacman
+Production binaries and installers are output to `src-tauri/target/release/` and `src-tauri/target/release/bundle/`.
 
-### Installation
+## Credits
 
-The pacman package can be installed using this command (replace x.y.z with the correct version number):
+- Based on the original [Dopamine](https://github.com/digimezzo/dopamine) by **Digimezzo**.
+- Dopamine icons created by [Sharlee](https://www.itssharl.ee/).
 
-`sudo pacman -U Dopamine-x.y.z.pacman`
+## License
 
-If you're getting an error concerning a missing package libappindicator-sharp, use this command to perform the installation instead (replace x.y.z with the correct version number):
-
-`sudo pacman -U Dopamine-x.y.z.pacman --assume-installed libappindicator-sharp`
-
-## Rpm
-
-### Installation
-
-The rpm package can be installed using this command (replace x.y.z with the correct version number):
-
-`sudo dnf install Dopamine-x.y.z.rpm`
-
-## Arch User Repository (AUR)
-
-### Installation
-
-Dopamine is available in the AUR as `dopamine-official`. So the installation is as simple as:
-
-```
-yay -S dopamine-official
-```
-
-> Note: the `dopamine` package in the AUR is not maintained by me. My package is `dopamine-official`.
-
-## Snap Store
-
-### Installation
-
-Dopamine is available in the Snap store. So the installation is as simple as:
-
-```
-snap install dopamine
-```
-
-If you wish to install a manually downloaded snap package, the command is as follows (replace x.y.z with the correct version number):
-
-```
-snap install --dangerous Dopamine-x.y.z.snap
-```
-
-### Access to /media
-
-I've added the `removable-media` plug to the Dopamine Snap configuration to allow access to `/media`. However, unlike the `home` plug, `removable-media` is not auto-connected by default. After installing your Dopamine snap, verify its connections:
-
-```
-snap connections dopamine
-```
-
-You should see:
-
-```
-removable-media  dopamine:removable-media  -  -
-```
-
-If it says `-`, it’s not connected yet. You'll have to connect it manually by running this command:
-
-```
-sudo snap connect dopamine:removable-media
-```
-
-Once you've done that, your Dopamine should be able to access `/media`.
+Licensed under the [GPL-3.0](LICENSE) license.
