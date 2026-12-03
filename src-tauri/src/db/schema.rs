@@ -170,6 +170,9 @@ CREATE TABLE IF NOT EXISTS AlbumArtwork (
     IsManuallySet INTEGER DEFAULT 0
 );
 
+-- Every track row looks up its cover by AlbumKey; without this it is a full scan per track.
+CREATE INDEX IF NOT EXISTS AlbumArtworkAlbumKeyIndex ON AlbumArtwork (AlbumKey);
+
 CREATE TABLE IF NOT EXISTS ArtistArtwork (
     ArtistArtworkID INTEGER PRIMARY KEY,
     Artist TEXT,

@@ -50,7 +50,7 @@ pub struct AppState {
 // --- Library / Database IPC commands ---
 
 #[tauri::command]
-fn get_folders(state: State<'_, AppState>) -> Result<Vec<Folder>, String> {
+async fn get_folders(state: State<'_, AppState>) -> Result<Vec<Folder>, String> {
     state.db.get_folders().map_err(|e| e.to_string())
 }
 
@@ -74,7 +74,7 @@ async fn index_library(state: State<'_, AppState>) -> Result<usize, String> {
 }
 
 #[tauri::command]
-fn get_tracks(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Track>, String> {
+async fn get_tracks(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Track>, String> {
     state
         .db
         .get_tracks(search.as_deref())
@@ -82,7 +82,7 @@ fn get_tracks(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<
 }
 
 #[tauri::command]
-fn get_albums(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Album>, String> {
+async fn get_albums(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Album>, String> {
     state
         .db
         .get_albums(search.as_deref())
@@ -90,7 +90,7 @@ fn get_albums(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<
 }
 
 #[tauri::command]
-fn get_artists(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Artist>, String> {
+async fn get_artists(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Artist>, String> {
     state
         .db
         .get_artists(search.as_deref())
@@ -98,12 +98,12 @@ fn get_artists(state: State<'_, AppState>, search: Option<String>) -> Result<Vec
 }
 
 #[tauri::command]
-fn get_genres(state: State<'_, AppState>) -> Result<Vec<Genre>, String> {
+async fn get_genres(state: State<'_, AppState>) -> Result<Vec<Genre>, String> {
     state.db.get_genres().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
+async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
     state.db.get_playlists().map_err(|e| e.to_string())
 }
 
