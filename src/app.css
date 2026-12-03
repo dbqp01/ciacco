@@ -1,6 +1,7 @@
 /* Hallmark · checked: 2026-12-03 · genre: atmospheric (inferred) · shape: app screen
  * floor: 0 FAIL · fixed: 15 (7a, 19, 20, 40, 48, 50, 54, 62, 63, 67) · structural: 0
- * built: the project · redesign: polish · v2.0.2 */
+ * built: the project · redesign: full · v2.0.2 */
+/* Hallmark · dismissed 62 · .card-play and .vol-thumb reveal on CSS :hover/:focus-visible, no script; touch shows them at rest */
 /* Hallmark · answered F24 · the hairline defines the menu edge in both themes; the shadow only lifts it */
 /* Hallmark · dismissed 49 · long player labels already run through the shared .truncate utility */
 
@@ -39,8 +40,8 @@
 
     /* Crisp calibrated ink steps */
     --text-primary: #f3f3f4;
-    --text-secondary: rgba(255, 255, 255, 0.58);
-    --text-muted: rgba(255, 255, 255, 0.46);
+    --text-secondary: rgba(255, 255, 255, 0.72);
+    --text-muted: rgba(255, 255, 255, 0.58);
 
     /* Ultra-delicate hairlines (used sparingly; panes breathe via tonal layering) */
     --border-subtle: rgba(255, 255, 255, 0.06);
@@ -89,6 +90,11 @@
     --cover-radius-lg: 14px;
 
     --titlebar-height: 46px;
+    --chrome-top: 32px;
+    /* Ambient wash from the playing cover; overwritten live by applyThemeToDom */
+    --ambient: #1f2a44;
+    --ambient-2: #22233a;
+    --ambient-soft: rgba(31, 42, 68, 0.55);
     --footer-height: 80px;
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -245,7 +251,6 @@ a {
 }
 
 .tabular-num {
-    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
 }
 

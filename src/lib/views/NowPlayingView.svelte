@@ -12,8 +12,10 @@
         X,
     } from 'lucide-svelte';
     import { onMount } from 'svelte';
+    import { MediaQuery } from 'svelte/reactivity';
     import {
         closeWindow,
+        formatDuration,
         formatTrackArtist,
         minimizeWindow,
         resolveArtworkUrl,
@@ -22,19 +24,29 @@
     import ArtistInfoPanel from '../components/ArtistInfoPanel.svelte';
     import CoverArt from '../components/CoverArt.svelte';
     import PlaybackBar from '../components/PlaybackBar.svelte';
+    import PlayingBars from '../components/PlayingBars.svelte';
     import QueueDrawer from '../components/QueueDrawer.svelte';
     import SyncedLyrics from '../components/SyncedLyrics.svelte';
-    import VisualizerCanvas from '../components/VisualizerCanvas.svelte';
     import { isAndroidUA } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { NowPlayingTab } from '../types';
 
-    const mobileTabs: { id: NowPlayingTab; label: string }[] = [
-        { id: 'cover', label: 'Cover' },
+    type Section = 'cover' | 'lyrics' | 'artist';
+    type PaneTab = 'lyrics' | 'artist' | 'queue';
+
+    // Narrow: one scrolling column (cover, transport, lyrics, artist). Wide: player left, tabbed pane right.
+    const mobileTabs: { id: Section; label: string }[] = [
+        { id: 'cover', label: 'Player' },
         { id: 'lyrics', label: 'Lyrics' },
         { id: 'artist', label: 'Artist' },
-        { id: 'visualizer', label: 'Visualizer' },
     ];
+    const paneTabs: { id: PaneTab; label: string }[] = [
+        { id: 'lyrics', label: 'Lyrics' },
+        { id: 'artist', label: 'Artist' },
+        { id: 'queue', label: 'Up next' },
+    ];
+    // shortcut: Up next renders at most 50 rows unvirtualized, the full list lives in QueueDrawer.
+    const UP_NEXT_LIMIT = 50;
 
     interface Props {
         onBack: () => void;
@@ -42,9 +54,12 @@
 
     let { onBack }: Props = $props();
 
+    const wide = new MediaQuery('(min-width: 900px)');
+    const reduceMotion = new MediaQuery('(prefers-reduced-motion: reduce)');
+
     let coverLightboxOpen = $state(false);
 
-    // Legacy immersion: the chrome retreats after five idle seconds, the art stays.
+    // Idle immersion: only the window controls retreat; tabs and transport always stay.
     const IDLE_MS = 5000;
     let chromeIdle = $state(false);
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -85,13 +100,75 @@
         return 0;
     }
 
-    // Mobile: a horizontal swipe moves between the four Now Playing panels.
+    let track = $derived(appStore.playback.currentTrack);
+    let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
+    let primaryArtist = $derived(track ? track.artists[0] ?? track.albumArtists[0] ?? '' : '');
+    let backdropUrl = $derived(resolveArtworkUrl(track?.artworkId));
+
+    // The visualizer view is gone; the value is still accepted and shows the player.
+    let currentTab = $derived<Section>(
+        appStore.nowPlayingTab === 'visualizer' ? 'cover' : appStore.nowPlayingTab,
+    );
+    let upNext = $state(false);
+    let paneTab = $derived<PaneTab>(upNext ? 'queue' : currentTab === 'artist' ? 'artist' : 'lyrics');
+
+    $effect(() => {
+        void appStore.nowPlayingTab;
+        upNext = false;
+    });
+
+    // Narrow layout: tabs scroll to sections; the indicator follows what is on screen.
+    let stageEl = $state<HTMLElement | null>(null);
+    let sectionEls = $state<Partial<Record<Section, HTMLElement>>>({});
+    let seen = $state<Section>('cover');
+
+    function scrollToSection(id: Section, smooth = true) {
+        sectionEls[id]?.scrollIntoView({
+            block: 'start',
+            behavior: smooth && !reduceMotion.current ? 'smooth' : 'auto',
+        });
+    }
+
+    let firstScroll = true;
+    $effect(() => {
+        if (wide.current) return;
+        scrollToSection(currentTab, !firstScroll);
+        firstScroll = false;
+    });
+
+    function onStageScroll() {
+        if (wide.current || !stageEl) return;
+        const line = stageEl.scrollTop + stageEl.clientHeight * 0.35;
+        let next: Section = 'cover';
+        for (const id of ['lyrics', 'artist'] as const) {
+            const el = sectionEls[id];
+            if (el && el.offsetTop <= line) next = id;
+        }
+        seen = next;
+    }
+
+    function selectSection(id: NowPlayingTab) {
+        appStore.nowPlayingTab = id;
+        upNext = false;
+        if (!wide.current && id !== 'visualizer') scrollToSection(id);
+    }
+
+    function selectPane(id: PaneTab) {
+        if (id === 'queue') upNext = true;
+        else selectSection(id);
+    }
+
+    // Swipe left/right steps through the tabs of the current layout.
     let touchX = 0;
     let touchY = 0;
+
+    let swipeIgnored = false;
 
     function onNpTouchStart(event: TouchEvent) {
         const touch = event.touches[0];
         if (!touch) return;
+        // Dragging the seek bar or volume must never also flip tabs.
+        swipeIgnored = !!(event.target as Element | null)?.closest('[role="slider"], input');
         touchX = touch.clientX;
         touchY = touch.clientY;
     }
@@ -101,17 +178,14 @@
         if (!touch) return;
         const dx = touch.clientX - touchX;
         const dy = touch.clientY - touchY;
+        // Narrow layout is one vertical scroll: a sideways swipe jumping sections felt like a mis-tap.
+        if (swipeIgnored || !wide.current) return;
         if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
-        const idx = mobileTabs.findIndex((tab) => tab.id === appStore.nowPlayingTab);
-        if (idx < 0) return;
-        const next = Math.max(0, Math.min(mobileTabs.length - 1, idx + (dx < 0 ? 1 : -1)));
-        if (next !== idx) appStore.nowPlayingTab = mobileTabs[next].id;
+        const step = dx < 0 ? 1 : -1;
+        const idx = paneTabs.findIndex((t) => t.id === paneTab);
+        const next = paneTabs[Math.max(0, Math.min(paneTabs.length - 1, idx + step))];
+        if (next.id !== paneTab) selectPane(next.id);
     }
-
-    let track = $derived(appStore.playback.currentTrack);
-    let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
-    let primaryArtist = $derived(track ? track.artists[0] ?? track.albumArtists[0] ?? '' : '');
-    let backdropUrl = $derived(resolveArtworkUrl(track?.artworkId));
 
     let localArtistStats = $derived.by(() => {
         if (!primaryArtist) return { albumCount: 0, trackCount: 0 };
@@ -134,22 +208,83 @@
         if (lyr.source === 'lrc') return 'Local .lrc';
         return 'LRCLIB';
     });
+
+    let upNextStart = $derived((appStore.playback.queueIndex ?? -1) + 1);
+    let upNextTracks = $derived(
+        appStore.playback.queue.slice(upNextStart, upNextStart + UP_NEXT_LIMIT),
+    );
 </script>
 
-<div class="now-playing-shell dp-np-enter" class:chrome-idle={chromeIdle}>
-    <!-- Configurable Now Playing Backdrop: Blurred Cover | Ambient Gradient | Minimal Solid -->
+{#snippet tabBar(
+    tabs: { id: string; label: string }[],
+    active: string,
+    onSelect: (id: string) => void,
+    label: string,
+)}
+    <div
+        class="tabbar"
+        role="tablist"
+        aria-label={label}
+        style="--n:{tabs.length}; --i:{Math.max(0, tabs.findIndex((t) => t.id === active))}"
+    >
+        {#each tabs as tab (tab.id)}
+            <button
+                class="tab"
+                class:active={active === tab.id}
+                role="tab"
+                aria-selected={active === tab.id}
+                onclick={() => onSelect(tab.id)}
+            >
+                {tab.label}
+            </button>
+        {/each}
+        <span class="tab-indicator" aria-hidden="true"></span>
+    </div>
+{/snippet}
+
+{#snippet lyricsBlock()}
+    {#if track}
+        <SyncedLyrics
+            lyrics={appStore.lyrics}
+            loading={appStore.lyricsLoading}
+            positionMs={appStore.playback.positionMs}
+            onSeek={(ms) => void appStore.seek(ms)}
+            onRefresh={() => void appStore.fetchLyricsForTrack(track, true)}
+        />
+    {/if}
+{/snippet}
+
+{#snippet artistBlock()}
+    <ArtistInfoPanel
+        artistName={primaryArtist}
+        artistInfo={appStore.artistInfo}
+        loading={appStore.artistInfoLoading}
+        localAlbumCount={localArtistStats.albumCount}
+        localTrackCount={localArtistStats.trackCount}
+        onRefresh={() => {
+            if (primaryArtist) void appStore.fetchArtistInfo(primaryArtist, true);
+        }}
+    />
+{/snippet}
+
+<div
+    class="now-playing-shell dp-np-enter"
+    class:chrome-idle={chromeIdle}
+    class:wide={wide.current}
+    class:playing={isPlaying}
+>
+    <!-- Backdrop modes: blurred cover (a tiny blurred tile scaled up), ambient gradient, minimal solid -->
     <div class="backdrop-layer" aria-hidden="true">
         {#if appStore.nowPlayingBackdrop === 'blurred'}
+            <div class="backdrop-base"></div>
             {#if backdropUrl}
                 <div
-                    class="backdrop-img"
+                    class="backdrop-tile"
                     class:light={appStore.effectiveTheme === 'light'}
                     style={`background-image: url("${backdropUrl.replace(/"/g, '\\"')}")`}
                 ></div>
-            {:else}
-                <div class="backdrop-fallback"></div>
             {/if}
-            <div class="backdrop-scrim" class:light={appStore.effectiveTheme === 'light'}></div>
+            <div class="backdrop-scrim"></div>
         {:else if appStore.nowPlayingBackdrop === 'gradient'}
             <div class="backdrop-ambient"></div>
         {:else}
@@ -157,7 +292,6 @@
         {/if}
     </div>
 
-    <!-- Floating minimalist top bar: iconic square ← back button + mobile view switcher pills + drag area + window controls -->
     <header class="np-topbar" class:android-ua={isAndroidUA}>
         <button
             class="square-btn back-btn"
@@ -168,24 +302,12 @@
             <ArrowLeft size={18} />
         </button>
 
-        <!-- Mobile view switcher pills (hidden on desktop) -->
-        <div class="mobile-np-pills" role="tablist" aria-label="Now Playing views">
-            {#each mobileTabs as tab (tab.id)}
-                <button
-                    class="np-pill"
-                    class:active={appStore.nowPlayingTab === tab.id}
-                    role="tab"
-                    aria-selected={appStore.nowPlayingTab === tab.id}
-                    onclick={() => {
-                        appStore.nowPlayingTab = tab.id;
-                    }}
-                >
-                    {tab.label}
-                </button>
-            {/each}
-        </div>
+        {#if !wide.current && track}
+            <div class="mobile-tabs">
+                {@render tabBar(mobileTabs, seen, (id) => selectSection(id as Section), 'Now Playing sections')}
+            </div>
+        {/if}
 
-        <!-- Mobile EQ & Queue quick actions (hidden on desktop) -->
         <div class="mobile-np-actions">
             <button
                 class="mobile-np-icon"
@@ -251,63 +373,71 @@
         {/if}
     </header>
 
-    <!-- Main Now Playing stage + optional QueueDrawer -->
     <div class="np-workspace">
         <main
             class="np-stage"
+            bind:this={stageEl}
+            onscroll={onStageScroll}
             ontouchstart={onNpTouchStart}
             ontouchend={onNpTouchEnd}
         >
             {#if !track}
                 <div class="nothing-playing">
                     <Disc3 size={64} strokeWidth={1.2} />
-                    <h2>Nothing Playing</h2>
+                    <h2>Nothing playing</h2>
                     <p>Choose any track from your collection to enjoy the full Now Playing view.</p>
                     <button class="return-btn accent-transition" onclick={onBack}>
                         Browse Collection
                     </button>
                 </div>
-            {:else if appStore.nowPlayingTab === 'cover'}
-                <!-- Sub-view 1: Dopamine Showcase (Cover) -->
-                <div class="showcase-view">
-                    <div class="showcase-inner">
-                        <button
-                            class="showcase-cover"
-                            title="View full cover art"
-                            onclick={() => {
-                                if (backdropUrl) coverLightboxOpen = true;
-                            }}
-                        >
-                            {#key track.id}
-                                <div class="cover-fade-wrap dp-cover-crossfade">
-                                    <CoverArt
-                                        artworkId={track.artworkId}
-                                        alt={track.albumTitle || track.title}
-                                        rounded="md"
-                                        shadow="lg"
-                                    />
-                                </div>
-                            {/key}
-                        </button>
+            {:else}
+                <section class="np-hero" bind:this={sectionEls.cover}>
+                    <div class="hero-inner">
+                        <div class="cover-stage">
+                            <div class="cover-glow" aria-hidden="true"></div>
+                            <button
+                                class="hero-cover"
+                                title="View full cover art"
+                                onclick={() => {
+                                    if (backdropUrl) coverLightboxOpen = true;
+                                }}
+                            >
+                                {#key track.id}
+                                    <div class="cover-fade-wrap dp-cover-crossfade">
+                                        <CoverArt
+                                            artworkId={track.artworkId}
+                                            alt={track.albumTitle || track.title}
+                                            rounded="md"
+                                            shadow="lg"
+                                        />
+                                    </div>
+                                {/key}
+                            </button>
+                        </div>
 
-                        <div class="showcase-meta">
+                        <div class="hero-meta">
                             <h1 class="sc-title">{track.title || track.fileName}</h1>
-                            <div class="sc-artist">{formatTrackArtist(track)}</div>
+                            <div class="sc-artist-row">
+                                <PlayingBars paused={!isPlaying} size="md" />
+                                <span class="sc-artist">{formatTrackArtist(track)}</span>
+                            </div>
                             <div class="sc-album">
-                                {track.albumTitle || 'Unknown Album'}
+                                <span>{track.albumTitle || 'Unknown Album'}</span>
                                 {#if track.year > 0}
-                                    <span> · {track.year}</span>
+                                    <span class="tabular-num">{track.year}</span>
                                 {/if}
                             </div>
+                        </div>
 
-                            <div class="sc-actions">
-                                <div class="sc-rating" role="group" aria-label="Track rating">
-                                    {#each [1, 2, 3, 4, 5] as star (star)}
-                                        <button
-                                            class="star-btn"
-                                            aria-label={`Rate ${star} of 5 stars`}
-                                            onclick={(e) => rateTrack(e, star)}
-                                        >
+                        <div class="sc-actions">
+                            <div class="sc-rating" role="group" aria-label="Track rating">
+                                {#each [1, 2, 3, 4, 5] as star (star)}
+                                    <button
+                                        class="star-btn"
+                                        aria-label={`Rate ${star} of 5 stars`}
+                                        onclick={(e) => rateTrack(e, star)}
+                                    >
+                                        <span class="star-glyph">
                                             <Star size={19} />
                                             <span
                                                 class="star-full"
@@ -316,93 +446,106 @@
                                             >
                                                 <Star size={19} fill="currentColor" />
                                             </span>
-                                        </button>
-                                    {/each}
-                                </div>
-                                <button
-                                    class="love-pill"
-                                    class:loved={track.love === 1}
-                                    onclick={() => void appStore.toggleTrackLove(track)}
-                                >
-                                    <Heart
-                                        size={15}
-                                        fill={track.love === 1 ? 'currentColor' : 'none'}
-                                    />
-                                    <span>{track.love === 1 ? 'Loved' : 'Love'}</span>
-                                </button>
+                                        </span>
+                                    </button>
+                                {/each}
                             </div>
+                            <button
+                                class="love-pill"
+                                class:loved={track.love === 1}
+                                aria-pressed={track.love === 1}
+                                onclick={() => void appStore.toggleTrackLove(track)}
+                            >
+                                <Heart
+                                    size={15}
+                                    fill={track.love === 1 ? 'currentColor' : 'none'}
+                                />
+                                <span>{track.love === 1 ? 'Loved' : 'Love'}</span>
+                            </button>
+                        </div>
+
+                        <div class="np-transport">
+                            <PlaybackBar mode="now-playing" />
                         </div>
                     </div>
-                </div>
-            {:else if appStore.nowPlayingTab === 'lyrics'}
-                <!-- Sub-view 2: Synced Lyrics (Dopamine + Deezer 2-column style) -->
-                <div class="lyrics-split">
-                    <div class="lyrics-left">
-                        <div class="lyrics-cover">
-                            {#key track.id}
-                                <div class="cover-fade-wrap dp-cover-crossfade">
-                                    <CoverArt
-                                        artworkId={track.artworkId}
-                                        alt={track.albumTitle || track.title}
-                                        rounded="md"
-                                        shadow="lg"
-                                    />
+                </section>
+
+                {#if wide.current}
+                    <aside class="np-pane">
+                        <div class="pane-head">
+                            {@render tabBar(paneTabs, paneTab, (id) => selectPane(id as PaneTab), 'Now Playing panels')}
+                            {#if paneTab === 'lyrics'}
+                                <span class="pane-note">{lyricsSourceLabel}</span>
+                            {/if}
+                        </div>
+                        <div class="pane-body">
+                            {#key paneTab}
+                                <div class="pane-view">
+                                    {#if paneTab === 'lyrics'}
+                                        {@render lyricsBlock()}
+                                    {:else if paneTab === 'artist'}
+                                        {@render artistBlock()}
+                                    {:else if upNextTracks.length === 0}
+                                        <p class="up-next-empty">Nothing queued after this track.</p>
+                                    {:else}
+                                        <div class="up-next">
+                                            {#each upNextTracks as t, j (`${t.id}-${upNextStart + j}`)}
+                                                <button
+                                                    class="up-row"
+                                                    onclick={() =>
+                                                        void appStore.playFromQueue(upNextStart + j)}
+                                                    oncontextmenu={(e) =>
+                                                        appStore.openTrackContextMenu(
+                                                            e,
+                                                            t,
+                                                            appStore.playback.queue,
+                                                        )}
+                                                >
+                                                    <CoverArt
+                                                        artworkId={t.artworkId}
+                                                        size={40}
+                                                        rounded="sm"
+                                                    />
+                                                    <span class="up-meta">
+                                                        <span class="up-title truncate">
+                                                            {t.title || t.fileName}
+                                                        </span>
+                                                        <span class="up-artist truncate">
+                                                            {formatTrackArtist(t)}
+                                                        </span>
+                                                    </span>
+                                                    <span class="up-dur tabular-num">
+                                                        {formatDuration(t.durationMs)}
+                                                    </span>
+                                                </button>
+                                            {/each}
+                                        </div>
+                                    {/if}
                                 </div>
                             {/key}
                         </div>
-                        <div class="source-badge">{lyricsSourceLabel}</div>
-                        <h2 class="lyrics-title">{track.title || track.fileName}</h2>
-                        <div class="lyrics-artist">{formatTrackArtist(track)}</div>
-                    </div>
-
-                    <div class="lyrics-right">
-                        <SyncedLyrics
-                            lyrics={appStore.lyrics}
-                            loading={appStore.lyricsLoading}
-                            positionMs={appStore.playback.positionMs}
-                            onSeek={(ms) => void appStore.seek(ms)}
-                            onRefresh={() => void appStore.fetchLyricsForTrack(track, true)}
-                        />
-                    </div>
-                </div>
-            {:else if appStore.nowPlayingTab === 'artist'}
-                <!-- Sub-view 3: Artist Info (Dopamine 2-column style) -->
-                <div class="artist-panel-wrap">
-                    <ArtistInfoPanel
-                        artistName={primaryArtist}
-                        artistInfo={appStore.artistInfo}
-                        loading={appStore.artistInfoLoading}
-                        localAlbumCount={localArtistStats.albumCount}
-                        localTrackCount={localArtistStats.trackCount}
-                        onRefresh={() => {
-                            if (primaryArtist) void appStore.fetchArtistInfo(primaryArtist, true);
-                        }}
-                    />
-                </div>
-            {:else}
-                <!-- Sub-view 4: Real-Time FFT Visualizer -->
-                <div class="visualizer-stage">
-                    <div class="viz-caption">
-                        <div class="viz-title truncate">{track.title || track.fileName}</div>
-                        <div class="viz-artist truncate">{formatTrackArtist(track)}</div>
-                    </div>
-                    <div class="viz-canvas-wrap">
-                        <VisualizerCanvas
-                            active={appStore.nowPlayingTab === 'visualizer'}
-                            {isPlaying}
-                        />
-                    </div>
-                </div>
+                    </aside>
+                {:else}
+                    <section class="np-section" bind:this={sectionEls.lyrics}>
+                        <div class="section-head">
+                            <h2>Lyrics</h2>
+                            <span class="pane-note">{lyricsSourceLabel}</span>
+                        </div>
+                        <div class="lyrics-box">{@render lyricsBlock()}</div>
+                    </section>
+                    <section class="np-section" bind:this={sectionEls.artist}>
+                        <div class="section-head">
+                            <h2>Artist</h2>
+                        </div>
+                        {@render artistBlock()}
+                    </section>
+                {/if}
             {/if}
         </main>
 
         <QueueDrawer />
     </div>
 
-    <!-- Translucent minimalist bottom bar with flush wavy progress bar + 4 sub-view icons -->
-    <PlaybackBar mode="now-playing" />
-
-    <!-- Optional full-size cover art lightbox -->
     {#if coverLightboxOpen && backdropUrl}
         <div
             class="lightbox"
@@ -433,7 +576,7 @@
         background: var(--bg-primary);
     }
 
-    /* Full-screen blurred album art backdrop */
+    /* Backdrop */
     .backdrop-layer {
         position: absolute;
         inset: 0;
@@ -442,52 +585,31 @@
         pointer-events: none;
     }
 
-    .backdrop-img {
+    .backdrop-base {
         position: absolute;
-        inset: -64px;
+        inset: 0;
+        background: var(--ambient);
+    }
+
+    /* A 48px tile blurred then scaled: the blur runs on 2,304 pixels, not the whole window. */
+    .backdrop-tile {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 48px;
+        height: 48px;
+        margin: -24px 0 0 -24px;
         background-position: center;
         background-size: cover;
-        background-repeat: no-repeat;
-        filter: blur(56px) brightness(0.54) saturate(1.32);
-        transform: scale(1.1);
-        transition:
-            background-image 520ms ease,
-            filter 260ms ease;
+        filter: blur(3px) saturate(1.4) brightness(0.62);
+        transform: scale(64);
+        will-change: transform;
+        transition: opacity 600ms var(--ease-out-soft);
     }
 
-    .backdrop-img.light {
-        filter: blur(56px) brightness(1.06) saturate(1.22);
-        opacity: 0.24;
-    }
-
-    .backdrop-fallback {
-        position: absolute;
-        inset: 0;
-        background: radial-gradient(
-            circle at 30% 30%,
-            var(--accent-color-muted),
-            var(--bg-primary) 72%
-        );
-    }
-
-    .backdrop-ambient {
-        position: absolute;
-        inset: 0;
-        background:
-            radial-gradient(ellipse 65% 58% at 22% 28%, var(--accent-color-muted) 0%, transparent 72%),
-            radial-gradient(ellipse 58% 60% at 80% 75%, var(--accent-soft) 0%, transparent 70%),
-            var(--bg-primary);
-    }
-
-    .backdrop-solid {
-        position: absolute;
-        inset: 0;
-        background: var(--bg-primary);
-    }
-
-    .cover-fade-wrap {
-        width: 100%;
-        height: 100%;
+    .backdrop-tile.light {
+        filter: blur(3px) saturate(1.2) brightness(1.08);
+        opacity: 0.32;
     }
 
     .backdrop-scrim {
@@ -507,7 +629,22 @@
             );
     }
 
-    /* Floating top bar */
+    .backdrop-ambient {
+        position: absolute;
+        inset: 0;
+        background:
+            radial-gradient(ellipse 70% 60% at 18% 22%, var(--ambient-2) 0%, transparent 72%),
+            radial-gradient(ellipse 60% 55% at 85% 80%, var(--accent-soft) 0%, transparent 70%),
+            linear-gradient(180deg, var(--ambient) 0%, var(--bg-primary) 100%);
+    }
+
+    .backdrop-solid {
+        position: absolute;
+        inset: 0;
+        background: var(--bg-primary);
+    }
+
+    /* Top bar */
     .np-topbar {
         position: relative;
         z-index: 20;
@@ -515,33 +652,24 @@
         display: flex;
         align-items: stretch;
         flex-shrink: 0;
-        transition:
-            opacity 900ms var(--ease-out-soft),
-            visibility 0s 900ms;
-    }
-
-    .now-playing-shell :global(footer.playback-pane) {
-        transition: opacity 700ms var(--ease-out-soft);
-    }
-
-    .chrome-idle .np-topbar {
-        opacity: 0;
-        visibility: hidden;
-        pointer-events: none;
-    }
-
-    .chrome-idle :global(footer.playback-pane) {
-        opacity: 0;
-        pointer-events: none;
-    }
-
-    .drag-region {
-        flex: 1;
     }
 
     .win-controls {
         display: flex;
         align-items: stretch;
+        transition:
+            opacity 900ms var(--ease-out-soft),
+            visibility 0s 900ms;
+    }
+
+    .chrome-idle .win-controls {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+    }
+
+    .drag-region {
+        flex: 1;
     }
 
     .square-btn {
@@ -564,6 +692,64 @@
         color: var(--color-on-danger);
     }
 
+    .mobile-np-actions {
+        display: none;
+    }
+
+    .mobile-tabs {
+        flex: 0 1 360px;
+        min-width: 0;
+        align-self: center;
+    }
+
+    /* Tabs: text labels over a sliding accent underline */
+    .tabbar {
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+        min-width: 0;
+    }
+
+    .tab {
+        min-height: 44px;
+        padding: 0 14px;
+        font-size: 15px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        white-space: nowrap;
+        transition: color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .tab:hover {
+        color: var(--text-primary);
+    }
+
+    .tab.active {
+        color: var(--text-primary);
+    }
+
+    .tab-indicator {
+        position: absolute;
+        left: 0;
+        bottom: 0;
+        width: calc(100% / var(--n));
+        height: 3px;
+        display: flex;
+        justify-content: center;
+        pointer-events: none;
+        transform: translateX(calc(var(--i) * 100%));
+        transition: transform 320ms var(--ease-out-quart);
+    }
+
+    .tab-indicator::before {
+        content: '';
+        width: min(56px, 70%);
+        height: 100%;
+        border-radius: 3px;
+        background: var(--accent-color);
+    }
+
+    /* Workspace */
     .np-workspace {
         position: relative;
         z-index: 10;
@@ -574,34 +760,31 @@
     }
 
     .np-stage {
+        position: relative;
         flex: 1;
         min-width: 0;
         height: 100%;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
+        overflow-y: auto;
+        overflow-x: hidden;
         touch-action: pan-y;
+        scrollbar-width: none;
     }
 
-    /* Every panel swap arrives, so the phone never feels static. */
-    .showcase-view,
-    .lyrics-split,
-    .visualizer-stage,
-    .artist-panel-wrap {
-        animation: dp-view-enter 260ms var(--ease-out-quart) both;
+    .np-stage::-webkit-scrollbar {
+        display: none;
     }
 
-    .artist-panel-wrap {
-        flex: 1;
-        min-height: 0;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
+    .wide .np-stage {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+        gap: clamp(32px, 4vw, 72px);
+        padding: 4px clamp(28px, 4vw, 72px) 28px;
+        overflow: hidden;
     }
 
-    /* Nothing playing */
     .nothing-playing {
-        flex: 1;
+        grid-column: 1 / -1;
+        height: 100%;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -614,18 +797,19 @@
 
     .nothing-playing h2 {
         font-size: 24px;
-        font-weight: 300;
+        font-weight: 400;
         letter-spacing: -0.015em;
         color: var(--text-primary);
     }
 
     .return-btn {
         margin-top: 6px;
-        padding: 8px 18px;
+        min-height: 44px;
+        padding: 0 20px;
         border-radius: 999px;
         background: var(--accent-color);
         color: var(--color-on-accent);
-        font-size: 13px;
+        font-size: 13.5px;
         font-weight: 500;
     }
 
@@ -633,96 +817,162 @@
         background: var(--accent-color-hover);
     }
 
-    /* Sub-view 1: Showcase */
-    .showcase-view {
-        flex: 1;
+    /* Hero: cover, meta, actions, transport */
+    .np-hero {
         display: flex;
-        align-items: center;
         justify-content: center;
-        padding: clamp(32px, 6vw, 96px);
-        overflow: hidden;
+        padding: 8px 20px 20px;
+        scroll-margin-top: 0;
     }
 
-    .showcase-inner {
-        display: flex;
-        align-items: flex-end;
-        gap: clamp(28px, 4vw, 52px);
-        max-width: 1020px;
+    .wide .np-hero {
+        align-items: center;
+        padding: 0;
+        min-height: 0;
+        overflow-y: auto;
+        scrollbar-width: none;
+    }
+
+    .hero-inner {
+        --cover-size: min(84vw, 50vh, 400px);
         width: 100%;
+        max-width: 440px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
     }
 
-    .showcase-cover {
-        --cover-size: clamp(220px, min(32vw, 52vh), 372px);
+    .wide .hero-inner {
+        --cover-size: clamp(240px, min(30vw, 44vh), 440px);
+        width: max(var(--cover-size), 320px);
+        max-width: none;
+    }
+
+    .cover-stage {
+        position: relative;
         width: var(--cover-size);
         height: var(--cover-size);
-        flex-shrink: 0;
-        cursor: zoom-in;
-        /* Legacy Dopamine cover reflection */
-        -webkit-box-reflect: below 8px
-            linear-gradient(transparent 72%, rgba(255, 255, 255, 0.14));
+        align-self: center;
+        /* Room for the reflection below the cover */
+        margin-bottom: calc(var(--cover-size) * 0.1);
     }
 
-    .showcase-cover:hover {
+    /* Slow ambient glow: brighter and breathing while playing, settled when paused. */
+    .cover-glow {
+        position: absolute;
+        inset: -16%;
+        border-radius: 50%;
+        background: radial-gradient(closest-side, var(--accent-color-muted), transparent);
+        opacity: 0.35;
+        transform: scale(0.9);
+        transition:
+            opacity 1200ms var(--ease-out-soft),
+            transform 1200ms var(--ease-out-soft);
+        pointer-events: none;
+    }
+
+    .playing .cover-glow {
+        opacity: 1;
+        transform: scale(1);
+        animation: np-breathe 7s ease-in-out 1200ms infinite alternate;
+    }
+
+    @keyframes np-breathe {
+        from {
+            transform: scale(1);
+        }
+        to {
+            transform: scale(1.07);
+        }
+    }
+
+    .hero-cover {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        display: block;
+        cursor: zoom-in;
+        border-radius: var(--cover-radius-lg);
+        transition: transform 420ms var(--spring);
+        -webkit-box-reflect: below 6px
+            linear-gradient(transparent 88%, color-mix(in oklab, var(--text-primary) 14%, transparent));
+    }
+
+    .hero-cover:hover {
         transform: scale(1.015);
     }
 
-    .showcase-meta {
-        flex: 1;
-        min-width: 0;
+    .cover-fade-wrap {
+        width: 100%;
+        height: 100%;
+    }
+
+    .hero-meta {
         display: flex;
         flex-direction: column;
-        gap: 8px;
-        padding-bottom: 8px;
+        gap: 4px;
+        min-width: 0;
     }
 
     .sc-title {
-        font-size: clamp(28px, 3.6vw, 44px);
-        font-weight: 300;
-        letter-spacing: -0.025em;
-        line-height: 1.14;
+        font-size: 24px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        line-height: 1.2;
         color: var(--text-primary);
+        overflow-wrap: break-word;
+        min-width: 0;
+    }
+
+    .wide .sc-title {
+        font-size: 32px;
+    }
+
+    .sc-artist-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
     }
 
     .sc-artist {
-        font-size: clamp(17px, 1.9vw, 23px);
-        font-weight: 400;
-        color: var(--text-secondary);
+        font-size: 17px;
+        color: var(--text-primary);
+        opacity: 0.86;
+        min-width: 0;
+        overflow-wrap: break-word;
     }
 
     .sc-album {
-        font-size: 14px;
-        font-weight: 400;
-        color: var(--text-muted);
+        display: flex;
+        flex-wrap: wrap;
+        column-gap: 14px;
+        font-size: 13.5px;
+        color: var(--text-secondary);
     }
 
     .sc-actions {
-        margin-top: 10px;
         display: flex;
         align-items: center;
-        gap: 16px;
+        justify-content: space-between;
+        gap: 12px;
     }
 
     .sc-rating {
         display: flex;
         align-items: center;
-        gap: 1px;
     }
 
     .star-btn {
-        position: relative;
-        width: 24px;
-        height: 24px;
+        width: 32px;
+        height: 32px;
         display: grid;
         place-items: center;
-        color: var(--text-muted);
-        opacity: 0.72;
-        transition:
-            transform 260ms var(--spring),
-            opacity 160ms var(--ease-out-quart);
+        color: var(--text-secondary);
+        transition: transform 260ms var(--spring);
     }
 
     .star-btn:hover {
-        opacity: 1;
         transform: translateY(-1px) scale(1.1);
     }
 
@@ -730,8 +980,16 @@
         transform: scale(0.86);
     }
 
-    .star-btn :global(svg) {
+    .star-glyph {
+        position: relative;
+        display: block;
+        width: 19px;
+        height: 19px;
         pointer-events: none;
+    }
+
+    .star-glyph :global(svg) {
+        display: block;
     }
 
     .star-full {
@@ -741,28 +999,27 @@
         height: 100%;
         overflow: hidden;
         color: var(--accent-text);
-        pointer-events: none;
-    }
-
-    .star-full :global(svg) {
-        display: block;
     }
 
     .love-pill {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 6px 14px;
+        min-height: 36px;
+        padding: 0 16px;
         border-radius: 999px;
-        background: var(--bg-hover);
+        background: color-mix(in oklab, var(--bg-elevated) 60%, transparent);
         border: 1px solid var(--border-subtle);
-        color: var(--text-secondary);
-        font-size: 12.5px;
+        color: var(--text-primary);
+        font-size: 13.5px;
         font-weight: 500;
+        transition:
+            background-color var(--dur-fast) var(--ease-out-quart),
+            border-color var(--dur-fast) var(--ease-out-quart),
+            color var(--dur-fast) var(--ease-out-quart);
     }
 
     .love-pill:hover {
-        color: var(--text-primary);
         border-color: var(--border-strong);
     }
 
@@ -772,97 +1029,185 @@
         background: var(--color-love-bg);
     }
 
-    /* Sub-view 2: Synced Lyrics (2-column) */
-    .lyrics-split {
-        flex: 1;
+    /* PlaybackBar rendered inline as the transport block */
+    .np-transport :global(footer.playback-pane) {
+        height: auto;
+        background: transparent;
+        padding: 0;
+        gap: 8px;
+        z-index: auto;
+    }
+
+    .np-transport :global(footer.playback-pane .play-btn) {
+        width: 64px;
+        height: 64px;
+        box-shadow: var(--shadow-md);
+    }
+
+    .np-transport :global(footer.playback-pane .play-btn svg) {
+        width: 26px;
+        height: 26px;
+    }
+
+    @media (min-width: 769px) {
+        .now-playing-shell .np-transport :global(.mobile-np-times) {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12px;
+            color: var(--text-secondary);
+        }
+
+        .now-playing-shell .np-transport :global(.controls-row) {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 14px;
+            padding: 0;
+        }
+
+        .now-playing-shell .np-transport :global(.zone-left),
+        .now-playing-shell .np-transport :global(.time-readout) {
+            display: none;
+        }
+
+        .now-playing-shell .np-transport :global(.zone-center) {
+            width: 100%;
+            max-width: 360px;
+            justify-content: space-between;
+        }
+
+        .now-playing-shell .np-transport :global(.zone-center .ctrl-btn) {
+            width: 44px;
+            height: 44px;
+        }
+
+        .now-playing-shell .np-transport :global(.zone-right) {
+            justify-content: center;
+        }
+    }
+
+    /* Wide: right pane with persistent tabs */
+    .np-pane {
         min-height: 0;
         display: flex;
-        flex-direction: row;
-        gap: clamp(32px, 4.5vw, 56px);
-        padding: clamp(28px, 5vw, 72px) clamp(32px, 6vw, 96px) 24px;
-        max-width: 1220px;
-        width: 100%;
-        margin: 0 auto;
-    }
-
-    .lyrics-left {
-        --lcover-size: clamp(180px, min(24vw, 38vh), 288px);
-        flex: 0 0 var(--lcover-size);
-        width: var(--lcover-size);
-        display: flex;
         flex-direction: column;
-        justify-content: center;
-        gap: 10px;
+        padding-left: clamp(20px, 2.5vw, 40px);
+        border-left: 1px solid var(--border-subtle);
     }
 
-    .lyrics-cover {
-        width: var(--lcover-size);
-        height: var(--lcover-size);
+    .pane-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        border-bottom: 1px solid var(--border-subtle);
+        flex-shrink: 0;
     }
 
-    .source-badge {
-        display: inline-flex;
-        align-self: flex-start;
-        font-size: 11px;
-        font-weight: 500;
-        letter-spacing: 0.01em;
-        color: var(--accent-text);
-        background: var(--accent-soft);
-        padding: 3px 10px;
-        border-radius: 999px;
-        margin-top: 4px;
+    .pane-head .tabbar {
+        width: min(100%, 360px);
     }
 
-    .lyrics-title {
-        font-size: 22px;
-        font-weight: 300;
-        letter-spacing: -0.02em;
-        line-height: 1.24;
-    }
-
-    .lyrics-artist {
-        font-size: 14px;
+    .pane-note {
+        font-size: 12px;
         color: var(--text-secondary);
+        white-space: nowrap;
     }
 
-    .lyrics-right {
+    .pane-body {
         flex: 1;
-        min-width: 0;
+        min-height: 0;
+        position: relative;
+    }
+
+    .pane-view {
         height: 100%;
-        overflow: hidden;
+        padding-top: 16px;
+        animation: dp-view-enter 260ms var(--ease-out-quart) both;
     }
 
-    /* Sub-view 4: Visualizer */
-    .visualizer-stage {
-        flex: 1;
-        min-height: 0;
+    .up-next {
+        height: 100%;
+        overflow-y: auto;
         display: flex;
         flex-direction: column;
-        padding: 24px clamp(32px, 6vw, 72px) 16px;
+        gap: 2px;
+        padding-right: 4px;
     }
 
-    .viz-caption {
-        text-align: center;
-        margin-bottom: 12px;
+    .up-row {
+        display: grid;
+        grid-template-columns: 40px minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 12px;
+        padding: 6px 8px;
+        border-radius: var(--radius-md);
+        text-align: left;
+        transition: background-color var(--dur-fast) var(--ease-out-quart);
     }
 
-    .viz-title {
-        font-size: 24px;
-        font-weight: 300;
-        letter-spacing: -0.02em;
+    .up-row:hover {
+        background: var(--bg-hover);
     }
 
-    .viz-artist {
-        font-size: 14px;
+    .up-meta {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+    }
+
+    .up-title {
+        font-size: 13.5px;
+        font-weight: 500;
+        color: var(--text-primary);
+    }
+
+    .up-artist,
+    .up-dur {
+        font-size: 12px;
         color: var(--text-secondary);
     }
 
-    .viz-canvas-wrap {
-        flex: 1;
-        min-height: 0;
+    .up-next-empty {
+        padding-top: 24px;
+        font-size: 13.5px;
+        color: var(--text-secondary);
     }
 
-    /* Full-cover lightbox */
+    /* Narrow: sections below the player */
+    .np-section {
+        padding: 12px 20px 28px;
+        max-width: 640px;
+        margin: 0 auto;
+        scroll-margin-top: 0;
+    }
+
+    .np-section:last-child {
+        padding-bottom: calc(32px + var(--safe-bottom));
+    }
+
+    .section-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+        padding-bottom: 10px;
+        margin-bottom: 8px;
+        border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .section-head h2 {
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--text-primary);
+    }
+
+    .lyrics-box {
+        height: min(64vh, 520px);
+    }
+
+    /* Lightbox */
     .lightbox {
         position: fixed;
         inset: 0;
@@ -877,35 +1222,17 @@
     .lightbox img {
         max-width: min(86vw, 680px);
         max-height: 82vh;
-        border-radius: 12px;
+        border-radius: var(--radius-lg);
         object-fit: contain;
-        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
-    }
-
-    .mobile-np-pills,
-    .mobile-np-actions {
-        display: none;
-    }
-
-    @media (max-width: 820px) {
-        .showcase-view {
-            padding: 24px 28px;
-        }
-        .showcase-inner {
-            gap: 24px;
-        }
-        .lyrics-split {
-            padding: 20px 28px;
-            gap: 24px;
-        }
+        box-shadow: var(--shadow-lg);
     }
 
     @media (max-width: 768px) {
         .np-topbar {
-            height: calc(54px + var(--safe-top));
-            padding: var(--safe-top) 6px 0 4px;
+            height: calc(56px + var(--safe-top));
+            padding: var(--safe-top) 4px 0;
             align-items: center;
-            gap: 4px;
+            gap: 2px;
         }
 
         .square-btn.back-btn {
@@ -921,59 +1248,24 @@
             display: none;
         }
 
-        .mobile-np-pills {
-            display: flex;
-            align-items: center;
-            gap: 2px;
+        .mobile-tabs {
             flex: 1;
-            min-width: 0;
-            justify-content: center;
-            overflow-x: auto;
-            scrollbar-width: none;
-            padding: 3px;
-            border-radius: 999px;
-            background: color-mix(in oklab, var(--bg-elevated) 68%, transparent);
-            border: 1px solid var(--border-subtle);
         }
 
-        .mobile-np-pills::-webkit-scrollbar {
-            display: none;
-        }
-
-        .np-pill {
-            min-height: 32px;
-            padding: 0 9px;
-            border-radius: 999px;
-            font-size: 11.5px;
-            font-weight: 500;
-            color: var(--text-secondary);
-            white-space: nowrap;
-            flex-shrink: 0;
-            transition:
-                background-color 180ms var(--ease-out-quart),
-                color 180ms var(--ease-out-quart),
-                transform 300ms var(--spring);
-        }
-
-        .np-pill:active {
-            transform: scale(0.92);
-        }
-
-        .np-pill.active {
-            background: var(--accent-color);
-            color: var(--color-on-accent);
-            transform: translateY(-1px);
+        .mobile-tabs .tab {
+            padding: 0 6px;
         }
 
         .mobile-np-actions {
             display: flex;
             align-items: center;
             flex-shrink: 0;
+            margin-left: auto;
         }
 
         .mobile-np-icon {
-            width: 42px;
-            height: 42px;
+            width: 44px;
+            height: 44px;
             border-radius: 50%;
             display: grid;
             place-items: center;
@@ -986,76 +1278,19 @@
             opacity: 1;
         }
 
-        /* Vertical Showcase stack */
-        .showcase-view {
-            padding: 12px 22px 16px;
-            align-items: center;
-        }
-
-        .showcase-inner {
-            flex-direction: column;
-            align-items: center;
-            gap: 20px;
-            text-align: center;
-        }
-
-        .showcase-cover {
-            --cover-size: min(76vw, 44vh, 340px);
-        }
-
-        .showcase-meta {
-            width: 100%;
-            align-items: center;
-            padding-bottom: 0;
-            gap: 5px;
-        }
-
-        .sc-title {
-            font-size: clamp(21px, 5.5vw, 28px);
-            font-weight: 400;
-        }
-
-        .sc-artist {
-            font-size: 15.5px;
-        }
-
-        .sc-album {
-            font-size: 13px;
-        }
-
-        .sc-actions {
-            margin-top: 8px;
-            justify-content: center;
+        .star-btn {
+            width: 44px;
+            height: 44px;
         }
 
         .love-pill {
-            min-height: 38px;
-            padding: 6px 16px;
+            min-height: 44px;
         }
+    }
 
-        /* Full-height Synced Lyrics on mobile */
-        .lyrics-split {
-            flex-direction: column;
-            padding: 8px 6px 8px;
-            gap: 0;
-        }
-
-        .lyrics-left {
-            display: none;
-        }
-
-        .lyrics-right {
-            flex: 1;
-            min-height: 0;
-        }
-
-        /* Visualizer stage on mobile */
-        .visualizer-stage {
-            padding: 12px 16px 8px;
-        }
-
-        .viz-title {
-            font-size: 19px;
+    @media (max-width: 380px) {
+        .star-btn {
+            width: 38px;
         }
     }
 </style>

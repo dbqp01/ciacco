@@ -569,3 +569,45 @@ export function calibrateAccentTokens(
         gradientEnd,
     };
 }
+
+/** Pure-black OLED surfaces: pixels off, depth carried by faint lifts. */
+export const AMOLED_SURFACES: ThemeSurfacePalette = {
+    bgPrimary: '#000000',
+    bgSidePane: '#050505',
+    bgHeader: '#000000',
+    bgFooter: '#000000',
+    bgElevated: '#141414',
+    bgInput: '#101010',
+    bgCover: '#121212',
+    bgHover: 'rgba(255, 255, 255, 0.06)',
+    bgActive: 'rgba(255, 255, 255, 0.11)',
+    textPrimary: '#ffffff',
+    textSecondary: 'rgba(255, 255, 255, 0.74)',
+    textMuted: 'rgba(255, 255, 255, 0.58)',
+    borderSubtle: 'rgba(255, 255, 255, 0.08)',
+    borderStrong: 'rgba(255, 255, 255, 0.16)',
+};
+
+/** Raise an rgba() ink's alpha to a floor; hex inks pass through. Keeps every preset at AA. */
+export function inkFloor(ink: string, minAlpha: number): string {
+    const m = ink.match(/^rgba\((.+),\s*([\d.]+)\)$/);
+    if (!m) return ink;
+    return `rgba(${m[1]}, ${Math.max(minAlpha, parseFloat(m[2]))})`;
+}
+
+/**
+ * Ambient wash derived from the accent hue: the colour the screen breathes when a cover plays.
+ * Two stops (hue spread) for gradients, kept dark/light enough that text on top stays AA.
+ */
+export function ambientTokens(rawHex: string, mode: 'dark' | 'light', amoled: boolean) {
+    const { c, h } = rgbToOklch(parseHex(rawHex) ?? parseHex('#4883e0')!);
+    const chroma = Math.max(0.05, Math.min(0.12, c));
+    const L = mode === 'dark' ? (amoled ? 0.22 : 0.27) : 0.9;
+    const a = oklchToSrgbGamutMapped({ l: L, c: chroma, h });
+    const b = oklchToSrgbGamutMapped({ l: L - (mode === 'dark' ? 0.06 : -0.03), c: chroma * 0.8, h: (h + 40) % 360 });
+    return {
+        ambient: rgbToHex(a),
+        ambient2: rgbToHex(b),
+        ambientSoft: rgbaString(a, mode === 'dark' ? 0.55 : 0.6),
+    };
+}

@@ -8,6 +8,8 @@
         Library,
         ListMusic,
         Music,
+        Search,
+        Settings,
         Sparkles,
         Tag,
         UserRound,
@@ -33,7 +35,8 @@
         appStore.activeSection === 'highlights' ||
             appStore.activeSection === 'playlists' ||
             appStore.activeSection === 'folders' ||
-            appStore.activeSection === 'genres',
+            appStore.activeSection === 'genres' ||
+            appStore.activeSection === 'settings',
     );
 
     let moreLabel = $derived.by(() => {
@@ -41,6 +44,7 @@
         if (appStore.activeSection === 'playlists') return 'Playlists';
         if (appStore.activeSection === 'folders') return 'Folders';
         if (appStore.activeSection === 'genres') return 'Genres';
+        if (appStore.activeSection === 'settings') return 'Settings';
         return 'Library';
     });
 
@@ -82,7 +86,7 @@
     <DropdownMenu.Root>
         <DropdownMenu.Trigger
             class="m-nav-item {moreActive ? 'active' : ''}"
-            aria-label="Playlists, Folders and Genres"
+            aria-label="More: search, playlists, folders, genres, settings"
         >
             <span class="m-nav-icon">
                 {#if appStore.activeSection === 'highlights'}
@@ -93,6 +97,8 @@
                     <Folder size={20} strokeWidth={2.2} />
                 {:else if appStore.activeSection === 'genres'}
                     <Tag size={20} strokeWidth={2.2} />
+                {:else if appStore.activeSection === 'settings'}
+                    <Settings size={20} strokeWidth={2.2} />
                 {:else}
                     <Library size={20} strokeWidth={1.75} />
                 {/if}
@@ -106,6 +112,14 @@
                 sideOffset={10}
                 align="end"
             >
+                <DropdownMenu.Item
+                    class="dopamine-menu-item"
+                    onSelect={() => {
+                        appStore.searchOpen = true;
+                    }}
+                >
+                    <span class="more-item-left"><Search size={16} /><span>Search</span></span>
+                </DropdownMenu.Item>
                 {#each moreTabs as item (item.id)}
                     {@const active = appStore.activeSection === item.id}
                     <DropdownMenu.Item
@@ -129,6 +143,15 @@
                         {/if}
                     </DropdownMenu.Item>
                 {/each}
+                <DropdownMenu.Item
+                    class="dopamine-menu-item"
+                    onSelect={() => appStore.setSection('settings')}
+                >
+                    <span class="more-item-left"><Settings size={16} /><span>Settings</span></span>
+                    {#if appStore.activeSection === 'settings'}
+                        <Check size={15} />
+                    {/if}
+                </DropdownMenu.Item>
             </DropdownMenu.Content>
         </DropdownMenu.Portal>
     </DropdownMenu.Root>

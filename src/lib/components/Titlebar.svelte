@@ -1,15 +1,22 @@
 <script lang="ts">
-    import { Tooltip } from 'bits-ui';
     import {
+        Disc3,
+        Folder,
         Headphones,
+        House,
         Keyboard,
+        ListMusic,
         Minimize2,
         Minus,
         Moon,
+        Music,
         Search,
         Settings,
+        Sparkles,
         Square,
         Sun,
+        Tag,
+        UserRound,
         X,
     } from 'lucide-svelte';
     import { onDestroy } from 'svelte';
@@ -26,46 +33,27 @@
 
     let searchInput = $state<HTMLInputElement | null>(null);
     let mobileSearchInput = $state<HTMLInputElement | null>(null);
-    let mobileSearchOpen = $state(false);
     let localQuery = $state(appStore.searchQuery);
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const navTabs: { id: NavSection; label: string }[] = [
-        { id: 'home', label: 'Home' },
-        { id: 'highlights', label: 'Highlights' },
-        { id: 'albums', label: 'Albums' },
-        { id: 'artists', label: 'Artists' },
-        { id: 'tracks', label: 'Tracks' },
-        { id: 'genres', label: 'Genres' },
-        { id: 'folders', label: 'Folders' },
-        { id: 'playlists', label: 'Playlists' },
-    ];
+    const navTabs = [
+        { id: 'home', label: 'Home', icon: House },
+        { id: 'highlights', label: 'Highlights', icon: Sparkles },
+        { id: 'albums', label: 'Albums', icon: Disc3 },
+        { id: 'artists', label: 'Artists', icon: UserRound },
+        { id: 'tracks', label: 'Tracks', icon: Music },
+        { id: 'genres', label: 'Genres', icon: Tag },
+        { id: 'folders', label: 'Folders', icon: Folder },
+        { id: 'playlists', label: 'Playlists', icon: ListMusic },
+    ] satisfies { id: NavSection; label: string; icon: unknown }[];
 
-    const sectionTitles: Record<NavSection, string> = {
-        home: 'Home',
-        highlights: 'Highlights',
-        artists: 'Artists',
-        genres: 'Genres',
-        albums: 'Albums',
-        tracks: 'Tracks',
-        folders: 'Folders',
-        playlists: 'Playlists',
-        settings: 'Settings',
-        'now-playing': 'Now Playing',
-    };
-
-    let currentTitle = $derived(sectionTitles[appStore.activeSection] ?? 'Dopamine');
-
-    function openMobileSearch() {
-        mobileSearchOpen = true;
-        queueMicrotask(() => {
-            mobileSearchInput?.focus();
-        });
-    }
+    $effect(() => {
+        if (appStore.searchOpen) queueMicrotask(() => mobileSearchInput?.focus());
+    });
 
     function closeMobileSearch() {
         clearSearch();
-        mobileSearchOpen = false;
+        appStore.searchOpen = false;
     }
 
     function handleSearchInput(val: string) {
@@ -97,293 +85,189 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<header class="top-bar" class:android-ua={isAndroidUA} class:mobile-searching={mobileSearchOpen}>
-    <!-- Crisp Dopamine headphones mark (no decorative glow) -->
-    <div class="brand" data-tauri-drag-region aria-label="Dopamine">
-        <Headphones size={17} strokeWidth={2} />
+<!-- Desktop: a quiet left rail. Mobile: hidden; nav lives at the bottom, search is an overlay. -->
+<aside class="rail" aria-label="Library">
+    <div class="brand" data-tauri-drag-region>
+        <Headphones size={18} strokeWidth={2} />
+        <span class="brand-name" data-tauri-drag-region>Dopamine</span>
     </div>
 
-    <!-- Mobile section title (hidden on desktop) -->
-    <div class="mobile-title truncate">{currentTitle}</div>
-
-    <!-- Mobile expanded collapsible search bar -->
-    {#if mobileSearchOpen}
-        <div class="mobile-search-bar">
-            <Search size={15} class="m-search-icon" />
-            <input
-                bind:this={mobileSearchInput}
-                type="text"
-                class="mobile-search-input"
-                placeholder="Search library…"
-                aria-label="Search library"
-                value={localQuery}
-                oninput={(e) => handleSearchInput(e.currentTarget.value)}
-            />
-            <button
-                class="m-search-close"
-                aria-label="Close search"
-                onclick={closeMobileSearch}
-            >
-                <X size={16} />
+    <label class="search-box">
+        <Search size={14} class="search-icon" />
+        <input
+            bind:this={searchInput}
+            type="text"
+            class="search-input"
+            placeholder="Search"
+            aria-label="Search library (Ctrl+K)"
+            value={localQuery}
+            oninput={(e) => handleSearchInput(e.currentTarget.value)}
+        />
+        {#if localQuery}
+            <button class="clear-btn" aria-label="Clear search" onclick={clearSearch}>
+                <X size={12} />
             </button>
-        </div>
-    {/if}
+        {/if}
+    </label>
 
-    <!-- Horizontal Dopamine collection tabs -->
-    <nav class="nav-tabs" aria-label="Collection sections">
+    <nav class="nav-list" aria-label="Collection sections">
         {#each navTabs as tab (tab.id)}
+            {@const active = appStore.activeSection === tab.id}
+            {@const Icon = tab.icon}
             <button
-                class="nav-tab"
-                class:active={appStore.activeSection === tab.id}
+                class="nav-item"
+                class:active
+                aria-current={active ? 'page' : undefined}
+                title={tab.label}
                 onclick={() => appStore.setSection(tab.id)}
             >
-                <span>{tab.label}</span>
+                <Icon size={18} strokeWidth={active ? 2.2 : 1.8} />
+                <span class="nav-label">{tab.label}</span>
             </button>
         {/each}
     </nav>
 
-    <!-- Draggable frameless window area -->
-    <div class="drag-spacer" data-tauri-drag-region></div>
-
-    <!-- Right-aligned compact search + quick actions + window controls -->
-    <div class="right-cluster">
-        <button
-            class="mobile-search-trigger"
-            class:has-query={localQuery.length > 0}
-            aria-label="Search library"
-            onclick={openMobileSearch}
-        >
-            <Search size={18} />
-        </button>
-
-        <div class="search-box">
-            <Search size={13} class="search-icon" />
-            <input
-                bind:this={searchInput}
-                type="text"
-                class="search-input"
-                placeholder="Search… (Ctrl+K)"
-                aria-label="Search library"
-                value={localQuery}
-                oninput={(e) => handleSearchInput(e.currentTarget.value)}
-            />
-            {#if localQuery}
-                <button
-                    class="clear-btn"
-                    aria-label="Clear search"
-                    onclick={clearSearch}
-                >
-                    <X size={12} />
-                </button>
-            {/if}
-        </div>
-
+    <div class="rail-foot">
         {#if !isAndroidUA}
-            <Tooltip.Root>
-                <Tooltip.Trigger
-                    class="tool-btn desktop-only"
-                    aria-label="Compact Mini-Player"
-                    onclick={() => {
-                        appStore.miniPlayerMode = true;
-                    }}
-                >
-                    <Minimize2 size={14} />
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                    <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
-                        Mini-Player
-                    </Tooltip.Content>
-                </Tooltip.Portal>
-            </Tooltip.Root>
-
-            <Tooltip.Root>
-                <Tooltip.Trigger
-                    class="tool-btn desktop-only"
-                    aria-label="Keyboard shortcuts"
-                    onclick={() => {
-                        appStore.shortcutsModalOpen = true;
-                    }}
-                >
-                    <Keyboard size={15} />
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                    <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
-                        Keyboard shortcuts (?)
-                    </Tooltip.Content>
-                </Tooltip.Portal>
-            </Tooltip.Root>
-        {/if}
-
-        <Tooltip.Root>
-            <Tooltip.Trigger
+            <button
                 class="tool-btn"
-                aria-label="Toggle theme"
-                onclick={() => appStore.toggleTheme()}
+                aria-label="Mini player"
+                title="Mini player"
+                onclick={() => {
+                    appStore.miniPlayerMode = true;
+                }}
             >
-                {#if appStore.effectiveTheme === 'dark'}
-                    <Sun size={15} />
-                {:else}
-                    <Moon size={15} />
-                {/if}
-            </Tooltip.Trigger>
-            <Tooltip.Portal>
-                <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
-                    {appStore.effectiveTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-                </Tooltip.Content>
-            </Tooltip.Portal>
-        </Tooltip.Root>
-
-        <Tooltip.Root>
-            <Tooltip.Trigger
-                class="tool-btn {appStore.activeSection === 'settings' ? 'active' : ''}"
-                aria-label="Settings"
-                onclick={onToggleSettings}
+                <Minimize2 size={15} />
+            </button>
+            <button
+                class="tool-btn"
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                onclick={() => {
+                    appStore.shortcutsModalOpen = true;
+                }}
             >
-                <Settings size={15} />
-            </Tooltip.Trigger>
-            <Tooltip.Portal>
-                <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
-                    Settings
-                </Tooltip.Content>
-            </Tooltip.Portal>
-        </Tooltip.Root>
-
-        {#if !isAndroidUA}
-            <div class="win-controls">
-                <button
-                    class="win-btn"
-                    aria-label="Minimize window"
-                    onclick={() => void minimizeWindow()}
-                >
-                    <Minus size={14} />
-                </button>
-                <button
-                    class="win-btn"
-                    aria-label="Maximize window"
-                    onclick={() => void toggleMaximizeWindow()}
-                >
-                    <Square size={11} />
-                </button>
-                <button
-                    class="win-btn close"
-                    aria-label="Close window"
-                    onclick={() => void closeWindow()}
-                >
-                    <X size={14} />
-                </button>
-            </div>
+                <Keyboard size={15} />
+            </button>
         {/if}
+        <button
+            class="tool-btn"
+            aria-label={appStore.effectiveTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title="Theme"
+            onclick={() => appStore.toggleTheme()}
+        >
+            {#if appStore.effectiveTheme === 'dark'}
+                <Sun size={15} />
+            {:else}
+                <Moon size={15} />
+            {/if}
+        </button>
+        <button
+            class="tool-btn"
+            class:active={appStore.activeSection === 'settings'}
+            aria-label="Settings"
+            title="Settings"
+            onclick={onToggleSettings}
+        >
+            <Settings size={15} />
+        </button>
     </div>
-</header>
+</aside>
+
+{#if !isAndroidUA}
+    <!-- Frameless window: a transparent drag strip and controls, no visible bar -->
+    <div class="drag-strip" data-tauri-drag-region></div>
+    <div class="win-controls">
+        <button class="win-btn" aria-label="Minimize window" onclick={() => void minimizeWindow()}>
+            <Minus size={14} />
+        </button>
+        <button class="win-btn" aria-label="Maximize window" onclick={() => void toggleMaximizeWindow()}>
+            <Square size={11} />
+        </button>
+        <button class="win-btn close" aria-label="Close window" onclick={() => void closeWindow()}>
+            <X size={14} />
+        </button>
+    </div>
+{/if}
+
+{#if appStore.searchOpen}
+    <div class="mobile-search-bar">
+        <Search size={16} />
+        <input
+            bind:this={mobileSearchInput}
+            type="text"
+            class="mobile-search-input"
+            placeholder="Search library"
+            aria-label="Search library"
+            value={localQuery}
+            oninput={(e) => handleSearchInput(e.currentTarget.value)}
+        />
+        <button class="m-search-close" aria-label="Close search" onclick={closeMobileSearch}>
+            <X size={18} />
+        </button>
+    </div>
+{/if}
 
 <style>
-    .top-bar {
-        height: var(--titlebar-height);
-        display: flex;
-        align-items: stretch;
-        background: var(--bg-header);
+    .rail {
+        width: 216px;
         flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 0 10px 12px;
+        background: var(--bg-side-pane);
         z-index: 40;
     }
 
     .brand {
-        width: 46px;
+        height: 52px;
         display: flex;
         align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
+        gap: 10px;
+        padding: 0 10px;
         color: var(--accent-text);
-    }
-
-    .nav-tabs {
-        display: flex;
-        align-items: stretch;
-        gap: 0;
-        min-width: 0;
-        overflow-x: auto;
-        scrollbar-width: none;
-    }
-
-    .nav-tabs::-webkit-scrollbar {
-        display: none;
-    }
-
-    .nav-tab {
-        position: relative;
-        display: flex;
-        align-items: center;
         flex-shrink: 0;
-        margin: 9px 2px;
-        padding: 0 14px;
-        border-radius: var(--radius-md);
-        font-size: 13.5px;
-        font-weight: 400;
-        color: var(--text-secondary);
-        transition:
-            background-color var(--dur-fast) var(--ease-out-quart),
-            color var(--dur-fast) var(--ease-out-quart);
     }
 
-    .nav-tab:hover {
-        color: var(--text-primary);
-        background: var(--bg-hover);
-    }
-
-    .nav-tab.active {
-        color: var(--text-primary);
+    .brand-name {
+        font-size: 15px;
         font-weight: 600;
-        background: var(--bg-active);
-    }
-
-    .drag-spacer {
-        flex: 1;
-        min-width: 32px;
-    }
-
-    .right-cluster {
-        display: flex;
-        align-items: center;
-        gap: 2px;
-        flex-shrink: 0;
+        color: var(--text-primary);
     }
 
     .search-box {
         position: relative;
         display: flex;
         align-items: center;
-        width: 212px;
-        margin-right: 8px;
+        height: 36px;
+        margin-bottom: 10px;
+        border-radius: 999px;
+        background: var(--bg-input);
+        color: var(--text-muted);
+        border: 1px solid transparent;
+        transition: border-color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .search-box:focus-within {
+        border-color: var(--accent-ring);
     }
 
     .search-box :global(.search-icon) {
         position: absolute;
-        left: 10px;
-        color: var(--text-muted);
+        left: 12px;
         pointer-events: none;
     }
 
     .search-input {
         width: 100%;
-        height: 28px;
-        padding: 0 24px 0 30px;
-        border-radius: 999px;
-        border: 1px solid var(--field-edge);
-        background: var(--bg-input);
-        font-size: 12px;
-        color: var(--text-primary);
+        height: 100%;
+        padding: 0 30px 0 34px;
+        border: none;
+        background: transparent;
         outline: none;
-        transition:
-            border-color 150ms var(--ease-out-quart),
-            background-color 150ms var(--ease-out-quart);
-    }
-
-    .search-input:hover {
-        background: var(--bg-elevated);
-    }
-
-    .search-input:focus {
-        background: var(--bg-elevated);
-        border-color: var(--accent-ring);
+        font-size: 13.5px;
+        color: var(--text-primary);
     }
 
     .search-input::placeholder {
@@ -393,53 +277,108 @@
     .clear-btn {
         position: absolute;
         right: 6px;
-        width: 18px;
-        height: 18px;
-        border-radius: 50%;
+        width: 24px;
+        height: 24px;
         display: grid;
         place-items: center;
-        color: var(--text-muted);
-    }
-
-    .clear-btn:hover {
-        background: var(--bg-active);
-        color: var(--text-primary);
-    }
-
-    .right-cluster :global(.tool-btn) {
-        width: 36px;
-        height: var(--titlebar-height);
-        display: grid;
-        place-items: center;
+        border-radius: 999px;
         color: var(--text-secondary);
     }
 
-    .right-cluster :global(.tool-btn:hover) {
+    .clear-btn:hover {
         background: var(--bg-hover);
-        color: var(--text-primary);
     }
 
-    .right-cluster :global(.tool-btn.active) {
+    .nav-list {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-height: 0;
+        overflow-y: auto;
+    }
+
+    .nav-item {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        height: 38px;
+        padding: 0 12px;
+        border-radius: var(--radius-md);
+        font-size: 14px;
+        color: var(--text-secondary);
+        text-align: left;
+    }
+
+    .nav-item:hover {
+        color: var(--text-primary);
+        background: var(--bg-hover);
+    }
+
+    .nav-item.active {
+        color: var(--text-primary);
+        font-weight: 600;
+        background: var(--accent-soft);
+    }
+
+    .nav-item.active :global(svg) {
         color: var(--accent-text);
     }
 
-    .win-controls {
+    .rail-foot {
+        margin-top: auto;
         display: flex;
-        align-items: stretch;
-        margin-left: 2px;
+        gap: 2px;
+        padding-top: 8px;
+    }
+
+    .tool-btn {
+        width: 36px;
+        height: 36px;
+        display: grid;
+        place-items: center;
+        border-radius: var(--radius-md);
+        color: var(--text-secondary);
+    }
+
+    .tool-btn:hover {
+        color: var(--text-primary);
+        background: var(--bg-hover);
+    }
+
+    .tool-btn.active {
+        color: var(--accent-text);
+        background: var(--accent-soft);
+    }
+
+    .drag-strip {
+        position: fixed;
+        top: 0;
+        left: 216px;
+        right: 138px;
+        height: var(--chrome-top);
+        z-index: 30;
+    }
+
+    .win-controls {
+        position: fixed;
+        top: 0;
+        right: 0;
+        display: flex;
+        z-index: 45;
     }
 
     .win-btn {
         width: 46px;
-        height: var(--titlebar-height);
+        height: var(--chrome-top);
         display: grid;
         place-items: center;
         color: var(--text-secondary);
+        border-radius: 0;
     }
 
     .win-btn:hover {
-        background: var(--accent-color);
-        color: var(--color-on-accent);
+        background: var(--bg-hover);
+        color: var(--text-primary);
     }
 
     .win-btn.close:hover {
@@ -447,116 +386,79 @@
         color: var(--color-on-danger);
     }
 
-    .mobile-title,
-    .mobile-search-bar,
-    .mobile-search-trigger {
+    .mobile-search-bar {
         display: none;
     }
 
-    @media (max-width: 980px) {
-        .nav-tab {
-            padding: 0 12px;
-            font-size: 13px;
+    @media (max-width: 1000px) {
+        .rail {
+            width: 64px;
+            padding: 0 8px 12px;
+            align-items: center;
         }
+        .brand {
+            padding: 0;
+            justify-content: center;
+        }
+        .brand-name,
+        .nav-label,
         .search-box {
-            width: 155px;
+            display: none;
+        }
+        .nav-item {
+            width: 44px;
+            height: 44px;
+            justify-content: center;
+            padding: 0;
+        }
+        .rail-foot {
+            flex-direction: column;
+            align-items: center;
+        }
+        .drag-strip {
+            left: 64px;
         }
     }
 
     @media (max-width: 768px) {
-        .top-bar {
-            height: calc(52px + var(--safe-top));
-            padding: var(--safe-top) 6px 0 4px;
-            align-items: center;
-            border-bottom: 1px solid var(--border-subtle);
-        }
-
-        .brand {
-            width: 40px;
-            height: 44px;
-        }
-
-        .mobile-title {
-            display: block;
-            flex: 1;
-            min-width: 0;
-            font-size: 17px;
-            font-weight: 500;
-            letter-spacing: -0.015em;
-            color: var(--text-primary);
-        }
-
-        .nav-tabs,
-        .drag-spacer,
-        .search-box,
-        .win-controls,
-        .right-cluster :global(.desktop-only) {
-            display: none;
-        }
-
-        .mobile-search-trigger {
-            display: grid;
-            place-items: center;
-            width: 44px;
-            height: 44px;
-            border-radius: var(--radius-md);
-            color: var(--text-secondary);
-        }
-
-        .mobile-search-trigger.has-query {
-            color: var(--accent-text);
-        }
-
-        .right-cluster :global(.tool-btn) {
-            width: 44px;
-            height: 44px;
-            border-radius: var(--radius-md);
-        }
-
-        .top-bar.mobile-searching .brand,
-        .top-bar.mobile-searching .mobile-title,
-        .top-bar.mobile-searching .right-cluster {
+        .rail,
+        .drag-strip,
+        .win-controls {
             display: none;
         }
 
         .mobile-search-bar {
+            position: fixed;
+            inset: 0 0 auto 0;
+            z-index: 120;
             display: flex;
             align-items: center;
-            gap: 8px;
-            flex: 1;
-            min-width: 0;
-            height: 40px;
-            padding: 0 4px 0 12px;
-            margin: 0 4px;
-            border-radius: 999px;
-            background: var(--bg-input);
-            border: 1px solid var(--accent-ring);
-        }
-
-        .mobile-search-bar :global(.m-search-icon) {
+            gap: 10px;
+            padding: calc(var(--safe-top) + 8px) 8px 8px 16px;
+            background: var(--bg-elevated);
+            box-shadow: var(--shadow-md);
             color: var(--text-muted);
-            flex-shrink: 0;
+            animation: dp-sheet-up 180ms var(--ease-out-quart) both;
         }
 
         .mobile-search-input {
             flex: 1;
             min-width: 0;
-            height: 100%;
-            background: transparent;
+            height: 44px;
             border: none;
             outline: none;
-            font-size: 14px;
+            background: transparent;
+            font-size: 16px;
             color: var(--text-primary);
         }
 
         .m-search-close {
-            width: 36px;
-            height: 36px;
-            border-radius: 50%;
+            width: 44px;
+            height: 44px;
             display: grid;
             place-items: center;
+            border-radius: 999px;
             color: var(--text-secondary);
-            flex-shrink: 0;
         }
     }
 </style>

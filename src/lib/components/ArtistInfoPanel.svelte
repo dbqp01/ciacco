@@ -57,8 +57,9 @@
                 </div>
 
                 <h2 class="artist-name">{artistInfo.name || artistName || 'Unknown Artist'}</h2>
-                <p class="local-stats">
-                    {localAlbumCount} album{localAlbumCount === 1 ? '' : 's'} · {localTrackCount} track{localTrackCount === 1 ? '' : 's'} in library
+                <p class="local-stats tabular-num">
+                    <span>{localAlbumCount} album{localAlbumCount === 1 ? '' : 's'}</span>
+                    <span>{localTrackCount} track{localTrackCount === 1 ? '' : 's'} in library</span>
                 </p>
 
                 <div class="left-actions">
@@ -67,7 +68,7 @@
                             class="ext-btn accent-transition"
                             onclick={() => void openExternalUrl(artistInfo.url)}
                         >
-                            <span>Artist Profile</span>
+                            <span>Artist profile</span>
                             <ExternalLink size={13} />
                         </button>
                     {/if}
@@ -94,7 +95,7 @@
 
                 {#if artistInfo.similarArtists.length > 0}
                     <section class="similar-section">
-                        <h3>Similar Artists</h3>
+                        <h3>Similar artists</h3>
                         <div class="similar-grid">
                             {#each artistInfo.similarArtists as sim (sim.name)}
                                 <button
@@ -127,50 +128,51 @@
         <div class="state-box">
             <UserRound size={42} strokeWidth={1.3} />
             <h2>{artistName || 'Unknown Artist'}</h2>
-            <p class="local-stats">
-                {localAlbumCount} album{localAlbumCount === 1 ? '' : 's'} · {localTrackCount} track{localTrackCount === 1 ? '' : 's'} in your library
+            <p class="local-stats tabular-num">
+                <span>{localAlbumCount} album{localAlbumCount === 1 ? '' : 's'}</span>
+                <span>{localTrackCount} track{localTrackCount === 1 ? '' : 's'} in your library</span>
             </p>
             <button class="subtle-btn text-btn" onclick={onRefresh}>
                 <RefreshCw size={13} />
-                <span>Fetch Artist Info</span>
+                <span>Fetch artist info</span>
             </button>
         </div>
     {/if}
 </div>
 
 <style>
+    /* One column: sits in the Now Playing side pane (wide) or below the lyrics (narrow). */
     .np-artist-info {
         height: 100%;
         width: 100%;
-        padding: clamp(28px, 5vw, 72px) clamp(32px, 6vw, 96px) 28px;
-        overflow: hidden;
+        overflow-y: auto;
         display: flex;
+        scrollbar-width: thin;
     }
 
     .artist-layout {
         display: flex;
-        flex-direction: row;
-        gap: 48px;
+        flex-direction: column;
+        gap: 28px;
         width: 100%;
-        height: 100%;
-        max-width: 1120px;
-        margin: 0 auto;
-        min-height: 0;
+        min-width: 0;
+        padding-bottom: 12px;
     }
 
     .artist-left {
-        --photo-size: clamp(180px, min(24vw, 38vh), 290px);
-        flex: 0 0 var(--photo-size);
-        width: var(--photo-size);
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        grid-template-rows: auto auto 1fr;
+        column-gap: 18px;
+        row-gap: 6px;
+        align-items: start;
     }
 
     .artist-picture {
-        width: var(--photo-size);
-        height: var(--photo-size);
-        border-radius: 12px;
+        grid-row: 1 / 4;
+        width: clamp(96px, 28%, 148px);
+        aspect-ratio: 1;
+        border-radius: var(--radius-lg);
         overflow: hidden;
         box-shadow: var(--picture-shadow-lg);
         background: var(--bg-cover);
@@ -193,35 +195,43 @@
     }
 
     .artist-name {
-        font-size: 28px;
-        font-weight: 300;
+        font-size: 24px;
+        font-weight: 600;
         letter-spacing: -0.02em;
-        line-height: 1.22;
-        margin-top: 6px;
+        line-height: 1.2;
+        color: var(--text-primary);
+        overflow-wrap: break-word;
+        min-width: 0;
     }
 
     .local-stats {
-        font-size: 12.5px;
+        display: flex;
+        flex-wrap: wrap;
+        column-gap: 14px;
+        font-size: 13.5px;
         color: var(--text-secondary);
     }
 
     .left-actions {
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: 8px;
-        margin-top: 4px;
+        margin-top: 6px;
     }
 
     .ext-btn {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 6px 13px;
-        border-radius: var(--radius-sm);
+        min-height: 36px;
+        padding: 0 14px;
+        border-radius: 999px;
         background: var(--accent-color);
         color: var(--color-on-accent);
-        font-size: 12.5px;
+        font-size: 13.5px;
         font-weight: 500;
+        transition: background-color var(--dur-fast) var(--ease-out-quart);
     }
 
     .ext-btn:hover {
@@ -229,18 +239,21 @@
     }
 
     .subtle-btn {
-        height: 30px;
-        min-width: 30px;
-        padding: 0 8px;
-        border-radius: var(--radius-sm);
+        min-height: 36px;
+        min-width: 36px;
+        padding: 0 10px;
+        border-radius: 999px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         gap: 6px;
-        background: var(--bg-hover);
+        background: color-mix(in oklab, var(--bg-elevated) 60%, transparent);
         border: 1px solid var(--border-subtle);
         color: var(--text-secondary);
-        font-size: 12.5px;
+        font-size: 13.5px;
+        transition:
+            color var(--dur-fast) var(--ease-out-quart),
+            border-color var(--dur-fast) var(--ease-out-quart);
     }
 
     .subtle-btn:hover {
@@ -249,42 +262,37 @@
     }
 
     .artist-right {
-        flex: 1;
-        min-width: 0;
-        overflow-y: auto;
-        padding-right: 8px;
         display: flex;
         flex-direction: column;
         gap: 28px;
+        min-width: 0;
     }
 
     h3 {
-        font-size: 12.5px;
+        font-size: 15px;
         font-weight: 600;
-        color: var(--text-muted);
+        color: var(--text-primary);
         margin-bottom: 10px;
     }
 
     .bio-text {
-        font-size: 14.5px;
-        line-height: 1.75;
+        font-size: 15px;
+        line-height: 1.7;
         color: var(--text-primary);
         white-space: pre-line;
+        max-width: 68ch;
     }
 
     .bio-fallback {
         font-size: 13.5px;
         line-height: 1.65;
         color: var(--text-secondary);
-        padding: 14px 16px;
-        border-radius: var(--radius-md);
-        background: color-mix(in oklab, var(--bg-side-pane) 70%, transparent);
     }
 
     .similar-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
-        gap: 12px;
+        grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+        gap: 8px;
     }
 
     .similar-card {
@@ -292,9 +300,12 @@
         flex-direction: column;
         align-items: center;
         gap: 8px;
-        padding: 10px 8px;
+        padding: 10px 6px;
         border-radius: var(--radius-md);
-        background: color-mix(in oklab, var(--bg-side-pane) 60%, transparent);
+        min-width: 0;
+        transition:
+            background-color var(--dur-fast) var(--ease-out-quart),
+            transform 260ms var(--spring);
     }
 
     .similar-card:hover {
@@ -303,9 +314,9 @@
     }
 
     .sim-avatar {
-        width: 68px;
-        height: 68px;
-        border-radius: 8px;
+        width: 72px;
+        height: 72px;
+        border-radius: 50%;
         overflow: hidden;
         background: var(--bg-elevated);
         display: grid;
@@ -324,6 +335,7 @@
         font-size: 12px;
         font-weight: 500;
         max-width: 100%;
+        color: var(--text-primary);
     }
 
     .state-box {
@@ -333,8 +345,19 @@
         align-items: center;
         justify-content: center;
         gap: 10px;
+        padding: 24px 0;
         color: var(--text-secondary);
         text-align: center;
+    }
+
+    .state-box h2 {
+        font-size: 20px;
+        font-weight: 600;
+        color: var(--text-primary);
+    }
+
+    .state-box .local-stats {
+        justify-content: center;
     }
 
     .spinner {
@@ -352,57 +375,14 @@
         }
     }
 
-    @media (max-width: 820px) {
-        .np-artist-info {
-            padding: 24px 28px;
-        }
-        .artist-layout {
-            gap: 28px;
-        }
-    }
-
     @media (max-width: 768px) {
-        .np-artist-info {
-            padding: 12px 16px 20px;
-            overflow-y: auto;
-        }
-
-        .artist-layout {
-            flex-direction: column;
-            height: auto;
-            gap: 20px;
-        }
-
-        .artist-left {
-            --photo-size: 132px;
-            flex: none;
-            width: 100%;
-            align-items: center;
-            text-align: center;
-        }
-
-        .artist-name {
-            font-size: 22px;
-        }
-
-        .left-actions {
-            justify-content: center;
-        }
-
         .ext-btn,
         .subtle-btn {
-            min-height: 40px;
+            min-height: 44px;
         }
 
-        .artist-right {
-            overflow-y: visible;
-            padding-right: 0;
-            gap: 22px;
-        }
-
-        .similar-grid {
-            grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-            gap: 10px;
+        .subtle-btn {
+            min-width: 44px;
         }
     }
 </style>

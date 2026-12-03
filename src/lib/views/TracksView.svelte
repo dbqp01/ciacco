@@ -3,9 +3,10 @@
     import { DropdownMenu } from 'bits-ui';
     import {
         ArrowDown,
+        ArrowLeft,
         ArrowUp,
         Heart,
-        MoreVertical,
+        MoreHorizontal,
         Music,
         Play,
         Plus,
@@ -36,6 +37,9 @@
     let sortDir = $state<'asc' | 'desc'>('asc');
     let scrollEl = $state<HTMLDivElement | null>(null);
     let isMobile = $state(isMobileViewport());
+
+    const ROW_DESKTOP = 56;
+    const ROW_MOBILE = 64;
 
     onMount(() => {
         if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -70,10 +74,23 @@
         return list;
     });
 
+    // One pass over the source list, not per row.
+    let totalLabel = $derived.by(() => {
+        let ms = 0;
+        for (const t of sourceTracks) ms += t.durationMs > 0 ? t.durationMs : 0;
+        const min = Math.round(ms / 60000);
+        if (min < 60) return `${min} min`;
+        const h = Math.floor(min / 60);
+        return `${h} h ${min % 60} min`;
+    });
+
+    let currentId = $derived(appStore.playback.currentTrack?.id);
+    let barsPaused = $derived(!appStore.playback.isPlaying || appStore.playback.isPaused);
+
     const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
         count: 0,
         getScrollElement: () => scrollEl,
-        estimateSize: () => (isMobile ? 56 : 44),
+        estimateSize: () => (isMobile ? ROW_MOBILE : ROW_DESKTOP),
         overscan: 6,
     });
 
@@ -95,7 +112,7 @@
             $virtualizer.setOptions({
                 count,
                 getScrollElement: () => el,
-                estimateSize: () => (mobile ? 56 : 44),
+                estimateSize: () => (mobile ? ROW_MOBILE : ROW_DESKTOP),
             });
             $virtualizer.measure();
         });
@@ -118,70 +135,63 @@
     }
 </script>
 
-<section class="tracks-view">
-    <div class="view-header">
-        <div class="heading-left">
-            {#if onBack}
-                <button class="back-btn" onclick={onBack}>← Back</button>
-            {/if}
-            <div class="title-group">
-                <span class="count-accent tabular-num">{sortedTracks.length.toLocaleString()}</span>
-                <h1>{title}</h1>
-                {#if subtitle}
-                    <span class="sub">{subtitle}</span>
-                {/if}
-            </div>
-        </div>
+{#snippet sortBtn(key: SortKey, label: string, right = false)}
+    <button
+        class="col-sort"
+        class:col-right={right}
+        class:active={sortKey === key}
+        aria-label="Sort by {label.toLowerCase()}"
+        onclick={() => toggleSort(key)}
+    >
+        <span>{label}</span>
+        {#if sortKey === key}
+            {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
+        {/if}
+    </button>
+{/snippet}
 
-        {#if sortedTracks.length > 0}
-            <div class="header-actions">
+<section class="tracks-view">
+    <header class="hero">
+        {#if onBack}
+            <button class="back-btn" onclick={onBack}>
+                <ArrowLeft size={16} />
+                <span>Back</span>
+            </button>
+        {/if}
+        <h1>{title}</h1>
+        {#if subtitle}
+            <p class="sub">{subtitle}</p>
+        {/if}
+        <div class="hero-row">
+            {#if sortedTracks.length > 0}
                 <button
-                    class="play-all-btn accent-transition"
+                    class="play-btn accent-transition"
+                    aria-label="Play all"
                     onclick={() => void appStore.playTracks(sortedTracks, 0)}
                 >
-                    <Play size={13} fill="currentColor" />
-                    <span>Play All</span>
+                    <Play size={20} fill="currentColor" />
                 </button>
                 <button class="shuffle-btn" title="Shuffle all" onclick={playShuffled}>
-                    <Shuffle size={13} />
+                    <Shuffle size={16} />
                     <span>Shuffle</span>
                 </button>
-            </div>
-        {/if}
-    </div>
+            {/if}
+            <p class="meta tabular-num">
+                <span>{sortedTracks.length.toLocaleString()} {sortedTracks.length === 1 ? 'track' : 'tracks'}</span>
+                {#if sortedTracks.length > 0}<span>{totalLabel}</span>{/if}
+            </p>
+        </div>
+    </header>
 
     <div class="table-head">
         <span class="col-num">#</span>
-        <button class="col-sort" onclick={() => toggleSort('title')}>
-            <span>Title</span>
-            {#if sortKey === 'title'}
-                {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
-            {/if}
-        </button>
-        <button class="col-sort" onclick={() => toggleSort('artist')}>
-            <span>Artist</span>
-            {#if sortKey === 'artist'}
-                {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
-            {/if}
-        </button>
-        <button class="col-sort" onclick={() => toggleSort('album')}>
-            <span>Album</span>
-            {#if sortKey === 'album'}
-                {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
-            {/if}
-        </button>
-        <button class="col-sort col-right" onclick={() => toggleSort('year')}>
-            <span>Year</span>
-            {#if sortKey === 'year'}
-                {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
-            {/if}
-        </button>
-        <button class="col-sort col-right" onclick={() => toggleSort('duration')}>
-            <span>Time</span>
-            {#if sortKey === 'duration'}
-                {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
-            {/if}
-        </button>
+        <div class="col-title head-pair">
+            {@render sortBtn('title', 'Title')}
+            {@render sortBtn('artist', 'Artist')}
+        </div>
+        {@render sortBtn('album', 'Album')}
+        {@render sortBtn('year', 'Year', true)}
+        {@render sortBtn('duration', 'Time', true)}
         <span class="col-actions"></span>
     </div>
 
@@ -208,7 +218,7 @@
             <div class="virtual-inner" style="height: {$virtualizer.getTotalSize()}px;">
                 {#each $virtualizer.getVirtualItems() as row (row.key)}
                     {@const track = sortedTracks[row.index]}
-                    {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
+                    {@const isCurrent = currentId === track.id}
                     <div
                         class="track-row"
                         class:current={isCurrent}
@@ -227,26 +237,32 @@
                     >
                         <span class="col-num tabular-num">
                             {#if isCurrent}
-                                <PlayingBars
-                                    paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
-                                />
+                                <PlayingBars paused={barsPaused} />
                             {:else}
                                 {row.index + 1}
                             {/if}
                         </span>
                         <div class="col-title">
-                            <CoverArt artworkId={track.artworkId} size={isMobile ? 38 : 30} rounded="sm" />
+                            <div class="thumb">
+                                <CoverArt artworkId={track.artworkId} size={isMobile ? 48 : 40} rounded="sm" />
+                                <span class="thumb-play" aria-hidden="true">
+                                    {#if isCurrent && isMobile}
+                                        <PlayingBars paused={barsPaused} />
+                                    {:else}
+                                        <Play size={16} fill="currentColor" />
+                                    {/if}
+                                </span>
+                            </div>
                             <div class="title-stack">
                                 <span class="title-text truncate">{track.title || track.fileName}</span>
-                                <span class="mobile-artist truncate">{formatTrackArtist(track)}</span>
+                                <span class="artist-text truncate">{formatTrackArtist(track)}</span>
                             </div>
                         </div>
-                        <span class="col-text truncate">{formatTrackArtist(track)}</span>
-                        <span class="col-text truncate">{track.albumTitle || 'Unknown Album'}</span>
-                        <span class="col-right col-year muted tabular-num">
+                        <span class="col-album truncate">{track.albumTitle || 'Unknown Album'}</span>
+                        <span class="col-right col-year tabular-num">
                             {track.year > 0 ? track.year : '—'}
                         </span>
-                        <span class="col-right col-dur muted tabular-num">
+                        <span class="col-right col-dur tabular-num">
                             {formatDuration(track.durationMs)}
                         </span>
                         <div
@@ -255,23 +271,23 @@
                             onclick={(e) => e.stopPropagation()}
                         >
                             <button
-                                class="row-icon desktop-action"
+                                class="row-icon desktop-action love-btn"
                                 class:loved={track.love === 1}
                                 aria-label={track.love === 1 ? 'Unlove track' : 'Love track'}
                                 onclick={() => void appStore.toggleTrackLove(track)}
                             >
                                 <Heart
-                                    size={13}
+                                    size={15}
                                     fill={track.love === 1 ? 'currentColor' : 'none'}
                                 />
                             </button>
                             {#if appStore.customPlaylists.length > 0}
                                 <DropdownMenu.Root>
                                     <DropdownMenu.Trigger
-                                        class="row-icon desktop-action"
+                                        class="row-icon desktop-action hover-action"
                                         aria-label="Add to playlist"
                                     >
-                                        <Plus size={14} />
+                                        <Plus size={16} />
                                     </DropdownMenu.Trigger>
                                     <DropdownMenu.Portal>
                                         <DropdownMenu.Content
@@ -297,12 +313,12 @@
                                 </DropdownMenu.Root>
                             {/if}
                             <button
-                                class="row-icon mobile-more-btn"
+                                class="row-icon more-btn hover-action"
                                 aria-label="Track options"
                                 onclick={(e) =>
                                     appStore.openTrackContextMenu(e, track, sortedTracks)}
                             >
-                                <MoreVertical size={17} />
+                                <MoreHorizontal size={18} />
                             </button>
                         </div>
                     </div>
@@ -317,126 +333,159 @@
         display: flex;
         flex-direction: column;
         height: 100%;
-        padding: 14px 20px 0;
         overflow: hidden;
-        background: var(--bg-primary);
+        background: transparent;
+        --gutter: 28px;
     }
 
-    .view-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        margin-bottom: 10px;
-        gap: 12px;
+    /* ── Hero band ───────────────────────────── */
+    .hero {
         flex-shrink: 0;
-    }
-
-    .heading-left {
         display: flex;
-        align-items: center;
-        gap: 10px;
-    }
-
-    .title-group {
-        display: flex;
-        align-items: baseline;
-        gap: 8px;
-    }
-
-    .count-accent {
-        font-size: 14px;
-        font-weight: 500;
-        color: var(--accent-text);
+        flex-direction: column;
+        gap: 6px;
+        padding: 28px var(--gutter) 20px;
+        background: linear-gradient(
+            180deg,
+            var(--ambient) 0%,
+            color-mix(in srgb, var(--ambient-2) 70%, transparent) 55%,
+            transparent 100%
+        );
     }
 
     .back-btn {
-        padding: 5px 4px;
-        color: var(--accent-text);
-        font-size: 12px;
-    }
-
-    .back-btn:hover {
-        color: var(--accent-color-hover);
-    }
-
-    h1 {
-        font-size: 16px;
-        font-weight: 300;
-        letter-spacing: -0.005em;
-        color: var(--text-secondary);
-    }
-
-    .sub {
-        font-size: 12px;
-        color: var(--text-muted);
-    }
-
-    .header-actions {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .play-all-btn {
+        align-self: flex-start;
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 5px 14px;
+        min-height: 32px;
+        margin: -6px 0 6px -8px;
+        padding: 0 10px 0 8px;
         border-radius: 999px;
-        background: var(--accent-color);
-        color: var(--color-on-accent);
-        font-size: 12px;
-        font-weight: 600;
+        color: var(--text-secondary);
+        font-size: 13.5px;
+        transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease;
     }
 
-    .play-all-btn:hover {
+    .back-btn:hover {
+        color: var(--text-primary);
+        background: var(--bg-hover);
+    }
+
+    h1 {
+        margin: 0;
+        font-size: 44px;
+        line-height: 1.05;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--text-primary);
+        overflow-wrap: break-word;
+        min-width: 0;
+    }
+
+    .sub {
+        margin: 0;
+        font-size: 15px;
+        color: var(--text-secondary);
+    }
+
+    .hero-row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-top: 14px;
+        min-width: 0;
+    }
+
+    .play-btn {
+        width: 52px;
+        height: 52px;
+        flex-shrink: 0;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+        transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .play-btn :global(svg) {
+        transform: translateX(1px);
+    }
+
+    .play-btn:hover {
         background: var(--accent-color-hover);
+        transform: scale(1.05);
+    }
+
+    .play-btn:active {
+        transform: scale(0.96);
     }
 
     .shuffle-btn {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
-        padding: 5px 12px;
+        gap: 8px;
+        height: 40px;
+        padding: 0 16px;
         border-radius: 999px;
-        background: var(--bg-side-pane);
-        border: 1px solid var(--border-subtle);
-        color: var(--text-secondary);
-        font-size: 12px;
+        border: 1px solid color-mix(in srgb, var(--text-primary) 22%, transparent);
+        background: transparent;
+        color: var(--text-primary);
+        font-size: 13.5px;
+        font-weight: 500;
+        transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
     }
 
     .shuffle-btn:hover {
-        color: var(--text-primary);
-        border-color: var(--border-strong);
+        background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+        border-color: color-mix(in srgb, var(--text-primary) 40%, transparent);
     }
 
+    .meta {
+        margin: 0 0 0 auto;
+        display: flex;
+        gap: 16px;
+        font-size: 13.5px;
+        color: var(--text-secondary);
+        white-space: nowrap;
+    }
+
+    /* ── Table ───────────────────────────────── */
     .table-head,
     .track-row {
         display: grid;
-        grid-template-columns: 42px minmax(180px, 2.2fr) minmax(120px, 1.4fr) minmax(120px, 1.4fr) 58px 66px 64px;
+        grid-template-columns: 36px minmax(0, 2.4fr) minmax(0, 1.4fr) 52px 60px 96px;
         align-items: center;
-        gap: 10px;
-        padding: 0 10px;
+        gap: 14px;
+        padding: 0 12px;
     }
 
     .table-head {
-        height: 32px;
-        font-size: 12px;
-        font-weight: 600;
+        flex-shrink: 0;
+        height: 36px;
+        margin: 0 calc(var(--gutter) - 12px);
+        font-size: 13px;
         color: var(--text-muted);
         border-bottom: 1px solid var(--border-subtle);
-        flex-shrink: 0;
+    }
+
+    .head-pair {
+        gap: 14px;
     }
 
     .col-sort {
         display: inline-flex;
         align-items: center;
         gap: 4px;
+        min-width: 0;
         color: inherit;
         text-align: left;
+        transition: color var(--dur-fast) ease;
     }
 
-    .col-sort:hover {
+    .col-sort:hover,
+    .col-sort.active {
         color: var(--text-primary);
     }
 
@@ -446,9 +495,10 @@
     }
 
     .col-num {
-        text-align: right;
+        display: flex;
+        justify-content: flex-end;
         color: var(--text-muted);
-        font-size: 11.5px;
+        font-size: 13px;
     }
 
     .virtual-scroll {
@@ -457,6 +507,7 @@
         position: relative;
         overflow-anchor: none;
         contain: strict;
+        padding: 6px calc(var(--gutter) - 12px) 0;
     }
 
     .virtual-inner {
@@ -469,67 +520,118 @@
         top: 0;
         left: 0;
         width: 100%;
-        border-radius: var(--radius-sm);
+        border-radius: var(--radius-md);
         cursor: pointer;
         contain: layout style paint;
         will-change: transform;
+        transition: background-color var(--dur-fast) ease;
     }
 
     .track-row:hover {
         background: var(--bg-hover);
     }
 
+    .track-row:active {
+        background: var(--bg-active);
+    }
+
     .track-row.current {
-        background: var(--accent-color-subtle);
+        background: var(--accent-soft);
     }
 
     .track-row.current .title-text,
     .track-row.current .col-num {
         color: var(--accent-text);
-        font-weight: 600;
     }
 
     .col-title {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 12px;
         min-width: 0;
     }
 
+    .thumb {
+        position: relative;
+        flex-shrink: 0;
+        border-radius: var(--cover-radius-sm);
+        overflow: hidden;
+    }
+
+    .thumb-play {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: color-mix(in srgb, var(--bg-primary) 55%, transparent);
+        color: var(--text-primary);
+        opacity: 0;
+        transition: opacity var(--dur-fast) ease;
+    }
+
+    .track-row:hover .thumb-play,
+    .track-row:focus-visible .thumb-play {
+        opacity: 1;
+    }
+
+    .title-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        flex: 1;
+    }
+
     .title-text {
+        font-size: 15px;
         font-weight: 500;
         color: var(--text-primary);
     }
 
-    .col-text {
+    .artist-text,
+    .col-album {
+        font-size: 13.5px;
         color: var(--text-secondary);
-        font-size: 13px;
     }
 
-    .muted {
+    .col-year,
+    .col-dur {
+        font-size: 13px;
         color: var(--text-muted);
-        font-size: 12px;
     }
 
     .col-actions {
         display: flex;
         align-items: center;
         justify-content: flex-end;
-        gap: 4px;
+        gap: 2px;
     }
 
     .col-actions :global(.row-icon) {
-        width: 26px;
-        height: 26px;
-        border-radius: var(--radius-sm);
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
         display: grid;
         place-items: center;
-        color: var(--text-muted);
+        color: var(--text-secondary);
+        transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease,
+            opacity var(--dur-fast) ease;
     }
 
     .col-actions :global(.row-icon:hover) {
         background: var(--bg-active);
         color: var(--text-primary);
+    }
+
+    /* Actions stay out of the way until the row is hovered or focused; loved hearts always show. */
+    .col-actions :global(.hover-action),
+    .col-actions :global(.love-btn:not(.loved)) {
+        opacity: 0;
+    }
+
+    .track-row:hover .col-actions :global(.row-icon),
+    .track-row:focus-within .col-actions :global(.row-icon) {
+        opacity: 1;
     }
 
     .col-actions :global(.row-icon.loved) {
@@ -541,7 +643,7 @@
         display: flex;
         flex-direction: column;
         gap: 8px;
-        padding: 12px 4px;
+        padding: 12px var(--gutter);
     }
 
     .empty {
@@ -554,64 +656,88 @@
         text-align: center;
     }
 
-    .title-stack {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        flex: 1;
+    @media (hover: none) {
+        .col-actions :global(.hover-action) {
+            opacity: 1;
+        }
     }
 
-    .mobile-artist,
-    .col-actions :global(.mobile-more-btn) {
-        display: none;
+    @media (max-width: 1000px) {
+        .table-head,
+        .track-row {
+            grid-template-columns: 32px minmax(0, 2fr) minmax(0, 1fr) 60px 96px;
+        }
+
+        .col-year,
+        .table-head > :global(.col-sort:nth-of-type(2)) {
+            display: none;
+        }
     }
 
     @media (max-width: 768px) {
         .tracks-view {
-            padding: 12px 16px 0;
+            --gutter: 16px;
             overflow-x: clip;
             max-width: 100%;
             min-width: 0;
         }
 
-        .view-header {
-            margin-bottom: 8px;
+        .hero {
+            padding: 20px var(--gutter) 14px;
         }
 
-        .play-all-btn,
+        h1 {
+            font-size: 32px;
+        }
+
+        .hero-row {
+            margin-top: 10px;
+            gap: 10px;
+        }
+
+        .meta {
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 0;
+            font-size: 13px;
+        }
+
         .shuffle-btn {
-            min-height: 36px;
+            height: 44px;
         }
 
         .table-head {
             display: none;
         }
 
+        .virtual-scroll {
+            padding: 0 calc(var(--gutter) - 8px) 0;
+        }
+
         .track-row {
-            grid-template-columns: 1fr auto 44px;
-            gap: 8px;
-            padding: 0 4px 0 8px;
+            grid-template-columns: minmax(0, 1fr) 44px;
+            gap: 4px;
+            padding: 0 0 0 8px;
         }
 
         .col-num,
-        .col-text,
+        .col-album,
         .col-year,
+        .col-dur,
         .col-actions :global(.desktop-action) {
             display: none;
         }
 
-        .mobile-artist {
-            display: block;
-            font-size: 12px;
-            color: var(--text-muted);
+        /* On mobile the cover carries the playing mark, since the number column is gone. */
+        .track-row.current .thumb-play {
+            opacity: 1;
+            color: var(--accent-text);
         }
 
-        .col-actions :global(.mobile-more-btn) {
-            display: grid;
+        .col-actions :global(.more-btn) {
             width: 44px;
             height: 44px;
-            border-radius: 50%;
-            color: var(--text-muted);
+            opacity: 1;
         }
     }
 </style>

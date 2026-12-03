@@ -163,28 +163,33 @@
         padding: 0 clamp(20px, 4vw, 48px);
     }
 
+    /* Perf: blur a 48px box and scale it up; blurring a full-screen layer is costly on Android. */
     .hl-backdrop {
         position: absolute;
-        inset: -12%;
+        left: 50%;
+        top: 50%;
+        width: 48px;
+        height: 48px;
         background-position: center;
         background-size: cover;
-        filter: blur(80px) saturate(1.25) brightness(0.42);
+        filter: blur(3px) saturate(1.25) brightness(0.42);
         opacity: 0.55;
+        transform: translate(-50%, -50%) scale(44);
         animation: hl-drift 36s ease-in-out infinite alternate;
         pointer-events: none;
     }
 
     :global([data-theme='light']) .hl-backdrop {
-        filter: blur(80px) saturate(1.1) brightness(1.06);
+        filter: blur(3px) saturate(1.1) brightness(1.06);
         opacity: 0.18;
     }
 
     @keyframes hl-drift {
         from {
-            transform: scale(1) translate(0, 0);
+            transform: translate(-50%, -50%) scale(44);
         }
         to {
-            transform: scale(1.08) translate(2%, -2%);
+            transform: translate(-48%, -52%) scale(48);
         }
     }
 

@@ -17,7 +17,13 @@
     let isHovering = $state(false);
     let dragRatio = $state(0);
     let reducedMotion = $state(false);
+    let pageVisible = $state(true);
+    let inView = $state(true);
     let phase = 0;
+    let ctx: CanvasRenderingContext2D | null = null;
+
+    // The wave only animates when someone can actually see it
+    let animating = $derived(isPlaying && !reducedMotion && pageVisible && inView);
 
     // Cached dimensions & theme colors — zero getBoundingClientRect / getComputedStyle inside 30fps RAF
     let cachedW = 0;
@@ -63,7 +69,7 @@
         const canvas = canvasEl;
         if (!canvas || cachedW <= 0 || cachedH <= 0) return;
 
-        const ctx = canvas.getContext('2d');
+        ctx ??= canvas.getContext('2d');
         if (!ctx) return;
 
         const w = cachedW;
@@ -141,9 +147,25 @@
             mq.addEventListener('change', onMotionChange);
         }
 
+        const onVisibility = () => {
+            pageVisible = document.visibilityState === 'visible';
+        };
+        onVisibility();
+        document.addEventListener('visibilitychange', onVisibility);
+
+        let io: IntersectionObserver | null = null;
+        if (containerEl && typeof IntersectionObserver !== 'undefined') {
+            io = new IntersectionObserver(([entry]) => {
+                inView = entry.isIntersecting;
+            });
+            io.observe(containerEl);
+        }
+
         return () => {
             ro?.disconnect();
+            io?.disconnect();
             mq?.removeEventListener('change', onMotionChange);
+            document.removeEventListener('visibilitychange', onVisibility);
         };
     });
 
@@ -163,14 +185,14 @@
         const ratio = progressRatio;
         void isHovering;
         void isDragging;
-        if (!isPlaying || reducedMotion) {
+        if (!animating && pageVisible && inView) {
             drawWave(ratio, false);
         }
     });
 
-    // ~30fps RAF loop ONLY depends on isPlaying & reducedMotion (never torn down on 250ms ticks!)
+    // ~30fps RAF loop; depends only on `animating` (never torn down on 250ms ticks)
     $effect(() => {
-        if (!isPlaying || reducedMotion) return;
+        if (!animating) return;
 
         let rafId = 0;
         let lastFrame = performance.now();
@@ -198,24 +220,50 @@
         return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     }
 
+    // Touch: a seek only starts once the finger moves sideways, so scrolling past the bar never seeks.
+    let touchStart: { x: number; y: number; id: number } | null = null;
+
     function onPointerDown(e: PointerEvent) {
         if (durationMs <= 0) return;
+        if (e.pointerType === 'touch') {
+            touchStart = { x: e.clientX, y: e.clientY, id: e.pointerId };
+            return;
+        }
         isDragging = true;
         dragRatio = computeRatioFromClientX(e.clientX);
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     }
 
     function onPointerMove(e: PointerEvent) {
+        if (touchStart && !isDragging) {
+            const dx = Math.abs(e.clientX - touchStart.x);
+            const dy = Math.abs(e.clientY - touchStart.y);
+            if (dy > 8 && dy > dx) {
+                touchStart = null;
+                return;
+            }
+            if (dx < 8) return;
+            isDragging = true;
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        }
         if (!isDragging) return;
         dragRatio = computeRatioFromClientX(e.clientX);
         drawWave(dragRatio, isPlaying && !reducedMotion);
     }
 
     function onPointerUp(e: PointerEvent) {
-        if (!isDragging) return;
+        // A clean tap (no drag) on touch still seeks, like a mouse click.
+        const tapped = touchStart !== null && !isDragging;
+        touchStart = null;
+        if (!isDragging && !tapped) return;
         dragRatio = computeRatioFromClientX(e.clientX);
         isDragging = false;
         onSeek(dragRatio * durationMs);
+    }
+
+    function onPointerCancel() {
+        touchStart = null;
+        isDragging = false;
     }
 </script>
 
@@ -237,9 +285,7 @@
     onpointerdown={onPointerDown}
     onpointermove={onPointerMove}
     onpointerup={onPointerUp}
-    onpointercancel={() => {
-        isDragging = false;
-    }}
+    onpointercancel={onPointerCancel}
     onkeydown={(e) => {
         if (durationMs <= 0) return;
         if (e.key === 'ArrowRight') onSeek(Math.min(durationMs, positionMs + 5000));
@@ -256,7 +302,7 @@
         cursor: pointer;
         display: flex;
         align-items: center;
-        touch-action: none;
+        touch-action: pan-y;
         position: relative;
         z-index: 5;
         margin-top: -8px;

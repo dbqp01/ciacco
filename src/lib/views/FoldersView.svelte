@@ -728,7 +728,7 @@
         height: 100%;
         min-width: 0;
         overflow: hidden;
-        background: var(--bg-primary);
+        background: transparent;
     }
 
     .tracks-pane.hidden {

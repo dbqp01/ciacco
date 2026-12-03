@@ -43,6 +43,9 @@
             ? Math.max(0, Math.min(1, appStore.playback.positionMs / appStore.playback.durationMs))
             : 0,
     );
+    let artistNames = $derived(
+        track ? (track.artists.length > 0 ? track.artists : track.albumArtists) : [],
+    );
 
     const npTabs: { id: NowPlayingTab; label: string }[] = [
         { id: 'cover', label: 'Showcase' },
@@ -68,14 +71,8 @@
     class:mode-np={mode === 'now-playing'}
 >
     {#if mode === 'collection'}
-        <!-- Sleek Mobile Mini Playback Strip (<= 768px only) -->
+        <!-- Mobile floating mini bar (<= 768px only) -->
         <div class="mobile-mini-strip">
-            <div class="mini-progress-track" aria-hidden="true">
-                <div
-                    class="mini-progress-fill"
-                    style="transform: scaleX({progressRatio});"
-                ></div>
-            </div>
             <button
                 class="mini-strip-main"
                 aria-label="Open Now Playing"
@@ -85,7 +82,7 @@
                     <CoverArt
                         artworkId={track?.artworkId ?? null}
                         alt={track?.albumTitle || track?.title || 'Nothing playing'}
-                        size={42}
+                        size={40}
                         rounded="sm"
                     />
                 </div>
@@ -106,9 +103,9 @@
                     onclick={() => void appStore.togglePlayPause()}
                 >
                     {#if isPlaying}
-                        <Pause size={20} fill="currentColor" />
+                        <Pause size={18} fill="currentColor" />
                     {:else}
-                        <Play size={20} fill="currentColor" class="play-nudge" />
+                        <Play size={18} fill="currentColor" class="play-nudge" />
                     {/if}
                 </button>
                 <button
@@ -117,26 +114,12 @@
                     disabled={!track}
                     onclick={() => void appStore.nextTrack(true)}
                 >
-                    <SkipForward size={20} />
+                    <SkipForward size={20} fill="currentColor" />
                 </button>
             </div>
-        </div>
-    {/if}
-
-    <!-- Full-width wavy progress bar flush along top edge -->
-    <div class="wavy-wrap">
-        <WavyProgressBar
-            positionMs={appStore.playback.positionMs}
-            durationMs={appStore.playback.durationMs}
-            {isPlaying}
-            onSeek={(ms) => void appStore.seek(ms)}
-        />
-    </div>
-
-    {#if mode === 'now-playing'}
-        <div class="mobile-np-times tabular-num" aria-label="Playback time">
-            <span>{formatDuration(appStore.playback.positionMs)}</span>
-            <span>{formatDuration(appStore.playback.durationMs)}</span>
+            <div class="mini-progress-track" aria-hidden="true">
+                <div class="mini-progress-fill" style="transform: scaleX({progressRatio});"></div>
+            </div>
         </div>
     {/if}
 
@@ -177,7 +160,8 @@
                 </div>
             {:else if track}
                 <button
-                    class="now-playing-trigger"
+                    class="cover-btn"
+                    aria-label="Open Now Playing"
                     onclick={() => appStore.openNowPlaying()}
                 >
                     {#key track.id}
@@ -185,16 +169,28 @@
                             <CoverArt
                                 artworkId={track.artworkId}
                                 alt={track.albumTitle || track.title}
-                                size={56}
+                                size={60}
                                 rounded="sm"
                             />
                         </div>
                     {/key}
-                    <div class="track-meta">
-                        <div class="track-title truncate">{track.title || track.fileName}</div>
-                        <div class="track-artist truncate">{formatTrackArtist(track)}</div>
-                    </div>
                 </button>
+                <div class="track-meta">
+                    <button class="track-title truncate" onclick={() => appStore.openNowPlaying()}>
+                        {track.title || track.fileName}
+                    </button>
+                    <div class="track-artist truncate">
+                        {#if artistNames.length > 0}
+                            {#each artistNames as name, i (name)}
+                                <button class="artist-link" onclick={() => appStore.goToArtist(name)}
+                                    >{name}</button
+                                >{i < artistNames.length - 1 ? ', ' : ''}
+                            {/each}
+                        {:else}
+                            {formatTrackArtist(track)}
+                        {/if}
+                    </div>
+                </div>
 
                 <Tooltip.Root>
                     <Tooltip.Trigger
@@ -202,7 +198,7 @@
                         aria-label={track.love === 1 ? 'Remove from loved' : 'Love track'}
                         onclick={() => void appStore.toggleTrackLove(track)}
                     >
-                        <Heart size={15} fill={track.love === 1 ? 'currentColor' : 'none'} />
+                        <Heart size={16} fill={track.love === 1 ? 'currentColor' : 'none'} />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
                         <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
@@ -221,96 +217,106 @@
             {/if}
         </div>
 
-        <!-- Center zone: Repeat / Prev / Play-Pause / Next / Shuffle -->
+        <!-- Center zone: transport above, seek row below -->
         <div class="zone-center">
-            <Tooltip.Root>
-                <Tooltip.Trigger
-                    class="ctrl-btn {appStore.playback.loopMode !== 'none' ? 'active' : ''}"
-                    aria-label="Cycle repeat mode"
-                    onclick={() => appStore.cycleLoopMode()}
+            <div class="transport">
+                <Tooltip.Root>
+                    <Tooltip.Trigger
+                        class="ctrl-btn toggle {appStore.playback.isShuffled ? 'active' : ''}"
+                        aria-label="Toggle shuffle"
+                        aria-pressed={appStore.playback.isShuffled}
+                        onclick={() => appStore.toggleShuffle()}
+                    >
+                        <Shuffle size={16} />
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                            Shuffle
+                        </Tooltip.Content>
+                    </Tooltip.Portal>
+                </Tooltip.Root>
+
+                <Tooltip.Root>
+                    <Tooltip.Trigger
+                        class="ctrl-btn"
+                        aria-label="Previous track"
+                        disabled={!track}
+                        onclick={() => void appStore.prevTrack()}
+                    >
+                        <SkipBack size={18} fill="currentColor" />
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                            Previous (Ctrl+←)
+                        </Tooltip.Content>
+                    </Tooltip.Portal>
+                </Tooltip.Root>
+
+                <button
+                    class="play-btn accent-transition"
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                    disabled={!track}
+                    onclick={() => void appStore.togglePlayPause()}
                 >
-                    {#if appStore.playback.loopMode === 'one'}
-                        <Repeat1 size={16} />
+                    {#if isPlaying}
+                        <Pause size={18} fill="currentColor" />
                     {:else}
-                        <Repeat size={16} />
+                        <Play size={18} fill="currentColor" class="play-nudge" />
                     {/if}
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
-                        Repeat: {appStore.playback.loopMode}
-                    </Tooltip.Content>
-                </Tooltip.Portal>
-            </Tooltip.Root>
+                </button>
 
-            <Tooltip.Root>
-                <Tooltip.Trigger
-                    class="ctrl-btn"
-                    aria-label="Previous track"
-                    disabled={!track}
-                    onclick={() => void appStore.prevTrack()}
-                >
-                    <SkipBack size={18} />
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
-                        Previous (Ctrl+←)
-                    </Tooltip.Content>
-                </Tooltip.Portal>
-            </Tooltip.Root>
+                <Tooltip.Root>
+                    <Tooltip.Trigger
+                        class="ctrl-btn"
+                        aria-label="Next track"
+                        disabled={!track}
+                        onclick={() => void appStore.nextTrack(true)}
+                    >
+                        <SkipForward size={18} fill="currentColor" />
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                            Next (Ctrl+→)
+                        </Tooltip.Content>
+                    </Tooltip.Portal>
+                </Tooltip.Root>
 
-            <button
-                class="play-btn accent-transition"
-                aria-label={isPlaying ? 'Pause' : 'Play'}
-                disabled={!track}
-                onclick={() => void appStore.togglePlayPause()}
-            >
-                {#if isPlaying}
-                    <Pause size={18} fill="currentColor" />
-                {:else}
-                    <Play size={18} fill="currentColor" class="play-nudge" />
-                {/if}
-            </button>
-
-            <Tooltip.Root>
-                <Tooltip.Trigger
-                    class="ctrl-btn"
-                    aria-label="Next track"
-                    disabled={!track}
-                    onclick={() => void appStore.nextTrack(true)}
-                >
-                    <SkipForward size={18} />
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
-                        Next (Ctrl+→)
-                    </Tooltip.Content>
-                </Tooltip.Portal>
-            </Tooltip.Root>
-
-            <Tooltip.Root>
-                <Tooltip.Trigger
-                    class="ctrl-btn {appStore.playback.isShuffled ? 'active' : ''}"
-                    aria-label="Toggle shuffle"
-                    onclick={() => appStore.toggleShuffle()}
-                >
-                    <Shuffle size={16} />
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
-                        Shuffle
-                    </Tooltip.Content>
-                </Tooltip.Portal>
-            </Tooltip.Root>
-        </div>
-
-        <!-- Right zone: Time / Sleep Timer / EQ / Queue / Volume -->
-        <div class="zone-right">
-            <div class="time-readout tabular-num" aria-label="Playback time">
-                <span>{formatDuration(appStore.playback.positionMs)}</span>
-                <span class="time-sep">/</span>
-                <span class="time-total">{formatDuration(appStore.playback.durationMs)}</span>
+                <Tooltip.Root>
+                    <Tooltip.Trigger
+                        class="ctrl-btn toggle {appStore.playback.loopMode !== 'none' ? 'active' : ''}"
+                        aria-label="Cycle repeat mode"
+                        onclick={() => appStore.cycleLoopMode()}
+                    >
+                        {#if appStore.playback.loopMode === 'one'}
+                            <Repeat1 size={16} />
+                        {:else}
+                            <Repeat size={16} />
+                        {/if}
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                            Repeat: {appStore.playback.loopMode}
+                        </Tooltip.Content>
+                    </Tooltip.Portal>
+                </Tooltip.Root>
             </div>
 
+            <div class="seek-row tabular-num">
+                <span class="time-pos">{formatDuration(appStore.playback.positionMs)}</span>
+                <div class="seek-wave">
+                    <WavyProgressBar
+                        positionMs={appStore.playback.positionMs}
+                        durationMs={appStore.playback.durationMs}
+                        {isPlaying}
+                        onSeek={(ms) => void appStore.seek(ms)}
+                    />
+                </div>
+                <span class="time-dur">{formatDuration(appStore.playback.durationMs)}</span>
+            </div>
+        </div>
+
+        <!-- Right zone: Sleep Timer / EQ / Queue / Volume -->
+        <div class="zone-right">
             <!-- Sleep Timer dropdown -->
             <DropdownMenu.Root>
                 <DropdownMenu.Trigger
@@ -324,7 +330,7 @@
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Portal>
                     <DropdownMenu.Content class="dopamine-menu-content" side="top" sideOffset={8} align="end">
-                        <div class="menu-caption">Sleep Timer</div>
+                        <div class="menu-caption">Sleep timer</div>
                         {#each sleepOptions as opt (opt.mode)}
                             <DropdownMenu.Item
                                 class="dopamine-menu-item"
@@ -425,30 +431,35 @@
         height: var(--footer-height);
         display: flex;
         flex-direction: column;
-        background: var(--bg-footer);
+        /* Cover colour bleeds in from behind the artwork, fading into the footer surface */
+        background:
+            linear-gradient(
+                90deg,
+                color-mix(in srgb, var(--ambient) 80%, var(--bg-footer)) 0,
+                color-mix(in srgb, var(--ambient) 28%, var(--bg-footer)) 22%,
+                var(--bg-footer) 46%
+            );
+        border-top: 1px solid var(--border-subtle);
         flex-shrink: 0;
         position: relative;
         z-index: 30;
     }
 
-    .playback-pane.translucent {
-        background: var(--bg-footer);
-    }
-
     .controls-row {
         flex: 1;
         display: grid;
-        grid-template-columns: 1fr auto 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(320px, 560px) minmax(0, 1fr);
         align-items: center;
-        padding: 0 18px 0 12px;
-        gap: 12px;
+        padding: 0 18px 0 10px;
+        gap: 20px;
         min-height: 0;
     }
 
+    /* ---------- Left zone ---------- */
     .zone-left {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 12px;
         min-width: 0;
     }
 
@@ -466,6 +477,9 @@
         display: grid;
         place-items: center;
         color: var(--text-secondary);
+        transition:
+            color var(--dur-fast) var(--ease-out-quart),
+            background-color var(--dur-fast) var(--ease-out-quart);
     }
 
     .np-strip :global(.np-icon-btn:hover) {
@@ -478,24 +492,26 @@
         background: var(--accent-color-subtle);
     }
 
-    .now-playing-trigger {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        min-width: 0;
-        padding: 4px 8px 4px 4px;
-        border-radius: var(--radius-md);
-        text-align: left;
+    .cover-btn {
+        flex-shrink: 0;
+        border-radius: var(--cover-radius-sm);
+        box-shadow: var(--picture-shadow);
+        transition: transform var(--dur-fast) var(--ease-out-quart);
     }
 
-    .now-playing-trigger:hover {
-        background: var(--bg-hover);
+    @media (hover: hover) {
+        .cover-btn:hover {
+            transform: scale(1.04);
+        }
+    }
+
+    .cover-btn:active {
+        transform: scale(0.96);
     }
 
     .cover-crossfade-slot {
-        width: 56px;
-        height: 56px;
-        flex-shrink: 0;
+        width: 60px;
+        height: 60px;
     }
 
     .idle-info {
@@ -509,14 +525,22 @@
     .track-meta {
         display: flex;
         flex-direction: column;
+        align-items: flex-start;
         min-width: 0;
-        gap: 1px;
+        gap: 2px;
     }
 
     .track-title {
-        font-size: 13.5px;
-        font-weight: 500;
+        max-width: 100%;
+        font-size: 15px;
+        font-weight: 600;
         color: var(--text-primary);
+        text-align: left;
+    }
+
+    button.track-title:hover {
+        text-decoration: underline;
+        text-underline-offset: 3px;
     }
 
     .track-title.muted {
@@ -525,24 +549,50 @@
     }
 
     .track-artist {
-        font-size: 12px;
+        max-width: 100%;
+        font-size: 13.5px;
         color: var(--text-secondary);
     }
 
+    .artist-link {
+        color: inherit;
+        transition: color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .artist-link:hover {
+        color: var(--text-primary);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+    }
+
+    /* ---------- Center zone ---------- */
     .zone-center {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 4px;
+        min-width: 0;
+    }
+
+    .transport {
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 10px;
+        gap: 14px;
     }
 
     .zone-center :global(.ctrl-btn) {
+        position: relative;
         width: 34px;
         height: 34px;
         border-radius: 50%;
         display: grid;
         place-items: center;
         color: var(--text-secondary);
+        transition:
+            color var(--dur-fast) var(--ease-out-quart),
+            background-color var(--dur-fast) var(--ease-out-quart),
+            transform var(--dur-fast) var(--ease-out-quart);
     }
 
     @media (hover: hover) {
@@ -560,6 +610,29 @@
         color: var(--accent-text);
     }
 
+    /* Active underline for shuffle / repeat */
+    .zone-center :global(.ctrl-btn.toggle::after) {
+        content: '';
+        position: absolute;
+        left: 50%;
+        bottom: 2px;
+        width: 12px;
+        height: 2px;
+        margin-left: -6px;
+        border-radius: 999px;
+        background: var(--accent-color);
+        transform: scaleX(0);
+        opacity: 0;
+        transition:
+            transform var(--dur-fast) var(--ease-out-quart),
+            opacity var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .zone-center :global(.ctrl-btn.toggle.active::after) {
+        transform: scaleX(1);
+        opacity: 1;
+    }
+
     .play-btn {
         width: 42px;
         height: 42px;
@@ -569,17 +642,21 @@
         background: var(--accent-color);
         color: var(--color-on-accent);
         box-shadow: var(--shadow-sm);
+        transition:
+            background-color var(--dur-fast) var(--ease-out-quart),
+            transform var(--dur-fast) var(--spring);
     }
 
     @media (hover: hover) {
         .play-btn:hover {
             background: var(--accent-color-hover);
-            transform: scale(1.04);
+            transform: scale(1.06);
         }
     }
 
     .play-btn:active:not(:disabled) {
         transform: scale(0.92);
+        background: var(--accent-color-hover);
     }
 
     .play-btn:disabled,
@@ -601,31 +678,47 @@
         color: var(--text-secondary);
     }
 
-    .play-btn :global(.play-nudge) {
+    .play-btn :global(.play-nudge),
+    .mini-ctrl-btn :global(.play-nudge) {
         transform: translateX(1px);
     }
 
+    .seek-row {
+        display: grid;
+        grid-template-columns: 40px minmax(0, 1fr) 40px;
+        grid-template-areas: 'pos wave dur';
+        align-items: center;
+        gap: 10px;
+        font-size: 12px;
+        color: var(--text-secondary);
+    }
+
+    .time-pos {
+        grid-area: pos;
+        text-align: right;
+    }
+
+    .time-dur {
+        grid-area: dur;
+        color: var(--text-muted);
+    }
+
+    .seek-wave {
+        grid-area: wave;
+        min-width: 0;
+    }
+
+    /* The wave is flush-top by default; here it sits inline between the time labels */
+    .seek-wave :global(.wavy-flush) {
+        margin: 0;
+    }
+
+    /* ---------- Right zone ---------- */
     .zone-right {
         display: flex;
         align-items: center;
         justify-content: flex-end;
         gap: 6px;
-    }
-
-    .time-readout {
-        font-size: 12px;
-        color: var(--text-secondary);
-        margin-right: 4px;
-        white-space: nowrap;
-    }
-
-    .time-sep {
-        margin: 0 3px;
-        color: var(--text-muted);
-    }
-
-    .time-total {
-        color: var(--text-muted);
     }
 
     .playback-pane :global(.icon-btn) {
@@ -635,6 +728,10 @@
         display: grid;
         place-items: center;
         color: var(--text-secondary);
+        transition:
+            color var(--dur-fast) var(--ease-out-quart),
+            background-color var(--dur-fast) var(--ease-out-quart),
+            transform var(--dur-fast) var(--ease-out-quart);
     }
 
     @media (hover: hover) {
@@ -650,6 +747,7 @@
 
     .playback-pane :global(.icon-btn.active) {
         color: var(--accent-text);
+        background: var(--accent-soft);
     }
 
     .playback-pane :global(.timer-trigger) {
@@ -662,6 +760,9 @@
         justify-content: center;
         gap: 5px;
         color: var(--text-secondary);
+        transition:
+            color var(--dur-fast) var(--ease-out-quart),
+            background-color var(--dur-fast) var(--ease-out-quart);
     }
 
     .playback-pane :global(.timer-trigger:hover) {
@@ -675,20 +776,25 @@
     }
 
     .timer-badge {
-        font-size: 11px;
+        font-size: 12px;
         font-weight: 600;
         line-height: 1;
     }
 
     .menu-caption {
         padding: 4px 10px 6px;
-        font-size: 11px;
+        font-size: 12px;
         font-weight: 500;
         color: var(--text-muted);
     }
 
+    .playback-pane :global(.love-btn) {
+        flex-shrink: 0;
+    }
+
     .playback-pane :global(.love-btn.loved) {
         color: var(--color-love);
+        background: none;
     }
 
     .volume-wrap {
@@ -701,7 +807,7 @@
         position: relative;
         display: flex;
         align-items: center;
-        width: 88px;
+        width: 96px;
         height: 20px;
         touch-action: none;
         cursor: pointer;
@@ -728,42 +834,46 @@
         width: 12px;
         height: 12px;
         border-radius: 50%;
-        background: var(--text-primary);
-        border: 2px solid var(--accent-color);
+        background: var(--accent-color);
         box-shadow: var(--shadow-sm);
-        transition: transform 120ms var(--ease-out-quart);
+        transform: scale(0.7);
+        opacity: 0;
+        transition:
+            transform 120ms var(--ease-out-quart),
+            opacity 120ms var(--ease-out-quart);
     }
 
-    .volume-wrap :global(.vol-thumb:hover),
-    .volume-wrap :global(.vol-thumb:focus-visible) {
-        transform: scale(1.18);
+    .volume-wrap:hover :global(.vol-thumb),
+    .volume-wrap :global(.vol-thumb:focus-visible),
+    .volume-wrap :global(.vol-thumb[data-active]) {
+        transform: scale(1);
+        opacity: 1;
     }
 
-    .mobile-mini-strip,
-    .mobile-np-times {
+    .mobile-mini-strip {
         display: none;
     }
 
-    .wavy-wrap {
-        width: 100%;
-        flex-shrink: 0;
-    }
+    @media (max-width: 1080px) {
+        .controls-row {
+            grid-template-columns: minmax(0, 1fr) minmax(260px, 420px) auto;
+            gap: 14px;
+        }
 
-    @media (max-width: 920px) {
-        .time-readout {
-            display: none;
+        .volume-wrap :global(.vol-slider-root) {
+            width: 72px;
         }
     }
 
     @media (max-width: 768px) {
-        /* Collection mode: sleek compact mini strip docked above bottom nav */
+        /* Collection mode: floating ambient-tinted pill above the bottom nav */
         .playback-pane.mode-collection {
             height: var(--mobile-mini-bar-height);
-            border-top: 1px solid var(--border-subtle);
-            background: var(--bg-elevated);
+            padding: 2px 8px 4px;
+            background: transparent;
+            border-top: 0;
         }
 
-        .playback-pane.mode-collection .wavy-wrap,
         .playback-pane.mode-collection .controls-row {
             display: none;
         }
@@ -774,17 +884,24 @@
             height: 100%;
             width: 100%;
             position: relative;
-            padding: 0 6px 0 10px;
-            gap: 4px;
+            padding: 0 2px 0 7px;
+            gap: 2px;
+            border-radius: var(--radius-lg);
+            background: color-mix(in srgb, var(--ambient) 82%, var(--bg-elevated));
+            border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+            box-shadow: var(--shadow-md);
+            overflow: hidden;
+            transition: background-color var(--dur-med) var(--ease-out-quart);
         }
 
         .mini-progress-track {
             position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            height: 2.5px;
-            background: var(--border-subtle);
+            left: 10px;
+            right: 10px;
+            bottom: 0;
+            height: 2px;
+            border-radius: 999px;
+            background: color-mix(in srgb, var(--text-primary) 14%, transparent);
             overflow: hidden;
             pointer-events: none;
         }
@@ -808,10 +925,17 @@
             padding: 4px 4px 4px 0;
         }
 
+        .mini-strip-main:active .mini-cover {
+            transform: scale(0.94);
+        }
+
         .mini-cover {
-            width: 42px;
-            height: 42px;
+            width: 40px;
+            height: 40px;
             flex-shrink: 0;
+            border-radius: var(--cover-radius-sm);
+            box-shadow: var(--picture-shadow);
+            transition: transform var(--dur-fast) var(--ease-out-quart);
         }
 
         .mini-meta {
@@ -824,7 +948,7 @@
 
         .mini-title {
             font-size: 13.5px;
-            font-weight: 500;
+            font-weight: 600;
             color: var(--text-primary);
         }
 
@@ -847,10 +971,14 @@
             display: grid;
             place-items: center;
             color: var(--text-primary);
+            transition:
+                transform var(--dur-fast) var(--ease-out-quart),
+                background-color var(--dur-fast) var(--ease-out-quart);
         }
 
         .mini-ctrl-btn.primary {
-            color: var(--accent-text);
+            background: var(--accent-color);
+            color: var(--color-on-accent);
         }
 
         .mini-ctrl-btn:active:not(:disabled) {
@@ -861,22 +989,14 @@
         .playback-pane.mode-np {
             height: auto;
             padding: 6px 16px calc(16px + var(--safe-bottom));
-            gap: 8px;
-        }
-
-        .playback-pane.mode-np .mobile-np-times {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            font-size: 11.5px;
-            color: var(--text-secondary);
-            padding: 0 2px;
+            background: var(--bg-footer);
+            border-top: 0;
         }
 
         .playback-pane.mode-np .controls-row {
             display: flex;
             justify-content: center;
-            padding: 4px 0 0;
+            padding: 0;
         }
 
         .playback-pane.mode-np .zone-left,
@@ -886,8 +1006,33 @@
 
         .playback-pane.mode-np .zone-center {
             width: 100%;
-            justify-content: space-between;
+            gap: 10px;
+        }
+
+        /* Seek row on top, times under the bar's ends */
+        .playback-pane.mode-np .seek-row {
+            order: -1;
+            grid-template-columns: 1fr 1fr;
+            grid-template-areas:
+                'wave wave'
+                'pos dur';
+            row-gap: 2px;
+            padding: 0 2px;
+        }
+
+        .playback-pane.mode-np .time-pos {
+            text-align: left;
+        }
+
+        .playback-pane.mode-np .time-dur {
+            text-align: right;
+        }
+
+        .playback-pane.mode-np .transport {
+            width: 100%;
             max-width: 340px;
+            margin: 0 auto;
+            justify-content: space-between;
             gap: 8px;
         }
 

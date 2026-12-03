@@ -1,22 +1,33 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
-    import { ArrowLeft, ChevronRight, Heart, MoreVertical, Play, Shuffle, UserRound } from 'lucide-svelte';
+    import { ArrowLeft, Heart, MoreVertical, Play, Shuffle, UserRound } from 'lucide-svelte';
     import { onMount, untrack } from 'svelte';
     import { formatAlbumArtist, formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import EmptyState from '../components/EmptyState.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
-    import { isMobileViewport, prefersReducedMotion } from '../mobile';
+    import { isMobileViewport } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { Album, Artist, Track } from '../types';
 
+    type ArtistRow =
+        | { kind: 'all' }
+        | { kind: 'letter'; letter: string }
+        | { kind: 'artist'; artist: Artist };
+    type TrackRow =
+        | { kind: 'head'; label: string; list: Track[] }
+        | { kind: 'track'; track: Track; list: Track[]; index: number };
+
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    const lc = (s: string) => s.toLowerCase();
 
     let selectedAlbumKey = $state<string | null>(null);
     let mobileDetailOpen = $state(Boolean(appStore.selectedArtistName));
     let isMobile = $state(isMobileViewport());
     let artistListEl = $state<HTMLDivElement | null>(null);
-    let trackScrollEl = $state<HTMLDivElement | null>(null);
+    let detailScrollEl = $state<HTMLDivElement | null>(null);
+    let detailTopHeight = $state(0);
 
     onMount(() => {
         if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -31,7 +42,8 @@
 
     let artists = $derived(appStore.filteredArtists);
 
-    let groupedArtists = $derived.by(() => {
+    // Flat row model: "All artists", then a letter row before each group. Virtualized.
+    let artistIndex = $derived.by(() => {
         const groups = new Map<string, Artist[]>();
         for (const artist of artists) {
             const ch = (artist.name.trim()[0] ?? '#').toUpperCase();
@@ -40,11 +52,24 @@
             if (list) list.push(artist);
             else groups.set(key, [artist]);
         }
-        return Array.from(groups.entries()).sort(([a], [b]) => {
+        const sorted = Array.from(groups.entries()).sort(([a], [b]) => {
             if (a === '#') return -1;
             if (b === '#') return 1;
             return collator.compare(a, b);
         });
+        const rows: ArtistRow[] = [{ kind: 'all' }];
+        const letterAt: string[] = [''];
+        const letterRow = new Map<string, number>();
+        for (const [letter, group] of sorted) {
+            letterRow.set(letter, rows.length);
+            rows.push({ kind: 'letter', letter });
+            letterAt.push(letter);
+            for (const artist of group) {
+                rows.push({ kind: 'artist', artist });
+                letterAt.push(letter);
+            }
+        }
+        return { rows, letterAt, letterRow, letters: sorted.map(([l]) => l) };
     });
 
     let selectedArtist = $derived<string | null>(
@@ -53,48 +78,48 @@
             ? appStore.selectedArtistName
             : null,
     );
+    let selectedArtistObj = $derived(
+        selectedArtist ? (artists.find((a) => a.name === selectedArtist) ?? null) : null,
+    );
 
-    let artistAlbums = $derived.by<Album[]>(() => {
-        if (!selectedArtist) return appStore.filteredAlbums;
-        const target = selectedArtist.toLowerCase();
-        return appStore.filteredAlbums.filter(
-            (a) =>
-                a.albumArtists.some((ar) => ar.toLowerCase() === target) ||
-                a.artists.some((ar) => ar.toLowerCase() === target),
-        );
+    // Main = credited as album artist (or the album has no album artist tag); otherwise featured.
+    let albumSplit = $derived.by(() => {
+        if (!selectedArtist) return { main: appStore.filteredAlbums, appears: [] as Album[] };
+        const target = lc(selectedArtist);
+        const main: Album[] = [];
+        const appears: Album[] = [];
+        for (const a of appStore.filteredAlbums) {
+            const inAlbumArtists = a.albumArtists.some((ar) => lc(ar) === target);
+            const inArtists = a.artists.some((ar) => lc(ar) === target);
+            if (inAlbumArtists || (a.albumArtists.length === 0 && inArtists)) main.push(a);
+            else if (inArtists) appears.push(a);
+        }
+        return { main, appears };
     });
 
     $effect(() => {
-        if (selectedAlbumKey && !artistAlbums.some((a) => a.albumKey === selectedAlbumKey)) {
+        if (
+            selectedAlbumKey &&
+            !albumSplit.main.some((a) => a.albumKey === selectedAlbumKey) &&
+            !albumSplit.appears.some((a) => a.albumKey === selectedAlbumKey)
+        ) {
             selectedAlbumKey = null;
         }
     });
 
     let visibleTracks = $derived.by<Track[]>(() => {
-        if (selectedAlbumKey && !appStore.searchQuery.trim()) {
-            const albumList = appStore.tracksByAlbumKey.get(selectedAlbumKey) ?? [];
-            if (!selectedArtist) return albumList;
-            const target = selectedArtist.toLowerCase();
-            return albumList.filter(
-                (t) =>
-                    t.artists.some((ar) => ar.toLowerCase() === target) ||
-                    t.albumArtists.some((ar) => ar.toLowerCase() === target),
-            );
-        }
+        const target = selectedArtist ? lc(selectedArtist) : null;
+        const byArtist = (t: Track) =>
+            !target ||
+            t.artists.some((ar) => lc(ar) === target) ||
+            t.albumArtists.some((ar) => lc(ar) === target);
 
-        let list = appStore.filteredTracks;
-        if (selectedArtist) {
-            const target = selectedArtist.toLowerCase();
-            list = list.filter(
-                (t) =>
-                    t.artists.some((ar) => ar.toLowerCase() === target) ||
-                    t.albumArtists.some((ar) => ar.toLowerCase() === target),
-            );
+        if (selectedAlbumKey && !appStore.searchQuery.trim()) {
+            return (appStore.tracksByAlbumKey.get(selectedAlbumKey) ?? []).filter(byArtist);
         }
-        if (selectedAlbumKey) {
-            list = list.filter((t) => t.albumKey === selectedAlbumKey);
-        }
-        return [...list].sort((a, b) => {
+        let list = appStore.filteredTracks.filter(byArtist);
+        if (selectedAlbumKey) list = list.filter((t) => t.albumKey === selectedAlbumKey);
+        return list.sort((a, b) => {
             const albCmp = collator.compare(a.albumTitle, b.albumTitle);
             if (albCmp !== 0) return albCmp;
             if (a.discNumber !== b.discNumber) return a.discNumber - b.discNumber;
@@ -103,44 +128,104 @@
         });
     });
 
+    let trackSplit = $derived.by(() => {
+        if (!selectedArtist) return { main: visibleTracks, feat: [] as Track[] };
+        const target = lc(selectedArtist);
+        const main: Track[] = [];
+        const feat: Track[] = [];
+        for (const t of visibleTracks) {
+            const isMain =
+                t.albumArtists.some((ar) => lc(ar) === target) ||
+                lc(t.artists[0] ?? '') === target;
+            (isMain ? main : feat).push(t);
+        }
+        return { main, feat };
+    });
+
+    let trackRows = $derived.by<TrackRow[]>(() => {
+        const { main, feat } = trackSplit;
+        const rows: TrackRow[] = [];
+        if (main.length > 0) {
+            rows.push({ kind: 'head', label: 'Songs', list: main });
+            main.forEach((track, index) => rows.push({ kind: 'track', track, list: main, index }));
+        }
+        if (feat.length > 0) {
+            rows.push({ kind: 'head', label: 'Featuring', list: feat });
+            feat.forEach((track, index) => rows.push({ kind: 'track', track, list: feat, index }));
+        }
+        return rows;
+    });
+
+    // The artist's own songs come first; featured-only artists fall back to their features.
+    let primaryList = $derived(trackSplit.main.length > 0 ? trackSplit.main : trackSplit.feat);
+
+    const artistRowSize = (row: ArtistRow | undefined, mobile: boolean) =>
+        row?.kind === 'letter' ? (mobile ? 44 : 38) : mobile ? 64 : 56;
+    const trackRowSize = (row: TrackRow | undefined, mobile: boolean) =>
+        row?.kind === 'head' ? 60 : mobile ? 60 : 48;
+
+    const artistVirtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
+        count: 0,
+        getScrollElement: () => artistListEl,
+        estimateSize: () => 56,
+        overscan: 8,
+    });
+
     const trackVirtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
         count: 0,
-        getScrollElement: () => trackScrollEl,
-        estimateSize: () => (isMobile ? 54 : 44),
+        getScrollElement: () => detailScrollEl,
+        estimateSize: () => 48,
         overscan: 6,
     });
 
-    let lastTrackCount = -1;
-    let lastTrackScrollEl: HTMLDivElement | null = null;
-    let lastMobile = false;
+    $effect(() => {
+        const rows = artistIndex.rows;
+        const el = artistListEl;
+        const mobile = isMobile;
+        untrack(() => {
+            $artistVirtualizer.setOptions({
+                count: rows.length,
+                getScrollElement: () => el,
+                estimateSize: (i) => artistRowSize(rows[i], mobile),
+            });
+            $artistVirtualizer.measure();
+        });
+    });
 
     $effect(() => {
-        const count = visibleTracks.length;
-        const el = trackScrollEl;
+        const rows = trackRows;
+        const el = detailScrollEl;
         const mobile = isMobile;
-        if (count === lastTrackCount && el === lastTrackScrollEl && mobile === lastMobile) return;
-        lastTrackCount = count;
-        lastTrackScrollEl = el;
-        lastMobile = mobile;
+        const margin = detailTopHeight;
         untrack(() => {
             $trackVirtualizer.setOptions({
-                count,
+                count: rows.length,
                 getScrollElement: () => el,
-                estimateSize: () => (mobile ? 54 : 44),
+                estimateSize: (i) => trackRowSize(rows[i], mobile),
+                scrollMargin: margin,
             });
             $trackVirtualizer.measure();
         });
     });
 
+    let currentLetter = $derived(
+        artistIndex.letterAt[$artistVirtualizer.range?.startIndex ?? 0] ?? '',
+    );
+
     function selectArtist(name: string | null, openDetail = true) {
         appStore.selectedArtistName = name;
         selectedAlbumKey = null;
+        detailScrollEl?.scrollTo({ top: 0 });
         if (openDetail) mobileDetailOpen = true;
     }
 
     function jumpToLetter(letter: string) {
-        const el = artistListEl?.querySelector<HTMLElement>(`[data-letter="${letter}"]`);
-        el?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+        const idx = artistIndex.letterRow.get(letter);
+        if (idx !== undefined) $artistVirtualizer.scrollToIndex(idx, { align: 'start' });
+    }
+
+    function toggleAlbum(album: Album) {
+        selectedAlbumKey = selectedAlbumKey === album.albumKey ? null : album.albumKey;
     }
 
     function playShuffled(list: Track[]) {
@@ -149,427 +234,654 @@
         if (!appStore.playback.isShuffled) appStore.toggleShuffle();
         void appStore.playTracks(list, idx);
     }
+
+    function playArtist(name: string) {
+        const target = lc(name);
+        const tracks = appStore.tracks.filter(
+            (t) =>
+                t.artists.some((ar) => lc(ar) === target) ||
+                t.albumArtists.some((ar) => lc(ar) === target),
+        );
+        if (tracks.length > 0) void appStore.playTracks(tracks, 0);
+    }
 </script>
 
-<section class="split-3" class:mobile-detail={mobileDetailOpen}>
-    <!-- Pane 1: Artists list -->
-    <div class="pane pane-side pane-artists">
-        <div class="pane-head">
-            <h1 class="pane-title">Artists</h1>
-            <span class="pane-count tabular-num">{artists.length}</span>
+{#snippet albumShelf(title: string, note: string, albums: Album[], showArtist: boolean)}
+    <section class="shelf">
+        <div class="section-head">
+            <h2 class="section-title">{title}</h2>
+            <span class="section-count tabular-num">{albums.length}</span>
+            {#if note}<span class="section-note">{note}</span>{/if}
         </div>
+        <div class="shelf-scroll">
+            {#each albums as album (album.albumKey)}
+                <div
+                    class="album-tile"
+                    class:selected={selectedAlbumKey === album.albumKey}
+                    role="button"
+                    tabindex="0"
+                    aria-pressed={selectedAlbumKey === album.albumKey}
+                    onclick={() => toggleAlbum(album)}
+                    ondblclick={() => {
+                        const list = appStore.tracksByAlbumKey.get(album.albumKey) ?? [];
+                        if (list.length > 0) void appStore.playTracks(list, 0);
+                    }}
+                    onkeydown={(e) => {
+                        if (e.key === 'Enter') toggleAlbum(album);
+                    }}
+                >
+                    <CoverArt artworkId={album.artworkId} alt={album.title} rounded="md" shadow="sm" />
+                    <div class="album-title truncate" title={album.title}>
+                        {album.title || 'Unknown Album'}
+                    </div>
+                    <div class="album-sub truncate">
+                        {showArtist ? formatAlbumArtist(album) : album.year > 0 ? album.year : ''}
+                    </div>
+                </div>
+            {/each}
+        </div>
+    </section>
+{/snippet}
 
-        {#if groupedArtists.length > 4}
-            <div class="jump-strip" aria-label="Jump to letter">
-                {#each groupedArtists as [letter] (letter)}
-                    <button class="jump-pill" onclick={() => jumpToLetter(letter)}>
+<section class="artists-view" class:mobile-detail={mobileDetailOpen}>
+    <!-- Browse: virtualized, letter-grouped list of round portraits -->
+    <aside class="browse">
+        <header class="browse-head">
+            <h1 class="browse-title">Artists</h1>
+            <span class="browse-count tabular-num">{plural(artists.length, 'artist')}</span>
+        </header>
+
+        {#if artistIndex.letters.length > 4}
+            <nav class="jump-strip" aria-label="Jump to letter">
+                {#each artistIndex.letters as letter (letter)}
+                    <button
+                        class="jump-pill"
+                        class:active={currentLetter === letter}
+                        aria-label="Jump to {letter}"
+                        onclick={() => jumpToLetter(letter)}
+                    >
                         {letter}
                     </button>
                 {/each}
-            </div>
+            </nav>
         {/if}
 
-        <div bind:this={artistListEl} class="pane-scroll">
-            {#if artists.length === 0}
-                <EmptyState
-                    title="No artists yet"
-                    description="Add a music folder to browse your artists."
-                    onaction={() => appStore.setSection('folders')}
-                >
-                    {#snippet icon()}
-                        <UserRound size={34} strokeWidth={1.3} />
-                    {/snippet}
-                </EmptyState>
-            {:else}
-                <button
-                    class="list-row"
-                    class:selected={selectedArtist === null}
-                    onclick={() => selectArtist(null)}
-                >
-                    <span class="truncate">All Artists</span>
-                    <span class="row-right">
-                        <span class="row-count tabular-num">{appStore.artists.length}</span>
-                        <ChevronRight size={15} class="mobile-chevron" />
-                    </span>
-                </button>
-                {#each groupedArtists as [letter, group] (letter)}
-                    <div class="letter-header" data-letter={letter}>{letter}</div>
-                    {#each group as artist (artist.name)}
-                        <button
-                            class="list-row"
-                            class:selected={selectedArtist === artist.name}
-                            onclick={() => selectArtist(artist.name)}
-                            ondblclick={() => {
-                                selectArtist(artist.name);
-                                const target = artist.name.toLowerCase();
-                                const tracks = appStore.tracks.filter(
-                                    (t) =>
-                                        t.artists.some((ar) => ar.toLowerCase() === target) ||
-                                        t.albumArtists.some((ar) => ar.toLowerCase() === target),
-                                );
-                                if (tracks.length > 0) void appStore.playTracks(tracks, 0);
-                            }}
+        {#if artists.length === 0}
+            <EmptyState
+                title="No artists yet"
+                description="Add a music folder to browse your artists."
+                onaction={() => appStore.setSection('folders')}
+            >
+                {#snippet icon()}
+                    <UserRound size={34} strokeWidth={1.3} />
+                {/snippet}
+            </EmptyState>
+        {:else}
+            <div bind:this={artistListEl} class="browse-scroll">
+                <div class="virtual-inner" style="height: {$artistVirtualizer.getTotalSize()}px;">
+                    {#each $artistVirtualizer.getVirtualItems() as vrow (vrow.key)}
+                        {@const row = artistIndex.rows[vrow.index]}
+                        <div
+                            class="vrow"
+                            style="height: {vrow.size}px; transform: translate3d(0, {vrow.start}px, 0);"
                         >
-                            <span class="truncate">{artist.name}</span>
-                            <span class="row-right">
-                                <span class="row-count tabular-num">{artist.trackCount}</span>
-                                <ChevronRight size={15} class="mobile-chevron" />
-                            </span>
-                        </button>
+                            {#if row.kind === 'letter'}
+                                <div class="letter-row" aria-hidden="true">{row.letter}</div>
+                            {:else if row.kind === 'all'}
+                                <button
+                                    class="artist-row"
+                                    class:selected={selectedArtist === null}
+                                    onclick={() => selectArtist(null)}
+                                >
+                                    <span class="portrait portrait-all"><UserRound size={20} /></span>
+                                    <span class="artist-text">
+                                        <span class="artist-name truncate">All artists</span>
+                                        <span class="artist-meta tabular-num">
+                                            {plural(appStore.artists.length, 'artist')}
+                                        </span>
+                                    </span>
+                                </button>
+                            {:else}
+                                {@const artist = row.artist}
+                                <button
+                                    class="artist-row"
+                                    class:selected={selectedArtist === artist.name}
+                                    onclick={() => selectArtist(artist.name)}
+                                    ondblclick={() => {
+                                        selectArtist(artist.name);
+                                        playArtist(artist.name);
+                                    }}
+                                >
+                                    {#if artist.artworkId}
+                                        <span class="portrait">
+                                            <CoverArt artworkId={artist.artworkId} alt="" rounded="full" />
+                                        </span>
+                                    {:else}
+                                        <span class="portrait portrait-initial" aria-hidden="true">
+                                            {(artist.name.trim()[0] ?? '#').toUpperCase()}
+                                        </span>
+                                    {/if}
+                                    <span class="artist-text">
+                                        <span class="artist-name truncate">{artist.name}</span>
+                                        <span class="artist-meta tabular-num">
+                                            <span>{plural(artist.albumCount, 'album')}</span>
+                                            <span>{plural(artist.trackCount, 'track')}</span>
+                                        </span>
+                                    </span>
+                                </button>
+                            {/if}
+                        </div>
                     {/each}
-                {/each}
-            {/if}
-        </div>
-    </div>
+                </div>
+            </div>
+        {/if}
+    </aside>
 
-    <!-- Mobile drill-down back bar (hidden on desktop) -->
-    <div class="mobile-back-bar">
-        <button
-            class="mobile-back-btn"
-            onclick={() => {
-                mobileDetailOpen = false;
-                selectedAlbumKey = null;
-            }}
-        >
-            <ArrowLeft size={18} />
-            <span>Artists</span>
-        </button>
-        <span class="mobile-detail-title truncate">{selectedArtist ?? 'All Artists'}</span>
-    </div>
-
-    <!-- Pane 2: Albums of selected artist -->
-    <div class="pane pane-center pane-albums">
-        <div class="pane-head">
-            <span class="pane-count tabular-num">{artistAlbums.length}</span>
-            <span class="pane-title">Albums</span>
-            {#if selectedAlbumKey}
+    <!-- Detail: hero, album shelves, then one virtualized track list in the same scroller -->
+    <div bind:this={detailScrollEl} class="detail">
+        <div class="detail-top" bind:offsetHeight={detailTopHeight}>
+            <header class="hero">
                 <button
-                    class="clear-filter"
+                    class="back-btn"
+                    aria-label="Back to artists"
                     onclick={() => {
+                        mobileDetailOpen = false;
                         selectedAlbumKey = null;
                     }}
                 >
-                    Show all
+                    <ArrowLeft size={20} />
                 </button>
-            {/if}
-        </div>
 
-        <div class="pane-scroll album-grid-wrap">
-            {#if artistAlbums.length === 0}
-                <div class="empty-inline">No albums to display.</div>
-            {:else}
-                <div class="album-grid">
-                    {#each artistAlbums as album (album.albumKey)}
-                        <div
-                            class="album-tile"
-                            class:selected={selectedAlbumKey === album.albumKey}
-                            role="button"
-                            tabindex="0"
-                            onclick={() => {
-                                selectedAlbumKey =
-                                    selectedAlbumKey === album.albumKey ? null : album.albumKey;
-                            }}
-                            ondblclick={() => {
-                                const list = appStore.tracksByAlbumKey.get(album.albumKey) ?? [];
-                                if (list.length > 0) void appStore.playTracks(list, 0);
-                            }}
-                            onkeydown={(e) => {
-                                if (e.key === 'Enter') {
-                                    selectedAlbumKey =
-                                        selectedAlbumKey === album.albumKey ? null : album.albumKey;
-                                }
-                            }}
-                        >
-                            <div class="cover-box">
-                                <CoverArt
-                                    artworkId={album.artworkId}
-                                    alt={album.title}
-                                    rounded="sm"
-                                />
-                            </div>
-                            <div class="album-title truncate" title={album.title}>
-                                {album.title || 'Unknown Album'}
-                            </div>
-                            <div class="album-sub truncate">
-                                {album.year > 0 ? album.year : formatAlbumArtist(album)}
-                            </div>
-                        </div>
-                    {/each}
+                <div class="hero-portrait">
+                    {#if selectedArtistObj?.artworkId ?? albumSplit.main[0]?.artworkId}
+                        <CoverArt
+                            artworkId={selectedArtistObj?.artworkId ?? albumSplit.main[0]?.artworkId}
+                            alt={selectedArtist ?? 'All artists'}
+                            rounded="full"
+                            shadow="lg"
+                        />
+                    {:else}
+                        <span class="hero-initial" aria-hidden="true">
+                            {#if selectedArtist}
+                                {(selectedArtist.trim()[0] ?? '#').toUpperCase()}
+                            {:else}
+                                <UserRound size={56} strokeWidth={1.3} />
+                            {/if}
+                        </span>
+                    {/if}
                 </div>
-            {/if}
-        </div>
-    </div>
 
-    <!-- Pane 3: Virtualized tracks of selected artist / album -->
-    <div class="pane pane-side pane-right">
-        <div class="pane-head">
-            <span class="pane-count tabular-num">{visibleTracks.length}</span>
-            <span class="pane-title">Tracks</span>
-            {#if visibleTracks.length > 0}
-                <div class="head-actions">
-                    <button
-                        class="mini-btn accent-transition"
-                        title="Play all"
-                        onclick={() => void appStore.playTracks(visibleTracks, 0)}
-                    >
-                        <Play size={12} fill="currentColor" />
-                        <span>Play</span>
-                    </button>
-                    <button
-                        class="mini-icon"
-                        title="Shuffle"
-                        aria-label="Shuffle tracks"
-                        onclick={() => playShuffled(visibleTracks)}
-                    >
-                        <Shuffle size={13} />
-                    </button>
-                </div>
-            {/if}
-        </div>
-
-        {#if visibleTracks.length === 0}
-            <div class="empty-inline">No tracks found.</div>
-        {:else}
-            <div bind:this={trackScrollEl} class="virtual-track-scroll">
-                <div
-                    class="virtual-track-inner"
-                    style="height: {$trackVirtualizer.getTotalSize()}px;"
-                >
-                    {#each $trackVirtualizer.getVirtualItems() as row (row.key)}
-                        {@const track = visibleTracks[row.index]}
-                        {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
-                        <div
-                            class="track-row"
-                            class:current={isCurrent}
-                            style="height: {row.size}px; transform: translate3d(0, {row.start}px, 0);"
-                            role="button"
-                            tabindex="0"
-                            onclick={() => void appStore.playTracks(visibleTracks, row.index)}
-                            oncontextmenu={(e) =>
-                                appStore.openTrackContextMenu(e, track, visibleTracks)}
-                            onkeydown={(e) => {
-                                if (e.key === 'Enter') {
-                                    void appStore.playTracks(visibleTracks, row.index);
-                                }
-                            }}
-                        >
-                            <span class="t-num tabular-num">
-                                {#if isCurrent}
-                                    <PlayingBars
-                                        paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
-                                    />
-                                {:else}
-                                    {track.trackNumber > 0 ? track.trackNumber : row.index + 1}
-                                {/if}
-                            </span>
-                            <div class="t-info">
-                                <div class="t-title truncate">{track.title || track.fileName}</div>
-                                <div class="t-sub truncate">{formatTrackArtist(track)}</div>
-                            </div>
+                <div class="hero-text">
+                    <h2 class="hero-name">{selectedArtist ?? 'All artists'}</h2>
+                    <div class="hero-meta tabular-num">
+                        {#if selectedArtist}
+                            <span>{plural(albumSplit.main.length, 'album')}</span>
+                            <span>{plural(trackSplit.main.length, 'song')}</span>
+                            {#if trackSplit.feat.length > 0}
+                                <span>Featured on {trackSplit.feat.length}</span>
+                            {/if}
+                        {:else}
+                            <span>{plural(albumSplit.main.length, 'album')}</span>
+                            <span>{plural(visibleTracks.length, 'track')}</span>
+                        {/if}
+                    </div>
+                    {#if primaryList.length > 0}
+                        <div class="hero-actions">
                             <button
-                                class="love-btn"
-                                class:loved={track.love === 1}
-                                aria-label={track.love === 1 ? 'Unlove track' : 'Love track'}
-                                onclick={(e) => {
-                                    e.stopPropagation();
-                                    void appStore.toggleTrackLove(track);
-                                }}
+                                class="btn-play accent-transition"
+                                onclick={() => void appStore.playTracks(primaryList, 0)}
                             >
-                                <Heart
-                                    size={13}
-                                    fill={track.love === 1 ? 'currentColor' : 'none'}
-                                />
+                                <Play size={18} fill="currentColor" />
+                                <span>Play</span>
                             </button>
-                            <span class="t-dur tabular-num">{formatDuration(track.durationMs)}</span>
-                            <button
-                                class="mobile-more-btn"
-                                aria-label="Track options"
-                                onclick={(e) =>
-                                    appStore.openTrackContextMenu(e, track, visibleTracks)}
-                            >
-                                <MoreVertical size={16} />
+                            <button class="btn-shuffle" onclick={() => playShuffled(primaryList)}>
+                                <Shuffle size={17} />
+                                <span>Shuffle</span>
                             </button>
                         </div>
-                    {/each}
+                    {/if}
                 </div>
-            </div>
-        {/if}
+            </header>
+
+            {#if albumSplit.main.length > 0}
+                {@render albumShelf('Albums', '', albumSplit.main, !selectedArtist)}
+            {/if}
+            {#if albumSplit.appears.length > 0}
+                {@render albumShelf('Appears on', 'Other artists’ albums', albumSplit.appears, true)}
+            {/if}
+
+            {#if selectedAlbumKey}
+                <div class="filter-note">
+                    <span class="truncate">
+                        Showing tracks from
+                        {albumSplit.main.find((a) => a.albumKey === selectedAlbumKey)?.title ??
+                            albumSplit.appears.find((a) => a.albumKey === selectedAlbumKey)?.title ??
+                            'this album'}
+                    </span>
+                    <button class="clear-filter" onclick={() => (selectedAlbumKey = null)}>Show all</button>
+                </div>
+            {/if}
+
+            {#if trackRows.length === 0}
+                <div class="empty-inline">No tracks found.</div>
+            {/if}
+        </div>
+
+        <div class="virtual-inner track-list" style="height: {$trackVirtualizer.getTotalSize()}px;">
+            {#each $trackVirtualizer.getVirtualItems() as vrow (vrow.key)}
+                {@const row = trackRows[vrow.index]}
+                {#if row.kind === 'head'}
+                    <div
+                        class="vrow section-head track-head"
+                        class:feat-head={row.label === 'Featuring'}
+                        style="height: {vrow.size}px; transform: translate3d(0, {vrow.start - detailTopHeight}px, 0);"
+                    >
+                        <h2 class="section-title">{row.label}</h2>
+                        <span class="section-count tabular-num">{row.list.length}</span>
+                        {#if row.label === 'Featuring' && selectedArtist}
+                            <span class="section-note truncate">Guest credits on other artists’ songs</span>
+                        {/if}
+                        {#if row.list !== primaryList}
+                            <button
+                                class="mini-play"
+                                aria-label="Play {row.label.toLowerCase()}"
+                                onclick={() => void appStore.playTracks(row.list, 0)}
+                            >
+                                <Play size={14} fill="currentColor" />
+                            </button>
+                        {/if}
+                    </div>
+                {:else}
+                    {@const track = row.track}
+                    {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
+                    <div
+                        class="vrow track-row"
+                        class:current={isCurrent}
+                        style="height: {vrow.size}px; transform: translate3d(0, {vrow.start - detailTopHeight}px, 0);"
+                        role="button"
+                        tabindex="0"
+                        onclick={() => void appStore.playTracks(row.list, row.index)}
+                        oncontextmenu={(e) => appStore.openTrackContextMenu(e, track, row.list)}
+                        onkeydown={(e) => {
+                            if (e.key === 'Enter') void appStore.playTracks(row.list, row.index);
+                        }}
+                    >
+                        <span class="t-num tabular-num">
+                            {#if isCurrent}
+                                <PlayingBars
+                                    paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
+                                />
+                            {:else}
+                                {track.trackNumber > 0 ? track.trackNumber : row.index + 1}
+                            {/if}
+                        </span>
+                        <span class="t-cover">
+                            <CoverArt artworkId={track.artworkId} alt="" size={36} rounded="sm" />
+                        </span>
+                        <div class="t-info">
+                            <div class="t-title truncate">{track.title || track.fileName}</div>
+                            <div class="t-sub truncate">{formatTrackArtist(track)}</div>
+                        </div>
+                        <span class="t-album truncate">{track.albumTitle}</span>
+                        <button
+                            class="love-btn"
+                            class:loved={track.love === 1}
+                            aria-label={track.love === 1 ? 'Unlove track' : 'Love track'}
+                            onclick={(e) => {
+                                e.stopPropagation();
+                                void appStore.toggleTrackLove(track);
+                            }}
+                        >
+                            <Heart size={14} fill={track.love === 1 ? 'currentColor' : 'none'} />
+                        </button>
+                        <span class="t-dur tabular-num">{formatDuration(track.durationMs)}</span>
+                        <button
+                            class="mobile-more-btn"
+                            aria-label="Track options"
+                            onclick={(e) => {
+                                e.stopPropagation();
+                                appStore.openTrackContextMenu(e, track, row.list);
+                            }}
+                        >
+                            <MoreVertical size={18} />
+                        </button>
+                    </div>
+                {/if}
+            {/each}
+        </div>
     </div>
 </section>
 
 <style>
-    .split-3 {
+    .artists-view {
         display: grid;
-        grid-template-columns: 240px minmax(260px, 1.05fr) minmax(290px, 1.35fr);
+        grid-template-columns: 300px minmax(0, 1fr);
         height: 100%;
         width: 100%;
         overflow: hidden;
     }
 
-    .pane {
+    /* ---------- Browse ---------- */
+    .browse {
         display: flex;
         flex-direction: column;
-        height: 100%;
         min-width: 0;
+        height: 100%;
         overflow: hidden;
+        background: color-mix(in oklab, var(--bg-side-pane) 72%, transparent);
+        border-right: 1px solid var(--border-subtle);
     }
 
-    .pane-side {
-        background: var(--bg-side-pane);
-    }
-
-    .pane-right {
-        background: var(--bg-side-pane);
-    }
-
-    .pane-center {
-        background: var(--bg-primary);
-    }
-
-    .pane-head {
+    .browse-head {
         display: flex;
         align-items: baseline;
-        gap: 8px;
-        padding: 14px 16px 10px;
-        flex-shrink: 0;
+        gap: 10px;
+        padding: 18px 18px 10px;
     }
 
-    .pane-count {
-        font-size: 12px;
-        font-weight: 500;
+    .browse-title {
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--text-primary);
+    }
+
+    .browse-count {
+        font-size: 13.5px;
         color: var(--text-muted);
-    }
-
-    .pane-title {
-        font-size: 19px;
-        font-weight: 600;
-        letter-spacing: -0.018em;
-        color: var(--text-primary);
-    }
-
-    .clear-filter {
-        margin-left: auto;
-        font-size: 11.5px;
-        color: var(--accent-text);
-        padding: 2px 6px;
-        border-radius: var(--radius-sm);
-    }
-
-    .clear-filter:hover {
-        background: var(--accent-color-subtle);
-    }
-
-    .head-actions {
-        margin-left: auto;
-        display: flex;
-        align-items: center;
-        gap: 4px;
-    }
-
-    .mini-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        padding: 4px 10px;
-        border-radius: 999px;
-        background: var(--accent-color);
-        color: var(--color-on-accent);
-        font-size: 11.5px;
-        font-weight: 600;
-    }
-
-    .mini-btn:hover {
-        background: var(--accent-color-hover);
-    }
-
-    .mini-icon {
-        width: 26px;
-        height: 26px;
-        border-radius: 50%;
-        display: grid;
-        place-items: center;
-        color: var(--text-secondary);
-    }
-
-    .mini-icon:hover {
-        background: var(--bg-hover);
-        color: var(--text-primary);
     }
 
     .jump-strip {
         display: flex;
-        flex-wrap: wrap;
         gap: 2px;
         padding: 0 12px 8px;
+        overflow-x: auto;
+        scrollbar-width: none;
         flex-shrink: 0;
     }
 
     .jump-pill {
-        min-width: 20px;
-        height: 20px;
-        font-size: 11px;
+        flex: 0 0 auto;
+        min-width: 26px;
+        height: 26px;
+        border-radius: var(--radius-sm);
+        font-size: 12px;
         font-weight: 600;
         color: var(--text-muted);
-        border-radius: var(--radius-sm);
+        display: grid;
+        place-items: center;
+        transition:
+            background-color var(--dur-fast) var(--ease-out-quart),
+            color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .jump-pill:hover {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+    }
+
+    .jump-pill.active {
+        background: var(--accent-soft);
+        color: var(--accent-text);
+    }
+
+    .browse-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-anchor: none;
+        contain: strict;
+        padding: 0 8px;
+    }
+
+    .virtual-inner {
+        position: relative;
+        width: 100%;
+    }
+
+    .vrow {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        contain: layout style paint;
+        will-change: transform;
+    }
+
+    .letter-row {
+        height: 100%;
+        display: flex;
+        align-items: flex-end;
+        padding: 0 10px 6px;
+        font-size: 20px;
+        font-weight: 700;
+        color: var(--accent-text);
+    }
+
+    .artist-row {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 0 10px;
+        border-radius: var(--radius-md);
+        text-align: left;
+        color: var(--text-primary);
+        transition: background-color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .artist-row:hover {
+        background: var(--bg-hover);
+    }
+
+    .artist-row.selected {
+        background: var(--accent-soft);
+    }
+
+    .artist-row.selected .artist-name {
+        color: var(--accent-text);
+    }
+
+    .portrait {
+        width: 42px;
+        height: 42px;
+        flex-shrink: 0;
+        border-radius: 999px;
+        overflow: hidden;
         display: grid;
         place-items: center;
     }
 
-    .jump-pill:hover {
-        background: var(--accent-color-subtle);
-        color: var(--accent-text);
-    }
-
-    .pane-scroll {
-        flex: 1;
-        overflow-y: auto;
-        padding: 0 8px 14px;
-    }
-
-    .letter-header {
-        font-size: 16px;
-        font-weight: 300;
-        color: var(--accent-text);
-        padding: 12px 8px 4px;
-    }
-
-    .list-row {
+    .portrait :global(.cover-art) {
         width: 100%;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 6px 8px;
-        border-radius: var(--radius-sm);
-        font-size: 13px;
+    }
+
+    .portrait-initial,
+    .portrait-all {
+        background: linear-gradient(
+            140deg,
+            color-mix(in oklab, var(--ambient) 70%, var(--accent-color) 30%),
+            var(--ambient-2)
+        );
         color: var(--text-primary);
-        text-align: left;
-    }
-
-    .list-row:hover {
-        background: var(--bg-hover);
-    }
-
-    .list-row.selected {
-        background: var(--accent-color-muted);
-        color: var(--accent-text);
+        font-size: 17px;
         font-weight: 600;
     }
 
-    .row-count {
-        font-size: 11px;
+    .artist-text {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .artist-name {
+        font-size: 15px;
+        font-weight: 600;
+    }
+
+    .artist-meta {
+        display: flex;
+        gap: 10px;
+        font-size: 12px;
         color: var(--text-muted);
+    }
+
+    /* ---------- Detail ---------- */
+    .detail {
+        position: relative;
+        height: 100%;
+        min-width: 0;
+        overflow-y: auto;
+        overflow-anchor: none;
+        padding-bottom: 24px;
+    }
+
+    .hero {
+        position: relative;
+        display: flex;
+        align-items: flex-end;
+        gap: 28px;
+        padding: 40px 32px 28px;
+        background:
+            radial-gradient(
+                120% 140% at 0% 0%,
+                color-mix(in oklab, var(--ambient) 75%, var(--accent-color) 25%),
+                transparent 70%
+            ),
+            linear-gradient(180deg, var(--ambient-2), transparent);
+    }
+
+    .back-btn {
+        display: none;
+    }
+
+    .hero-portrait {
+        width: 200px;
         flex-shrink: 0;
     }
 
-    .album-grid-wrap {
-        padding: 4px 16px 18px;
+    .hero-initial {
+        width: 100%;
+        aspect-ratio: 1;
+        border-radius: 999px;
+        display: grid;
+        place-items: center;
+        font-size: 72px;
+        font-weight: 700;
+        color: var(--text-primary);
+        background: linear-gradient(
+            140deg,
+            color-mix(in oklab, var(--ambient) 60%, var(--accent-color) 40%),
+            var(--ambient-2)
+        );
+        box-shadow: var(--picture-shadow-lg);
     }
 
-    .album-grid {
+    .hero-text {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
+    }
+
+    .hero-name {
+        font-size: 56px;
+        line-height: 1.02;
+        font-weight: 800;
+        letter-spacing: -0.035em;
+        color: var(--text-primary);
+        overflow-wrap: break-word;
+        min-width: 0;
+    }
+
+    .hero-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 18px;
+        font-size: 15px;
+        color: var(--text-secondary);
+    }
+
+    .hero-actions {
+        display: flex;
+        gap: 10px;
+        margin-top: 6px;
+    }
+
+    .btn-play,
+    .btn-shuffle {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 44px;
+        padding: 0 22px;
+        border-radius: 999px;
+        font-size: 15px;
+        font-weight: 600;
+        transition:
+            transform var(--dur-fast) var(--ease-out-quart),
+            background-color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .btn-play {
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+    }
+
+    .btn-play:hover {
+        background: var(--accent-color-hover);
+    }
+
+    .btn-shuffle {
+        background: color-mix(in oklab, var(--text-primary) 12%, transparent);
+        color: var(--text-primary);
+    }
+
+    .btn-shuffle:hover {
+        background: color-mix(in oklab, var(--text-primary) 18%, transparent);
+    }
+
+    .btn-play:active,
+    .btn-shuffle:active {
+        transform: scale(0.96);
+    }
+
+    .section-head {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        padding: 22px 32px 10px;
+        min-width: 0;
+    }
+
+    .section-title {
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.015em;
+        color: var(--text-primary);
+    }
+
+    .section-count {
+        font-size: 13.5px;
+        color: var(--text-muted);
+    }
+
+    .section-note {
+        font-size: 13.5px;
+        color: var(--text-muted);
+        min-width: 0;
+    }
+
+    .shelf-scroll {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
-        gap: 16px 14px;
+        grid-auto-flow: column;
+        grid-auto-columns: 148px;
+        gap: 14px;
+        overflow-x: auto;
+        padding: 2px 32px 8px;
+        scrollbar-width: thin;
     }
 
     .album-tile {
@@ -579,68 +891,91 @@
         padding: 6px;
         border-radius: var(--radius-md);
         cursor: pointer;
-        border: 1px solid transparent;
         content-visibility: auto;
-        contain-intrinsic-size: auto 176px;
+        contain-intrinsic-size: auto 200px;
         transition:
-            transform 180ms var(--ease-out-quart),
-            background-color 150ms var(--ease-out-quart),
-            border-color 150ms var(--ease-out-quart);
+            transform var(--dur-fast) var(--ease-out-quart),
+            background-color var(--dur-fast) var(--ease-out-quart);
     }
 
     .album-tile:hover {
         background: var(--bg-hover);
-        transform: translateY(-3px);
+        transform: translateY(-2px);
     }
 
     .album-tile.selected {
         background: var(--accent-soft);
-        border-color: var(--accent-ring);
-    }
-
-    .cover-box {
-        width: 100%;
+        box-shadow: inset 0 0 0 1px var(--accent-ring);
     }
 
     .album-title {
-        font-size: 12.5px;
-        font-weight: 500;
+        font-size: 13.5px;
+        font-weight: 600;
         color: var(--text-primary);
-        line-height: 1.3;
+        margin-top: 4px;
     }
 
     .album-sub {
-        font-size: 11.5px;
+        font-size: 12px;
+        min-height: 1.3em;
         color: var(--text-muted);
     }
 
-    .virtual-track-scroll {
-        flex: 1;
-        overflow-y: auto;
-        position: relative;
-        overflow-anchor: none;
-        contain: strict;
-        padding: 0 8px 14px;
+    .filter-note {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin: 14px 32px 0;
+        font-size: 13.5px;
+        color: var(--text-secondary);
+        min-width: 0;
     }
 
-    .virtual-track-inner {
-        position: relative;
-        width: 100%;
+    .clear-filter {
+        flex-shrink: 0;
+        min-height: 32px;
+        padding: 0 12px;
+        border-radius: 999px;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--accent-text);
+        background: var(--accent-soft);
+    }
+
+    .track-list {
+        width: auto;
+        margin: 0 20px;
+    }
+
+    .track-head {
+        align-items: center;
+        padding: 18px 12px 6px;
+    }
+
+    .feat-head {
+        border-top: 1px solid var(--border-subtle);
+    }
+
+    .mini-play {
+        margin-left: auto;
+        width: 32px;
+        height: 32px;
+        border-radius: 999px;
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        color: var(--accent-text);
+        background: var(--accent-soft);
     }
 
     .track-row {
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 100%;
         display: flex;
         align-items: center;
-        gap: 10px;
-        padding: 0 8px;
+        gap: 12px;
+        padding: 0 12px;
         border-radius: var(--radius-sm);
         cursor: pointer;
-        contain: layout style paint;
-        will-change: transform;
+        transition: background-color var(--dur-fast) var(--ease-out-quart);
     }
 
     .track-row:hover {
@@ -648,53 +983,66 @@
     }
 
     .track-row.current {
-        background: var(--accent-color-subtle);
+        background: var(--accent-soft);
     }
 
     .track-row.current .t-title,
     .track-row.current .t-num {
         color: var(--accent-text);
-        font-weight: 600;
     }
 
     .t-num {
         width: 24px;
         text-align: right;
-        font-size: 11.5px;
+        font-size: 13.5px;
         color: var(--text-muted);
         flex-shrink: 0;
     }
 
+    .t-cover {
+        flex-shrink: 0;
+        display: none;
+    }
+
     .t-info {
-        flex: 1;
+        flex: 1 1 0;
         min-width: 0;
     }
 
     .t-title {
-        font-size: 13px;
+        font-size: 15px;
         font-weight: 500;
         color: var(--text-primary);
     }
 
     .t-sub {
-        font-size: 11.5px;
+        font-size: 12px;
+        color: var(--text-muted);
+    }
+
+    .t-album {
+        flex: 0 1 30%;
+        min-width: 0;
+        font-size: 13.5px;
         color: var(--text-muted);
     }
 
     .love-btn {
-        width: 24px;
-        height: 24px;
-        border-radius: var(--radius-sm);
+        width: 32px;
+        height: 32px;
+        border-radius: 999px;
         display: grid;
         place-items: center;
+        flex-shrink: 0;
         color: var(--text-muted);
         opacity: 0;
-        flex-shrink: 0;
+        transition: opacity var(--dur-fast) var(--ease-out-quart);
     }
 
     .track-row:hover .love-btn,
     .track-row:focus-within .love-btn,
-    .love-btn.loved {
+    .love-btn.loved,
+    .love-btn:focus-visible {
         opacity: 1;
     }
 
@@ -703,156 +1051,189 @@
     }
 
     .t-dur {
-        font-size: 11.5px;
+        width: 44px;
+        text-align: right;
+        font-size: 13.5px;
         color: var(--text-muted);
         flex-shrink: 0;
     }
 
-    .empty-inline {
-        padding: 28px 12px;
-        text-align: center;
-        font-size: 12.5px;
-        color: var(--text-muted);
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .row-right {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        flex-shrink: 0;
-    }
-
-    .mobile-back-bar,
-    .mobile-more-btn,
-    :global(.mobile-chevron) {
+    .mobile-more-btn {
         display: none;
     }
 
+    .empty-inline {
+        padding: 32px;
+        text-align: center;
+        font-size: 13.5px;
+        color: var(--text-muted);
+    }
+
+    @media (max-width: 1100px) {
+        .t-album {
+            display: none;
+        }
+
+        .hero-name {
+            font-size: 44px;
+        }
+
+        .hero-portrait {
+            width: 160px;
+        }
+    }
+
+    /* ---------- Mobile master/detail ---------- */
     @media (max-width: 768px) {
-        .split-3 {
+        .artists-view {
             display: flex;
             flex-direction: column;
             overflow-x: clip;
-            max-width: 100%;
-            min-width: 0;
         }
 
-        .split-3:not(.mobile-detail) .mobile-back-bar,
-        .split-3:not(.mobile-detail) .pane-albums,
-        .split-3:not(.mobile-detail) .pane-right {
+        .artists-view:not(.mobile-detail) .detail,
+        .artists-view.mobile-detail .browse {
             display: none;
         }
 
-        .split-3.mobile-detail .pane-artists {
-            display: none;
-        }
-
-        .pane-artists {
+        .browse {
             flex: 1;
-            background: var(--bg-primary);
+            border-right: 0;
+            background: transparent;
         }
 
-        .list-row {
-            min-height: 46px;
-            padding: 8px 10px;
-            font-size: 14px;
+        .browse-head {
+            padding: 16px 16px 8px;
+        }
+
+        .browse-title {
+            font-size: 32px;
+        }
+
+        .jump-strip {
+            padding: 0 8px 6px;
         }
 
         .jump-pill {
-            min-width: 26px;
-            height: 26px;
-            font-size: 11px;
+            min-width: 44px;
+            height: 44px;
+            font-size: 15px;
         }
 
-        :global(.mobile-chevron) {
-            display: block;
-            color: var(--text-muted);
+        .browse-scroll {
+            padding: 0 6px;
         }
 
-        .mobile-back-bar {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 4px 12px 4px 6px;
-            background: var(--bg-side-pane);
-            border-bottom: 1px solid var(--border-subtle);
-            flex-shrink: 0;
+        .portrait {
+            width: 48px;
+            height: 48px;
         }
 
-        .mobile-back-btn {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            min-height: 44px;
-            padding: 0 8px;
-            color: var(--accent-text);
-            font-size: 14px;
-            font-weight: 500;
-            flex-shrink: 0;
-        }
-
-        .mobile-detail-title {
-            font-size: 14.5px;
-            font-weight: 500;
-            color: var(--text-primary);
-            min-width: 0;
-        }
-
-        /* Compact horizontal album strip above tracks on mobile detail */
-        .pane-albums {
-            height: auto;
-            flex-shrink: 0;
-            border-bottom: 1px solid var(--border-subtle);
-        }
-
-        .pane-albums .pane-head {
-            padding: 10px 14px 4px;
-        }
-
-        .album-grid-wrap {
-            overflow-x: auto;
-            overflow-y: hidden;
-            padding: 4px 12px 10px;
-        }
-
-        .album-grid {
-            display: flex;
-            flex-direction: row;
-            gap: 10px;
-        }
-
-        .album-tile {
-            flex: 0 0 112px;
-            width: 112px;
-        }
-
-        .pane-right {
+        .detail {
             flex: 1;
             min-height: 0;
-            background: var(--bg-primary);
         }
 
-        .pane-right .pane-head {
-            padding: 10px 14px 6px;
+        .hero {
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+            gap: 18px;
+            padding: 12px 20px 20px;
+            background:
+                radial-gradient(
+                    120% 90% at 50% 0%,
+                    color-mix(in oklab, var(--ambient) 65%, var(--accent-color) 35%),
+                    transparent 75%
+                ),
+                linear-gradient(180deg, var(--ambient-2), transparent);
         }
 
-        .mini-btn {
-            min-height: 34px;
-            padding: 4px 12px;
+        .back-btn {
+            display: grid;
+            place-items: center;
+            align-self: flex-start;
+            width: 44px;
+            height: 44px;
+            border-radius: 999px;
+            color: var(--text-primary);
+            background: color-mix(in oklab, var(--bg-primary) 35%, transparent);
         }
 
-        .mini-icon {
-            width: 36px;
-            height: 36px;
+        .hero-portrait {
+            width: min(56vw, 220px);
+        }
+
+        .hero-text {
+            align-items: center;
+            width: 100%;
+        }
+
+        .hero-name {
+            font-size: 32px;
+        }
+
+        .hero-meta {
+            justify-content: center;
+            font-size: 13.5px;
+        }
+
+        .hero-actions {
+            width: 100%;
+            max-width: 360px;
+        }
+
+        .btn-play,
+        .btn-shuffle {
+            flex: 1;
+            justify-content: center;
+            height: 48px;
+        }
+
+        .section-head {
+            padding: 18px 16px 8px;
+        }
+
+        .shelf-scroll {
+            grid-auto-columns: 132px;
+            gap: 10px;
+            padding: 2px 16px 8px;
+        }
+
+        .filter-note {
+            margin: 12px 16px 0;
+        }
+
+        .clear-filter {
+            min-height: 44px;
+        }
+
+        .track-list {
+            margin: 0 6px;
+        }
+
+        .track-head {
+            padding: 18px 10px 6px;
+        }
+
+        .mini-play {
+            width: 44px;
+            height: 44px;
+        }
+
+        .track-row {
+            gap: 12px;
+            padding: 0 0 0 10px;
         }
 
         .t-num,
-        .love-btn {
+        .love-btn,
+        .t-dur {
             display: none;
+        }
+
+        .t-cover {
+            display: block;
         }
 
         .mobile-more-btn {
@@ -860,7 +1241,7 @@
             place-items: center;
             width: 44px;
             height: 44px;
-            border-radius: 50%;
+            border-radius: 999px;
             color: var(--text-muted);
             flex-shrink: 0;
         }

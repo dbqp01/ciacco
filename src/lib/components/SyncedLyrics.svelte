@@ -189,13 +189,13 @@
     .lyric-line {
         width: 100%;
         text-align: left;
-        font-size: 26px;
+        font-size: 24px;
         font-weight: 500;
         line-height: 1.34;
         letter-spacing: -0.02em;
         color: var(--text-primary);
         padding: 4px 0;
-        opacity: 0.34;
+        opacity: 0.4;
         transform: scale(0.96);
         transform-origin: left center;
         will-change: transform, opacity;
@@ -294,7 +294,7 @@
         }
 
         .lyric-line {
-            font-size: 21px;
+            font-size: 20px;
             line-height: 1.38;
         }
 

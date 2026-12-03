@@ -452,7 +452,7 @@
     }
 
     .detail-col {
-        background: var(--bg-primary);
+        background: transparent;
         padding: 16px 20px;
         display: flex;
         flex-direction: column;

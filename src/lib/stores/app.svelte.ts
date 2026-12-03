@@ -37,7 +37,10 @@ import {
     updateSettingsCmd,
 } from '../api';
 import {
+    AMOLED_SURFACES,
+    ambientTokens,
     calibrateAccentTokens,
+    inkFloor,
     getThemePreset,
     type ThemePresetId,
 } from '../color';
@@ -66,6 +69,7 @@ const CUSTOM_PLAYLISTS_KEY = 'dopamine.customPlaylists.v1';
 const SETTINGS_STORAGE_KEY = 'dopamine.settings.v1';
 const THEME_PRESET_STORAGE_KEY = 'dopamine.themePreset.v1';
 const BACKDROP_MODE_KEY = 'dopamine.backdropMode.v1';
+const AMOLED_KEY = 'dopamine.amoled';
 const COVER_STYLE_KEY = 'dopamine.coverStyle.v1';
 // Musicolet-style playback session: queue, order, shuffle state and position survive
 // app death (Android WebView may be killed without a beforeunload), always restored paused.
@@ -215,6 +219,8 @@ class AppStore {
         loadStoredJson<NowPlayingBackdropMode>(BACKDROP_MODE_KEY, 'blurred'),
     );
     coverStyle = $state<CoverStyle>(loadStoredJson<CoverStyle>(COVER_STYLE_KEY, 'rounded'));
+    searchOpen = $state(false);
+    amoled = $state<boolean>(loadStoredJson<boolean>(AMOLED_KEY, false));
     dynamicAccentColor = $state<string | null>(null);
     systemPrefersDark = $state(
         typeof window !== 'undefined' && window.matchMedia
@@ -430,6 +436,7 @@ class AppStore {
             window.addEventListener('pagehide', () => this.savePlaybackSession());
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState === 'hidden') this.savePlaybackSession();
+                else void this.resyncAfterBackground();
             });
         }
     }
@@ -497,6 +504,20 @@ class AppStore {
         this.playback.positionMs = this.restorePositionMs;
     }
 
+    // Back from the background (another app took audio focus, then gave it back):
+    // the native side may have paused/resumed while JS was suspended, so pull the truth.
+    private async resyncAfterBackground(): Promise<void> {
+        if (!isTauriRuntime()) return;
+        try {
+            const state = await getPlaybackStateCmd();
+            this.mergeBackendPlaybackState(state);
+            if (state.isPlaying && !state.isPaused) this.ensurePolling();
+            else this.stopPolling();
+        } catch {
+            // Backend unavailable; the next poll or user action resyncs.
+        }
+    }
+
     private async handleMediaControlAction(action: string): Promise<void> {
         switch (action) {
             case 'next':
@@ -540,12 +561,14 @@ class AppStore {
         const root = document.documentElement;
         const mode = this.effectiveTheme;
         const preset = getThemePreset(this.themePresetId);
-        const surfaces = mode === 'dark' ? preset.dark : preset.light;
+        const amoled = mode === 'dark' && this.amoled;
+        const surfaces = amoled ? AMOLED_SURFACES : mode === 'dark' ? preset.dark : preset.light;
         const isDynamic = Boolean(this.settings.followAlbumCoverColor && this.dynamicAccentColor);
 
         root.dataset.theme = mode;
         root.dataset.preset = preset.id;
         root.dataset.coverStyle = this.coverStyle;
+        root.dataset.amoled = String(amoled);
 
         // Apply preset neutral surface & ink hierarchy
         root.style.setProperty('--bg-primary', surfaces.bgPrimary);
@@ -558,8 +581,9 @@ class AppStore {
         root.style.setProperty('--bg-hover', surfaces.bgHover);
         root.style.setProperty('--bg-active', surfaces.bgActive);
         root.style.setProperty('--text-primary', surfaces.textPrimary);
-        root.style.setProperty('--text-secondary', surfaces.textSecondary);
-        root.style.setProperty('--text-muted', surfaces.textMuted);
+        // Contrast floor: secondary/muted ink never drops below ~AA on any preset ground.
+        root.style.setProperty('--text-secondary', inkFloor(surfaces.textSecondary, mode === 'dark' ? 0.72 : 0.74));
+        root.style.setProperty('--text-muted', inkFloor(surfaces.textMuted, mode === 'dark' ? 0.58 : 0.62));
         root.style.setProperty('--border-subtle', surfaces.borderSubtle);
         root.style.setProperty('--border-strong', surfaces.borderStrong);
 
@@ -582,6 +606,17 @@ class AppStore {
         root.style.setProperty('--accent-text', tokens.accentText);
         root.style.setProperty('--accent-gradient-start', tokens.gradientStart);
         root.style.setProperty('--accent-gradient-end', tokens.gradientEnd);
+
+        const amb = ambientTokens(this.activeAccentColor, mode, amoled);
+        root.style.setProperty('--ambient', amb.ambient);
+        root.style.setProperty('--ambient-2', amb.ambient2);
+        root.style.setProperty('--ambient-soft', amb.ambientSoft);
+    }
+
+    setAmoled(on: boolean): void {
+        this.amoled = on;
+        saveStoredJson(AMOLED_KEY, on);
+        this.applyThemeToDom();
     }
 
     setThemePreset(id: ThemePresetId): void {

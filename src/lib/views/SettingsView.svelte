@@ -260,6 +260,21 @@
 
             <div class="setting-row">
                 <div>
+                    <div class="label">AMOLED black</div>
+                    <div class="desc">Pure black surfaces in dark mode. Saves battery on OLED screens.</div>
+                </div>
+                <Switch.Root
+                    class="dp-switch"
+                    checked={appStore.amoled}
+                    aria-label="AMOLED black"
+                    onCheckedChange={(checked) => appStore.setAmoled(checked)}
+                >
+                    <Switch.Thumb class="dp-switch-thumb" />
+                </Switch.Root>
+            </div>
+
+            <div class="setting-row">
+                <div>
                     <div class="label">Dynamic album cover accent</div>
                     <div class="desc">Automatically adapt accent color to the current album art.</div>
                 </div>
@@ -535,7 +550,7 @@
         overflow-y: auto;
         overflow-x: clip;
         padding: 20px 26px 36px;
-        background: var(--bg-primary);
+        background: transparent;
     }
 
     .settings-inner {

@@ -9,6 +9,7 @@
     import ShortcutsModal from './lib/components/ShortcutsModal.svelte';
     import Titlebar from './lib/components/Titlebar.svelte';
     import TrackContextMenu from './lib/components/TrackContextMenu.svelte';
+    import { isAndroidUA } from './lib/mobile';
     import { appStore } from './lib/stores/app.svelte';
     import type { NavSection } from './lib/types';
     import AlbumsView from './lib/views/AlbumsView.svelte';
@@ -45,6 +46,7 @@
         void appStore.themePresetId;
         void appStore.activeAccentColor;
         void appStore.coverStyle;
+        void appStore.amoled;
         appStore.applyThemeToDom();
     });
 
@@ -158,8 +160,7 @@
     {:else if appStore.activeSection === 'now-playing'}
         <NowPlayingView onBack={exitNowPlaying} />
     {:else}
-        <div class="app-shell">
-            <Titlebar onToggleSettings={toggleSettings} />
+        <div class="app-shell" class:android-ua={isAndroidUA}>
 
             {#if appStore.errorMessage}
                 <div class="error-banner" role="alert">
@@ -176,6 +177,7 @@
             {/if}
 
             <div class="workspace">
+                <Titlebar onToggleSettings={toggleSettings} />
                 <main class="main-stage">
                     {#key appStore.activeSection}
                         <div class="stage-view dp-view-enter">
@@ -246,6 +248,11 @@
         overflow-x: clip;
     }
 
+    .app-shell.android-ua {
+        --chrome-top: var(--safe-top);
+    }
+
+    /* The canvas breathes the playing cover's colour: a static wash, no blur, no repaint per frame. */
     .main-stage {
         flex: 1;
         min-width: 0;
@@ -255,7 +262,18 @@
         flex-direction: column;
         overflow: hidden;
         overflow-x: clip;
-        background: var(--bg-primary);
+        padding-top: var(--chrome-top);
+        background:
+            radial-gradient(90% 55% at 15% 0%, var(--ambient-soft), transparent 70%),
+            radial-gradient(70% 45% at 95% 5%, color-mix(in oklab, var(--ambient-2) 45%, transparent), transparent 70%),
+            var(--bg-primary);
+        transition: background-color var(--dur-slow) var(--ease-out-quart);
+    }
+
+    @media (max-width: 768px) {
+        .main-stage {
+            padding-top: var(--safe-top);
+        }
     }
 
     .stage-view {

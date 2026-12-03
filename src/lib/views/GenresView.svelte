@@ -363,7 +363,7 @@
     }
 
     .pane-center {
-        background: var(--bg-primary);
+        background: transparent;
     }
 
     .pane-head {
