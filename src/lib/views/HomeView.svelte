@@ -4,7 +4,9 @@
         ChevronRight,
         Clock,
         Flame,
-        Headphones,
+        AudioLines,
+        Disc3,
+        FolderPlus,
         Heart,
         MoreVertical,
         Play,
@@ -12,7 +14,7 @@
     } from 'lucide-svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
-    import EmptyState from '../components/EmptyState.svelte';
+    import { prefersReducedMotion } from '../mobile';
     import PlayingBars from '../components/PlayingBars.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Track } from '../types';
@@ -48,7 +50,7 @@
 
     function scrollRail(dir: -1 | 1) {
         if (!recentRailEl) return;
-        recentRailEl.scrollBy({ left: dir * 420, behavior: 'smooth' });
+        recentRailEl.scrollBy({ left: dir * 420, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
     }
 </script>
 
@@ -56,15 +58,32 @@
     <div class="home-inner">
         {#if appStore.tracks.length === 0 && !appStore.isLoadingLibrary}
             <div class="empty-home">
-                <EmptyState
-                    title="Welcome to Dopamine"
-                    description="Add your music folders to get Recently Played, Heavy Rotation, synced lyrics and a 10-band EQ."
-                    onaction={() => appStore.setSection('folders')}
-                >
-                    {#snippet icon()}
-                        <Headphones size={34} strokeWidth={1.3} />
-                    {/snippet}
-                </EmptyState>
+                <div class="empty-copy">
+                    <h1>Your music, your library</h1>
+                    <p class="empty-lede">
+                        Point Dopamine at the folders where your music lives. It reads the tags you
+                        already have, builds the covers, and keeps the queue where you left it.
+                    </p>
+                    <button class="hero-primary accent-transition" onclick={() => appStore.setSection('folders')}>
+                        <FolderPlus size={15} />
+                        <span>Add music folder</span>
+                    </button>
+                </div>
+
+                <ul class="empty-notes">
+                    <li>
+                        <Clock size={15} />
+                        <span>Recently played and heavy rotation, built from your listening</span>
+                    </li>
+                    <li>
+                        <Disc3 size={15} />
+                        <span>Cover art read from the files, not a placeholder</span>
+                    </li>
+                    <li>
+                        <AudioLines size={15} />
+                        <span>Synced lyrics and a 10-band equalizer</span>
+                    </li>
+                </ul>
             </div>
         {:else}
             <!-- Hero quick-actions strip -->
@@ -150,7 +169,6 @@
                                         artworkId={track.artworkId}
                                         alt={track.albumTitle || track.title}
                                         rounded="md"
-                                        shadow="sm"
                                     />
                                     <button
                                         class="card-play accent-transition"
@@ -206,7 +224,6 @@
                                         artworkId={track.artworkId}
                                         alt={track.albumTitle || track.title}
                                         rounded="md"
-                                        shadow="sm"
                                     />
                                     <span class="play-count-badge tabular-num">
                                         {track.playCount}×
@@ -340,12 +357,7 @@
         gap: 16px;
         padding: 20px 22px;
         border-radius: var(--radius-lg);
-        background: linear-gradient(
-            135deg,
-            var(--accent-soft) 0%,
-            var(--bg-side-pane) 58%
-        );
-        border: 1px solid var(--border-subtle);
+        background: var(--bg-side-pane);
     }
 
     h1 {
@@ -390,7 +402,6 @@
         font-size: 12.5px;
         font-weight: 600;
         white-space: nowrap;
-        box-shadow: var(--shadow-sm);
     }
 
     .hero-primary:hover:not(:disabled) {
@@ -414,7 +425,7 @@
 
     .hero-secondary:hover:not(:disabled) {
         border-color: var(--accent-ring);
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .home-section {
@@ -437,7 +448,7 @@
     }
 
     .section-title :global(.section-icon) {
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .section-title :global(.love-glyph) {
@@ -465,7 +476,7 @@
         padding: 4px 12px;
         border-radius: 999px;
         background: var(--accent-soft);
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-size: 12px;
         font-weight: 500;
     }
@@ -563,7 +574,7 @@
         top: 7px;
         padding: 2px 7px;
         border-radius: 999px;
-        font-size: 10.5px;
+        font-size: 11px;
         font-weight: 600;
         background: var(--bg-header);
         color: var(--text-primary);
@@ -627,7 +638,7 @@
     }
 
     .loved-row.current .loved-title {
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -688,7 +699,59 @@
         display: flex;
         align-items: center;
         justify-content: center;
+        gap: 56px;
         padding: 24px;
+        flex-wrap: wrap;
+    }
+
+    .empty-copy {
+        max-width: 430px;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 14px;
+    }
+
+    .empty-copy h1 {
+        font-size: 28px;
+        font-weight: 600;
+        letter-spacing: -0.025em;
+        line-height: 1.12;
+        text-wrap: balance;
+    }
+
+    .empty-lede {
+        font-size: 13.5px;
+        line-height: 1.55;
+        color: var(--text-secondary);
+        text-wrap: pretty;
+    }
+
+    .empty-notes {
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        max-width: 360px;
+        border-radius: var(--radius-lg);
+        background: var(--bg-side-pane);
+        padding: 6px;
+    }
+
+    .empty-notes li {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 14px;
+        border-radius: var(--radius-md);
+        font-size: 12.5px;
+        line-height: 1.4;
+        color: var(--text-secondary);
+    }
+
+    .empty-notes :global(svg) {
+        flex-shrink: 0;
+        color: var(--text-muted);
     }
 
     .mobile-more-btn {
@@ -711,6 +774,16 @@
         .hero-strip {
             padding: 16px;
             gap: 12px;
+        }
+
+        .empty-home {
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 24px;
+        }
+
+        .empty-copy h1 {
+            font-size: 24px;
         }
 
         h1 {

@@ -241,7 +241,7 @@
         padding: 4px 10px;
         border-radius: 999px;
         background: var(--accent-color-muted);
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-size: 11.5px;
         font-weight: 600;
     }
@@ -269,7 +269,7 @@
     }
 
     .retry-btn:hover {
-        border-color: var(--accent-color);
+        border-color: var(--accent-text);
     }
 
     .spinner {
@@ -277,7 +277,7 @@
         height: 24px;
         border-radius: 50%;
         border: 2px solid var(--border-strong);
-        border-top-color: var(--accent-color);
+        border-top-color: var(--accent-text);
         animation: spin 0.8s linear infinite;
     }
 

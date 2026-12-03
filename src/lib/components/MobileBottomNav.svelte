@@ -147,7 +147,7 @@
         }
 
         .mobile-bottom-nav :global(.m-nav-item.active) {
-            color: var(--accent-color);
+            color: var(--accent-text);
         }
 
         .m-nav-icon {

@@ -24,6 +24,7 @@ use walkdir::WalkDir;
 
 use crate::db::schema::{
     compute_album_key, deterministic_artwork_id, format_delimited, is_path_under_folder, safe_path,
+    PER_TRACK_ART_PREFIX,
 };
 use crate::db::{Database, DbError, DbResult};
 
@@ -178,11 +179,13 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
                     && existing_entry.file_size == file_size
                 {
                     unchanged_links.push((folder.id, existing_entry.track_id));
-                    if !existing_entry.album_key.is_empty()
-                        && !existing_artwork.contains(&existing_entry.album_key)
-                    {
-                        artwork_candidates
-                            .push((existing_entry.album_key.clone(), path.to_path_buf()));
+                    let art_key = if existing_entry.album_key.is_empty() {
+                        format!("{PER_TRACK_ART_PREFIX}{sp}")
+                    } else {
+                        existing_entry.album_key.clone()
+                    };
+                    if !existing_artwork.contains(&art_key) {
+                        artwork_candidates.push((art_key, path.to_path_buf()));
                     }
                     continue;
                 }
@@ -259,25 +262,41 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
     };
 
     // Phase 3: Deduplicate unseen albums and extract cover art ONCE per unique album_key.
-    let mut unique_artwork_jobs: Vec<(String, PathBuf)> = Vec::new();
-    for (album_key, sample_path) in artwork_candidates {
-        if !album_key.is_empty() && existing_artwork.insert(album_key.clone()) {
-            unique_artwork_jobs.push((album_key, sample_path));
+    // Collect several candidate tracks per album: one file may carry no embedded art while
+    // its siblings do, and the folder cover (if any) is found from any path in the folder.
+    const MAX_ART_CANDIDATES: usize = 12;
+    let mut artwork_jobs: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut push_candidate = |map: &mut HashMap<String, Vec<PathBuf>>, key: &str, path: PathBuf| {
+        if key.is_empty() || existing_artwork.contains(key) {
+            return;
         }
+        let list = map.entry(key.to_string()).or_default();
+        if list.len() < MAX_ART_CANDIDATES && !list.contains(&path) {
+            list.push(path);
+        }
+    };
+    for (album_key, sample_path) in artwork_candidates {
+        push_candidate(&mut artwork_jobs, &album_key, sample_path);
     }
     for track in &scanned_tracks {
-        if !track.album_key.is_empty() && existing_artwork.insert(track.album_key.clone()) {
-            unique_artwork_jobs.push((track.album_key.clone(), PathBuf::from(&track.path)));
-        }
+        // Untagged files have no AlbumKey; key their embedded art by path so singles
+        // still get a cover instead of the placeholder.
+        let key = if track.album_key.is_empty() {
+            format!("{PER_TRACK_ART_PREFIX}{}", track.safe_path)
+        } else {
+            track.album_key.clone()
+        };
+        push_candidate(&mut artwork_jobs, &key, PathBuf::from(&track.path));
     }
+    let unique_artwork_jobs: Vec<(String, Vec<PathBuf>)> = artwork_jobs.into_iter().collect();
 
     let new_artworks: Vec<(String, String)> = if unique_artwork_jobs.is_empty() {
         Vec::new()
     } else if unique_artwork_jobs.len() == 1 || num_workers == 1 {
         unique_artwork_jobs
             .iter()
-            .filter_map(|(album_key, sample_path)| {
-                extract_and_save_cover_art(sample_path, album_key, &cover_art_dir, None)
+            .filter_map(|(album_key, paths)| {
+                extract_album_cover(album_key, paths, &cover_art_dir)
                     .map(|artwork_id| (album_key.clone(), artwork_id))
             })
             .collect()
@@ -298,9 +317,9 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
                         if idx >= jobs_ref.len() {
                             break;
                         }
-                        let (album_key, sample_path) = &jobs_ref[idx];
+                        let (album_key, paths) = &jobs_ref[idx];
                         if let Some(artwork_id) =
-                            extract_and_save_cover_art(sample_path, album_key, cover_dir_ref, None)
+                            extract_album_cover(album_key, paths, cover_dir_ref)
                         {
                             local.push((album_key.clone(), artwork_id));
                         }
@@ -554,6 +573,32 @@ fn has_adjacent_lrc(audio_path: &Path) -> bool {
     lrc_path.exists()
 }
 
+/// Tries every candidate track of an album until one yields embedded art, then falls
+/// back to the folder cover next to the first existing candidate.
+fn extract_album_cover(
+    album_key: &str,
+    paths: &[PathBuf],
+    cover_art_dir: &Path,
+) -> Option<String> {
+    for path in paths {
+        if let Some(bytes) = read_embedded_art_from_file(path) {
+            if let Some(id) = save_cover_bytes(&bytes, album_key, cover_art_dir) {
+                return Some(id);
+            }
+        }
+    }
+    for path in paths {
+        if let Some(folder_cover) = find_folder_cover(path) {
+            if let Ok(bytes) = fs::read(&folder_cover) {
+                if let Some(id) = save_cover_bytes(&bytes, album_key, cover_art_dir) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Extracts embedded cover art (or folder cover art `cover.jpg`/`folder.jpg`/`front.jpg`),
 /// resizes to max 360px JPEG (quality 80) using fast `FilterType::Triangle`, writes
 /// `<cover_art_dir>/<ArtworkID>.jpg`, and returns `<ArtworkID>`.
@@ -573,7 +618,12 @@ pub(crate) fn extract_and_save_cover_art(
         return None;
     };
 
-    let decoded = image::load_from_memory(&raw_bytes).ok()?;
+    save_cover_bytes(&raw_bytes, album_key, cover_art_dir)
+}
+
+/// Resizes raw image bytes to a JPEG under `<cover_art_dir>/<ArtworkID>.jpg`.
+fn save_cover_bytes(raw_bytes: &[u8], album_key: &str, cover_art_dir: &Path) -> Option<String> {
+    let decoded = image::load_from_memory(raw_bytes).ok()?;
     let resized = if decoded.width() > COVER_MAX_DIMENSION || decoded.height() > COVER_MAX_DIMENSION
     {
         decoded.resize(

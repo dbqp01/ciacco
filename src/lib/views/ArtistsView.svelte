@@ -6,7 +6,7 @@
     import CoverArt from '../components/CoverArt.svelte';
     import EmptyState from '../components/EmptyState.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
-    import { isMobileViewport } from '../mobile';
+    import { isMobileViewport, prefersReducedMotion } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { Album, Artist, Track } from '../types';
 
@@ -140,7 +140,7 @@
 
     function jumpToLetter(letter: string) {
         const el = artistListEl?.querySelector<HTMLElement>(`[data-letter="${letter}"]`);
-        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        el?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
     }
 
     function playShuffled(list: Track[]) {
@@ -155,8 +155,8 @@
     <!-- Pane 1: Artists list -->
     <div class="pane pane-side pane-artists">
         <div class="pane-head">
+            <h1 class="pane-title">Artists</h1>
             <span class="pane-count tabular-num">{artists.length}</span>
-            <span class="pane-title">Artists</span>
         </div>
 
         {#if groupedArtists.length > 4}
@@ -285,7 +285,6 @@
                                     artworkId={album.artworkId}
                                     alt={album.title}
                                     rounded="sm"
-                                    shadow="sm"
                                 />
                             </div>
                             <div class="album-title truncate" title={album.title}>
@@ -436,22 +435,22 @@
     }
 
     .pane-count {
-        font-size: 14px;
+        font-size: 12px;
         font-weight: 500;
-        color: var(--accent-color);
+        color: var(--text-muted);
     }
 
     .pane-title {
-        font-size: 15px;
-        font-weight: 300;
-        letter-spacing: -0.005em;
-        color: var(--text-secondary);
+        font-size: 19px;
+        font-weight: 600;
+        letter-spacing: -0.018em;
+        color: var(--text-primary);
     }
 
     .clear-filter {
         margin-left: auto;
         font-size: 11.5px;
-        color: var(--accent-color);
+        color: var(--accent-text);
         padding: 2px 6px;
         border-radius: var(--radius-sm);
     }
@@ -508,17 +507,17 @@
     .jump-pill {
         min-width: 20px;
         height: 20px;
-        font-size: 10.5px;
+        font-size: 11px;
         font-weight: 600;
         color: var(--text-muted);
-        border-radius: 3px;
+        border-radius: var(--radius-sm);
         display: grid;
         place-items: center;
     }
 
     .jump-pill:hover {
         background: var(--accent-color-subtle);
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .pane-scroll {
@@ -530,7 +529,7 @@
     .letter-header {
         font-size: 16px;
         font-weight: 300;
-        color: var(--accent-color);
+        color: var(--accent-text);
         padding: 12px 8px 4px;
     }
 
@@ -553,7 +552,7 @@
 
     .list-row.selected {
         background: var(--accent-color-muted);
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -654,7 +653,7 @@
 
     .track-row.current .t-title,
     .track-row.current .t-num {
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -694,6 +693,7 @@
     }
 
     .track-row:hover .love-btn,
+    .track-row:focus-within .love-btn,
     .love-btn.loved {
         opacity: 1;
     }
@@ -789,7 +789,7 @@
             gap: 6px;
             min-height: 44px;
             padding: 0 8px;
-            color: var(--accent-color);
+            color: var(--accent-text);
             font-size: 14px;
             font-weight: 500;
             flex-shrink: 0;

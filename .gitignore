@@ -11,6 +11,7 @@ src-tauri/gen/
 
 # Hallmark & browser QA artifacts
 .hallmark/
+.taste-skill/
 .playwright-mcp/
 
 # OS & editor files

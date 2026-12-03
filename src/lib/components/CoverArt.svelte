@@ -76,7 +76,7 @@
     }
 
     .rounded-full {
-        border-radius: 9999px;
+        border-radius: 999px;
     }
 
     .shadow-sm {
@@ -100,10 +100,6 @@
         display: grid;
         place-items: center;
         color: var(--text-muted);
-        background: linear-gradient(
-            135deg,
-            var(--accent-soft) 0%,
-            var(--bg-cover) 72%
-        );
+        background: var(--bg-cover);
     }
 </style>

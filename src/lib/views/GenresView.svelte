@@ -122,8 +122,8 @@
     <!-- Pane 1: Genres -->
     <div class="pane pane-side pane-genres">
         <div class="pane-head">
+            <h1 class="pane-title">Genres</h1>
             <span class="pane-count tabular-num">{genres.length}</span>
-            <span class="pane-title">Genres</span>
         </div>
 
         <div class="pane-scroll">
@@ -229,7 +229,6 @@
                                 artworkId={album.artworkId}
                                 alt={album.title}
                                 rounded="sm"
-                                shadow="sm"
                             />
                             <div class="album-title truncate" title={album.title}>
                                 {album.title || 'Unknown Album'}
@@ -376,22 +375,22 @@
     }
 
     .pane-count {
-        font-size: 14px;
+        font-size: 12px;
         font-weight: 500;
-        color: var(--accent-color);
+        color: var(--text-muted);
     }
 
     .pane-title {
-        font-size: 15px;
-        font-weight: 300;
-        letter-spacing: -0.005em;
-        color: var(--text-secondary);
+        font-size: 19px;
+        font-weight: 600;
+        letter-spacing: -0.018em;
+        color: var(--text-primary);
     }
 
     .clear-filter {
         margin-left: auto;
         font-size: 11.5px;
-        color: var(--accent-color);
+        color: var(--accent-text);
         padding: 2px 6px;
         border-radius: var(--radius-sm);
     }
@@ -462,7 +461,7 @@
 
     .list-row.selected {
         background: var(--accent-color-muted);
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -559,7 +558,7 @@
 
     .track-row.current .t-title,
     .track-row.current .t-num {
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -599,6 +598,7 @@
     }
 
     .track-row:hover .love-btn,
+    .track-row:focus-within .love-btn,
     .love-btn.loved {
         opacity: 1;
     }
@@ -681,7 +681,7 @@
             gap: 6px;
             min-height: 44px;
             padding: 0 8px;
-            color: var(--accent-color);
+            color: var(--accent-text);
             font-size: 14px;
             font-weight: 500;
             flex-shrink: 0;

@@ -125,7 +125,7 @@
     }
 
     .sc-title :global(.sc-glyph) {
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     h2 {
@@ -160,11 +160,9 @@
     }
 
     h3 {
-        font-size: 11.5px;
+        font-size: 12px;
         font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        color: var(--accent-color);
+        color: var(--text-secondary);
     }
 
     .sc-list {
@@ -196,7 +194,7 @@
     }
 
     .plus {
-        font-size: 10px;
+        font-size: 11px;
         color: var(--text-muted);
     }
 

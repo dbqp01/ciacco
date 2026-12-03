@@ -346,12 +346,12 @@
     .count-accent {
         font-size: 14px;
         font-weight: 500;
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .back-btn {
         padding: 5px 4px;
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-size: 12px;
     }
 
@@ -485,7 +485,7 @@
 
     .track-row.current .title-text,
     .track-row.current .col-num {
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 

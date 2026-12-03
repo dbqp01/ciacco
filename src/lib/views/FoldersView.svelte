@@ -191,8 +191,8 @@
     <aside class="folder-pane">
         <div class="pane-head">
             <div class="head-left">
+                <h1 class="pane-title">Folders</h1>
                 <span class="pane-count">{folders.length}</span>
-                <span class="pane-title">Folders</span>
             </div>
             {#if folders.length > 0}
                 <button
@@ -514,16 +514,16 @@
     }
 
     .pane-count {
-        font-size: 14px;
+        font-size: 12px;
         font-weight: 500;
-        color: var(--accent-color);
+        color: var(--text-muted);
     }
 
     .pane-title {
-        font-size: 15px;
-        font-weight: 300;
-        letter-spacing: -0.005em;
-        color: var(--text-secondary);
+        font-size: 19px;
+        font-weight: 600;
+        letter-spacing: -0.018em;
+        color: var(--text-primary);
     }
 
     .browse-pill-btn {
@@ -583,7 +583,7 @@
     }
 
     .path-input:focus {
-        border-color: var(--accent-color);
+        border-color: var(--accent-text);
     }
 
     .add-submit {
@@ -631,7 +631,7 @@
 
     .root-row.active {
         background: var(--accent-color-muted);
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -650,7 +650,8 @@
         opacity: 0;
     }
 
-    .root-row:hover .rm-root-btn {
+    .root-row:hover .rm-root-btn,
+    .root-row:focus-within .rm-root-btn {
         opacity: 1;
     }
 
@@ -692,7 +693,7 @@
     }
 
     .up-row {
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -707,7 +708,7 @@
     }
 
     .folder-pane :global(.folder-glyph) {
-        color: var(--accent-color);
+        color: var(--accent-text);
         flex-shrink: 0;
     }
 
@@ -791,7 +792,7 @@
     }
 
     .nested-toggle input {
-        accent-color: var(--accent-color);
+        accent-color: var(--accent-text);
     }
 
     .play-btn {
@@ -852,7 +853,7 @@
 
     .track-row.current .t-title,
     .track-row.current .t-num {
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -892,6 +893,7 @@
     }
 
     .track-row:hover .love-btn,
+    .track-row:focus-within .love-btn,
     .love-btn.loved {
         opacity: 1;
     }
@@ -985,7 +987,7 @@
             gap: 6px;
             min-height: 44px;
             padding: 0 8px;
-            color: var(--accent-color);
+            color: var(--accent-text);
             font-size: 14px;
             font-weight: 500;
         }

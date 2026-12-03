@@ -64,8 +64,8 @@
 <section class="playlists-split" class:mobile-detail={mobileDetailOpen && Boolean(selectedCustom)}>
     <aside class="sidebar-col">
         <div class="pane-head">
+            <h1 class="pane-title">Playlists</h1>
             <span class="pane-count">{appStore.customPlaylists.length}</span>
-            <span class="pane-title">Playlists</span>
         </div>
 
         <form class="create-form" onsubmit={handleCreate}>
@@ -327,16 +327,16 @@
     }
 
     .pane-count {
-        font-size: 14px;
+        font-size: 12px;
         font-weight: 500;
-        color: var(--accent-color);
+        color: var(--text-muted);
     }
 
     .pane-title {
-        font-size: 15px;
-        font-weight: 300;
-        letter-spacing: -0.005em;
-        color: var(--text-secondary);
+        font-size: 19px;
+        font-weight: 600;
+        letter-spacing: -0.018em;
+        color: var(--text-primary);
     }
 
     h2 {
@@ -369,7 +369,7 @@
     }
 
     .name-input:focus {
-        border-color: var(--accent-color);
+        border-color: var(--accent-text);
     }
 
     .create-btn {
@@ -392,9 +392,7 @@
     }
 
     .section-divider {
-        font-size: 10.5px;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
+        font-size: 11.5px;
         color: var(--text-muted);
         padding: 10px 8px 4px;
     }
@@ -416,7 +414,7 @@
 
     .pl-item.active {
         background: var(--accent-color-muted);
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .pl-meta {
@@ -444,7 +442,8 @@
         opacity: 0;
     }
 
-    .pl-item:hover .del-btn {
+    .pl-item:hover .del-btn,
+    .pl-item:focus-within .del-btn {
         opacity: 1;
     }
 
@@ -489,7 +488,7 @@
     }
 
     .secondary-btn:hover {
-        border-color: var(--accent-color);
+        border-color: var(--accent-text);
     }
 
     .play-btn {
@@ -576,7 +575,7 @@
         padding: 4px 10px;
         border-radius: var(--radius-sm);
         background: var(--accent-color-muted);
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-size: 12px;
         font-weight: 500;
     }
@@ -615,7 +614,7 @@
 
     .track-row.current .t-title,
     .track-row.current .num {
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -658,7 +657,8 @@
         opacity: 0;
     }
 
-    .track-row:hover .rm-btn {
+    .track-row:hover .rm-btn,
+    .track-row:focus-within .rm-btn {
         opacity: 1;
     }
 
@@ -754,7 +754,7 @@
             gap: 6px;
             min-height: 44px;
             padding: 0 8px;
-            color: var(--accent-color);
+            color: var(--accent-text);
             font-size: 14px;
             font-weight: 500;
         }

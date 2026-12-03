@@ -632,7 +632,7 @@
         font-size: 11px;
         font-weight: 500;
         letter-spacing: 0.01em;
-        color: var(--accent-color);
+        color: var(--accent-text);
         background: var(--accent-soft);
         padding: 3px 10px;
         border-radius: 999px;
@@ -799,7 +799,7 @@
         }
 
         .mobile-np-icon.active {
-            color: var(--accent-color);
+            color: var(--accent-text);
             opacity: 1;
         }
 

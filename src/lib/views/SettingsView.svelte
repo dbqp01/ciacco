@@ -572,7 +572,7 @@
 
     .status-pill {
         font-size: 11.5px;
-        color: var(--accent-color);
+        color: var(--accent-text);
         background: var(--accent-soft);
         padding: 2px 9px;
         border-radius: 999px;
@@ -630,8 +630,8 @@
 
     .manual-toggle-btn:hover,
     .manual-toggle-btn.active {
-        border-color: var(--accent-color);
-        color: var(--accent-color);
+        border-color: var(--accent-text);
+        color: var(--accent-text);
     }
 
     .preset-block {
@@ -745,7 +745,7 @@
     }
 
     .text-input:focus {
-        border-color: var(--accent-color);
+        border-color: var(--accent-text);
     }
 
     .secondary-btn {
@@ -761,7 +761,7 @@
     }
 
     .secondary-btn:hover:not(:disabled) {
-        border-color: var(--accent-color);
+        border-color: var(--accent-text);
     }
 
     .folder-list {
@@ -839,7 +839,7 @@
 
     .setting-row :global(.dp-switch[data-state='checked']) {
         background: var(--accent-color);
-        border-color: var(--accent-color);
+        border-color: var(--accent-text);
     }
 
     .setting-row :global(.dp-switch-thumb) {

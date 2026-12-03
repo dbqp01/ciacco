@@ -457,6 +457,7 @@ export interface CalibratedAccentTokens {
     accentMuted: string; // slightly stronger tinted surface for selected items
     accentRing: string; // focus/selection ring
     onAccent: string; // WCAG-safe ink on accent buttons (#111114 or #ffffff)
+    accentText: string; // accent as text on the page ground; WCAG AA in both themes
     gradientStart: string;
     gradientEnd: string;
 }
@@ -552,11 +553,16 @@ export function calibrateAccentTokens(
         gradientEnd = rgbToHex(g2);
     }
 
+    // Accent text token: push lightness away from the ground until it reaches ~4.5:1.
+    const textL = mode === 'dark' ? Math.min(0.9, l + 0.16) : Math.max(0.3, l - 0.14);
+    const accentText = rgbToHex(oklchToSrgbGamutMapped({ l: textL, c:Math.min(0.2, c), h }));
+
     return {
         accent: rgbToHex(baseRgb),
         accentHover: rgbToHex(hoverRgb),
         accentSoft: rgbaString(baseRgb, mode === 'dark' ? 0.11 : 0.09),
         accentMuted: rgbaString(baseRgb, mode === 'dark' ? 0.19 : 0.15),
+        accentText,
         accentRing: rgbaString(baseRgb, mode === 'dark' ? 0.46 : 0.38),
         onAccent,
         gradientStart,

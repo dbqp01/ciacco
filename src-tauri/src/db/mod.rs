@@ -352,7 +352,7 @@ impl Database {
                 COALESCE(t.DateAdded, 0),
                 COALESCE(t.DateLastPlayed, 0),
                 COALESCE(t.HasLyrics, 0),
-                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = CASE WHEN COALESCE(t.AlbumKey, '') = '' THEN '!track!' || COALESCE(t.SafePath, '') ELSE t.AlbumKey END LIMIT 1),
                 t.ReplayGainTrackGain,
                 t.ReplayGainTrackPeak,
                 t.ReplayGainAlbumGain,
@@ -407,7 +407,7 @@ impl Database {
                     COALESCE(t.DateAdded, 0),
                     COALESCE(t.DateLastPlayed, 0),
                     COALESCE(t.HasLyrics, 0),
-                    (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                    (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = CASE WHEN COALESCE(t.AlbumKey, '') = '' THEN '!track!' || COALESCE(t.SafePath, '') ELSE t.AlbumKey END LIMIT 1),
                     t.ReplayGainTrackGain,
                     t.ReplayGainTrackPeak,
                     t.ReplayGainAlbumGain,
@@ -453,7 +453,7 @@ impl Database {
                     COALESCE(t.DateAdded, 0),
                     COALESCE(t.DateLastPlayed, 0),
                     COALESCE(t.HasLyrics, 0),
-                    (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                    (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = CASE WHEN COALESCE(t.AlbumKey, '') = '' THEN '!track!' || COALESCE(t.SafePath, '') ELSE t.AlbumKey END LIMIT 1),
                     t.ReplayGainTrackGain,
                     t.ReplayGainTrackPeak,
                     t.ReplayGainAlbumGain,
@@ -618,7 +618,7 @@ impl Database {
                 COALESCE(t.DateAdded, 0),
                 COALESCE(t.DateLastPlayed, 0),
                 COALESCE(t.HasLyrics, 0),
-                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = CASE WHEN COALESCE(t.AlbumKey, '') = '' THEN '!track!' || COALESCE(t.SafePath, '') ELSE t.AlbumKey END LIMIT 1),
                 t.ReplayGainTrackGain,
                 t.ReplayGainTrackPeak,
                 t.ReplayGainAlbumGain,
@@ -669,7 +669,7 @@ impl Database {
                 COALESCE(t.DateAdded, 0),
                 COALESCE(t.DateLastPlayed, 0),
                 COALESCE(t.HasLyrics, 0),
-                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = CASE WHEN COALESCE(t.AlbumKey, '') = '' THEN '!track!' || COALESCE(t.SafePath, '') ELSE t.AlbumKey END LIMIT 1),
                 t.ReplayGainTrackGain,
                 t.ReplayGainTrackPeak,
                 t.ReplayGainAlbumGain,
@@ -717,7 +717,7 @@ impl Database {
                 COALESCE(t.DateAdded, 0),
                 COALESCE(t.DateLastPlayed, 0),
                 COALESCE(t.HasLyrics, 0),
-                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = CASE WHEN COALESCE(t.AlbumKey, '') = '' THEN '!track!' || COALESCE(t.SafePath, '') ELSE t.AlbumKey END LIMIT 1),
                 t.ReplayGainTrackGain,
                 t.ReplayGainTrackPeak,
                 t.ReplayGainAlbumGain,
@@ -1096,12 +1096,18 @@ impl Database {
     pub(crate) fn load_existing_album_artwork_keys(&self) -> DbResult<HashSet<String>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT COALESCE(AlbumKey, '') FROM AlbumArtwork WHERE ArtworkID IS NOT NULL AND ArtworkID != ''",
+            "SELECT COALESCE(AlbumKey, ''), COALESCE(ArtworkID, '') FROM AlbumArtwork WHERE ArtworkID IS NOT NULL AND ArtworkID != ''",
         )?;
+        let cover_dir = self.cover_art_dir();
         let keys = stmt
-            .query_map([], |row| col_string(row, 0))?
+            .query_map([], |row| Ok((col_string(row, 0)?, col_string(row, 1)?)))?
             .filter_map(Result::ok)
-            .filter(|k| !k.is_empty())
+            .filter(|(key, artwork_id)| {
+                // A row whose cached JPEG vanished (cleared cache, moved profile) is not
+                // "existing": re-extract it on the next scan so covers self-heal.
+                !key.is_empty() && cover_dir.join(format!("{artwork_id}.jpg")).is_file()
+            })
+            .map(|(key, _)| key)
             .collect();
         Ok(keys)
     }

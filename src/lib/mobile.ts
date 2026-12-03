@@ -13,3 +13,9 @@ export function isMobileViewport(): boolean {
 export function isMobile(): boolean {
     return isAndroidUA || isMobileViewport();
 }
+
+/** CSS `prefers-reduced-motion` is ignored by explicit `behavior: 'smooth'`; gate JS scrolling with this. */
+export function prefersReducedMotion(): boolean {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+}

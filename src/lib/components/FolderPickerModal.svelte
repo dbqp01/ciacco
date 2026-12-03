@@ -304,7 +304,7 @@
     }
 
     .fp-title-wrap :global(.fp-glyph) {
-        color: var(--accent-color);
+        color: var(--accent-text);
         flex-shrink: 0;
     }
 
@@ -365,7 +365,7 @@
     .fp-chip.active {
         background: var(--accent-soft);
         border-color: var(--accent-ring);
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .fp-path-bar {
@@ -393,8 +393,8 @@
     }
 
     .fp-up-btn:hover:not(:disabled) {
-        border-color: var(--accent-color);
-        color: var(--accent-color);
+        border-color: var(--accent-text);
+        color: var(--accent-text);
     }
 
     .fp-up-btn:disabled {
@@ -432,7 +432,7 @@
     .fp-manual-toggle.active {
         background: var(--bg-elevated);
         border-color: var(--border-subtle);
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .fp-manual-form {
@@ -460,7 +460,7 @@
     }
 
     .fp-manual-input:focus {
-        border-color: var(--accent-color);
+        border-color: var(--accent-text);
     }
 
     .fp-manual-btn {
@@ -478,7 +478,7 @@
     .fp-manual-btn.accent {
         background: var(--accent-soft);
         border-color: var(--accent-ring);
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .fp-body {
@@ -515,7 +515,7 @@
     }
 
     .fp-row :global(.fp-row-icon) {
-        color: var(--accent-color);
+        color: var(--accent-text);
         flex-shrink: 0;
     }
 

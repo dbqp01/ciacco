@@ -67,6 +67,20 @@ const SETTINGS_STORAGE_KEY = 'dopamine.settings.v1';
 const THEME_PRESET_STORAGE_KEY = 'dopamine.themePreset.v1';
 const BACKDROP_MODE_KEY = 'dopamine.backdropMode.v1';
 const COVER_STYLE_KEY = 'dopamine.coverStyle.v1';
+// Musicolet-style playback session: queue, order, shuffle state and position survive
+// app death (Android WebView may be killed without a beforeunload), always restored paused.
+const PLAYBACK_SESSION_KEY = '{{SECRET_8nq2wz3r}}';
+const MAX_STORED_QUEUE = 4000;
+
+interface StoredPlaybackSession {
+    queuePaths: string[];
+    originalPaths: string[];
+    queueIndex: number;
+    trackPath: string | null;
+    isShuffled: boolean;
+    loopMode: LoopMode;
+    positionMs: number;
+}
 
 export const DEFAULT_EQ: EqSettings = {
     enabled: false,
@@ -181,6 +195,8 @@ class AppStore {
     private advancingTrack = false;
     private playRecordedForTrackId: number | null = null;
     private unlistenMediaControl: UnlistenFn | null = null;
+    private restorePositionMs = 0;
+    private lastSessionSaveMs = 0;
 
     // Sleep Timer
     sleepTimerMode = $state<SleepTimerMode>('off');
@@ -407,6 +423,78 @@ class AppStore {
         this.applyThemeToDom();
 
         await this.loadLibrary();
+        this.restorePlaybackSession();
+
+        // Android WebView can be killed without any unload hook; flush while hidden too.
+        if (typeof window !== 'undefined') {
+            window.addEventListener('pagehide', () => this.savePlaybackSession());
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'hidden') this.savePlaybackSession();
+            });
+        }
+    }
+
+    // --- Playback session persistence (Musicolet-style) ---
+
+    private savePlaybackSession(): void {
+        const { queue, queueIndex, currentTrack, isShuffled, loopMode } = this.playback;
+        if (!currentTrack) return;
+        // Prefer the pending restore offset: after a restore the backend may briefly
+        // report position 0 while the UI already shows the saved spot.
+        const positionMs = this.restorePositionMs > 0 ? this.restorePositionMs : this.playback.positionMs;
+        const session: StoredPlaybackSession = {
+            queuePaths: queue.slice(0, MAX_STORED_QUEUE).map((t) => t.path),
+            originalPaths: this.originalQueue.slice(0, MAX_STORED_QUEUE).map((t) => t.path),
+            queueIndex: queueIndex ?? 0,
+            trackPath: currentTrack.path,
+            isShuffled,
+            loopMode,
+            positionMs: Math.round(positionMs),
+        };
+        saveStoredJson(PLAYBACK_SESSION_KEY, session);
+    }
+
+    private maybeSavePlaybackSession(): void {
+        const now = performance.now();
+        if (now - this.lastSessionSaveMs < 10000) return;
+        this.lastSessionSaveMs = now;
+        this.savePlaybackSession();
+    }
+
+    private restorePlaybackSession(): void {
+        const stored = loadStoredJson<StoredPlaybackSession | null>(PLAYBACK_SESSION_KEY, null);
+        if (!stored || !stored.trackPath) return;
+
+        const byPath = new Map(this.tracks.map((t) => [this.normalizeTrackPath(t.path), t]));
+        const resolve = (paths: string[]) =>
+            paths
+                .map((p) => byPath.get(this.normalizeTrackPath(p)))
+                .filter((t): t is Track => Boolean(t));
+
+        const currentPathNorm = this.normalizeTrackPath(stored.trackPath);
+        const queue = resolve(stored.queuePaths);
+        const current = byPath.get(currentPathNorm);
+        if (!current) return;
+        if (queue.length === 0) queue.push(current);
+
+        this.playback.queue = queue;
+        const matchIdx = queue.findIndex(
+            (t) => this.normalizeTrackPath(t.path) === currentPathNorm,
+        );
+        this.playback.queueIndex = matchIdx >= 0 ? matchIdx : Math.min(stored.queueIndex, queue.length - 1);
+        this.originalQueue = resolve(stored.originalPaths);
+        this.playback.isShuffled = stored.isShuffled;
+        this.playback.loopMode = stored.loopMode;
+        this.playback.currentTrack = current;
+        this.playback.durationMs = current.durationMs;
+        this.playback.isPlaying = false;
+        this.playback.isPaused = true;
+
+        // Restored paused: the backend has nothing loaded, so remember the offset and
+        // apply it once the user presses play.
+        const maxPos = current.durationMs > 0 ? current.durationMs - 1000 : 0;
+        this.restorePositionMs = Math.max(0, Math.min(stored.positionMs, maxPos));
+        this.playback.positionMs = this.restorePositionMs;
     }
 
     private async handleMediaControlAction(action: string): Promise<void> {
@@ -491,6 +579,7 @@ class AppStore {
         root.style.setProperty('--accent-color-muted', tokens.accentMuted);
         root.style.setProperty('--accent-ring', tokens.accentRing);
         root.style.setProperty('--color-on-accent', tokens.onAccent);
+        root.style.setProperty('--accent-text', tokens.accentText);
         root.style.setProperty('--accent-gradient-start', tokens.gradientStart);
         root.style.setProperty('--accent-gradient-end', tokens.gradientEnd);
     }
@@ -889,9 +978,11 @@ class AppStore {
 
     private async startTrackInternal(track: Track): Promise<void> {
         this.playRecordedForTrackId = null;
+        const pendingSeek = this.restorePositionMs;
+        this.restorePositionMs = 0;
         this.playback.currentTrack = track;
         this.playback.durationMs = track.durationMs;
-        this.playback.positionMs = 0;
+        this.playback.positionMs = pendingSeek;
         this.playback.isPlaying = true;
         this.playback.isPaused = false;
 
@@ -899,6 +990,10 @@ class AppStore {
             try {
                 const state = await playTrackCmd(track);
                 this.mergeBackendPlaybackState(state);
+                if (pendingSeek > 0) {
+                    const seeked = await seekPlaybackCmd(pendingSeek);
+                    this.mergeBackendPlaybackState(seeked);
+                }
             } catch (err) {
                 this.errorMessage = err instanceof Error ? err.message : String(err);
                 this.playback.isPlaying = false;
@@ -907,6 +1002,7 @@ class AppStore {
 
         this.ensurePolling();
         this.preloadNextIfNeeded();
+        this.savePlaybackSession();
         void this.refreshTrackSideEffects(track);
         void this.syncDiscordPresence(true);
     }
@@ -1035,8 +1131,15 @@ class AppStore {
                 }
             }
             this.stopPolling();
+            this.savePlaybackSession();
             void this.syncDiscordPresence(true);
         } else {
+            // A session restored after app restart has no track loaded in the backend:
+            // start it at the saved position instead of a no-op resume.
+            if (this.restorePositionMs > 0 && this.playback.currentTrack) {
+                await this.startTrackInternal(this.playback.currentTrack);
+                return;
+            }
             this.playback.isPlaying = true;
             this.playback.isPaused = false;
             if (isTauriRuntime()) {
@@ -1154,6 +1257,7 @@ class AppStore {
 
     async seek(positionMs: number): Promise<void> {
         const clamped = Math.max(0, Math.min(positionMs, this.playback.durationMs || positionMs));
+        if (this.restorePositionMs > 0) this.restorePositionMs = clamped;
         this.playback.positionMs = clamped;
         this.lastTickMs = performance.now();
         if (isTauriRuntime()) {
@@ -1221,6 +1325,7 @@ class AppStore {
                 : 0;
         }
         this.preloadNextIfNeeded();
+        this.savePlaybackSession();
     }
 
     cycleLoopMode(): void {
@@ -1228,6 +1333,7 @@ class AppStore {
         const nextIdx = (order.indexOf(this.playback.loopMode) + 1) % order.length;
         this.playback.loopMode = order[nextIdx];
         this.preloadNextIfNeeded();
+        this.savePlaybackSession();
     }
 
     private preloadNextIfNeeded(): void {
@@ -1295,6 +1401,7 @@ class AppStore {
                     }
                     return;
                 }
+                this.maybeSavePlaybackSession();
             } catch {
                 // ignore transient poll errors
             }

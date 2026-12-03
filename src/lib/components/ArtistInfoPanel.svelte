@@ -342,7 +342,7 @@
         height: 24px;
         border-radius: 50%;
         border: 2px solid var(--border-strong);
-        border-top-color: var(--accent-color);
+        border-top-color: var(--accent-text);
         animation: spin 0.8s linear infinite;
     }
 

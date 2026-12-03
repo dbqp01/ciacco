@@ -290,7 +290,7 @@
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .nav-tabs {
@@ -303,12 +303,15 @@
         position: relative;
         display: flex;
         align-items: center;
-        padding: 0 20px;
+        margin: 9px 2px;
+        padding: 0 14px;
+        border-radius: var(--radius-md);
         font-size: 13.5px;
         font-weight: 400;
-        letter-spacing: 0.005em;
-        color: var(--text-muted);
-        border-bottom: 2px solid transparent;
+        color: var(--text-secondary);
+        transition:
+            background-color var(--dur-fast) var(--ease-out-quart),
+            color var(--dur-fast) var(--ease-out-quart);
     }
 
     .nav-tab:hover {
@@ -318,8 +321,8 @@
 
     .nav-tab.active {
         color: var(--text-primary);
-        font-weight: 500;
-        border-bottom-color: var(--accent-color);
+        font-weight: 600;
+        background: var(--bg-active);
     }
 
     .drag-spacer {
@@ -407,7 +410,7 @@
     }
 
     .right-cluster :global(.tool-btn.active) {
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .win-controls {
@@ -491,7 +494,7 @@
         }
 
         .mobile-search-trigger.has-query {
-            color: var(--accent-color);
+            color: var(--accent-text);
         }
 
         .right-cluster :global(.tool-btn) {

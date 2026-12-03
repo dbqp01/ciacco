@@ -316,6 +316,10 @@ pub fn format_delimited(values: &[String]) -> String {
     out
 }
 
+/// `AlbumArtwork.AlbumKey` prefix for untagged files (no album tag), keyed by `SafePath`.
+/// Keep in sync with the `'!track!'` SQL literals in `db/mod.rs`.
+pub const PER_TRACK_ART_PREFIX: &str = "!track!";
+
 /// Computes a deterministic legacy-compatible `AlbumKey` from album title and album artists.
 /// Format mirrors legacy Dopamine: `;AlbumTitle;;AlbumArtist1;;AlbumArtist2;`.
 pub fn compute_album_key(album_title: &str, album_artists: &[String], artists: &[String]) -> String {

@@ -87,7 +87,6 @@
                         alt={track?.albumTitle || track?.title || 'Nothing playing'}
                         size={42}
                         rounded="sm"
-                        shadow="sm"
                     />
                 </div>
                 <div class="mini-meta">
@@ -188,7 +187,6 @@
                                 alt={track.albumTitle || track.title}
                                 size={56}
                                 rounded="sm"
-                                shadow="sm"
                             />
                         </div>
                     {/key}
@@ -434,8 +432,7 @@
     }
 
     .playback-pane.translucent {
-        background: color-mix(in oklab, var(--bg-footer) 62%, transparent);
-        backdrop-filter: blur(22px) saturate(1.2);
+        background: var(--bg-footer);
     }
 
     .controls-row {
@@ -477,7 +474,7 @@
     }
 
     .np-strip :global(.np-icon-btn.active) {
-        color: var(--accent-color);
+        color: var(--accent-text);
         background: var(--accent-color-subtle);
     }
 
@@ -554,7 +551,7 @@
     }
 
     .zone-center :global(.ctrl-btn.active) {
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .play-btn {
@@ -638,7 +635,7 @@
     }
 
     .playback-pane :global(.icon-btn.active) {
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .playback-pane :global(.timer-trigger) {
@@ -659,7 +656,7 @@
     }
 
     .playback-pane :global(.timer-trigger.active) {
-        color: var(--accent-color);
+        color: var(--accent-text);
         background: var(--accent-soft);
     }
 
@@ -839,7 +836,7 @@
         }
 
         .mini-ctrl-btn.primary {
-            color: var(--accent-color);
+            color: var(--accent-text);
         }
 
         /* Now Playing mode: spacious thumb-friendly transport bar */

@@ -265,7 +265,7 @@
     }
 
     .ctx-hint {
-        font-size: 10.5px;
+        font-size: 11px;
         color: var(--text-muted);
     }
 

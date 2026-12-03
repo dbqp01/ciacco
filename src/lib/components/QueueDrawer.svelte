@@ -150,8 +150,7 @@
     .queue-drawer {
         width: 326px;
         flex-shrink: 0;
-        background: color-mix(in oklab, var(--bg-side-pane) 92%, transparent);
-        backdrop-filter: blur(20px);
+        background: var(--bg-side-pane);
         border-left: 1px solid var(--border-subtle);
         display: flex;
         flex-direction: column;
@@ -233,7 +232,7 @@
     }
 
     .save-input:focus {
-        border-color: var(--accent-color);
+        border-color: var(--accent-text);
     }
 
     .save-submit {
@@ -317,7 +316,7 @@
     }
 
     .queue-item.current .title {
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -339,7 +338,8 @@
         transition: opacity 140ms var(--ease-out-quart);
     }
 
-    .queue-item:hover .item-controls {
+    .queue-item:hover .item-controls,
+    .queue-item:focus-within .item-controls {
         opacity: 1;
     }
 

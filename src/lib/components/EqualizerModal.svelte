@@ -272,7 +272,7 @@
     }
 
     .eq-title-wrap :global(.eq-glyph) {
-        color: var(--accent-color);
+        color: var(--accent-text);
         flex-shrink: 0;
     }
 
@@ -320,7 +320,7 @@
 
     .enable-toggle :global(.dp-switch[data-state='checked']) {
         background: var(--accent-color);
-        border-color: var(--accent-color);
+        border-color: var(--accent-text);
     }
 
     .enable-toggle :global(.dp-switch-thumb) {
@@ -409,7 +409,7 @@
         flex-direction: column;
         justify-content: space-between;
         padding: 20px 4px 20px 0;
-        font-size: 10px;
+        font-size: 11px;
         color: var(--text-muted);
         text-align: right;
         flex-shrink: 0;
@@ -430,13 +430,13 @@
     }
 
     .band-db {
-        font-size: 10.5px;
+        font-size: 11px;
         color: var(--text-muted);
         min-height: 15px;
     }
 
     .band-db.boosted {
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 500;
     }
 
@@ -505,7 +505,7 @@
     }
 
     .band-freq {
-        font-size: 10.5px;
+        font-size: 11px;
         color: var(--text-muted);
     }
 
@@ -539,7 +539,7 @@
     .cf-readout {
         font-size: 12px;
         font-weight: 600;
-        color: var(--accent-color);
+        color: var(--accent-text);
     }
 
     .crossfade-section :global(.cf-slider-root) {

@@ -74,8 +74,8 @@
     <div class="grid-pane">
         <div class="pane-head">
             <div class="head-left">
+                <h1 class="pane-title">Albums</h1>
                 <span class="pane-count tabular-num">{albums.length}</span>
-                <span class="pane-title">Albums</span>
             </div>
 
             <Select.Root
@@ -156,7 +156,6 @@
                                     artworkId={album.artworkId}
                                     alt={album.title}
                                     rounded="sm"
-                                    shadow="sm"
                                 />
                                 <button
                                     class="hover-play accent-transition"
@@ -200,7 +199,6 @@
                     alt={selectedAlbum.title}
                     size={96}
                     rounded="sm"
-                    shadow="sm"
                 />
                 <div class="hero-meta">
                     <h2 class="truncate" title={selectedAlbum.title}>
@@ -328,16 +326,16 @@
     }
 
     .pane-count {
-        font-size: 14px;
+        font-size: 12px;
         font-weight: 500;
-        color: var(--accent-color);
+        color: var(--text-muted);
     }
 
     .pane-title {
-        font-size: 15px;
-        font-weight: 300;
-        letter-spacing: -0.005em;
-        color: var(--text-secondary);
+        font-size: 19px;
+        font-weight: 600;
+        letter-spacing: -0.018em;
+        color: var(--text-primary);
     }
 
     .grid-scroll {
@@ -527,7 +525,7 @@
 
     .track-row.current .t-title,
     .track-row.current .t-num {
-        color: var(--accent-color);
+        color: var(--accent-text);
         font-weight: 600;
     }
 
@@ -566,6 +564,7 @@
     }
 
     .track-row:hover .love-btn,
+    .track-row:focus-within .love-btn,
     .love-btn.loved {
         opacity: 1;
     }
@@ -665,7 +664,7 @@
             border-radius: var(--radius-md);
             font-size: 14px;
             font-weight: 500;
-            color: var(--accent-color);
+            color: var(--accent-text);
         }
 
         .album-hero {
