@@ -98,6 +98,7 @@
     --font-mono: 'Cascadia Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     --ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-out-soft: cubic-bezier(0.33, 1, 0.68, 1);
+    --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
     --dur-fast: 120ms;
     --dur-med: 200ms;
     --dur-slow: 320ms;
@@ -420,12 +421,24 @@ a {
     }
 }
 
+/* Now Playing rises like a sheet and settles: the immersion should feel entered. */
+@keyframes dp-immersion-in {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 26px, 0) scale(0.985);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+}
+
 .dp-view-enter {
     animation: dp-view-enter 210ms var(--ease-out-quart) both;
 }
 
 .dp-np-enter {
-    animation: dp-view-enter 230ms var(--ease-out-quart) both;
+    animation: dp-immersion-in 340ms var(--ease-out-quart) both;
 }
 
 .dp-cover-crossfade {

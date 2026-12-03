@@ -8,8 +8,10 @@
         Minus,
         SlidersVertical,
         Square,
+        Star,
         X,
     } from 'lucide-svelte';
+    import { onMount } from 'svelte';
     import {
         closeWindow,
         formatTrackArtist,
@@ -42,6 +44,70 @@
 
     let coverLightboxOpen = $state(false);
 
+    // Legacy immersion: the chrome retreats after five idle seconds, the art stays.
+    const IDLE_MS = 5000;
+    let chromeIdle = $state(false);
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    function wakeChrome() {
+        if (chromeIdle) chromeIdle = false;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+            if (!appStore.queueDrawerOpen && !appStore.eqModalOpen) chromeIdle = true;
+        }, IDLE_MS);
+    }
+
+    onMount(() => {
+        wakeChrome();
+        window.addEventListener('pointermove', wakeChrome, { passive: true });
+        window.addEventListener('pointerdown', wakeChrome, { passive: true });
+        window.addEventListener('keydown', wakeChrome);
+        return () => {
+            if (idleTimer) clearTimeout(idleTimer);
+            window.removeEventListener('pointermove', wakeChrome);
+            window.removeEventListener('pointerdown', wakeChrome);
+            window.removeEventListener('keydown', wakeChrome);
+        };
+    });
+
+    function rateTrack(event: MouseEvent, star: number) {
+        if (!track) return;
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+        const half = event.clientX < rect.left + rect.width / 2;
+        const value = (star - 1) * 2 + (half ? 1 : 2);
+        void appStore.setTrackRatingValue(track, value === track.rating ? 0 : value);
+    }
+
+    function starFill(star: number): number {
+        const rating = track?.rating ?? 0;
+        if (rating >= star * 2) return 100;
+        if (rating >= star * 2 - 1) return 50;
+        return 0;
+    }
+
+    // Mobile: a horizontal swipe moves between the four Now Playing panels.
+    let touchX = 0;
+    let touchY = 0;
+
+    function onNpTouchStart(event: TouchEvent) {
+        const touch = event.touches[0];
+        if (!touch) return;
+        touchX = touch.clientX;
+        touchY = touch.clientY;
+    }
+
+    function onNpTouchEnd(event: TouchEvent) {
+        const touch = event.changedTouches[0];
+        if (!touch) return;
+        const dx = touch.clientX - touchX;
+        const dy = touch.clientY - touchY;
+        if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+        const idx = mobileTabs.findIndex((tab) => tab.id === appStore.nowPlayingTab);
+        if (idx < 0) return;
+        const next = Math.max(0, Math.min(mobileTabs.length - 1, idx + (dx < 0 ? 1 : -1)));
+        if (next !== idx) appStore.nowPlayingTab = mobileTabs[next].id;
+    }
+
     let track = $derived(appStore.playback.currentTrack);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
     let primaryArtist = $derived(track ? track.artists[0] ?? track.albumArtists[0] ?? '' : '');
@@ -70,7 +136,7 @@
     });
 </script>
 
-<div class="now-playing-shell dp-np-enter">
+<div class="now-playing-shell dp-np-enter" class:chrome-idle={chromeIdle}>
     <!-- Configurable Now Playing Backdrop: Blurred Cover | Ambient Gradient | Minimal Solid -->
     <div class="backdrop-layer" aria-hidden="true">
         {#if appStore.nowPlayingBackdrop === 'blurred'}
@@ -187,7 +253,11 @@
 
     <!-- Main Now Playing stage + optional QueueDrawer -->
     <div class="np-workspace">
-        <main class="np-stage">
+        <main
+            class="np-stage"
+            ontouchstart={onNpTouchStart}
+            ontouchend={onNpTouchEnd}
+        >
             {#if !track}
                 <div class="nothing-playing">
                     <Disc3 size={64} strokeWidth={1.2} />
@@ -231,6 +301,24 @@
                             </div>
 
                             <div class="sc-actions">
+                                <div class="sc-rating" role="group" aria-label="Track rating">
+                                    {#each [1, 2, 3, 4, 5] as star (star)}
+                                        <button
+                                            class="star-btn"
+                                            aria-label={`Rate ${star} of 5 stars`}
+                                            onclick={(e) => rateTrack(e, star)}
+                                        >
+                                            <Star size={19} />
+                                            <span
+                                                class="star-full"
+                                                style="width:{starFill(star)}%"
+                                                aria-hidden="true"
+                                            >
+                                                <Star size={19} fill="currentColor" />
+                                            </span>
+                                        </button>
+                                    {/each}
+                                </div>
                                 <button
                                     class="love-pill"
                                     class:loved={track.love === 1}
@@ -279,16 +367,18 @@
                 </div>
             {:else if appStore.nowPlayingTab === 'artist'}
                 <!-- Sub-view 3: Artist Info (Dopamine 2-column style) -->
-                <ArtistInfoPanel
-                    artistName={primaryArtist}
-                    artistInfo={appStore.artistInfo}
-                    loading={appStore.artistInfoLoading}
-                    localAlbumCount={localArtistStats.albumCount}
-                    localTrackCount={localArtistStats.trackCount}
-                    onRefresh={() => {
-                        if (primaryArtist) void appStore.fetchArtistInfo(primaryArtist, true);
-                    }}
-                />
+                <div class="artist-panel-wrap">
+                    <ArtistInfoPanel
+                        artistName={primaryArtist}
+                        artistInfo={appStore.artistInfo}
+                        loading={appStore.artistInfoLoading}
+                        localAlbumCount={localArtistStats.albumCount}
+                        localTrackCount={localArtistStats.trackCount}
+                        onRefresh={() => {
+                            if (primaryArtist) void appStore.fetchArtistInfo(primaryArtist, true);
+                        }}
+                    />
+                </div>
             {:else}
                 <!-- Sub-view 4: Real-Time FFT Visualizer -->
                 <div class="visualizer-stage">
@@ -425,6 +515,24 @@
         display: flex;
         align-items: stretch;
         flex-shrink: 0;
+        transition:
+            opacity 900ms var(--ease-out-soft),
+            visibility 0s 900ms;
+    }
+
+    .now-playing-shell :global(footer.playback-pane) {
+        transition: opacity 700ms var(--ease-out-soft);
+    }
+
+    .chrome-idle .np-topbar {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+    }
+
+    .chrome-idle :global(footer.playback-pane) {
+        opacity: 0;
+        pointer-events: none;
     }
 
     .drag-region {
@@ -472,6 +580,23 @@
         display: flex;
         flex-direction: column;
         overflow: hidden;
+        touch-action: pan-y;
+    }
+
+    /* Every panel swap arrives, so the phone never feels static. */
+    .showcase-view,
+    .lyrics-split,
+    .visualizer-stage,
+    .artist-panel-wrap {
+        animation: dp-view-enter 260ms var(--ease-out-quart) both;
+    }
+
+    .artist-panel-wrap {
+        flex: 1;
+        min-height: 0;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
     }
 
     /* Nothing playing */
@@ -532,6 +657,9 @@
         height: var(--cover-size);
         flex-shrink: 0;
         cursor: zoom-in;
+        /* Legacy Dopamine cover reflection */
+        -webkit-box-reflect: below 8px
+            linear-gradient(transparent 72%, rgba(255, 255, 255, 0.14));
     }
 
     .showcase-cover:hover {
@@ -571,7 +699,53 @@
         margin-top: 10px;
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 16px;
+    }
+
+    .sc-rating {
+        display: flex;
+        align-items: center;
+        gap: 1px;
+    }
+
+    .star-btn {
+        position: relative;
+        width: 24px;
+        height: 24px;
+        display: grid;
+        place-items: center;
+        color: var(--text-muted);
+        opacity: 0.72;
+        transition:
+            transform 260ms var(--spring),
+            opacity 160ms var(--ease-out-quart);
+    }
+
+    .star-btn:hover {
+        opacity: 1;
+        transform: translateY(-1px) scale(1.1);
+    }
+
+    .star-btn:active {
+        transform: scale(0.86);
+    }
+
+    .star-btn :global(svg) {
+        pointer-events: none;
+    }
+
+    .star-full {
+        position: absolute;
+        left: 0;
+        top: 0;
+        height: 100%;
+        overflow: hidden;
+        color: var(--accent-text);
+        pointer-events: none;
+    }
+
+    .star-full :global(svg) {
+        display: block;
     }
 
     .love-pill {
@@ -775,11 +949,20 @@
             color: var(--text-secondary);
             white-space: nowrap;
             flex-shrink: 0;
+            transition:
+                background-color 180ms var(--ease-out-quart),
+                color 180ms var(--ease-out-quart),
+                transform 300ms var(--spring);
+        }
+
+        .np-pill:active {
+            transform: scale(0.92);
         }
 
         .np-pill.active {
             background: var(--accent-color);
             color: var(--color-on-accent);
+            transform: translateY(-1px);
         }
 
         .mobile-np-actions {
