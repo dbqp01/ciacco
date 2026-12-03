@@ -198,7 +198,10 @@ fn write_playlist_entries(playlist_path: &Path, entries: &[String]) -> DbResult<
         out.push_str(entry);
         out.push('\n');
     }
-    fs::write(playlist_path, out)?;
+    let mut tmp_path = playlist_path.as_os_str().to_owned();
+    tmp_path.push(".tmp");
+    fs::write(&tmp_path, out)?;
+    fs::rename(&tmp_path, playlist_path)?;
     Ok(())
 }
 

@@ -275,7 +275,7 @@
                     class="virtual-track-inner"
                     style="height: {$trackVirtualizer.getTotalSize()}px;"
                 >
-                    {#each $trackVirtualizer.getVirtualItems() as row (row.key)}
+                    {#each $trackVirtualizer.getVirtualItems().filter((r) => r.index < visibleTracks.length) as row (row.key)}
                         {@const track = visibleTracks[row.index]}
                         {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
                         <div

@@ -216,7 +216,7 @@
     {:else}
         <div bind:this={scrollEl} class="virtual-scroll">
             <div class="virtual-inner" style="height: {$virtualizer.getTotalSize()}px;">
-                {#each $virtualizer.getVirtualItems() as row (row.key)}
+                {#each $virtualizer.getVirtualItems().filter((r) => r.index < sortedTracks.length) as row (row.key)}
                     {@const track = sortedTracks[row.index]}
                     {@const isCurrent = currentId === track.id}
                     <div

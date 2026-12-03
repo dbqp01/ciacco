@@ -136,20 +136,34 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
     let mut unchanged_links: Vec<(i64, i64)> = Vec::new();
     let mut artwork_candidates: Vec<(String, PathBuf)> = Vec::new();
     let mut scan_jobs: Vec<ScanJob> = Vec::new();
+    // Folders actually walked may prune unseen tracks; tracks under missing folders or
+    // unreadable paths are kept (unplugged drive, revoked permission).
+    let mut walked_prefixes: Vec<String> = Vec::new();
+    let mut protected_prefixes: Vec<String> = Vec::new();
 
     // Phase 1: Walk active folders and stat audio files.
     for folder in &active_folders {
         let folder_path = Path::new(&folder.path);
         if !folder_path.exists() {
             log::warn!("[Indexer] Folder does not exist, skipping: {}", folder.path);
+            protected_prefixes.push(safe_path(&folder.path));
             continue;
         }
+        walked_prefixes.push(safe_path(&folder.path));
 
-        for entry in WalkDir::new(folder_path)
-            .follow_links(true)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
+        for entry in WalkDir::new(folder_path).follow_links(true) {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(err) => {
+                    let failed = err
+                        .path()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|| folder.path.clone());
+                    log::warn!("[Indexer] Failed to read {failed}: {err}");
+                    protected_prefixes.push(safe_path(&failed));
+                    continue;
+                }
+            };
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -343,20 +357,21 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
         db.commit_indexed_batch(&scanned_tracks, &unchanged_links, &new_artworks)?;
 
     // Phase 5: Remove missing files that belong to scanned folders (or no longer exist on disk).
-    let active_folder_prefixes: Vec<String> = active_folders
-        .iter()
-        .map(|f| safe_path(&f.path))
-        .collect();
-
     let mut to_remove: Vec<(i64, String, String)> = Vec::new();
     for (sp, entry) in &existing {
         if seen_safe_paths.contains(sp) {
             continue;
         }
-        let in_active_folder = active_folder_prefixes
+        if protected_prefixes
+            .iter()
+            .any(|prefix| is_path_under_folder(sp, prefix))
+        {
+            continue;
+        }
+        let in_walked_folder = walked_prefixes
             .iter()
             .any(|prefix| is_path_under_folder(sp, prefix));
-        if in_active_folder || !Path::new(&entry.path).exists() {
+        if in_walked_folder || !Path::new(&entry.path).exists() {
             to_remove.push((entry.track_id, entry.path.clone(), sp.clone()));
         }
     }

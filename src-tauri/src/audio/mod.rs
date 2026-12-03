@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
@@ -444,8 +444,11 @@ fn build_stream<T>(
 where
     T: SizedSample + FromSample<f32>,
 {
-    let err_fn = |err| {
+    let err_shared = Arc::clone(&shared);
+    let err_fn = move |err| {
         log::error!("[AudioEngine] cpal stream error: {}", err);
+        // Mark the stream dead so the worker reopens the (possibly new) default device.
+        err_shared.stream_active.store(false, Ordering::Release);
     };
 
     let sample_rate = config.sample_rate.0.max(1);
@@ -751,7 +754,14 @@ impl WorkerContext {
     }
 
     fn handle_play(&mut self, mut track: Track) -> AudioResult<PlaybackState> {
-        let dec = SymphoniaDecoder::open(&track.path)?;
+        let dec = match SymphoniaDecoder::open(&track.path) {
+            Ok(dec) => dec,
+            Err(err) => {
+                // Silence the previous track so audio matches the failed request.
+                let _ = self.handle_stop();
+                return Err(err);
+            }
+        };
         if track.duration_ms == 0 {
             track.duration_ms = dec.duration_ms();
         }
@@ -876,10 +886,6 @@ impl WorkerContext {
     }
 
     fn handle_seek(&mut self, position_ms: u64) -> AudioResult<PlaybackState> {
-        let was_playing = self.shared.is_playing.load(Ordering::Acquire);
-        self.shared.is_playing.store(false, Ordering::Release);
-        self.flush_buffers();
-
         let target_ms = {
             let guard = self
                 .state
@@ -892,8 +898,18 @@ impl WorkerContext {
             }
         };
 
+        let was_playing = self.shared.is_playing.load(Ordering::Acquire);
+        self.shared.is_playing.store(false, Ordering::Release);
+        self.flush_buffers();
+
         let actual_ms = if let Some(dec) = self.decoder.as_mut() {
-            let seeked = dec.seek(target_ms)?;
+            let seeked = match dec.seek(target_ms) {
+                Ok(ms) => ms,
+                Err(err) => {
+                    self.shared.is_playing.store(was_playing, Ordering::Release);
+                    return Err(err);
+                }
+            };
             self.decoder_eof = false;
             seeked
         } else {
@@ -948,6 +964,8 @@ impl WorkerContext {
     }
 
     fn handle_preload_next(&mut self, track: Option<Track>) -> AudioResult<()> {
+        // Drop the old preload first so a failed open never plays the stale one.
+        self.preloaded = None;
         match track {
             None => {
                 self.preloaded = None;
@@ -984,6 +1002,27 @@ impl WorkerContext {
                 self.preloaded = Some((dec, track));
                 Ok(())
             }
+        }
+    }
+
+    /// Replaces a dead/missing output stream and re-anchors playback at the new device format.
+    fn reopen_output_stream(&mut self) {
+        self._stream = None;
+        let Some((stream, rate, channels)) = open_output_stream(Arc::clone(&self.shared)) else {
+            return;
+        };
+        self._stream = Some(stream);
+        self.output_rate = rate;
+        self.output_channels = channels;
+        let (src_rate, src_channels) = self
+            .decoder
+            .as_ref()
+            .map_or((rate, channels), |d| (d.sample_rate(), d.channels()));
+        self.resampler = Resampler::new(src_rate, src_channels, rate, channels);
+        if self.decoder.is_some() {
+            // Buffered audio and frame counters were built for the old rate; seek re-syncs both.
+            let pos = self.state.lock().map(|g| g.position_ms).unwrap_or(0);
+            let _ = self.handle_seek(pos);
         }
     }
 
@@ -1337,8 +1376,16 @@ fn run_audio_worker(
         media_controls: None,
         media_tx,
     };
+    let mut last_reopen = Instant::now();
 
     loop {
+        if !ctx.shared.stream_active.load(Ordering::Acquire)
+            && last_reopen.elapsed() >= Duration::from_secs(1)
+        {
+            last_reopen = Instant::now();
+            ctx.reopen_output_stream();
+        }
+
         // Drain any OS media control events.
         while let Ok(event) = media_rx.try_recv() {
             ctx.handle_media_event(event);

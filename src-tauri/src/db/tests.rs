@@ -761,6 +761,43 @@ fn sibling_folders_are_strictly_isolated_by_path_boundary() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn keeps_tracks_of_missing_folder_and_restores_stats_on_reinsert() {
+    let tmp = unique_temp_dir("missing_folder");
+    let music_dir = tmp.join("Music");
+    fs::create_dir_all(&music_dir).expect("create music dir");
+    let wav_path = music_dir.join("song.wav");
+    write_minimal_wav(&wav_path);
+
+    let db = Database::open_at(tmp.clone()).expect("open db");
+    db.add_folder(&music_dir.to_string_lossy()).expect("add folder");
+    let indexer = Indexer::new();
+    indexer.index_all_sync(&db).expect("first index");
+    let id = db.get_tracks(None).unwrap()[0].id;
+    db.set_track_love(id, 1).expect("love");
+    db.record_track_play(id).expect("play");
+
+    // Folder disappears (unplugged drive): its track must survive the scan.
+    let moved = tmp.join("Unplugged");
+    fs::rename(&music_dir, &moved).expect("unplug");
+    indexer.index_all_sync(&db).expect("index missing folder");
+    assert_eq!(db.get_tracks(None).unwrap().len(), 1);
+    fs::rename(&moved, &music_dir).expect("replug");
+
+    // File really deleted, then re-added: new row gets love and play count back.
+    fs::remove_file(&wav_path).expect("remove wav");
+    indexer.index_all_sync(&db).expect("prune");
+    assert!(db.get_tracks(None).unwrap().is_empty());
+    write_minimal_wav(&wav_path);
+    indexer.index_all_sync(&db).expect("reindex");
+    let tracks = db.get_tracks(None).unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].love, 1);
+    assert_eq!(tracks[0].play_count, 1);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 fn write_minimal_wav(path: &PathBuf) {
     let sample_rate: u32 = 44100;
     let num_channels: u16 = 1;

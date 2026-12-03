@@ -319,7 +319,7 @@
         {:else}
             <div bind:this={artistListEl} class="browse-scroll">
                 <div class="virtual-inner" style="height: {$artistVirtualizer.getTotalSize()}px;">
-                    {#each $artistVirtualizer.getVirtualItems() as vrow (vrow.key)}
+                    {#each $artistVirtualizer.getVirtualItems().filter((r) => r.index < artistIndex.rows.length) as vrow (vrow.key)}
                         {@const row = artistIndex.rows[vrow.index]}
                         <div
                             class="vrow"

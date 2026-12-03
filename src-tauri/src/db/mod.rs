@@ -517,6 +517,7 @@ impl Database {
         };
 
         let conn = self.lock_conn()?;
+        ensure_track_statistic(&conn, track_id)?;
         conn.execute(
             "UPDATE Track SET Rating = ?1, NewRating = ?2 WHERE TrackID = ?3",
             params![clamped_legacy, new_rating, track_id],
@@ -532,6 +533,7 @@ impl Database {
     pub fn set_track_love(&self, track_id: i64, love: i32) -> DbResult<()> {
         let clamped = love.clamp(-1, 1);
         let conn = self.lock_conn()?;
+        ensure_track_statistic(&conn, track_id)?;
         conn.execute(
             "UPDATE Track SET Love = ?1 WHERE TrackID = ?2",
             params![clamped, track_id],
@@ -547,6 +549,7 @@ impl Database {
     pub fn record_track_play(&self, track_id: i64) -> DbResult<()> {
         let now = now_millis();
         let conn = self.lock_conn()?;
+        ensure_track_statistic(&conn, track_id)?;
         conn.execute(
             "UPDATE Track
              SET PlayCount = COALESCE(PlayCount, 0) + 1, DateLastPlayed = ?1
@@ -564,6 +567,7 @@ impl Database {
 
     pub fn record_track_skip(&self, track_id: i64) -> DbResult<()> {
         let conn = self.lock_conn()?;
+        ensure_track_statistic(&conn, track_id)?;
         conn.execute(
             "UPDATE Track SET SkipCount = COALESCE(SkipCount, 0) + 1 WHERE TrackID = ?1",
             params![track_id],
@@ -1184,8 +1188,12 @@ impl Database {
                     ?16, ?17, ?18, ?19, ?20,
                     ?21, ?22, ?23, ?24,
                     0, 0, 1, NULL,
-                    0, 0, 0, 0, 0,
-                    0, ?25, ?26,
+                    COALESCE((SELECT Rating FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
+                    COALESCE((SELECT Love FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
+                    COALESCE((SELECT PlayCount FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
+                    COALESCE((SELECT SkipCount FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
+                    COALESCE((SELECT DateLastPlayed FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
+                    COALESCE((SELECT Rating * 2 FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0), ?25, ?26,
                     ?27, ?28, ?29
                 )",
             )?;
@@ -1418,8 +1426,12 @@ impl Database {
                     ?16, ?17, ?18, ?19, ?20,
                     ?21, ?22, ?23, ?24,
                     0, 0, 1, NULL,
-                    0, 0, 0, 0, 0,
-                    0, ?25, ?26,
+                    COALESCE((SELECT Rating FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
+                    COALESCE((SELECT Love FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
+                    COALESCE((SELECT PlayCount FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
+                    COALESCE((SELECT SkipCount FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
+                    COALESCE((SELECT DateLastPlayed FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
+                    COALESCE((SELECT Rating * 2 FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0), ?25, ?26,
                     ?27, ?28, ?29
                 )",
                 params![
@@ -1596,6 +1608,20 @@ struct GenreAccumulator {
     name: String,
     albums: HashSet<String>,
     track_count: u32,
+}
+
+/// Creates the track's TrackStatistic row (copied from Track) if missing, so stats survive
+/// the track getting a new row. Call before updating Track so the copy holds the old values.
+fn ensure_track_statistic(conn: &Connection, track_id: i64) -> DbResult<()> {
+    conn.execute(
+        "INSERT INTO TrackStatistic (Path, SafePath, Rating, Love, PlayCount, SkipCount, DateLastPlayed)
+         SELECT Path, SafePath, Rating, Love, PlayCount, SkipCount, DateLastPlayed
+         FROM Track
+         WHERE TrackID = ?1
+           AND NOT EXISTS (SELECT 1 FROM TrackStatistic s WHERE s.SafePath = Track.SafePath)",
+        params![track_id],
+    )?;
+    Ok(())
 }
 
 fn normalize_search(search: Option<&str>) -> Option<String> {

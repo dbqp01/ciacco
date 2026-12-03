@@ -198,6 +198,8 @@ class AppStore {
     private advancingTrack = false;
     // Bumped on every track start so backend replies requested earlier can't overwrite the new track.
     private playEpoch = 0;
+    // Unplayable tracks skipped in a row; capped at queue length so a fully broken queue can't loop.
+    private consecutiveFailures = 0;
     private playRecordedForTrackId: number | null = null;
     private unlistenMediaControl: UnlistenFn | null = null;
     private restorePositionMs = 0;
@@ -515,8 +517,9 @@ class AppStore {
     private async resyncAfterBackground(): Promise<void> {
         if (!isTauriRuntime()) return;
         try {
+            const epoch = this.playEpoch;
             const state = await getPlaybackStateCmd();
-            this.mergeBackendPlaybackState(state);
+            this.mergeBackendPlaybackState(state, epoch);
             if (state.isPlaying && !state.isPaused) this.ensurePolling();
             else this.stopPolling();
         } catch {
@@ -538,8 +541,9 @@ class AppStore {
             case 'stop': {
                 if (!isTauriRuntime()) return;
                 try {
+                    const epoch = this.playEpoch;
                     const state = await getPlaybackStateCmd();
-                    this.mergeBackendPlaybackState(state);
+                    this.mergeBackendPlaybackState(state, epoch);
                     if (action === 'play' && !state.isPlaying && this.playback.currentTrack) {
                         await this.startTrackInternal(this.playback.currentTrack);
                         return;
@@ -913,12 +917,20 @@ class AppStore {
         if (index < 0 || index >= this.playback.queue.length) return;
         const nextQueue = this.playback.queue.filter((_, i) => i !== index);
         let nextIdx = this.playback.queueIndex;
+        const removedCurrent = nextIdx === index;
         if (nextIdx !== null) {
             if (index < nextIdx) nextIdx -= 1;
-            else if (index === nextIdx) nextIdx = nextQueue.length > 0 ? Math.min(nextIdx, nextQueue.length - 1) : null;
+            else if (removedCurrent) nextIdx = nextQueue.length > 0 ? Math.min(nextIdx, nextQueue.length - 1) : null;
         }
         this.playback.queue = nextQueue;
         this.playback.queueIndex = nextIdx;
+        // Removing the playing track moves on to what took its slot; otherwise that track would be skipped.
+        if (removedCurrent) {
+            // Removed the last item: stop instead of jumping back to the previous one.
+            if (nextIdx !== null && index < nextQueue.length) void this.startTrackInternal(nextQueue[nextIdx]);
+            else void this.stop();
+            return;
+        }
         this.preloadNextIfNeeded();
     }
 
@@ -1026,14 +1038,31 @@ class AppStore {
             try {
                 const state = await playTrackCmd(track);
                 if (epoch !== this.playEpoch) return; // a newer track started meanwhile
-                this.mergeBackendPlaybackState(state);
+                this.consecutiveFailures = 0;
+                this.mergeBackendPlaybackState(state, epoch);
                 if (pendingSeek > 0) {
                     const seeked = await seekPlaybackCmd(pendingSeek);
-                    this.mergeBackendPlaybackState(seeked);
+                    this.mergeBackendPlaybackState(seeked, epoch);
                 }
             } catch (err) {
+                if (epoch !== this.playEpoch) return;
                 this.errorMessage = err instanceof Error ? err.message : String(err);
                 this.playback.isPlaying = false;
+                this.consecutiveFailures += 1;
+                const { queue, queueIndex, loopMode } = this.playback;
+                const next =
+                    queueIndex === null ? -1
+                    : queueIndex + 1 < queue.length ? queueIndex + 1
+                    : loopMode === 'all' ? 0
+                    : -1;
+                if (next >= 0 && this.consecutiveFailures < queue.length) {
+                    this.showToast(`No se pudo reproducir "${track.title}", saltando`);
+                    this.playback.queueIndex = next;
+                    await this.startTrackInternal(queue[next]);
+                    return;
+                }
+                this.consecutiveFailures = 0;
+                this.showToast(`No se pudo reproducir "${track.title}"`);
             }
         }
 
@@ -1048,7 +1077,9 @@ class AppStore {
         return path.replace(/\\/g, '/').toLowerCase();
     }
 
-    private mergeBackendPlaybackState(state: PlaybackState): void {
+    // `epoch` is this.playEpoch when the request was sent; replies from before a newer track start are dropped.
+    private mergeBackendPlaybackState(state: PlaybackState, epoch: number): void {
+        if (epoch !== this.playEpoch) return;
         const prevTrack = this.playback.currentTrack;
         const prevPosMs = this.playback.positionMs;
         const prevDurationMs = this.playback.durationMs;
@@ -1161,8 +1192,9 @@ class AppStore {
             this.playback.isPaused = true;
             if (isTauriRuntime()) {
                 try {
+                    const epoch = this.playEpoch;
                     const state = await pausePlaybackCmd();
-                    this.mergeBackendPlaybackState(state);
+                    this.mergeBackendPlaybackState(state, epoch);
                 } catch {
                     // ignore
                 }
@@ -1181,8 +1213,14 @@ class AppStore {
             this.playback.isPaused = false;
             if (isTauriRuntime()) {
                 try {
+                    const epoch = this.playEpoch;
                     const state = await resumePlaybackCmd();
-                    this.mergeBackendPlaybackState(state);
+                    // Backend has nothing loaded (e.g. restored session saved at 0:00): start it instead.
+                    if (!state.currentTrack && this.playback.currentTrack && epoch === this.playEpoch) {
+                        await this.startTrackInternal(this.playback.currentTrack);
+                        return;
+                    }
+                    this.mergeBackendPlaybackState(state, epoch);
                 } catch {
                     // fallback to replaying track if backend was stopped
                     if (this.playback.currentTrack) {
@@ -1299,8 +1337,9 @@ class AppStore {
         this.lastTickMs = performance.now();
         if (isTauriRuntime()) {
             try {
+                const epoch = this.playEpoch;
                 const state = await seekPlaybackCmd(clamped);
-                this.mergeBackendPlaybackState(state);
+                this.mergeBackendPlaybackState(state, epoch);
             } catch {
                 // ignore
             }
@@ -1422,7 +1461,7 @@ class AppStore {
                 const state = await getPlaybackStateCmd();
                 if (epoch !== this.playEpoch) return; // stale: issued before a new track started
                 const wasPlaying = this.playback.isPlaying;
-                this.mergeBackendPlaybackState(state);
+                this.mergeBackendPlaybackState(state, epoch);
 
                 // Detect natural end-of-track
                 if (
