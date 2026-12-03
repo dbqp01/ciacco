@@ -2,6 +2,8 @@
     import { Tooltip } from 'bits-ui';
     import {
         Headphones,
+        Keyboard,
+        Minimize2,
         Minus,
         Moon,
         Search,
@@ -26,6 +28,7 @@
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
     const navTabs: { id: NavSection; label: string }[] = [
+        { id: 'home', label: 'Home' },
         { id: 'artists', label: 'Artists' },
         { id: 'genres', label: 'Genres' },
         { id: 'albums', label: 'Albums' },
@@ -108,6 +111,40 @@
                 </button>
             {/if}
         </div>
+
+        <Tooltip.Root>
+            <Tooltip.Trigger
+                class="tool-btn"
+                aria-label="Compact Mini-Player"
+                onclick={() => {
+                    appStore.miniPlayerMode = true;
+                }}
+            >
+                <Minimize2 size={14} />
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+                <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
+                    Mini-Player
+                </Tooltip.Content>
+            </Tooltip.Portal>
+        </Tooltip.Root>
+
+        <Tooltip.Root>
+            <Tooltip.Trigger
+                class="tool-btn"
+                aria-label="Keyboard shortcuts"
+                onclick={() => {
+                    appStore.shortcutsModalOpen = true;
+                }}
+            >
+                <Keyboard size={15} />
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+                <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
+                    Keyboard shortcuts (?)
+                </Tooltip.Content>
+            </Tooltip.Portal>
+        </Tooltip.Root>
 
         <Tooltip.Root>
             <Tooltip.Trigger

@@ -3,6 +3,7 @@
     import { Check, ChevronDown, Disc3, FolderPlus, Heart, Play, Shuffle } from 'lucide-svelte';
     import { formatAlbumArtist, formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
+    import PlayingBars from '../components/PlayingBars.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Album, Track } from '../types';
 
@@ -220,12 +221,20 @@
                         role="button"
                         tabindex="0"
                         onclick={() => void appStore.playTracks(albumTracks, i)}
+                        oncontextmenu={(e) =>
+                            appStore.openTrackContextMenu(e, track, albumTracks)}
                         onkeydown={(e) => {
                             if (e.key === 'Enter') void appStore.playTracks(albumTracks, i);
                         }}
                     >
                         <span class="t-num tabular-num">
-                            {track.trackNumber > 0 ? track.trackNumber : i + 1}
+                            {#if isCurrent}
+                                <PlayingBars
+                                    paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
+                                />
+                            {:else}
+                                {track.trackNumber > 0 ? track.trackNumber : i + 1}
+                            {/if}
                         </span>
                         <div class="t-info">
                             <div class="t-title truncate">{track.title || track.fileName}</div>
@@ -322,12 +331,14 @@
         content-visibility: auto;
         contain-intrinsic-size: auto 192px;
         transition:
+            transform 180ms var(--ease-out-quart),
             background-color 150ms var(--ease-out-quart),
             border-color 150ms var(--ease-out-quart);
     }
 
     .album-card:hover {
         background: var(--bg-hover);
+        transform: translateY(-3px);
     }
 
     .album-card.selected {

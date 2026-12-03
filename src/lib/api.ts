@@ -6,6 +6,7 @@ import type {
     AppSettings,
     Artist,
     ArtistInfo,
+    EqSettings,
     Folder,
     Genre,
     LyricsResult,
@@ -242,4 +243,53 @@ export async function getSettingsCmd(): Promise<AppSettings> {
 export async function updateSettingsCmd(settings: AppSettings): Promise<AppSettings> {
     if (!isTauriRuntime()) return settings;
     return invoke<AppSettings>('update_settings', { settings });
+}
+
+// --- Equalizer, Crossfade, History & OS Integration IPC ---
+
+export async function setEqualizerCmd(eq: EqSettings): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('set_equalizer', { eq });
+}
+
+export async function getEqualizerCmd(): Promise<EqSettings> {
+    if (!isTauriRuntime()) {
+        return { enabled: false, preset: 'Flat', bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+    }
+    return invoke<EqSettings>('get_equalizer');
+}
+
+export async function setCrossfadeCmd(seconds: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('set_crossfade', { seconds: Math.max(0, Math.min(10, seconds)) });
+}
+
+export async function recordTrackPlayCmd(trackId: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('record_track_play', { trackId });
+}
+
+export async function recordTrackSkipCmd(trackId: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('record_track_skip', { trackId });
+}
+
+export async function getRecentlyPlayedCmd(limit = 20): Promise<Track[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Track[]>('get_recently_played', { limit });
+}
+
+export async function getMostPlayedCmd(limit = 16): Promise<Track[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Track[]>('get_most_played', { limit });
+}
+
+export async function getLovedTracksCmd(): Promise<Track[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Track[]>('get_loved_tracks');
+}
+
+export async function revealInFolderCmd(path: string): Promise<void> {
+    if (!isTauriRuntime() || !path) return;
+    return invoke<void>('reveal_in_folder', { path });
 }

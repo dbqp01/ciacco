@@ -3,6 +3,7 @@
         ArrowLeft,
         Disc3,
         Heart,
+        Minimize2,
         Minus,
         Square,
         X,
@@ -58,22 +59,28 @@
     });
 </script>
 
-<div class="now-playing-shell">
-    <!-- Full-screen blurred album art backdrop + translucent scrim -->
+<div class="now-playing-shell dp-np-enter">
+    <!-- Configurable Now Playing Backdrop: Blurred Cover | Ambient Gradient | Minimal Solid -->
     <div class="backdrop-layer" aria-hidden="true">
-        {#if backdropUrl}
-            <div
-                class="backdrop-img"
-                class:light={appStore.effectiveTheme === 'light'}
-                style={`background-image: url("${backdropUrl.replace(/"/g, '\\"')}")`}
-            ></div>
+        {#if appStore.nowPlayingBackdrop === 'blurred'}
+            {#if backdropUrl}
+                <div
+                    class="backdrop-img"
+                    class:light={appStore.effectiveTheme === 'light'}
+                    style={`background-image: url("${backdropUrl.replace(/"/g, '\\"')}")`}
+                ></div>
+            {:else}
+                <div class="backdrop-fallback"></div>
+            {/if}
+            <div class="backdrop-scrim" class:light={appStore.effectiveTheme === 'light'}></div>
+        {:else if appStore.nowPlayingBackdrop === 'gradient'}
+            <div class="backdrop-ambient"></div>
         {:else}
-            <div class="backdrop-fallback"></div>
+            <div class="backdrop-solid"></div>
         {/if}
-        <div class="backdrop-scrim" class:light={appStore.effectiveTheme === 'light'}></div>
     </div>
 
-    <!-- Floating minimalist top bar: iconic square ← back button + drag area + window controls -->
+    <!-- Floating minimalist top bar: iconic square ← back button + drag area + mini-player + window controls -->
     <header class="np-topbar">
         <button
             class="square-btn back-btn"
@@ -87,6 +94,16 @@
         <div class="drag-region" data-tauri-drag-region></div>
 
         <div class="win-controls">
+            <button
+                class="square-btn"
+                title="Compact Mini-Player"
+                aria-label="Switch to Mini-Player"
+                onclick={() => {
+                    appStore.miniPlayerMode = true;
+                }}
+            >
+                <Minimize2 size={15} />
+            </button>
             <button
                 class="square-btn"
                 title="Minimize"
@@ -137,12 +154,16 @@
                                 if (backdropUrl) coverLightboxOpen = true;
                             }}
                         >
-                            <CoverArt
-                                artworkId={track.artworkId}
-                                alt={track.albumTitle || track.title}
-                                rounded="md"
-                                shadow="lg"
-                            />
+                            {#key track.id}
+                                <div class="cover-fade-wrap dp-cover-crossfade">
+                                    <CoverArt
+                                        artworkId={track.artworkId}
+                                        alt={track.albumTitle || track.title}
+                                        rounded="md"
+                                        shadow="lg"
+                                    />
+                                </div>
+                            {/key}
                         </button>
 
                         <div class="showcase-meta">
@@ -176,12 +197,16 @@
                 <div class="lyrics-split">
                     <div class="lyrics-left">
                         <div class="lyrics-cover">
-                            <CoverArt
-                                artworkId={track.artworkId}
-                                alt={track.albumTitle || track.title}
-                                rounded="md"
-                                shadow="lg"
-                            />
+                            {#key track.id}
+                                <div class="cover-fade-wrap dp-cover-crossfade">
+                                    <CoverArt
+                                        artworkId={track.artworkId}
+                                        alt={track.albumTitle || track.title}
+                                        rounded="md"
+                                        shadow="lg"
+                                    />
+                                </div>
+                            {/key}
                         </div>
                         <div class="source-badge">{lyricsSourceLabel}</div>
                         <h2 class="lyrics-title">{track.title || track.fileName}</h2>
@@ -299,6 +324,26 @@
             var(--accent-color-muted),
             var(--bg-primary) 72%
         );
+    }
+
+    .backdrop-ambient {
+        position: absolute;
+        inset: 0;
+        background:
+            radial-gradient(ellipse 65% 58% at 22% 28%, var(--accent-color-muted) 0%, transparent 72%),
+            radial-gradient(ellipse 58% 60% at 80% 75%, var(--accent-soft) 0%, transparent 70%),
+            var(--bg-primary);
+    }
+
+    .backdrop-solid {
+        position: absolute;
+        inset: 0;
+        background: var(--bg-primary);
+    }
+
+    .cover-fade-wrap {
+        width: 100%;
+        height: 100%;
     }
 
     .backdrop-scrim {

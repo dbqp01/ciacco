@@ -3,6 +3,7 @@ export type LoopMode = 'none' | 'all' | 'one';
 export type LyricsSource = 'embedded' | 'lrc' | 'lrclib' | 'none';
 
 export type NavSection =
+    | 'home'
     | 'albums'
     | 'artists'
     | 'tracks'
@@ -13,6 +14,18 @@ export type NavSection =
     | 'settings';
 
 export type NowPlayingTab = 'cover' | 'lyrics' | 'artist' | 'visualizer';
+
+export type NowPlayingBackdropMode = 'blurred' | 'gradient' | 'solid';
+
+export type CoverStyle = 'rounded' | 'square';
+
+export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'track';
+
+export interface EqSettings {
+    enabled: boolean;
+    preset: string;
+    bands: number[]; // 10 bands, -12..12 dB
+}
 
 export interface Track {
     id: number;
@@ -155,4 +168,6 @@ export interface AppSettings {
     closeToTray: boolean;
     gaplessPlayback: boolean;
     replayGainMode: 'off' | 'track' | 'album';
+    equalizer?: EqSettings;
+    crossfadeSeconds?: number;
 }

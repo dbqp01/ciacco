@@ -4,6 +4,7 @@
     import { untrack } from 'svelte';
     import { formatAlbumArtist, formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
+    import PlayingBars from '../components/PlayingBars.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Album, Track } from '../types';
 
@@ -244,6 +245,8 @@
                             role="button"
                             tabindex="0"
                             onclick={() => void appStore.playTracks(visibleTracks, row.index)}
+                            oncontextmenu={(e) =>
+                                appStore.openTrackContextMenu(e, track, visibleTracks)}
                             onkeydown={(e) => {
                                 if (e.key === 'Enter') {
                                     void appStore.playTracks(visibleTracks, row.index);
@@ -251,7 +254,13 @@
                             }}
                         >
                             <span class="t-num tabular-num">
-                                {track.trackNumber > 0 ? track.trackNumber : row.index + 1}
+                                {#if isCurrent}
+                                    <PlayingBars
+                                        paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
+                                    />
+                                {:else}
+                                    {track.trackNumber > 0 ? track.trackNumber : row.index + 1}
+                                {/if}
                             </span>
                             <div class="t-info">
                                 <div class="t-title truncate">{track.title || track.fileName}</div>
@@ -434,10 +443,15 @@
         border: 1px solid transparent;
         content-visibility: auto;
         contain-intrinsic-size: auto 176px;
+        transition:
+            transform 180ms var(--ease-out-quart),
+            background-color 150ms var(--ease-out-quart),
+            border-color 150ms var(--ease-out-quart);
     }
 
     .album-tile:hover {
         background: var(--bg-hover);
+        transform: translateY(-3px);
     }
 
     .album-tile.selected {

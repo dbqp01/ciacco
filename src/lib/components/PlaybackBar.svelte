@@ -1,7 +1,8 @@
 <script lang="ts">
-    import { Slider, Tooltip } from 'bits-ui';
+    import { DropdownMenu, Slider, Tooltip } from 'bits-ui';
     import {
         Activity,
+        Check,
         Disc3,
         Heart,
         ListMusic,
@@ -13,6 +14,8 @@
         Shuffle,
         SkipBack,
         SkipForward,
+        SlidersVertical,
+        Timer,
         UserRound,
         Volume1,
         Volume2,
@@ -20,7 +23,7 @@
     } from 'lucide-svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import { appStore } from '../stores/app.svelte';
-    import type { NowPlayingTab } from '../types';
+    import type { NowPlayingTab, SleepTimerMode } from '../types';
     import CoverArt from './CoverArt.svelte';
     import WavyProgressBar from './WavyProgressBar.svelte';
 
@@ -33,12 +36,23 @@
     let track = $derived(appStore.playback.currentTrack);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
     let volume = $derived(appStore.playback.volume);
+    let eqEnabled = $derived(appStore.equalizer.enabled);
+    let sleepBadge = $derived(appStore.sleepTimerBadge);
 
     const npTabs: { id: NowPlayingTab; label: string }[] = [
         { id: 'cover', label: 'Showcase' },
         { id: 'lyrics', label: 'Synced lyrics' },
         { id: 'artist', label: 'Artist info' },
         { id: 'visualizer', label: 'FFT visualizer' },
+    ];
+
+    const sleepOptions: { mode: SleepTimerMode; label: string }[] = [
+        { mode: 'off', label: 'Off' },
+        { mode: '15', label: '15 min' },
+        { mode: '30', label: '30 min' },
+        { mode: '45', label: '45 min' },
+        { mode: '60', label: '60 min' },
+        { mode: 'track', label: 'End of current track' },
     ];
 </script>
 
@@ -91,13 +105,17 @@
                     class="now-playing-trigger"
                     onclick={() => appStore.openNowPlaying()}
                 >
-                    <CoverArt
-                        artworkId={track.artworkId}
-                        alt={track.albumTitle || track.title}
-                        size={56}
-                        rounded="sm"
-                        shadow="sm"
-                    />
+                    {#key track.id}
+                        <div class="cover-crossfade-slot dp-cover-crossfade">
+                            <CoverArt
+                                artworkId={track.artworkId}
+                                alt={track.albumTitle || track.title}
+                                size={56}
+                                rounded="sm"
+                                shadow="sm"
+                            />
+                        </div>
+                    {/key}
                     <div class="track-meta">
                         <div class="track-title truncate">{track.title || track.fileName}</div>
                         <div class="track-artist truncate">{formatTrackArtist(track)}</div>
@@ -160,7 +178,7 @@
                 </Tooltip.Trigger>
                 <Tooltip.Portal>
                     <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
-                        Previous
+                        Previous (Ctrl+←)
                     </Tooltip.Content>
                 </Tooltip.Portal>
             </Tooltip.Root>
@@ -181,13 +199,13 @@
                 <Tooltip.Trigger
                     class="ctrl-btn"
                     aria-label="Next track"
-                    onclick={() => void appStore.nextTrack()}
+                    onclick={() => void appStore.nextTrack(true)}
                 >
                     <SkipForward size={18} />
                 </Tooltip.Trigger>
                 <Tooltip.Portal>
                     <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
-                        Next
+                        Next (Ctrl+→)
                     </Tooltip.Content>
                 </Tooltip.Portal>
             </Tooltip.Root>
@@ -208,13 +226,60 @@
             </Tooltip.Root>
         </div>
 
-        <!-- Right zone: Time / Queue / Volume (bits-ui Slider) -->
+        <!-- Right zone: Time / Sleep Timer / EQ / Queue / Volume -->
         <div class="zone-right">
             <div class="time-readout tabular-num" aria-label="Playback time">
                 <span>{formatDuration(appStore.playback.positionMs)}</span>
                 <span class="time-sep">/</span>
                 <span class="time-total">{formatDuration(appStore.playback.durationMs)}</span>
             </div>
+
+            <!-- Sleep Timer dropdown -->
+            <DropdownMenu.Root>
+                <DropdownMenu.Trigger
+                    class="timer-trigger {sleepBadge ? 'active' : ''}"
+                    aria-label="Sleep timer"
+                >
+                    <Timer size={16} />
+                    {#if sleepBadge}
+                        <span class="timer-badge tabular-num">{sleepBadge}</span>
+                    {/if}
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                    <DropdownMenu.Content class="dopamine-menu-content" side="top" sideOffset={8} align="end">
+                        <div class="menu-caption">Sleep Timer</div>
+                        {#each sleepOptions as opt (opt.mode)}
+                            <DropdownMenu.Item
+                                class="dopamine-menu-item"
+                                onSelect={() => appStore.setSleepTimer(opt.mode)}
+                            >
+                                <span>{opt.label}</span>
+                                {#if appStore.sleepTimerMode === opt.mode}
+                                    <Check size={13} />
+                                {/if}
+                            </DropdownMenu.Item>
+                        {/each}
+                    </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+
+            <!-- 10-Band EQ button -->
+            <Tooltip.Root>
+                <Tooltip.Trigger
+                    class="icon-btn {eqEnabled || appStore.eqModalOpen ? 'active' : ''}"
+                    aria-label="10-Band Equalizer"
+                    onclick={() => {
+                        appStore.eqModalOpen = !appStore.eqModalOpen;
+                    }}
+                >
+                    <SlidersVertical size={16} />
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        Equalizer {eqEnabled ? `(${appStore.equalizer.preset})` : '(E)'}
+                    </Tooltip.Content>
+                </Tooltip.Portal>
+            </Tooltip.Root>
 
             <Tooltip.Root>
                 <Tooltip.Trigger
@@ -251,8 +316,8 @@
                     <Tooltip.Portal>
                         <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
                             {appStore.playback.isMuted || volume === 0
-                                ? 'Unmute'
-                                : `Volume ${Math.round(volume * 100)}%`}
+                                ? 'Unmute (M)'
+                                : `Volume ${Math.round(volume * 100)}% (M)`}
                         </Tooltip.Content>
                     </Tooltip.Portal>
                 </Tooltip.Root>
@@ -351,6 +416,12 @@
         background: var(--bg-hover);
     }
 
+    .cover-crossfade-slot {
+        width: 56px;
+        height: 56px;
+        flex-shrink: 0;
+    }
+
     .idle-info {
         display: flex;
         align-items: center;
@@ -435,7 +506,7 @@
         display: flex;
         align-items: center;
         justify-content: flex-end;
-        gap: 10px;
+        gap: 6px;
     }
 
     .time-readout {
@@ -472,6 +543,43 @@
         color: var(--accent-color);
     }
 
+    .playback-pane :global(.timer-trigger) {
+        height: 32px;
+        min-width: 32px;
+        padding: 0 7px;
+        border-radius: var(--radius-sm);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        color: var(--text-secondary);
+    }
+
+    .playback-pane :global(.timer-trigger:hover) {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+    }
+
+    .playback-pane :global(.timer-trigger.active) {
+        color: var(--accent-color);
+        background: var(--accent-soft);
+    }
+
+    .timer-badge {
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1;
+    }
+
+    .menu-caption {
+        padding: 4px 10px 6px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--text-muted);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+    }
+
     .playback-pane :global(.love-btn.loved) {
         color: var(--color-love);
     }
@@ -479,14 +587,14 @@
     .volume-wrap {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
     }
 
     .volume-wrap :global(.vol-slider-root) {
         position: relative;
         display: flex;
         align-items: center;
-        width: 92px;
+        width: 88px;
         height: 20px;
         touch-action: none;
         cursor: pointer;
@@ -524,7 +632,7 @@
         transform: scale(1.18);
     }
 
-    @media (max-width: 880px) {
+    @media (max-width: 920px) {
         .time-readout {
             display: none;
         }

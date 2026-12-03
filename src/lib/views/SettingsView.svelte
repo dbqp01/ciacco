@@ -3,6 +3,7 @@
     import { ArrowLeft, Check, ChevronDown, FolderPlus, RefreshCw, Trash2 } from 'lucide-svelte';
     import { THEME_PRESETS } from '../color';
     import { appStore } from '../stores/app.svelte';
+    import type { CoverStyle, NowPlayingBackdropMode } from '../types';
 
     interface Props {
         onClose?: () => void;
@@ -35,12 +36,31 @@
         { value: 'album', label: 'Album' },
     ];
 
+    const backdropItems: { value: NowPlayingBackdropMode; label: string }[] = [
+        { value: 'blurred', label: 'Blurred Cover' },
+        { value: 'gradient', label: 'Ambient Gradient' },
+        { value: 'solid', label: 'Minimal Solid' },
+    ];
+
+    const coverStyleItems: { value: CoverStyle; label: string }[] = [
+        { value: 'rounded', label: 'Rounded' },
+        { value: 'square', label: 'Square' },
+    ];
+
     let themeLabel = $derived(
         themeItems.find((i) => i.value === appStore.settings.theme)?.label ?? 'Dark',
     );
 
     let replayGainLabel = $derived(
         replayGainItems.find((i) => i.value === appStore.settings.replayGainMode)?.label ?? 'Off',
+    );
+
+    let backdropLabel = $derived(
+        backdropItems.find((i) => i.value === appStore.nowPlayingBackdrop)?.label ?? 'Blurred Cover',
+    );
+
+    let coverStyleLabel = $derived(
+        coverStyleItems.find((i) => i.value === appStore.coverStyle)?.label ?? 'Rounded',
     );
 
     async function handleAddFolder(e: Event) {
@@ -216,6 +236,82 @@
                         ></button>
                     {/each}
                 </div>
+            </div>
+
+            <div class="setting-row">
+                <div>
+                    <div class="label">Now Playing backdrop</div>
+                    <div class="desc">Choose blurred album art, ambient accent gradient, or minimal solid.</div>
+                </div>
+                <Select.Root
+                    type="single"
+                    value={appStore.nowPlayingBackdrop}
+                    items={backdropItems}
+                    onValueChange={(val) => {
+                        appStore.setNowPlayingBackdrop(val as NowPlayingBackdropMode);
+                    }}
+                >
+                    <Select.Trigger class="dopamine-select-trigger" aria-label="Now Playing backdrop">
+                        <span>{backdropLabel}</span>
+                        <ChevronDown size={13} />
+                    </Select.Trigger>
+                    <Select.Portal>
+                        <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
+                            {#each backdropItems as item (item.value)}
+                                <Select.Item
+                                    value={item.value}
+                                    label={item.label}
+                                    class="dopamine-menu-item"
+                                >
+                                    {#snippet children({ selected })}
+                                        <span>{item.label}</span>
+                                        {#if selected}
+                                            <Check size={13} />
+                                        {/if}
+                                    {/snippet}
+                                </Select.Item>
+                            {/each}
+                        </Select.Content>
+                    </Select.Portal>
+                </Select.Root>
+            </div>
+
+            <div class="setting-row">
+                <div>
+                    <div class="label">Cover art style</div>
+                    <div class="desc">Switch between softly rounded corners or sharp square sleeves.</div>
+                </div>
+                <Select.Root
+                    type="single"
+                    value={appStore.coverStyle}
+                    items={coverStyleItems}
+                    onValueChange={(val) => {
+                        appStore.setCoverStyle(val as CoverStyle);
+                    }}
+                >
+                    <Select.Trigger class="dopamine-select-trigger" aria-label="Cover art style">
+                        <span>{coverStyleLabel}</span>
+                        <ChevronDown size={13} />
+                    </Select.Trigger>
+                    <Select.Portal>
+                        <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
+                            {#each coverStyleItems as item (item.value)}
+                                <Select.Item
+                                    value={item.value}
+                                    label={item.label}
+                                    class="dopamine-menu-item"
+                                >
+                                    {#snippet children({ selected })}
+                                        <span>{item.label}</span>
+                                        {#if selected}
+                                            <Check size={13} />
+                                        {/if}
+                                    {/snippet}
+                                </Select.Item>
+                            {/each}
+                        </Select.Content>
+                    </Select.Portal>
+                </Select.Root>
             </div>
         </div>
 

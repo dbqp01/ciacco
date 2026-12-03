@@ -181,6 +181,24 @@ pub struct ArtistInfo {
     pub similar_artists: Vec<SimilarArtist>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EqSettings {
+    pub enabled: bool,
+    pub preset: String,
+    pub bands: [f32; 10],
+}
+
+impl Default for EqSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: "flat".to_string(),
+            bands: [0.0; 10],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -197,6 +215,10 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     pub gapless_playback: bool,
     pub replay_gain_mode: String,
+    #[serde(default)]
+    pub equalizer: EqSettings,
+    #[serde(default)]
+    pub crossfade_seconds: u32,
 }
 
 impl Default for AppSettings {
@@ -215,6 +237,8 @@ impl Default for AppSettings {
             close_to_tray: false,
             gapless_playback: true,
             replay_gain_mode: "off".to_string(),
+            equalizer: EqSettings::default(),
+            crossfade_seconds: 0,
         }
     }
 }

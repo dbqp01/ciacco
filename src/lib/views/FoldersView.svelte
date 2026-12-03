@@ -12,6 +12,7 @@
     } from 'lucide-svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
+    import PlayingBars from '../components/PlayingBars.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Folder, Track } from '../types';
 
@@ -327,11 +328,21 @@
                             role="button"
                             tabindex="0"
                             onclick={() => void appStore.playTracks(activeTracks, i)}
+                            oncontextmenu={(e) =>
+                                appStore.openTrackContextMenu(e, track, activeTracks)}
                             onkeydown={(e) => {
                                 if (e.key === 'Enter') void appStore.playTracks(activeTracks, i);
                             }}
                         >
-                            <span class="t-num">{i + 1}</span>
+                            <span class="t-num">
+                                {#if isCurrent}
+                                    <PlayingBars
+                                        paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
+                                    />
+                                {:else}
+                                    {i + 1}
+                                {/if}
+                            </span>
                             <CoverArt artworkId={track.artworkId} size={32} rounded="sm" />
                             <div class="t-info">
                                 <div class="t-title truncate">{track.title || track.fileName}</div>

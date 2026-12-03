@@ -76,11 +76,21 @@
     --radius-lg: 12px;
     --radius-xl: 16px;
 
+    --cover-radius-sm: 5px;
+    --cover-radius-md: 10px;
+    --cover-radius-lg: 14px;
+
     --titlebar-height: 46px;
     --footer-height: 80px;
     --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
     --font-mono: 'Cascadia Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     --ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-cover-style='square'] {
+    --cover-radius-sm: 0px;
+    --cover-radius-md: 0px;
+    --cover-radius-lg: 0px;
 }
 
 :root[data-theme='light'] {
@@ -329,6 +339,52 @@ a {
 
 ::-webkit-scrollbar-thumb:hover {
     background: var(--scrollbar-thumb-hover);
+}
+
+/* Silky GPU-only view & cover animations (transform + opacity only) */
+@keyframes dp-view-enter {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 8px, 0);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+    }
+}
+
+@keyframes dp-fade-scale-in {
+    from {
+        opacity: 0;
+        transform: scale(0.97);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+@keyframes dp-cover-fade {
+    from {
+        opacity: 0;
+        transform: scale(0.985);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+.dp-view-enter {
+    animation: dp-view-enter 210ms var(--ease-out-quart) both;
+}
+
+.dp-np-enter {
+    animation: dp-view-enter 230ms var(--ease-out-quart) both;
+}
+
+.dp-cover-crossfade {
+    animation: dp-cover-fade 240ms var(--ease-out-quart) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

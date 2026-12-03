@@ -5,11 +5,15 @@ import {
     getAlbums,
     getArtistInfoCmd,
     getArtists,
+    getEqualizerCmd,
     getFolders,
     getGenres,
+    getLovedTracksCmd,
     getLyricsCmd,
+    getMostPlayedCmd,
     getPlaybackStateCmd,
     getPlaylists,
+    getRecentlyPlayedCmd,
     getSettingsCmd,
     getTracks,
     indexLibrary,
@@ -17,9 +21,13 @@ import {
     pausePlaybackCmd,
     playTrackCmd,
     preloadNextTrackCmd,
+    recordTrackPlayCmd,
+    recordTrackSkipCmd,
     removeFolder,
     resumePlaybackCmd,
     seekPlaybackCmd,
+    setCrossfadeCmd,
+    setEqualizerCmd,
     setTrackLove,
     setTrackRating,
     setVolumeCmd,
@@ -37,21 +45,33 @@ import type {
     AppSettings,
     Artist,
     ArtistInfo,
+    CoverStyle,
     CustomPlaylist,
+    EqSettings,
     Folder,
     Genre,
     LoopMode,
     LyricsResult,
     NavSection,
+    NowPlayingBackdropMode,
     NowPlayingTab,
     PlaybackState,
     Playlist,
+    SleepTimerMode,
     Track,
 } from '../types';
 
 const CUSTOM_PLAYLISTS_KEY = 'dopamine.customPlaylists.v1';
 const SETTINGS_STORAGE_KEY = 'dopamine.settings.v1';
 const THEME_PRESET_STORAGE_KEY = 'dopamine.themePreset.v1';
+const BACKDROP_MODE_KEY = 'dopamine.backdropMode.v1';
+const COVER_STYLE_KEY = 'dopamine.coverStyle.v1';
+
+export const DEFAULT_EQ: EqSettings = {
+    enabled: false,
+    preset: 'Flat',
+    bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+};
 
 const DEFAULT_SETTINGS: AppSettings = {
     theme: 'dark',
@@ -67,6 +87,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     closeToTray: false,
     gaplessPlayback: true,
     replayGainMode: 'off',
+    equalizer: { ...DEFAULT_EQ, bands: [...DEFAULT_EQ.bands] },
+    crossfadeSeconds: 0,
 };
 
 class ReactivePlaybackState implements PlaybackState {
@@ -105,15 +127,27 @@ function saveStoredJson(key: string, value: unknown): void {
 
 class AppStore {
     // Navigation & UI
-    activeSection = $state<NavSection>('albums');
+    activeSection = $state<NavSection>('home');
     nowPlayingTab = $state<NowPlayingTab>('cover');
     searchQuery = $state('');
     queueDrawerOpen = $state(false);
+    eqModalOpen = $state(false);
+    shortcutsModalOpen = $state(false);
+    miniPlayerMode = $state(false);
     selectedAlbumKey = $state<string | null>(null);
     selectedArtistName = $state<string | null>(null);
     selectedGenreName = $state<string | null>(null);
     selectedFolderPath = $state<string | null>(null);
     selectedPlaylistId = $state<string | null>(null);
+
+    // Track context menu (singleton to preserve 60fps virtualized scrolling)
+    contextMenuTrack = $state.raw<Track | null>(null);
+    contextMenuList = $state.raw<Track[] | undefined>(undefined);
+    contextMenuPos = $state<{ x: number; y: number } | null>(null);
+
+    // Subtle toast feedback
+    toastMessage = $state<string | null>(null);
+    private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
     // Library (shallow $state.raw avoids deep-proxying thousands of Track objects)
     tracks = $state.raw<Track[]>([]);
@@ -122,6 +156,9 @@ class AppStore {
     genres = $state.raw<Genre[]>([]);
     folders = $state.raw<Folder[]>([]);
     backendPlaylists = $state.raw<Playlist[]>([]);
+    recentlyPlayed = $state.raw<Track[]>([]);
+    mostPlayed = $state.raw<Track[]>([]);
+    lovedTracks = $state.raw<Track[]>([]);
     customPlaylists = $state<CustomPlaylist[]>(loadStoredJson<CustomPlaylist[]>(CUSTOM_PLAYLISTS_KEY, []));
     isLoadingLibrary = $state(false);
     isIndexing = $state(false);
@@ -136,12 +173,25 @@ class AppStore {
     private lastTickMs = 0;
     private lastDiscordSyncMs = 0;
     private advancingTrack = false;
+    private playRecordedForTrackId: number | null = null;
+
+    // Sleep Timer
+    sleepTimerMode = $state<SleepTimerMode>('off');
+    sleepTimerRemainingSec = $state(0);
+    private sleepTimerInterval: ReturnType<typeof setInterval> | null = null;
 
     // Settings & Theme
-    settings = $state<AppSettings>({ ...DEFAULT_SETTINGS });
+    settings = $state<AppSettings>({
+        ...DEFAULT_SETTINGS,
+        equalizer: { ...DEFAULT_EQ, bands: [...DEFAULT_EQ.bands] },
+    });
     themePresetId = $state<ThemePresetId>(
         loadStoredJson<ThemePresetId>(THEME_PRESET_STORAGE_KEY, 'dopamine'),
     );
+    nowPlayingBackdrop = $state<NowPlayingBackdropMode>(
+        loadStoredJson<NowPlayingBackdropMode>(BACKDROP_MODE_KEY, 'blurred'),
+    );
+    coverStyle = $state<CoverStyle>(loadStoredJson<CoverStyle>(COVER_STYLE_KEY, 'rounded'));
     dynamicAccentColor = $state<string | null>(null);
     systemPrefersDark = $state(
         typeof window !== 'undefined' && window.matchMedia
@@ -175,6 +225,31 @@ class AppStore {
             ? this.dynamicAccentColor
             : this.settings.accentColor,
     );
+
+    equalizer = $derived<EqSettings>(this.settings.equalizer ?? DEFAULT_EQ);
+
+    crossfadeSeconds = $derived<number>(this.settings.crossfadeSeconds ?? 0);
+
+    sleepTimerBadge = $derived.by<string | null>(() => {
+        if (this.sleepTimerMode === 'off') return null;
+        if (this.sleepTimerMode === 'track') return '1 track';
+        const mins = Math.floor(this.sleepTimerRemainingSec / 60);
+        const secs = this.sleepTimerRemainingSec % 60;
+        return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+    });
+
+    libraryStats = $derived.by(() => {
+        let totalDurationMs = 0;
+        for (const t of this.tracks) {
+            totalDurationMs += t.durationMs || 0;
+        }
+        return {
+            trackCount: this.tracks.length,
+            albumCount: this.albums.length,
+            artistCount: this.artists.length,
+            totalHours: Math.round((totalDurationMs / 3_600_000) * 10) / 10,
+        };
+    });
 
     filteredAlbums = $derived.by(() => {
         const q = this.searchQuery.trim().toLowerCase();
@@ -270,6 +345,24 @@ class AppStore {
 
         this.playback.volume = this.settings.volume;
         this.preMuteVolume = this.settings.volume > 0 ? this.settings.volume : 0.75;
+
+        // Sync EQ & crossfade with backend if running in Tauri
+        if (isTauriRuntime()) {
+            try {
+                const backendEq = await getEqualizerCmd();
+                if (!storedSettings?.equalizer) {
+                    this.settings = { ...this.settings, equalizer: backendEq };
+                } else {
+                    await setEqualizerCmd(this.equalizer);
+                }
+            } catch {
+                // Backend may not have EQ state yet; ignore gracefully
+            }
+            if ((this.settings.crossfadeSeconds ?? 0) > 0) {
+                void setCrossfadeCmd(this.settings.crossfadeSeconds ?? 0).catch(() => {});
+            }
+        }
+
         this.applyThemeToDom();
 
         await this.loadLibrary();
@@ -285,6 +378,7 @@ class AppStore {
 
         root.dataset.theme = mode;
         root.dataset.preset = preset.id;
+        root.dataset.coverStyle = this.coverStyle;
 
         // Apply preset neutral surface & ink hierarchy
         root.style.setProperty('--bg-primary', surfaces.bgPrimary);
@@ -329,6 +423,145 @@ class AppStore {
         void this.updateSettings({ accentColor: preset.accentColor });
     }
 
+    setNowPlayingBackdrop(mode: NowPlayingBackdropMode): void {
+        this.nowPlayingBackdrop = mode;
+        saveStoredJson(BACKDROP_MODE_KEY, mode);
+    }
+
+    setCoverStyle(style: CoverStyle): void {
+        this.coverStyle = style;
+        saveStoredJson(COVER_STYLE_KEY, style);
+        this.applyThemeToDom();
+    }
+
+    showToast(message: string): void {
+        this.toastMessage = message;
+        if (this.toastTimer) clearTimeout(this.toastTimer);
+        this.toastTimer = setTimeout(() => {
+            this.toastMessage = null;
+            this.toastTimer = null;
+        }, 2400);
+    }
+
+    openTrackContextMenu(e: MouseEvent, track: Track, contextList?: Track[]): void {
+        e.preventDefault();
+        e.stopPropagation();
+        this.contextMenuTrack = track;
+        this.contextMenuList = contextList;
+        this.contextMenuPos = { x: e.clientX, y: e.clientY };
+    }
+
+    closeTrackContextMenu(): void {
+        this.contextMenuTrack = null;
+        this.contextMenuList = undefined;
+        this.contextMenuPos = null;
+    }
+
+    async setEqualizer(eq: EqSettings): Promise<void> {
+        const normalized: EqSettings = {
+            enabled: eq.enabled,
+            preset: eq.preset,
+            bands: eq.bands.slice(0, 10).map((b) => Math.max(-12, Math.min(12, Math.round(b * 2) / 2))),
+        };
+        while (normalized.bands.length < 10) normalized.bands.push(0);
+        this.settings = { ...this.settings, equalizer: normalized };
+        saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
+        try {
+            await setEqualizerCmd(normalized);
+        } catch {
+            // ignore in preview / non-tauri
+        }
+        try {
+            await updateSettingsCmd(this.settings);
+        } catch {
+            // ignore
+        }
+    }
+
+    async setCrossfade(seconds: number): Promise<void> {
+        const clamped = Math.max(0, Math.min(10, Math.round(seconds)));
+        this.settings = { ...this.settings, crossfadeSeconds: clamped };
+        saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
+        try {
+            await setCrossfadeCmd(clamped);
+        } catch {
+            // ignore
+        }
+        try {
+            await updateSettingsCmd(this.settings);
+        } catch {
+            // ignore
+        }
+    }
+
+    setSleepTimer(mode: SleepTimerMode): void {
+        if (this.sleepTimerInterval) {
+            clearInterval(this.sleepTimerInterval);
+            this.sleepTimerInterval = null;
+        }
+        this.sleepTimerMode = mode;
+        if (mode === 'off') {
+            this.sleepTimerRemainingSec = 0;
+            this.showToast('Sleep timer turned off');
+            return;
+        }
+        if (mode === 'track') {
+            this.sleepTimerRemainingSec = 0;
+            this.showToast('Playback will pause after current track');
+            return;
+        }
+        const minutes = Number(mode);
+        this.sleepTimerRemainingSec = minutes * 60;
+        this.showToast(`Sleep timer set for ${minutes} min`);
+        this.sleepTimerInterval = setInterval(() => {
+            if (this.sleepTimerRemainingSec <= 1) {
+                this.clearSleepTimerSilent();
+                if (this.playback.isPlaying && !this.playback.isPaused) {
+                    void this.togglePlayPause();
+                }
+                this.showToast('Sleep timer ended — playback paused');
+            } else {
+                this.sleepTimerRemainingSec -= 1;
+            }
+        }, 1000);
+    }
+
+    private clearSleepTimerSilent(): void {
+        if (this.sleepTimerInterval) {
+            clearInterval(this.sleepTimerInterval);
+            this.sleepTimerInterval = null;
+        }
+        this.sleepTimerMode = 'off';
+        this.sleepTimerRemainingSec = 0;
+    }
+
+    async refreshHomeData(): Promise<void> {
+        if (isTauriRuntime()) {
+            try {
+                const [recent, most, loved] = await Promise.all([
+                    getRecentlyPlayedCmd(20),
+                    getMostPlayedCmd(16),
+                    getLovedTracksCmd(),
+                ]);
+                this.recentlyPlayed = recent;
+                this.mostPlayed = most;
+                this.lovedTracks = loved;
+                return;
+            } catch {
+                // Fall back to local computation below
+            }
+        }
+        this.recentlyPlayed = [...this.tracks]
+            .filter((t) => t.dateLastPlayed > 0)
+            .sort((a, b) => b.dateLastPlayed - a.dateLastPlayed)
+            .slice(0, 20);
+        this.mostPlayed = [...this.tracks]
+            .filter((t) => t.playCount > 0)
+            .sort((a, b) => b.playCount - a.playCount)
+            .slice(0, 16);
+        this.lovedTracks = this.tracks.filter((t) => t.love === 1);
+    }
+
     async loadLibrary(): Promise<void> {
         this.isLoadingLibrary = true;
         this.errorMessage = null;
@@ -347,6 +580,7 @@ class AppStore {
             this.artists = artists;
             this.genres = genres;
             this.backendPlaylists = playlists;
+            await this.refreshHomeData();
         } catch (err) {
             this.errorMessage = err instanceof Error ? err.message : String(err);
         } finally {
@@ -404,7 +638,22 @@ class AppStore {
 
     openNowPlaying(tab?: NowPlayingTab): void {
         if (tab) this.nowPlayingTab = tab;
+        this.miniPlayerMode = false;
         this.activeSection = 'now-playing';
+    }
+
+    goToArtist(artistName: string): void {
+        if (!artistName) return;
+        this.selectedArtistName = artistName;
+        this.miniPlayerMode = false;
+        this.activeSection = 'artists';
+    }
+
+    goToAlbum(albumKey: string): void {
+        if (!albumKey) return;
+        this.selectedAlbumKey = albumKey;
+        this.miniPlayerMode = false;
+        this.activeSection = 'albums';
     }
 
     // --- Playback & Queue ---
@@ -462,6 +711,82 @@ class AppStore {
         this.preloadNextIfNeeded();
     }
 
+    playNext(track: Track): void {
+        if (this.playback.queue.length === 0 || this.playback.queueIndex === null) {
+            void this.playTracks([track], 0);
+            return;
+        }
+        const insertAt = this.playback.queueIndex + 1;
+        const nextQueue = [
+            ...this.playback.queue.slice(0, insertAt),
+            track,
+            ...this.playback.queue.slice(insertAt),
+        ];
+        this.playback.queue = nextQueue;
+        this.preloadNextIfNeeded();
+        this.showToast(`Playing next: ${track.title || track.fileName}`);
+    }
+
+    addToQueue(track: Track): void {
+        if (this.playback.queue.length === 0) {
+            void this.playTracks([track], 0);
+            return;
+        }
+        this.playback.queue = [...this.playback.queue, track];
+        this.preloadNextIfNeeded();
+        this.showToast(`Added to queue: ${track.title || track.fileName}`);
+    }
+
+    moveQueueItem(fromIndex: number, toIndex: number): void {
+        const len = this.playback.queue.length;
+        if (fromIndex < 0 || fromIndex >= len || toIndex < 0 || toIndex >= len || fromIndex === toIndex) {
+            return;
+        }
+        const nextQueue = [...this.playback.queue];
+        const [moved] = nextQueue.splice(fromIndex, 1);
+        nextQueue.splice(toIndex, 0, moved);
+
+        let curIdx = this.playback.queueIndex;
+        if (curIdx !== null) {
+            if (curIdx === fromIndex) {
+                curIdx = toIndex;
+            } else if (fromIndex < curIdx && toIndex >= curIdx) {
+                curIdx -= 1;
+            } else if (fromIndex > curIdx && toIndex <= curIdx) {
+                curIdx += 1;
+            }
+        }
+        this.playback.queue = nextQueue;
+        this.playback.queueIndex = curIdx;
+        this.preloadNextIfNeeded();
+    }
+
+    saveQueueAsPlaylist(name?: string): CustomPlaylist | null {
+        if (this.playback.queue.length === 0) return null;
+        const label =
+            name?.trim() ||
+            `Queue ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+        const uniqueIds: number[] = [];
+        const seen = new Set<number>();
+        for (const t of this.playback.queue) {
+            if (t.id > 0 && !seen.has(t.id)) {
+                seen.add(t.id);
+                uniqueIds.push(t.id);
+            }
+        }
+        const created: CustomPlaylist = {
+            id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            name: label,
+            trackIds: uniqueIds,
+            createdAt: Date.now(),
+        };
+        this.customPlaylists = [created, ...this.customPlaylists];
+        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+        this.selectedPlaylistId = created.id;
+        this.showToast(`Saved "${label}" (${uniqueIds.length} tracks)`);
+        return created;
+    }
+
     clearQueue(): void {
         const current = this.playback.currentTrack;
         if (current) {
@@ -476,6 +801,7 @@ class AppStore {
     }
 
     private async startTrackInternal(track: Track): Promise<void> {
+        this.playRecordedForTrackId = null;
         this.playback.currentTrack = track;
         this.playback.durationMs = track.durationMs;
         this.playback.positionMs = 0;
@@ -539,6 +865,23 @@ class AppStore {
         }
 
         // Backend advanced gaplessly (or changed track externally) to a different path.
+        if (prevTrack && prevTrack.id > 0 && this.playRecordedForTrackId !== prevTrack.id) {
+            void this.markCurrentTrackPlayed(prevTrack);
+        }
+        this.playRecordedForTrackId = null;
+
+        if (this.sleepTimerMode === 'track') {
+            this.clearSleepTimerSilent();
+            this.playback.isPlaying = false;
+            this.playback.isPaused = true;
+            if (isTauriRuntime()) {
+                void pausePlaybackCmd().catch(() => {});
+            }
+            this.stopPolling();
+            this.showToast('Sleep timer ended — paused after track');
+            return;
+        }
+
         const queue = this.playback.queue;
         const curIdx = this.playback.queueIndex;
         let matchedIndex = -1;
@@ -645,9 +988,43 @@ class AppStore {
         }
     }
 
-    async nextTrack(): Promise<void> {
-        const { queue, queueIndex, loopMode } = this.playback;
+    private async markCurrentTrackPlayed(track: Track): Promise<void> {
+        if (!track || track.id <= 0 || this.playRecordedForTrackId === track.id) return;
+        this.playRecordedForTrackId = track.id;
+        const nowSec = Math.floor(Date.now() / 1000);
+        this.tracks = this.tracks.map((t) =>
+            t.id === track.id ? { ...t, playCount: (t.playCount || 0) + 1, dateLastPlayed: nowSec } : t,
+        );
+        try {
+            await recordTrackPlayCmd(track.id);
+        } catch {
+            // ignore
+        }
+        void this.refreshHomeData();
+    }
+
+    async nextTrack(manual = false): Promise<void> {
+        const { queue, queueIndex, loopMode, currentTrack, positionMs, durationMs } = this.playback;
         if (queue.length === 0 || queueIndex === null) return;
+
+        if (manual && currentTrack && currentTrack.id > 0) {
+            const thresholdMs = durationMs > 0 ? durationMs * 0.3 : 30_000;
+            if (this.playRecordedForTrackId !== currentTrack.id && positionMs < thresholdMs) {
+                this.tracks = this.tracks.map((t) =>
+                    t.id === currentTrack.id ? { ...t, skipCount: (t.skipCount || 0) + 1 } : t,
+                );
+                void recordTrackSkipCmd(currentTrack.id).catch(() => {});
+            }
+        } else if (!manual && currentTrack && currentTrack.id > 0) {
+            // Natural finish
+            void this.markCurrentTrackPlayed(currentTrack);
+            if (this.sleepTimerMode === 'track') {
+                this.clearSleepTimerSilent();
+                await this.stop();
+                this.showToast('Sleep timer ended — paused after track');
+                return;
+            }
+        }
 
         if (loopMode === 'one') {
             await this.startTrackInternal(queue[queueIndex]);
@@ -851,6 +1228,20 @@ class AppStore {
             }
         }
 
+        // Record track play once playback passes 30% or 30s (whichever is shorter)
+        const curTrack = this.playback.currentTrack;
+        if (
+            curTrack &&
+            curTrack.id > 0 &&
+            this.playRecordedForTrackId !== curTrack.id &&
+            this.playback.durationMs > 0
+        ) {
+            const playThreshold = Math.min(this.playback.durationMs * 0.3, 30_000);
+            if (this.playback.positionMs >= playThreshold) {
+                void this.markCurrentTrackPlayed(curTrack);
+            }
+        }
+
         void this.syncDiscordPresence(false);
     }
 
@@ -1026,6 +1417,7 @@ class AppStore {
         } catch {
             // ignore
         }
+        void this.refreshHomeData();
     }
 
     async setTrackRatingValue(track: Track, rating: number): Promise<void> {
@@ -1119,6 +1511,14 @@ class AppStore {
 
     destroy(): void {
         this.stopPolling();
+        if (this.sleepTimerInterval) {
+            clearInterval(this.sleepTimerInterval);
+            this.sleepTimerInterval = null;
+        }
+        if (this.toastTimer) {
+            clearTimeout(this.toastTimer);
+            this.toastTimer = null;
+        }
     }
 }
 

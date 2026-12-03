@@ -485,7 +485,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn increment_play_count(&self, track_id: i64) -> DbResult<()> {
+    pub fn record_track_play(&self, track_id: i64) -> DbResult<()> {
         let now = now_millis();
         let conn = self.lock_conn()?;
         conn.execute(
@@ -494,16 +494,185 @@ impl Database {
              WHERE TrackID = ?2",
             params![now, track_id],
         )?;
+        conn.execute(
+            "UPDATE TrackStatistic
+             SET PlayCount = COALESCE(PlayCount, 0) + 1, DateLastPlayed = ?1
+             WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?2)",
+            params![now, track_id],
+        )?;
         Ok(())
     }
 
-    pub fn increment_skip_count(&self, track_id: i64) -> DbResult<()> {
+    pub fn record_track_skip(&self, track_id: i64) -> DbResult<()> {
         let conn = self.lock_conn()?;
         conn.execute(
             "UPDATE Track SET SkipCount = COALESCE(SkipCount, 0) + 1 WHERE TrackID = ?1",
             params![track_id],
         )?;
+        conn.execute(
+            "UPDATE TrackStatistic
+             SET SkipCount = COALESCE(SkipCount, 0) + 1
+             WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?1)",
+            params![track_id],
+        )?;
         Ok(())
+    }
+
+    pub fn increment_play_count(&self, track_id: i64) -> DbResult<()> {
+        self.record_track_play(track_id)
+    }
+
+    pub fn increment_skip_count(&self, track_id: i64) -> DbResult<()> {
+        self.record_track_skip(track_id)
+    }
+
+    pub fn get_recently_played(&self, limit: usize) -> DbResult<Vec<Track>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT
+                t.TrackID,
+                COALESCE(t.Path, ''),
+                COALESCE(t.FileName, ''),
+                COALESCE(t.TrackTitle, ''),
+                t.Artists,
+                COALESCE(t.AlbumTitle, ''),
+                t.AlbumArtists,
+                COALESCE(t.AlbumKey, ''),
+                t.Genres,
+                COALESCE(t.TrackNumber, 0),
+                COALESCE(t.TrackCount, 0),
+                COALESCE(t.DiscNumber, 0),
+                COALESCE(t.DiscCount, 0),
+                COALESCE(t.Duration, 0),
+                COALESCE(t.Year, 0),
+                COALESCE(t.BitRate, 0),
+                COALESCE(t.SampleRate, 0),
+                COALESCE(t.FileSize, 0),
+                COALESCE(t.MimeType, ''),
+                COALESCE(t.Rating, 0),
+                COALESCE(t.Love, 0),
+                COALESCE(t.PlayCount, 0),
+                COALESCE(t.SkipCount, 0),
+                COALESCE(t.DateAdded, 0),
+                COALESCE(t.DateLastPlayed, 0),
+                COALESCE(t.HasLyrics, 0),
+                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                t.ReplayGainTrackGain,
+                t.ReplayGainTrackPeak,
+                t.ReplayGainAlbumGain,
+                t.ReplayGainAlbumPeak
+             FROM Track t
+             WHERE (t.IndexingSuccess IS NULL OR t.IndexingSuccess = 1)
+               AND COALESCE(t.DateLastPlayed, 0) > 0
+             ORDER BY COALESCE(t.DateLastPlayed, 0) DESC
+             LIMIT ?1",
+        )?;
+
+        let tracks = stmt
+            .query_map(params![limit as i64], |row| self.map_track_row(row))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(tracks)
+    }
+
+    pub fn get_most_played(&self, limit: usize) -> DbResult<Vec<Track>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT
+                t.TrackID,
+                COALESCE(t.Path, ''),
+                COALESCE(t.FileName, ''),
+                COALESCE(t.TrackTitle, ''),
+                t.Artists,
+                COALESCE(t.AlbumTitle, ''),
+                t.AlbumArtists,
+                COALESCE(t.AlbumKey, ''),
+                t.Genres,
+                COALESCE(t.TrackNumber, 0),
+                COALESCE(t.TrackCount, 0),
+                COALESCE(t.DiscNumber, 0),
+                COALESCE(t.DiscCount, 0),
+                COALESCE(t.Duration, 0),
+                COALESCE(t.Year, 0),
+                COALESCE(t.BitRate, 0),
+                COALESCE(t.SampleRate, 0),
+                COALESCE(t.FileSize, 0),
+                COALESCE(t.MimeType, ''),
+                COALESCE(t.Rating, 0),
+                COALESCE(t.Love, 0),
+                COALESCE(t.PlayCount, 0),
+                COALESCE(t.SkipCount, 0),
+                COALESCE(t.DateAdded, 0),
+                COALESCE(t.DateLastPlayed, 0),
+                COALESCE(t.HasLyrics, 0),
+                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                t.ReplayGainTrackGain,
+                t.ReplayGainTrackPeak,
+                t.ReplayGainAlbumGain,
+                t.ReplayGainAlbumPeak
+             FROM Track t
+             WHERE (t.IndexingSuccess IS NULL OR t.IndexingSuccess = 1)
+               AND COALESCE(t.PlayCount, 0) > 0
+             ORDER BY COALESCE(t.PlayCount, 0) DESC, COALESCE(t.DateLastPlayed, 0) DESC
+             LIMIT ?1",
+        )?;
+
+        let tracks = stmt
+            .query_map(params![limit as i64], |row| self.map_track_row(row))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(tracks)
+    }
+
+    pub fn get_loved_tracks(&self) -> DbResult<Vec<Track>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT
+                t.TrackID,
+                COALESCE(t.Path, ''),
+                COALESCE(t.FileName, ''),
+                COALESCE(t.TrackTitle, ''),
+                t.Artists,
+                COALESCE(t.AlbumTitle, ''),
+                t.AlbumArtists,
+                COALESCE(t.AlbumKey, ''),
+                t.Genres,
+                COALESCE(t.TrackNumber, 0),
+                COALESCE(t.TrackCount, 0),
+                COALESCE(t.DiscNumber, 0),
+                COALESCE(t.DiscCount, 0),
+                COALESCE(t.Duration, 0),
+                COALESCE(t.Year, 0),
+                COALESCE(t.BitRate, 0),
+                COALESCE(t.SampleRate, 0),
+                COALESCE(t.FileSize, 0),
+                COALESCE(t.MimeType, ''),
+                COALESCE(t.Rating, 0),
+                COALESCE(t.Love, 0),
+                COALESCE(t.PlayCount, 0),
+                COALESCE(t.SkipCount, 0),
+                COALESCE(t.DateAdded, 0),
+                COALESCE(t.DateLastPlayed, 0),
+                COALESCE(t.HasLyrics, 0),
+                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                t.ReplayGainTrackGain,
+                t.ReplayGainTrackPeak,
+                t.ReplayGainAlbumGain,
+                t.ReplayGainAlbumPeak
+             FROM Track t
+             WHERE (t.IndexingSuccess IS NULL OR t.IndexingSuccess = 1)
+               AND COALESCE(t.Love, 0) = 1
+             ORDER BY COALESCE(t.TrackTitle, '') COLLATE NOCASE ASC",
+        )?;
+
+        let tracks = stmt
+            .query_map([], |row| self.map_track_row(row))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(tracks)
     }
 
     // --- Albums ---

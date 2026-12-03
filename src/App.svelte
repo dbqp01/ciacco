@@ -1,24 +1,29 @@
 <script lang="ts">
     import { Tooltip } from 'bits-ui';
     import { onDestroy, onMount } from 'svelte';
+    import EqualizerModal from './lib/components/EqualizerModal.svelte';
+    import MiniPlayer from './lib/components/MiniPlayer.svelte';
     import PlaybackBar from './lib/components/PlaybackBar.svelte';
     import QueueDrawer from './lib/components/QueueDrawer.svelte';
+    import ShortcutsModal from './lib/components/ShortcutsModal.svelte';
     import Titlebar from './lib/components/Titlebar.svelte';
+    import TrackContextMenu from './lib/components/TrackContextMenu.svelte';
     import { appStore } from './lib/stores/app.svelte';
     import type { NavSection } from './lib/types';
     import AlbumsView from './lib/views/AlbumsView.svelte';
     import ArtistsView from './lib/views/ArtistsView.svelte';
     import FoldersView from './lib/views/FoldersView.svelte';
     import GenresView from './lib/views/GenresView.svelte';
+    import HomeView from './lib/views/HomeView.svelte';
     import NowPlayingView from './lib/views/NowPlayingView.svelte';
     import PlaylistsView from './lib/views/PlaylistsView.svelte';
     import SettingsView from './lib/views/SettingsView.svelte';
     import TracksView from './lib/views/TracksView.svelte';
 
-    let lastCollectionSection = $state<NavSection>('artists');
+    let lastCollectionSection = $state<NavSection>('home');
 
     onMount(() => {
-        appStore.setSection('artists');
+        appStore.setSection('home');
         void appStore.init();
     });
 
@@ -37,6 +42,7 @@
         void appStore.effectiveTheme;
         void appStore.themePresetId;
         void appStore.activeAccentColor;
+        void appStore.coverStyle;
         appStore.applyThemeToDom();
     });
 
@@ -53,19 +59,91 @@
     }
 
     function handleGlobalKeydown(e: KeyboardEvent) {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-        if (e.code === 'Space') {
-            e.preventDefault();
-            void appStore.togglePlayPause();
-        } else if (e.key === 'Escape') {
-            if (appStore.activeSection === 'now-playing') {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+            tag === 'INPUT' ||
+            tag === 'TEXTAREA' ||
+            tag === 'SELECT' ||
+            target?.isContentEditable
+        ) {
+            return;
+        }
+
+        if (e.key === 'Escape') {
+            if (appStore.contextMenuTrack) {
+                appStore.closeTrackContextMenu();
+            } else if (appStore.shortcutsModalOpen) {
+                appStore.shortcutsModalOpen = false;
+            } else if (appStore.eqModalOpen) {
+                appStore.eqModalOpen = false;
+            } else if (appStore.miniPlayerMode) {
+                appStore.miniPlayerMode = false;
+            } else if (appStore.activeSection === 'now-playing') {
                 exitNowPlaying();
             } else if (appStore.activeSection === 'settings') {
                 appStore.setSection(lastCollectionSection);
             } else if (appStore.queueDrawerOpen) {
                 appStore.queueDrawerOpen = false;
             }
+            return;
+        }
+
+        if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            void appStore.togglePlayPause();
+            return;
+        }
+
+        if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowRight') {
+            e.preventDefault();
+            void appStore.nextTrack(true);
+            return;
+        }
+
+        if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowLeft') {
+            e.preventDefault();
+            void appStore.prevTrack();
+            return;
+        }
+
+        if (e.shiftKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowRight') {
+            e.preventDefault();
+            void appStore.seek(appStore.playback.positionMs + 10_000);
+            return;
+        }
+
+        if (e.shiftKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft') {
+            e.preventDefault();
+            void appStore.seek(appStore.playback.positionMs - 10_000);
+            return;
+        }
+
+        if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+            e.preventDefault();
+            appStore.shortcutsModalOpen = !appStore.shortcutsModalOpen;
+            return;
+        }
+
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+        const lower = e.key.toLowerCase();
+        if (lower === 'm') {
+            e.preventDefault();
+            void appStore.toggleMute();
+        } else if (lower === 'l') {
+            e.preventDefault();
+            appStore.openNowPlaying('lyrics');
+        } else if (lower === 'f') {
+            e.preventDefault();
+            if (appStore.activeSection === 'now-playing') {
+                exitNowPlaying();
+            } else {
+                appStore.openNowPlaying();
+            }
+        } else if (lower === 'e') {
+            e.preventDefault();
+            appStore.eqModalOpen = !appStore.eqModalOpen;
         }
     }
 </script>
@@ -73,7 +151,9 @@
 <svelte:window onkeydown={handleGlobalKeydown} />
 
 <Tooltip.Provider delayDuration={150}>
-    {#if appStore.activeSection === 'now-playing'}
+    {#if appStore.miniPlayerMode}
+        <MiniPlayer />
+    {:else if appStore.activeSection === 'now-playing'}
         <NowPlayingView onBack={exitNowPlaying} />
     {:else}
         <div class="app-shell">
@@ -95,27 +175,45 @@
 
             <div class="workspace">
                 <main class="main-stage">
-                    {#if appStore.activeSection === 'artists'}
-                        <ArtistsView />
-                    {:else if appStore.activeSection === 'genres'}
-                        <GenresView />
-                    {:else if appStore.activeSection === 'albums'}
-                        <AlbumsView />
-                    {:else if appStore.activeSection === 'tracks'}
-                        <TracksView />
-                    {:else if appStore.activeSection === 'folders'}
-                        <FoldersView />
-                    {:else if appStore.activeSection === 'playlists'}
-                        <PlaylistsView />
-                    {:else if appStore.activeSection === 'settings'}
-                        <SettingsView onClose={() => appStore.setSection(lastCollectionSection)} />
-                    {/if}
+                    {#key appStore.activeSection}
+                        <div class="stage-view dp-view-enter">
+                            {#if appStore.activeSection === 'home'}
+                                <HomeView />
+                            {:else if appStore.activeSection === 'artists'}
+                                <ArtistsView />
+                            {:else if appStore.activeSection === 'genres'}
+                                <GenresView />
+                            {:else if appStore.activeSection === 'albums'}
+                                <AlbumsView />
+                            {:else if appStore.activeSection === 'tracks'}
+                                <TracksView />
+                            {:else if appStore.activeSection === 'folders'}
+                                <FoldersView />
+                            {:else if appStore.activeSection === 'playlists'}
+                                <PlaylistsView />
+                            {:else if appStore.activeSection === 'settings'}
+                                <SettingsView
+                                    onClose={() => appStore.setSection(lastCollectionSection)}
+                                />
+                            {/if}
+                        </div>
+                    {/key}
                 </main>
 
                 <QueueDrawer />
             </div>
 
             <PlaybackBar mode="collection" />
+        </div>
+    {/if}
+
+    <EqualizerModal />
+    <ShortcutsModal />
+    <TrackContextMenu />
+
+    {#if appStore.toastMessage}
+        <div class="toast-pill" role="status" aria-live="polite">
+            {appStore.toastMessage}
         </div>
     {/if}
 </Tooltip.Provider>
@@ -147,6 +245,14 @@
         background: var(--bg-primary);
     }
 
+    .stage-view {
+        flex: 1;
+        min-height: 0;
+        height: 100%;
+        width: 100%;
+        overflow: hidden;
+    }
+
     .error-banner {
         display: flex;
         align-items: center;
@@ -170,5 +276,23 @@
 
     .dismiss-btn:hover {
         background: var(--color-danger-hover);
+    }
+
+    .toast-pill {
+        position: fixed;
+        left: 50%;
+        bottom: calc(var(--footer-height) + 14px);
+        transform: translateX(-50%);
+        z-index: 260;
+        padding: 7px 15px;
+        border-radius: 999px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-strong);
+        color: var(--text-primary);
+        font-size: 12.5px;
+        font-weight: 500;
+        box-shadow: var(--shadow-md);
+        pointer-events: none;
+        animation: dp-view-enter 180ms var(--ease-out-quart) both;
     }
 </style>

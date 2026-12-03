@@ -3,6 +3,8 @@ pub mod db;
 pub mod integrations;
 pub mod models;
 
+use std::path::Path;
+use std::process::Command;
 use std::sync::Mutex;
 
 use tauri::{
@@ -15,8 +17,8 @@ use crate::audio::AudioEngine;
 use crate::db::{Database, Indexer};
 use crate::integrations::Integrations;
 use crate::models::{
-    Album, AppSettings, Artist, ArtistInfo, Folder, Genre, LyricsResult, PlaybackState, Playlist,
-    Track, VisualizerData,
+    Album, AppSettings, Artist, ArtistInfo, EqSettings, Folder, Genre, LyricsResult, PlaybackState,
+    Playlist, Track, VisualizerData,
 };
 
 pub struct AppState {
@@ -107,6 +109,43 @@ fn set_track_love(state: State<'_, AppState>, track_id: i64, love: i32) -> Resul
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn record_track_play(state: State<'_, AppState>, track_id: i64) -> Result<(), String> {
+    state
+        .db
+        .record_track_play(track_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn record_track_skip(state: State<'_, AppState>, track_id: i64) -> Result<(), String> {
+    state
+        .db
+        .record_track_skip(track_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_recently_played(state: State<'_, AppState>, limit: usize) -> Result<Vec<Track>, String> {
+    state
+        .db
+        .get_recently_played(limit)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_most_played(state: State<'_, AppState>, limit: usize) -> Result<Vec<Track>, String> {
+    state
+        .db
+        .get_most_played(limit)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_loved_tracks(state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    state.db.get_loved_tracks().map_err(|e| e.to_string())
+}
+
 // --- Audio Engine IPC commands ---
 
 #[tauri::command]
@@ -152,6 +191,41 @@ fn get_playback_state(state: State<'_, AppState>) -> Result<PlaybackState, Strin
 #[tauri::command]
 fn get_visualizer_data(state: State<'_, AppState>, bin_count: Option<usize>) -> VisualizerData {
     state.audio.get_fft_bins(bin_count.unwrap_or(48))
+}
+
+#[tauri::command]
+fn set_equalizer(state: State<'_, AppState>, eq: EqSettings) -> Result<(), String> {
+    state.audio.set_equalizer(eq);
+    let normalized = state.audio.get_equalizer();
+    let mut guard = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    guard.equalizer = normalized;
+    state
+        .db
+        .save_settings(&guard)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_equalizer(state: State<'_, AppState>) -> Result<EqSettings, String> {
+    Ok(state.audio.get_equalizer())
+}
+
+#[tauri::command]
+fn set_crossfade(state: State<'_, AppState>, seconds: u32) -> Result<(), String> {
+    let clamped = seconds.min(10);
+    state.audio.set_crossfade(clamped);
+    let mut guard = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    guard.crossfade_seconds = clamped;
+    state
+        .db
+        .save_settings(&guard)
+        .map_err(|e| e.to_string())
 }
 
 // --- Integrations IPC commands ---
@@ -230,8 +304,13 @@ fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 #[tauri::command]
 fn update_settings(
     state: State<'_, AppState>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    settings.crossfade_seconds = settings.crossfade_seconds.min(10);
+    state.audio.set_equalizer(settings.equalizer.clone());
+    settings.equalizer = state.audio.get_equalizer();
+    state.audio.set_crossfade(settings.crossfade_seconds);
+
     state
         .db
         .save_settings(&settings)
@@ -242,6 +321,59 @@ fn update_settings(
         .map_err(|_| "Settings lock poisoned".to_string())?;
     *guard = settings.clone();
     Ok(settings)
+}
+
+#[tauri::command]
+fn reveal_in_folder(path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Path cannot be empty".to_string());
+    }
+    let target = Path::new(trimmed);
+    if !target.exists() {
+        return Err(format!("Path does not exist: {trimmed}"));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let normalized = trimmed.replace('/', "\\");
+        let mut cmd = Command::new("explorer");
+        if target.is_dir() {
+            cmd.arg(&normalized);
+        } else {
+            cmd.arg(format!("/select,{normalized}"));
+        }
+        cmd.spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg("-R")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open Finder: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if target.is_dir() {
+            target
+        } else {
+            target.parent().unwrap_or(target)
+        };
+        Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+        return Ok(());
+    }
+
+    #[allow(unreachable_code)]
+    Err("Unsupported operating system".to_string())
 }
 
 #[tauri::command]
@@ -311,11 +443,16 @@ pub fn run() {
     env_logger::init();
 
     let db = Database::open_default().expect("failed to initialize Dopamine database handle");
-    let loaded_settings = db.load_settings().unwrap_or_else(|err| {
+    let mut loaded_settings = db.load_settings().unwrap_or_else(|err| {
         log::warn!("Failed to load v2 settings, using defaults: {err}");
         AppSettings::default()
     });
+    loaded_settings.crossfade_seconds = loaded_settings.crossfade_seconds.min(10);
+
     let audio = AudioEngine::new();
+    audio.set_equalizer(loaded_settings.equalizer.clone());
+    loaded_settings.equalizer = audio.get_equalizer();
+    audio.set_crossfade(loaded_settings.crossfade_seconds);
     let _ = audio.init_media_controls();
 
     let app_state = AppState {
@@ -345,6 +482,11 @@ pub fn run() {
             get_playlists,
             set_track_rating,
             set_track_love,
+            record_track_play,
+            record_track_skip,
+            get_recently_played,
+            get_most_played,
+            get_loved_tracks,
             play_track,
             pause_playback,
             resume_playback,
@@ -354,6 +496,9 @@ pub fn run() {
             preload_next_track,
             get_playback_state,
             get_visualizer_data,
+            set_equalizer,
+            get_equalizer,
+            set_crossfade,
             get_lyrics,
             get_artist_info,
             extract_accent_color,
@@ -361,6 +506,7 @@ pub fn run() {
             clear_discord_presence,
             get_settings,
             update_settings,
+            reveal_in_folder,
             window_minimize,
             window_toggle_maximize,
             window_close,

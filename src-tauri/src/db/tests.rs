@@ -510,6 +510,129 @@ fn coerces_sqlite_real_and_null_values_across_all_queries() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn records_plays_skips_and_queries_recently_played_most_played_and_loved() {
+    let tmp = unique_temp_dir("listening_stats");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).expect("open mem db");
+
+    {
+        let conn = db.lock_conn().expect("lock");
+        let seed_tracks = [
+            (1, "Zebra Song", "C:\\Music\\zebra.flac", "c:\\music\\zebra.flac", 1),
+            (2, "alpha song", "C:\\Music\\alpha.flac", "c:\\music\\alpha.flac", 1),
+            (3, "Middle Track", "C:\\Music\\middle.flac", "c:\\music\\middle.flac", -1),
+            (4, "Unplayed Track", "C:\\Music\\unplayed.flac", "c:\\music\\unplayed.flac", 0),
+        ];
+        for (id, title, path, safe_path, love) in seed_tracks {
+            conn.execute(
+                "INSERT INTO Track (
+                    TrackID, TrackTitle, Path, SafePath, FileName,
+                    Duration, IndexingSuccess, Love, PlayCount, SkipCount, DateLastPlayed
+                ) VALUES (?1, ?2, ?3, ?4, ?2, 180000, 1, ?5, 0, 0, 0)",
+                params![id, title, path, safe_path, love],
+            )
+            .expect("insert track");
+        }
+        // Seed a TrackStatistic row for track 1 to verify sync.
+        conn.execute(
+            "INSERT INTO TrackStatistic (Path, SafePath, Rating, Love, PlayCount, SkipCount, DateLastPlayed)
+             VALUES ('C:\\Music\\zebra.flac', 'c:\\music\\zebra.flac', 0, 1, 0, 0, 0)",
+            [],
+        )
+        .expect("insert track statistic");
+    }
+
+    // Play track 1 twice, track 2 three times, track 3 once; skip track 1 and track 3.
+    db.record_track_play(1).expect("play 1a");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    db.record_track_play(2).expect("play 2a");
+    db.record_track_play(2).expect("play 2b");
+    db.record_track_play(2).expect("play 2c");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    db.record_track_play(1).expect("play 1b");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    db.record_track_play(3).expect("play 3a");
+
+    db.record_track_skip(1).expect("skip 1");
+    db.record_track_skip(3).expect("skip 3a");
+    db.record_track_skip(3).expect("skip 3b");
+
+    // Verify Track columns updated.
+    let t1 = db.get_track_by_id(1).unwrap().unwrap();
+    assert_eq!(t1.play_count, 2);
+    assert_eq!(t1.skip_count, 1);
+    assert!(t1.date_last_played > 0);
+
+    let t3 = db.get_track_by_id(3).unwrap().unwrap();
+    assert_eq!(t3.play_count, 1);
+    assert_eq!(t3.skip_count, 2);
+
+    // Verify TrackStatistic row synced for track 1.
+    {
+        let conn = db.lock_conn().expect("lock");
+        let (stat_plays, stat_skips, stat_last): (i32, i32, i64) = conn
+            .query_row(
+                "SELECT PlayCount, SkipCount, DateLastPlayed FROM TrackStatistic WHERE SafePath = 'c:\\music\\zebra.flac'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("query track statistic");
+        assert_eq!(stat_plays, 2);
+        assert_eq!(stat_skips, 1);
+        assert_eq!(stat_last, t1.date_last_played);
+    }
+
+    // Recently played: Track 3 (latest), Track 1, Track 2 (Track 4 excluded because DateLastPlayed == 0).
+    let recent = db.get_recently_played(10).expect("get_recently_played");
+    let recent_ids: Vec<i64> = recent.iter().map(|t| t.id).collect();
+    assert_eq!(recent_ids, vec![3, 1, 2]);
+    assert_eq!(db.get_recently_played(2).unwrap().len(), 2);
+
+    // Most played: Track 2 (3 plays), Track 1 (2 plays), Track 3 (1 play).
+    let most = db.get_most_played(10).expect("get_most_played");
+    let most_ids: Vec<i64> = most.iter().map(|t| t.id).collect();
+    assert_eq!(most_ids, vec![2, 1, 3]);
+    assert_eq!(db.get_most_played(2).unwrap().len(), 2);
+
+    // Loved tracks: Love = 1 only, ordered by TrackTitle COLLATE NOCASE ASC -> "alpha song", "Zebra Song".
+    let loved = db.get_loved_tracks().expect("get_loved_tracks");
+    let loved_titles: Vec<&str> = loved.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(loved_titles, vec!["alpha song", "Zebra Song"]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn loads_legacy_v2_settings_json_without_equalizer_or_crossfade() {
+    let tmp = unique_temp_dir("legacy_v2_settings");
+    let legacy_json = r##"{
+        "theme": "light",
+        "accentColor": "#2288ff",
+        "followAlbumCoverColor": true,
+        "volume": 0.6,
+        "enableDiscordRichPresence": false,
+        "downloadLyricsOnline": true,
+        "saveLyricsToLrc": true,
+        "downloadArtistInformation": true,
+        "showVisualizer": true,
+        "minimizeToTray": false,
+        "closeToTray": false,
+        "gaplessPlayback": true,
+        "replayGainMode": "track"
+    }"##;
+    fs::write(tmp.join("v2-settings.json"), legacy_json).expect("write legacy v2 settings");
+
+    let db = Database::open_at(tmp.clone()).expect("open db");
+    let loaded = db.load_settings().expect("load settings");
+    assert_eq!(loaded.theme, "light");
+    assert_eq!(loaded.crossfade_seconds, 0);
+    assert!(!loaded.equalizer.enabled);
+    assert_eq!(loaded.equalizer.preset, "flat");
+    assert_eq!(loaded.equalizer.bands, [0.0; 10]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 fn write_minimal_wav(path: &PathBuf) {
     let sample_rate: u32 = 44100;
     let num_channels: u16 = 1;

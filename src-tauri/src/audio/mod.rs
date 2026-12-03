@@ -5,11 +5,13 @@
 //! and `souvlaki` for Windows SMTC / Linux MPRIS media controls.
 
 pub mod decoder;
+pub mod eq;
 pub mod fft;
 pub mod media_controls;
 pub mod resampler;
 pub mod ring_buffer;
 
+use std::f32::consts::FRAC_PI_2;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -21,9 +23,10 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use thiserror::Error;
 
-use crate::models::{PlaybackState, Track, VisualizerData};
+use crate::models::{EqSettings, PlaybackState, Track, VisualizerData};
 
 use decoder::SymphoniaDecoder;
+use eq::{clamp_bands, TenBandEq, EQ_BAND_COUNT};
 use fft::{SpectrumAnalyzer, FFT_SIZE};
 use media_controls::{MediaEvent, OsMediaControls};
 use resampler::Resampler;
@@ -54,7 +57,12 @@ struct SharedAudio {
     stream_active: AtomicBool,
     played_frames: AtomicU64,
     gapless_boundary_frames: AtomicU64,
+    gapless_next_start_frames: AtomicU64,
     track_transition_count: AtomicU64,
+    eq_enabled: AtomicBool,
+    eq_bands_bits: [AtomicU32; EQ_BAND_COUNT],
+    eq_generation: AtomicU64,
+    crossfade_seconds: AtomicU32,
 }
 
 impl SharedAudio {
@@ -70,13 +78,30 @@ impl SharedAudio {
             stream_active: AtomicBool::new(false),
             played_frames: AtomicU64::new(0),
             gapless_boundary_frames: AtomicU64::new(u64::MAX),
+            gapless_next_start_frames: AtomicU64::new(0),
             track_transition_count: AtomicU64::new(0),
+            eq_enabled: AtomicBool::new(false),
+            eq_bands_bits: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
+            eq_generation: AtomicU64::new(0),
+            crossfade_seconds: AtomicU32::new(0),
         }
     }
 
     fn set_volume(&self, volume: f32) {
         self.volume_bits
             .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+    }
+
+    fn apply_equalizer(&self, enabled: bool, bands: &[f32; EQ_BAND_COUNT]) {
+        for (slot, &gain) in self.eq_bands_bits.iter().zip(bands.iter()) {
+            slot.store(gain.to_bits(), Ordering::Relaxed);
+        }
+        self.eq_enabled.store(enabled, Ordering::Release);
+        self.eq_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn load_eq_bands(&self) -> [f32; EQ_BAND_COUNT] {
+        std::array::from_fn(|i| f32::from_bits(self.eq_bands_bits[i].load(Ordering::Relaxed)))
     }
 
     fn position_ms(&self) -> u64 {
@@ -123,6 +148,7 @@ enum EngineCommand {
 pub struct AudioEngine {
     state: Arc<Mutex<PlaybackState>>,
     shared: Arc<SharedAudio>,
+    eq_settings: Mutex<EqSettings>,
     analyzer: Mutex<SpectrumAnalyzer>,
     cmd_tx: Mutex<Sender<EngineCommand>>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -147,10 +173,42 @@ impl AudioEngine {
         Self {
             state,
             shared,
+            eq_settings: Mutex::new(EqSettings::default()),
             analyzer: Mutex::new(SpectrumAnalyzer::new()),
             cmd_tx: Mutex::new(cmd_tx),
             worker: Mutex::new(Some(handle)),
         }
+    }
+
+    /// Updates the 10-band graphic equalizer settings (clamped to `-12..=12` dB)
+    /// and publishes them lock-free to the real-time audio callback.
+    pub fn set_equalizer(&self, mut eq: EqSettings) {
+        eq.bands = clamp_bands(&eq.bands);
+        self.shared.apply_equalizer(eq.enabled, &eq.bands);
+        if let Ok(mut guard) = self.eq_settings.lock() {
+            *guard = eq;
+        }
+    }
+
+    /// Returns the currently active equalizer settings.
+    pub fn get_equalizer(&self) -> EqSettings {
+        self.eq_settings
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Configures smooth crossfade duration in seconds (`0..=10`).
+    /// Setting `0` preserves exact gapless playback.
+    pub fn set_crossfade(&self, seconds: u32) {
+        self.shared
+            .crossfade_seconds
+            .store(seconds.min(10), Ordering::Release);
+    }
+
+    /// Returns the configured crossfade duration in seconds (`0..=10`).
+    pub fn get_crossfade(&self) -> u32 {
+        self.shared.crossfade_seconds.load(Ordering::Acquire).min(10)
     }
 
     fn send_command(&self, cmd: EngineCommand) -> AudioResult<()> {
@@ -375,10 +433,14 @@ where
         log::error!("[AudioEngine] cpal stream error: {}", err);
     };
 
+    let sample_rate = config.sample_rate.0.max(1);
+    let mut eq = TenBandEq::new(sample_rate);
+    let mut eq_gen: u64 = 0;
+
     device.build_output_stream(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            fill_audio_callback(data, &shared, channels);
+            fill_audio_callback(data, &shared, channels, &mut eq, &mut eq_gen);
         },
         err_fn,
         None,
@@ -386,8 +448,13 @@ where
 }
 
 /// Real-time audio callback hot path: ZERO heap allocations, ZERO mutex locks.
-fn fill_audio_callback<T>(data: &mut [T], shared: &SharedAudio, channels: usize)
-where
+fn fill_audio_callback<T>(
+    data: &mut [T],
+    shared: &SharedAudio,
+    channels: usize,
+    eq: &mut TenBandEq,
+    eq_gen: &mut u64,
+) where
     T: SizedSample + FromSample<f32>,
 {
     if !shared.is_playing.load(Ordering::Acquire) {
@@ -395,6 +462,19 @@ where
             *sample = T::EQUILIBRIUM;
         }
         return;
+    }
+
+    let eq_enabled = shared.eq_enabled.load(Ordering::Acquire);
+    if eq_enabled {
+        eq.set_enabled(true);
+        let latest_gen = shared.eq_generation.load(Ordering::Acquire);
+        if latest_gen != *eq_gen {
+            let bands = shared.load_eq_bands();
+            eq.set_bands(&bands);
+            *eq_gen = latest_gen;
+        }
+    } else if eq.is_enabled() {
+        eq.set_enabled(false);
     }
 
     let gain = if shared.is_muted.load(Ordering::Acquire) {
@@ -413,6 +493,10 @@ where
         let popped = shared.pcm_ring.pop_slice(&mut scratch[..len]);
         let frames_popped = popped / ch;
         total_frames_popped += frames_popped as u64;
+
+        if eq_enabled && frames_popped > 0 {
+            eq.process_interleaved(&mut scratch[..frames_popped * ch], ch);
+        }
 
         for f in 0..frames_popped {
             let base = f * ch;
@@ -437,9 +521,11 @@ where
         let boundary = shared.gapless_boundary_frames.load(Ordering::Acquire);
 
         if next >= boundary {
-            shared
-                .played_frames
-                .store(next.saturating_sub(boundary), Ordering::Release);
+            let start_offset = shared.gapless_next_start_frames.swap(0, Ordering::AcqRel);
+            shared.played_frames.store(
+                start_offset.saturating_add(next.saturating_sub(boundary)),
+                Ordering::Release,
+            );
             shared
                 .gapless_boundary_frames
                 .store(u64::MAX, Ordering::Release);
@@ -452,6 +538,109 @@ where
 
 // --- Dedicated Audio Worker Thread ---
 
+struct ActiveCrossfade {
+    next_decoder: SymphoniaDecoder,
+    next_resampler: Resampler,
+    next_track: Track,
+    next_raw_buf: Vec<f32>,
+    next_resampled_buf: Vec<f32>,
+    next_offset: usize,
+    next_eof: bool,
+    fade_frames_total: u64,
+    fade_frames_done: u64,
+    next_frames_consumed: u64,
+}
+
+impl ActiveCrossfade {
+    fn new(
+        next_decoder: SymphoniaDecoder,
+        next_track: Track,
+        output_rate: u32,
+        output_channels: usize,
+        fade_frames_total: u64,
+    ) -> Self {
+        let next_resampler = Resampler::new(
+            next_decoder.sample_rate(),
+            next_decoder.channels(),
+            output_rate,
+            output_channels,
+        );
+        Self {
+            next_decoder,
+            next_resampler,
+            next_track,
+            next_raw_buf: Vec::with_capacity(4096),
+            next_resampled_buf: Vec::with_capacity(4096),
+            next_offset: 0,
+            next_eof: false,
+            fade_frames_total: fade_frames_total.max(1),
+            fade_frames_done: 0,
+            next_frames_consumed: 0,
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        self.fade_frames_done >= self.fade_frames_total
+    }
+
+    fn ensure_next_samples(&mut self, needed: usize) {
+        if self.next_offset > 0 && self.next_offset >= self.next_resampled_buf.len() {
+            self.next_resampled_buf.clear();
+            self.next_offset = 0;
+        }
+        while !self.next_eof && (self.next_resampled_buf.len() - self.next_offset) < needed {
+            if self.next_offset > 4096 {
+                self.next_resampled_buf.drain(..self.next_offset);
+                self.next_offset = 0;
+            }
+            self.next_raw_buf.clear();
+            match self.next_decoder.decode_next(&mut self.next_raw_buf) {
+                Ok(true) => {
+                    self.next_resampler
+                        .process(&self.next_raw_buf, &mut self.next_resampled_buf);
+                }
+                Ok(false) | Err(_) => {
+                    self.next_eof = true;
+                }
+            }
+        }
+    }
+
+    /// Equal-power crossfade mixing of `buf` (outgoing track) with `next_decoder` (incoming track).
+    fn mix_in_place(&mut self, buf: &mut [f32], ch: usize) {
+        let ch = ch.max(1);
+        let frames = buf.len() / ch;
+        if frames == 0 {
+            return;
+        }
+        self.ensure_next_samples(frames * ch);
+
+        for f in 0..frames {
+            let base = f * ch;
+            let t = (self.fade_frames_done as f32 / self.fade_frames_total as f32).clamp(0.0, 1.0);
+            let out_gain = if t >= 1.0 { 0.0 } else { (t * FRAC_PI_2).cos() };
+            let in_gain = if t >= 1.0 { 1.0 } else { (t * FRAC_PI_2).sin() };
+
+            let has_next = self.next_offset + ch <= self.next_resampled_buf.len();
+            for c in 0..ch {
+                let next_s = if has_next {
+                    self.next_resampled_buf[self.next_offset + c]
+                } else {
+                    0.0
+                };
+                buf[base + c] = (buf[base + c] * out_gain + next_s * in_gain).clamp(-1.0, 1.0);
+            }
+            if has_next {
+                self.next_offset += ch;
+                self.next_frames_consumed += 1;
+            }
+            if self.fade_frames_done < self.fade_frames_total {
+                self.fade_frames_done += 1;
+            }
+        }
+    }
+}
+
 struct WorkerContext {
     state: Arc<Mutex<PlaybackState>>,
     shared: Arc<SharedAudio>,
@@ -460,6 +649,7 @@ struct WorkerContext {
     output_channels: usize,
     decoder: Option<SymphoniaDecoder>,
     preloaded: Option<(SymphoniaDecoder, Track)>,
+    active_crossfade: Option<ActiveCrossfade>,
     pending_gapless_track: Option<Track>,
     observed_transitions: u64,
     resampler: Resampler,
@@ -468,6 +658,8 @@ struct WorkerContext {
     pending_samples: Vec<f32>,
     pending_offset: usize,
     written_frames_in_track: u64,
+    decoded_frames_in_track: u64,
+    current_track_duration_ms: u64,
     decoder_eof: bool,
     media_controls: Option<OsMediaControls>,
     media_tx: Sender<MediaEvent>,
@@ -498,9 +690,13 @@ impl WorkerContext {
         self.raw_buf.clear();
         self.resampled_buf.clear();
         self.resampler.reset();
+        self.active_crossfade = None;
         self.shared
             .gapless_boundary_frames
             .store(u64::MAX, Ordering::Release);
+        self.shared
+            .gapless_next_start_frames
+            .store(0, Ordering::Release);
         self.pending_gapless_track = None;
     }
 
@@ -518,6 +714,8 @@ impl WorkerContext {
         self.flush_buffers();
         self.shared.played_frames.store(0, Ordering::Release);
         self.written_frames_in_track = 0;
+        self.decoded_frames_in_track = 0;
+        self.current_track_duration_ms = track.duration_ms;
         self.decoder_eof = false;
 
         self.resampler.reconfigure(dec.sample_rate(), dec.channels());
@@ -604,6 +802,8 @@ impl WorkerContext {
         self.shared.fft_ring.clear();
         self.shared.played_frames.store(0, Ordering::Release);
         self.written_frames_in_track = 0;
+        self.decoded_frames_in_track = 0;
+        self.current_track_duration_ms = 0;
         self.decoder = None;
         self.decoder_eof = false;
 
@@ -653,6 +853,7 @@ impl WorkerContext {
         let frames = actual_ms.saturating_mul(self.output_rate as u64) / 1000;
         self.shared.played_frames.store(frames, Ordering::Release);
         self.written_frames_in_track = frames;
+        self.decoded_frames_in_track = frames;
 
         if was_playing {
             self.pump_decoder_once();
@@ -787,6 +988,76 @@ impl WorkerContext {
         }
     }
 
+    fn push_resampled_to_ring(&mut self) {
+        let ch = self.output_channels.max(1);
+        let pushed = self.shared.pcm_ring.push_slice(&self.resampled_buf);
+        self.written_frames_in_track += (pushed / ch) as u64;
+
+        if pushed < self.resampled_buf.len() {
+            self.pending_samples.clear();
+            self.pending_samples
+                .extend_from_slice(&self.resampled_buf[pushed..]);
+            self.pending_offset = 0;
+        }
+    }
+
+    fn promote_crossfade_track(&mut self, cf: ActiveCrossfade) {
+        let ch = self.output_channels.max(1);
+        let old_pending_frames = (self.pending_samples.len().saturating_sub(self.pending_offset) / ch) as u64;
+        let boundary = self.written_frames_in_track.saturating_add(old_pending_frames);
+
+        // Preserve any already-decoded samples of the incoming track so nothing is dropped.
+        let leftover_samples = cf.next_resampled_buf.len().saturating_sub(cf.next_offset);
+        let next_leftover_frames = (leftover_samples / ch) as u64;
+        if leftover_samples > 0 {
+            if self.pending_offset > 0 && self.pending_offset >= self.pending_samples.len() {
+                self.pending_samples.clear();
+                self.pending_offset = 0;
+            }
+            self.pending_samples
+                .extend_from_slice(&cf.next_resampled_buf[cf.next_offset..]);
+        }
+
+        let start_frames = cf.next_frames_consumed;
+        self.decoder = Some(cf.next_decoder);
+        self.resampler = cf.next_resampler;
+        self.decoder_eof = cf.next_eof;
+        self.current_track_duration_ms = cf.next_track.duration_ms;
+        self.written_frames_in_track = start_frames.saturating_sub(old_pending_frames);
+        self.decoded_frames_in_track = start_frames.saturating_add(next_leftover_frames);
+
+        let next_track = cf.next_track;
+        if self.shared.stream_active.load(Ordering::Acquire)
+            && boundary > self.shared.played_frames.load(Ordering::Acquire)
+        {
+            self.pending_gapless_track = Some(next_track);
+            self.shared
+                .gapless_next_start_frames
+                .store(start_frames, Ordering::Release);
+            self.shared
+                .gapless_boundary_frames
+                .store(boundary, Ordering::Release);
+        } else {
+            self.shared
+                .played_frames
+                .store(start_frames, Ordering::Release);
+            let pos_ms = self.shared.position_ms();
+            if let Ok(mut guard) = self.state.lock() {
+                guard.duration_ms = next_track.duration_ms;
+                guard.position_ms = if next_track.duration_ms > 0 {
+                    pos_ms.min(next_track.duration_ms)
+                } else {
+                    pos_ms
+                };
+                guard.current_track = Some(next_track.clone());
+            }
+            if let Some(mc) = self.media_controls.as_mut() {
+                mc.update_metadata(&next_track);
+                mc.update_playback(true, false, pos_ms);
+            }
+        }
+    }
+
     /// Pushes pending samples or decodes the next chunk into the lock-free PCM ring buffer.
     /// Returns `true` if work was done and the ring buffer can accept more immediately.
     fn pump_decoder_once(&mut self) -> bool {
@@ -809,11 +1080,28 @@ impl WorkerContext {
             return false;
         }
 
-        let Some(dec) = self.decoder.as_mut() else {
-            return false;
-        };
-
+        // If outgoing track already hit EOF mid-crossfade, smoothly finish fading in the next track.
         if self.decoder_eof {
+            if let Some(mut cf) = self.active_crossfade.take() {
+                let ch = self.output_channels.max(1);
+                let remaining = cf
+                    .fade_frames_total
+                    .saturating_sub(cf.fade_frames_done)
+                    .min(1024) as usize;
+                if remaining > 0 {
+                    self.resampled_buf.clear();
+                    self.resampled_buf.resize(remaining * ch, 0.0);
+                    cf.mix_in_place(&mut self.resampled_buf, ch);
+                    self.push_resampled_to_ring();
+                }
+                if cf.is_complete() || cf.next_eof {
+                    self.promote_crossfade_track(cf);
+                } else {
+                    self.active_crossfade = Some(cf);
+                }
+                return true;
+            }
+
             // Wait until the ring buffer has completely drained before finishing the track.
             if self.shared.pcm_ring.available_read() == 0
                 || !self.shared.stream_active.load(Ordering::Acquire)
@@ -834,6 +1122,10 @@ impl WorkerContext {
             return false;
         }
 
+        let Some(dec) = self.decoder.as_mut() else {
+            return false;
+        };
+
         self.raw_buf.clear();
         match dec.decode_next(&mut self.raw_buf) {
             Ok(true) => {
@@ -841,19 +1133,70 @@ impl WorkerContext {
                 self.resampler
                     .process(&self.raw_buf, &mut self.resampled_buf);
 
-                let pushed = self.shared.pcm_ring.push_slice(&self.resampled_buf);
-                self.written_frames_in_track += (pushed / self.output_channels.max(1)) as u64;
+                let ch = self.output_channels.max(1);
+                let chunk_frames = (self.resampled_buf.len() / ch) as u64;
 
-                if pushed < self.resampled_buf.len() {
-                    self.pending_samples.clear();
-                    self.pending_samples
-                        .extend_from_slice(&self.resampled_buf[pushed..]);
-                    self.pending_offset = 0;
+                // Trigger smooth crossfade when enabled (> 0s) and within the final N seconds.
+                if self.active_crossfade.is_none() {
+                    let cf_secs = self.shared.crossfade_seconds.load(Ordering::Acquire).min(10);
+                    if cf_secs > 0
+                        && self.preloaded.is_some()
+                        && self.current_track_duration_ms > 0
+                    {
+                        let total_frames = self
+                            .current_track_duration_ms
+                            .saturating_mul(self.output_rate as u64)
+                            / 1000;
+                        let requested_fade = (cf_secs as u64).saturating_mul(self.output_rate as u64);
+                        let effective_fade = requested_fade.min(total_frames / 2);
+                        let fade_start = total_frames.saturating_sub(effective_fade);
+
+                        if effective_fade > 0
+                            && self.decoded_frames_in_track.saturating_add(chunk_frames) > fade_start
+                        {
+                            if let Some((next_dec, next_track)) = self.preloaded.take() {
+                                let mut cf = ActiveCrossfade::new(
+                                    next_dec,
+                                    next_track,
+                                    self.output_rate,
+                                    ch,
+                                    effective_fade,
+                                );
+                                let start_in_chunk = fade_start
+                                    .saturating_sub(self.decoded_frames_in_track)
+                                    as usize;
+                                let start_sample = (start_in_chunk * ch).min(self.resampled_buf.len());
+                                cf.mix_in_place(&mut self.resampled_buf[start_sample..], ch);
+                                self.active_crossfade = Some(cf);
+                            }
+                        }
+                    }
+                } else if let Some(cf) = self.active_crossfade.as_mut() {
+                    cf.mix_in_place(&mut self.resampled_buf, ch);
+                }
+
+                self.decoded_frames_in_track = self.decoded_frames_in_track.saturating_add(chunk_frames);
+                self.push_resampled_to_ring();
+
+                if self
+                    .active_crossfade
+                    .as_ref()
+                    .is_some_and(|cf| cf.is_complete())
+                {
+                    if let Some(cf) = self.active_crossfade.take() {
+                        self.promote_crossfade_track(cf);
+                    }
                 }
                 true
             }
             Ok(false) => {
-                // Current track hit EOF: seamlessly switch to preloaded track for gapless playback!
+                // If already mid-crossfade, let the next pump smoothly finish fading in the next track.
+                if self.active_crossfade.is_some() {
+                    self.decoder_eof = true;
+                    return true;
+                }
+
+                // Current track hit EOF: seamlessly switch to preloaded track for exact gapless playback!
                 if let Some((next_dec, next_track)) = self.preloaded.take() {
                     let boundary = self.written_frames_in_track;
                     self.resampler
@@ -861,11 +1204,16 @@ impl WorkerContext {
                     self.decoder = Some(next_dec);
                     self.decoder_eof = false;
                     self.written_frames_in_track = 0;
+                    self.decoded_frames_in_track = 0;
+                    self.current_track_duration_ms = next_track.duration_ms;
 
                     if self.shared.stream_active.load(Ordering::Acquire)
                         && boundary > self.shared.played_frames.load(Ordering::Acquire)
                     {
                         self.pending_gapless_track = Some(next_track);
+                        self.shared
+                            .gapless_next_start_frames
+                            .store(0, Ordering::Release);
                         self.shared
                             .gapless_boundary_frames
                             .store(boundary, Ordering::Release);
@@ -917,6 +1265,7 @@ fn run_audio_worker(
         output_channels,
         decoder: None,
         preloaded: None,
+        active_crossfade: None,
         pending_gapless_track: None,
         observed_transitions: 0,
         resampler: Resampler::new(output_rate, output_channels, output_rate, output_channels),
@@ -925,6 +1274,8 @@ fn run_audio_worker(
         pending_samples: Vec::new(),
         pending_offset: 0,
         written_frames_in_track: 0,
+        decoded_frames_in_track: 0,
+        current_track_duration_ms: 0,
         decoder_eof: false,
         media_controls: None,
         media_tx,
@@ -1197,5 +1548,74 @@ mod tests {
         let max_bin = vis.bins.iter().copied().fold(0.0_f32, f32::max);
         assert!(max_bin > 0.6, "Expected peak bin > 0.6, got {}", max_bin);
         assert!(vis.rms > 0.4);
+    }
+
+    #[test]
+    fn equalizer_and_crossfade_controls_clamp_and_roundtrip() {
+        let engine = AudioEngine::new();
+        assert_eq!(engine.get_equalizer(), EqSettings::default());
+        assert_eq!(engine.get_crossfade(), 0);
+
+        engine.set_equalizer(EqSettings {
+            enabled: true,
+            preset: "bass-boost".to_string(),
+            bands: [20.0, 6.0, 3.0, 0.0, -2.0, -20.0, 1.5, 0.0, f32::NAN, 4.0],
+        });
+        let eq = engine.get_equalizer();
+        assert!(eq.enabled);
+        assert_eq!(eq.preset, "bass-boost");
+        assert_eq!(
+            eq.bands,
+            [12.0, 6.0, 3.0, 0.0, -2.0, -12.0, 1.5, 0.0, 0.0, 4.0]
+        );
+
+        engine.set_crossfade(25);
+        assert_eq!(engine.get_crossfade(), 10);
+        engine.set_crossfade(4);
+        assert_eq!(engine.get_crossfade(), 4);
+        engine.set_crossfade(0);
+        assert_eq!(engine.get_crossfade(), 0);
+    }
+
+    #[test]
+    fn crossfade_transitions_smoothly_to_preloaded_track() {
+        let wav_a = write_test_wav("crossfade_a", 48_000, 2, 0.16, 440.0);
+        let wav_b = write_test_wav("crossfade_b", 48_000, 2, 0.5, 660.0);
+
+        let engine = AudioEngine::new();
+        engine.set_crossfade(1); // Capped to half of Track A's duration (~80ms)
+        let track_a = Track {
+            id: 20,
+            path: wav_a.to_string_lossy().into_owned(),
+            file_name: "crossfade_a.wav".into(),
+            title: "Crossfade A".into(),
+            ..Default::default()
+        };
+
+        engine
+            .preload_next(Some(wav_b.to_string_lossy().into_owned()))
+            .expect("preload B");
+        engine.play(track_a).expect("play A");
+
+        let mut transitioned = false;
+        for _ in 0..75 {
+            let st = engine.get_state().expect("get state");
+            if let Some(ref current) = st.current_track {
+                if current.path == wav_b.to_string_lossy() && st.is_playing {
+                    transitioned = true;
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let _ = engine.stop();
+        let _ = fs::remove_file(wav_a);
+        let _ = fs::remove_file(wav_b);
+
+        assert!(
+            transitioned,
+            "Expected crossfade playback to transition from Track A to preloaded Track B"
+        );
     }
 }

@@ -1,8 +1,20 @@
 <script lang="ts">
-    import { Trash2, X } from 'lucide-svelte';
+    import { ChevronDown, ChevronUp, ListPlus, Trash2, X } from 'lucide-svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import { appStore } from '../stores/app.svelte';
     import CoverArt from './CoverArt.svelte';
+    import PlayingBars from './PlayingBars.svelte';
+
+    let savingPlaylist = $state(false);
+    let playlistName = $state('');
+    let isPaused = $derived(!appStore.playback.isPlaying || appStore.playback.isPaused);
+
+    function handleSaveQueue(e: Event) {
+        e.preventDefault();
+        appStore.saveQueueAsPlaylist(playlistName);
+        playlistName = '';
+        savingPlaylist = false;
+    }
 </script>
 
 {#if appStore.queueDrawerOpen}
@@ -15,6 +27,18 @@
                 </span>
             </div>
             <div class="header-actions">
+                {#if appStore.playback.queue.length > 0}
+                    <button
+                        class="text-btn"
+                        title="Save queue as playlist"
+                        onclick={() => {
+                            savingPlaylist = !savingPlaylist;
+                        }}
+                    >
+                        <ListPlus size={13} />
+                        <span>Save</span>
+                    </button>
+                {/if}
                 {#if appStore.playback.queue.length > 1}
                     <button
                         class="text-btn"
@@ -37,31 +61,77 @@
             </div>
         </div>
 
-        <div class="queue-list">
+        {#if savingPlaylist && appStore.playback.queue.length > 0}
+            <form class="save-form" onsubmit={handleSaveQueue}>
+                <input
+                    type="text"
+                    class="save-input"
+                    placeholder="Playlist name (optional)…"
+                    bind:value={playlistName}
+                />
+                <button type="submit" class="save-submit accent-transition">Save</button>
+            </form>
+        {/if}
+
+        <div class="queue-list" role="list">
             {#if appStore.playback.queue.length === 0}
                 <div class="empty">Queue is empty. Play any track or album to populate it.</div>
             {:else}
                 {#each appStore.playback.queue as track, i (`${track.id}-${i}`)}
                     {@const isCurrent = appStore.playback.queueIndex === i}
-                    <div class="queue-item" class:current={isCurrent}>
+                    <div
+                        class="queue-item"
+                        class:current={isCurrent}
+                        role="listitem"
+                        oncontextmenu={(e) =>
+                            appStore.openTrackContextMenu(e, track, appStore.playback.queue)}
+                    >
                         <button
                             class="item-main"
                             onclick={() => void appStore.playFromQueue(i)}
                         >
-                            <CoverArt artworkId={track.artworkId} size={36} rounded="sm" />
+                            <div class="cover-slot">
+                                <CoverArt artworkId={track.artworkId} size={36} rounded="sm" />
+                                {#if isCurrent}
+                                    <span class="cover-eq-overlay">
+                                        <PlayingBars paused={isPaused} />
+                                    </span>
+                                {/if}
+                            </div>
                             <div class="meta">
                                 <div class="title truncate">{track.title || track.fileName}</div>
                                 <div class="artist truncate">{formatTrackArtist(track)}</div>
                             </div>
                             <span class="dur tabular-num">{formatDuration(track.durationMs)}</span>
                         </button>
-                        <button
-                            class="remove-btn"
-                            aria-label="Remove from queue"
-                            onclick={() => appStore.removeFromQueue(i)}
-                        >
-                            <X size={13} />
-                        </button>
+                        <div class="item-controls">
+                            <button
+                                class="row-btn"
+                                disabled={i === 0}
+                                title="Move up"
+                                aria-label="Move track up"
+                                onclick={() => appStore.moveQueueItem(i, i - 1)}
+                            >
+                                <ChevronUp size={13} />
+                            </button>
+                            <button
+                                class="row-btn"
+                                disabled={i === appStore.playback.queue.length - 1}
+                                title="Move down"
+                                aria-label="Move track down"
+                                onclick={() => appStore.moveQueueItem(i, i + 1)}
+                            >
+                                <ChevronDown size={13} />
+                            </button>
+                            <button
+                                class="row-btn danger"
+                                title="Remove from queue"
+                                aria-label="Remove from queue"
+                                onclick={() => appStore.removeFromQueue(i)}
+                            >
+                                <X size={13} />
+                            </button>
+                        </div>
                     </div>
                 {/each}
             {/if}
@@ -71,7 +141,7 @@
 
 <style>
     .queue-drawer {
-        width: 310px;
+        width: 326px;
         flex-shrink: 0;
         background: color-mix(in oklab, var(--bg-side-pane) 92%, transparent);
         backdrop-filter: blur(20px);
@@ -81,6 +151,7 @@
         height: 100%;
         overflow: hidden;
         z-index: 25;
+        animation: dp-view-enter 180ms var(--ease-out-quart) both;
     }
 
     .drawer-header {
@@ -104,16 +175,16 @@
     .header-actions {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 4px;
     }
 
     .text-btn {
         display: flex;
         align-items: center;
         gap: 4px;
-        font-size: 12px;
+        font-size: 11.5px;
         color: var(--text-secondary);
-        padding: 4px 8px;
+        padding: 4px 7px;
         border-radius: var(--radius-sm);
     }
 
@@ -136,6 +207,38 @@
         color: var(--text-primary);
     }
 
+    .save-form {
+        display: flex;
+        gap: 6px;
+        padding: 0 12px 10px;
+    }
+
+    .save-input {
+        flex: 1;
+        min-width: 0;
+        height: 30px;
+        padding: 0 9px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-primary);
+        font-size: 12px;
+        outline: none;
+    }
+
+    .save-input:focus {
+        border-color: var(--accent-color);
+    }
+
+    .save-submit {
+        padding: 0 11px;
+        height: 30px;
+        border-radius: var(--radius-sm);
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+        font-size: 12px;
+        font-weight: 600;
+    }
+
     .queue-list {
         flex: 1;
         overflow-y: auto;
@@ -155,7 +258,7 @@
     .queue-item {
         display: flex;
         align-items: center;
-        gap: 4px;
+        gap: 2px;
         border-radius: var(--radius-sm);
         padding-right: 4px;
         content-visibility: auto;
@@ -176,8 +279,24 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        padding: 6px 8px;
+        padding: 6px 6px 6px 8px;
         text-align: left;
+    }
+
+    .cover-slot {
+        position: relative;
+        width: 36px;
+        height: 36px;
+        flex-shrink: 0;
+    }
+
+    .cover-eq-overlay {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: rgba(0, 0, 0, 0.56);
+        border-radius: var(--cover-radius-sm, var(--radius-sm));
     }
 
     .meta {
@@ -205,22 +324,33 @@
         color: var(--text-muted);
     }
 
-    .remove-btn {
-        width: 24px;
-        height: 24px;
+    .item-controls {
+        display: flex;
+        align-items: center;
+        gap: 1px;
+        opacity: 0;
+        transition: opacity 140ms var(--ease-out-quart);
+    }
+
+    .queue-item:hover .item-controls {
+        opacity: 1;
+    }
+
+    .row-btn {
+        width: 22px;
+        height: 22px;
         border-radius: var(--radius-sm);
         display: grid;
         place-items: center;
         color: var(--text-muted);
-        opacity: 0;
     }
 
-    .queue-item:hover .remove-btn {
-        opacity: 1;
-    }
-
-    .remove-btn:hover {
+    .row-btn:hover:not(:disabled) {
         background: var(--bg-active);
         color: var(--text-primary);
+    }
+
+    .row-btn.danger:hover {
+        color: var(--color-danger);
     }
 </style>

@@ -64,15 +64,15 @@
     }
 
     .rounded-sm {
-        border-radius: var(--radius-sm);
+        border-radius: var(--cover-radius-sm, var(--radius-sm));
     }
 
     .rounded-md {
-        border-radius: var(--radius-md);
+        border-radius: var(--cover-radius-md, var(--radius-md));
     }
 
     .rounded-lg {
-        border-radius: var(--radius-lg);
+        border-radius: var(--cover-radius-lg, var(--radius-lg));
     }
 
     .rounded-full {

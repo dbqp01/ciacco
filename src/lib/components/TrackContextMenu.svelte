@@ -1,0 +1,293 @@
+<script lang="ts">
+    import {
+        Copy,
+        Disc3,
+        FolderOpen,
+        Heart,
+        ListEnd,
+        ListPlus,
+        ListStart,
+        Play,
+        UserRound,
+    } from 'lucide-svelte';
+    import { formatTrackArtist, revealInFolderCmd } from '../api';
+    import { appStore } from '../stores/app.svelte';
+
+    let track = $derived(appStore.contextMenuTrack);
+    let pos = $derived(appStore.contextMenuPos);
+    let playlistSubOpen = $state(false);
+
+    // Clamp menu position inside viewport so it never clips offscreen
+    let clampedPos = $derived.by(() => {
+        if (!pos) return { left: 0, top: 0 };
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const menuW = 224;
+        const menuH = 340;
+        return {
+            left: Math.max(8, Math.min(pos.x, vw - menuW - 8)),
+            top: Math.max(8, Math.min(pos.y, vh - menuH - 8)),
+        };
+    });
+
+    function close() {
+        playlistSubOpen = false;
+        appStore.closeTrackContextMenu();
+    }
+
+    function handlePlayNow() {
+        if (!track) return;
+        const t = track;
+        const list = appStore.contextMenuList;
+        close();
+        void appStore.playTrack(t, list);
+    }
+
+    function handlePlayNext() {
+        if (!track) return;
+        const t = track;
+        close();
+        appStore.playNext(t);
+    }
+
+    function handleAddToQueue() {
+        if (!track) return;
+        const t = track;
+        close();
+        appStore.addToQueue(t);
+    }
+
+    function handleToggleLove() {
+        if (!track) return;
+        const t = track;
+        close();
+        void appStore.toggleTrackLove(t);
+    }
+
+    function handleGoToArtist() {
+        if (!track) return;
+        const primary = track.artists[0] ?? track.albumArtists[0] ?? '';
+        close();
+        if (primary) appStore.goToArtist(primary);
+    }
+
+    function handleGoToAlbum() {
+        if (!track) return;
+        const key = track.albumKey;
+        close();
+        if (key) appStore.goToAlbum(key);
+    }
+
+    async function handleShowInExplorer() {
+        if (!track) return;
+        const path = track.path;
+        close();
+        try {
+            await revealInFolderCmd(path);
+        } catch {
+            appStore.showToast('Could not open file location');
+        }
+    }
+
+    async function handleCopyInfo() {
+        if (!track) return;
+        const info = `${track.title || track.fileName} — ${formatTrackArtist(track)}${
+            track.albumTitle ? ` (${track.albumTitle})` : ''
+        }`;
+        close();
+        try {
+            await navigator.clipboard.writeText(info);
+            appStore.showToast('Copied track info');
+        } catch {
+            appStore.showToast('Clipboard unavailable');
+        }
+    }
+
+    function handleAddToPlaylist(playlistId: string, playlistName: string) {
+        if (!track) return;
+        appStore.addTrackToCustomPlaylist(playlistId, track.id);
+        close();
+        appStore.showToast(`Added to "${playlistName}"`);
+    }
+</script>
+
+{#if track && pos}
+    <div
+        class="ctx-backdrop"
+        role="presentation"
+        onclick={close}
+        oncontextmenu={(e) => {
+            e.preventDefault();
+            close();
+        }}
+    >
+        <div
+            class="ctx-menu dopamine-menu-content"
+            role="menu"
+            tabindex="-1"
+            style="left: {clampedPos.left}px; top: {clampedPos.top}px;"
+            onclick={(e) => e.stopPropagation()}
+            onkeydown={(e) => {
+                if (e.key === 'Escape') close();
+            }}
+        >
+            <div class="ctx-track-head">
+                <div class="ctx-title truncate">{track.title || track.fileName}</div>
+                <div class="ctx-sub truncate">{formatTrackArtist(track)}</div>
+            </div>
+
+            <div class="ctx-sep"></div>
+
+            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handlePlayNow}>
+                <span class="item-left"><Play size={13} /><span>Play Now</span></span>
+            </button>
+            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handlePlayNext}>
+                <span class="item-left"><ListStart size={13} /><span>Play Next</span></span>
+            </button>
+            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleAddToQueue}>
+                <span class="item-left"><ListEnd size={13} /><span>Add to Queue</span></span>
+            </button>
+
+            <div class="ctx-sep"></div>
+
+            <button
+                class="dopamine-menu-item ctx-item"
+                role="menuitem"
+                onclick={() => {
+                    playlistSubOpen = !playlistSubOpen;
+                }}
+            >
+                <span class="item-left"><ListPlus size={13} /><span>Add to Playlist</span></span>
+                <span class="ctx-hint">{appStore.customPlaylists.length}</span>
+            </button>
+
+            {#if playlistSubOpen}
+                <div class="pl-sublist">
+                    {#if appStore.customPlaylists.length === 0}
+                        <div class="pl-empty">No playlists yet</div>
+                    {:else}
+                        {#each appStore.customPlaylists as pl (pl.id)}
+                            <button
+                                class="dopamine-menu-item ctx-sub-item truncate"
+                                role="menuitem"
+                                onclick={() => handleAddToPlaylist(pl.id, pl.name)}
+                            >
+                                + {pl.name}
+                            </button>
+                        {/each}
+                    {/if}
+                </div>
+            {/if}
+
+            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleToggleLove}>
+                <span class="item-left">
+                    <Heart size={13} fill={track.love === 1 ? 'currentColor' : 'none'} />
+                    <span>{track.love === 1 ? 'Remove from Favorites' : 'Add to Favorites'}</span>
+                </span>
+            </button>
+
+            <div class="ctx-sep"></div>
+
+            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleGoToArtist}>
+                <span class="item-left"><UserRound size={13} /><span>Go to Artist</span></span>
+            </button>
+            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleGoToAlbum}>
+                <span class="item-left"><Disc3 size={13} /><span>Go to Album</span></span>
+            </button>
+
+            <div class="ctx-sep"></div>
+
+            <button
+                class="dopamine-menu-item ctx-item"
+                role="menuitem"
+                onclick={() => void handleShowInExplorer()}
+            >
+                <span class="item-left"><FolderOpen size={13} /><span>Show in Explorer</span></span>
+            </button>
+            <button
+                class="dopamine-menu-item ctx-item"
+                role="menuitem"
+                onclick={() => void handleCopyInfo()}
+            >
+                <span class="item-left"><Copy size={13} /><span>Copy Track Info</span></span>
+            </button>
+        </div>
+    </div>
+{/if}
+
+<style>
+    .ctx-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 240;
+    }
+
+    .ctx-menu {
+        position: fixed;
+        width: 224px;
+        max-width: 224px;
+        padding: 5px;
+        animation: dp-fade-scale-in 120ms var(--ease-out-quart) both;
+        transform-origin: top left;
+        outline: none;
+    }
+
+    .ctx-track-head {
+        padding: 5px 8px 6px;
+    }
+
+    .ctx-title {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-primary);
+    }
+
+    .ctx-sub {
+        font-size: 11px;
+        color: var(--text-muted);
+    }
+
+    .ctx-sep {
+        height: 1px;
+        background: var(--border-subtle);
+        margin: 4px 2px;
+    }
+
+    .ctx-item {
+        justify-content: space-between;
+    }
+
+    .item-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+    }
+
+    .ctx-hint {
+        font-size: 10.5px;
+        color: var(--text-muted);
+    }
+
+    .pl-sublist {
+        margin: 2px 0 4px 12px;
+        padding-left: 6px;
+        border-left: 1px solid var(--border-subtle);
+        max-height: 130px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+    }
+
+    .ctx-sub-item {
+        font-size: 12px;
+        padding: 4px 8px;
+    }
+
+    .pl-empty {
+        padding: 4px 8px;
+        font-size: 11.5px;
+        color: var(--text-muted);
+    }
+</style>

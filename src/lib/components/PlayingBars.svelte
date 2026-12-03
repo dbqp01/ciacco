@@ -1,0 +1,104 @@
+<script lang="ts">
+    interface Props {
+        paused?: boolean;
+        size?: 'sm' | 'md';
+    }
+
+    let { paused = false, size = 'sm' }: Props = $props();
+</script>
+
+<span
+    class="playing-bars size-{size}"
+    class:paused
+    aria-label={paused ? 'Paused' : 'Playing'}
+    aria-hidden="true"
+>
+    <span class="bar b1"></span>
+    <span class="bar b2"></span>
+    <span class="bar b3"></span>
+</span>
+
+<style>
+    .playing-bars {
+        display: inline-flex;
+        align-items: flex-end;
+        justify-content: center;
+        gap: 2px;
+        height: 12px;
+        width: 14px;
+        flex-shrink: 0;
+    }
+
+    .playing-bars.size-md {
+        height: 15px;
+        width: 17px;
+        gap: 2.5px;
+    }
+
+    .bar {
+        width: 2.5px;
+        height: 100%;
+        border-radius: 1.5px;
+        background: var(--accent-color);
+        transform-origin: bottom center;
+        will-change: transform;
+    }
+
+    .size-md .bar {
+        width: 3px;
+    }
+
+    .b1 {
+        animation: eq-bar-1 740ms ease-in-out infinite alternate;
+    }
+
+    .b2 {
+        animation: eq-bar-2 580ms ease-in-out infinite alternate;
+    }
+
+    .b3 {
+        animation: eq-bar-3 660ms ease-in-out infinite alternate;
+    }
+
+    .paused .bar {
+        animation-play-state: paused;
+        transform: scaleY(0.28);
+        opacity: 0.65;
+    }
+
+    @keyframes eq-bar-1 {
+        0% {
+            transform: scaleY(0.22);
+        }
+        50% {
+            transform: scaleY(0.95);
+        }
+        100% {
+            transform: scaleY(0.42);
+        }
+    }
+
+    @keyframes eq-bar-2 {
+        0% {
+            transform: scaleY(0.75);
+        }
+        50% {
+            transform: scaleY(0.28);
+        }
+        100% {
+            transform: scaleY(1);
+        }
+    }
+
+    @keyframes eq-bar-3 {
+        0% {
+            transform: scaleY(0.35);
+        }
+        50% {
+            transform: scaleY(0.88);
+        }
+        100% {
+            transform: scaleY(0.24);
+        }
+    }
+</style>

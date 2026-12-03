@@ -5,6 +5,7 @@
     import { untrack } from 'svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
+    import PlayingBars from '../components/PlayingBars.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Track } from '../types';
 
@@ -188,6 +189,8 @@
                         role="button"
                         tabindex="0"
                         onclick={() => void appStore.playTracks(sortedTracks, row.index)}
+                        oncontextmenu={(e) =>
+                            appStore.openTrackContextMenu(e, track, sortedTracks)}
                         onkeydown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
@@ -195,7 +198,15 @@
                             }
                         }}
                     >
-                        <span class="col-num tabular-num">{row.index + 1}</span>
+                        <span class="col-num tabular-num">
+                            {#if isCurrent}
+                                <PlayingBars
+                                    paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
+                                />
+                            {:else}
+                                {row.index + 1}
+                            {/if}
+                        </span>
                         <div class="col-title">
                             <CoverArt artworkId={track.artworkId} size={30} rounded="sm" />
                             <span class="title-text truncate">{track.title || track.fileName}</span>
