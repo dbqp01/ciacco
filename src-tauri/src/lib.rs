@@ -3,15 +3,19 @@ pub mod db;
 pub mod integrations;
 pub mod models;
 
+#[cfg(not(target_os = "android"))]
 use std::path::Path;
+use std::path::PathBuf;
+#[cfg(not(target_os = "android"))]
 use std::process::Command;
 use std::sync::Mutex;
 
+#[cfg(not(target_os = "android"))]
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, State,
 };
+use tauri::{Manager, State};
 
 use crate::audio::AudioEngine;
 use crate::db::{Database, Indexer};
@@ -350,77 +354,116 @@ fn update_settings(
 }
 
 #[tauri::command]
+fn is_mobile() -> bool {
+    cfg!(target_os = "android") || cfg!(target_os = "ios")
+}
+
+#[tauri::command]
 fn reveal_in_folder(path: String) -> Result<(), String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("Path cannot be empty".to_string());
-    }
-    let target = Path::new(trimmed);
-    if !target.exists() {
-        return Err(format!("Path does not exist: {trimmed}"));
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        return Err("Reveal in folder is not supported on Android".to_string());
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(not(target_os = "android"))]
     {
-        let normalized = trimmed.replace('/', "\\");
-        let mut cmd = Command::new("explorer");
-        if target.is_dir() {
-            cmd.arg(&normalized);
-        } else {
-            cmd.arg(format!("/select,{normalized}"));
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("Path cannot be empty".to_string());
         }
-        cmd.spawn()
-            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
-        return Ok(());
-    }
+        let target = Path::new(trimmed);
+        if !target.exists() {
+            return Err(format!("Path does not exist: {trimmed}"));
+        }
 
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg("-R")
-            .arg(trimmed)
-            .spawn()
-            .map_err(|e| format!("Failed to open Finder: {e}"))?;
-        return Ok(());
-    }
+        #[cfg(target_os = "windows")]
+        {
+            let normalized = trimmed.replace('/', "\\");
+            let mut cmd = Command::new("explorer");
+            if target.is_dir() {
+                cmd.arg(&normalized);
+            } else {
+                cmd.arg(format!("/select,{normalized}"));
+            }
+            cmd.spawn()
+                .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+            return Ok(());
+        }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let dir = if target.is_dir() {
-            target
-        } else {
-            target.parent().unwrap_or(target)
-        };
-        Command::new("xdg-open")
-            .arg(dir)
-            .spawn()
-            .map_err(|e| format!("Failed to open file manager: {e}"))?;
-        return Ok(());
-    }
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("open")
+                .arg("-R")
+                .arg(trimmed)
+                .spawn()
+                .map_err(|e| format!("Failed to open Finder: {e}"))?;
+            return Ok(());
+        }
 
-    #[allow(unreachable_code)]
-    Err("Unsupported operating system".to_string())
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let dir = if target.is_dir() {
+                target
+            } else {
+                target.parent().unwrap_or(target)
+            };
+            Command::new("xdg-open")
+                .arg(dir)
+                .spawn()
+                .map_err(|e| format!("Failed to open file manager: {e}"))?;
+            return Ok(());
+        }
+
+        #[allow(unreachable_code)]
+        Err("Unsupported operating system".to_string())
+    }
 }
 
 #[tauri::command]
 fn window_minimize(window: tauri::Window) -> Result<(), String> {
-    window.minimize().map_err(|e| e.to_string())
+    #[cfg(not(target_os = "android"))]
+    {
+        window.minimize().map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = window;
+        Ok(())
+    }
 }
 
 #[tauri::command]
 fn window_toggle_maximize(window: tauri::Window) -> Result<(), String> {
-    if window.is_maximized().unwrap_or(false) {
-        window.unmaximize().map_err(|e| e.to_string())
-    } else {
-        window.maximize().map_err(|e| e.to_string())
+    #[cfg(not(target_os = "android"))]
+    {
+        if window.is_maximized().unwrap_or(false) {
+            window.unmaximize().map_err(|e| e.to_string())
+        } else {
+            window.maximize().map_err(|e| e.to_string())
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = window;
+        Ok(())
     }
 }
 
 #[tauri::command]
 fn window_close(window: tauri::Window) -> Result<(), String> {
-    window.close().map_err(|e| e.to_string())
+    #[cfg(not(target_os = "android"))]
+    {
+        window.close().map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = window;
+        Ok(())
+    }
 }
 
+#[cfg(not(target_os = "android"))]
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Show Dopamine", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -464,41 +507,87 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+fn resolve_app_data_dir(app: &tauri::App) -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        app.path()
+            .app_data_dir()
+            .ok()
+            .unwrap_or_else(crate::db::default_app_data_dir)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        if dirs::config_dir().is_some() {
+            crate::db::default_app_data_dir()
+        } else {
+            app.path()
+                .app_data_dir()
+                .ok()
+                .unwrap_or_else(crate::db::default_app_data_dir)
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env_logger::init();
 
-    let db = Database::open_default().expect("failed to initialize Dopamine database handle");
-    let mut loaded_settings = db.load_settings().unwrap_or_else(|err| {
-        log::warn!("Failed to load v2 settings, using defaults: {err}");
-        AppSettings::default()
-    });
-    loaded_settings.volume = crate::audio::sanitize_volume(loaded_settings.volume);
-    loaded_settings.crossfade_seconds = loaded_settings.crossfade_seconds.min(10);
-
-    let audio = AudioEngine::new();
-    let _ = audio.set_volume(loaded_settings.volume);
-    audio.set_equalizer(loaded_settings.equalizer.clone());
-    loaded_settings.equalizer = audio.get_equalizer();
-    audio.set_crossfade(loaded_settings.crossfade_seconds);
-    let _ = audio.init_media_controls();
-
-    let app_state = AppState {
-        db,
-        indexer: Indexer::new(),
-        audio,
-        integrations: Integrations::new(),
-        settings: Mutex::new(loaded_settings),
-    };
-
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .manage(app_state)
         .setup(|app| {
+            let app_data_dir = resolve_app_data_dir(app);
+            let db = Database::open_at(app_data_dir.clone())
+                .expect("failed to initialize Dopamine database handle");
+
+            #[cfg(target_os = "android")]
+            {
+                if let Ok(folders) = db.get_folders() {
+                    if folders.is_empty() {
+                        if let Some(music_dir) = crate::db::default_music_dir() {
+                            if let Some(path_str) = music_dir.to_str() {
+                                if let Err(err) = db.add_folder(path_str) {
+                                    log::warn!(
+                                        "Failed to auto-add default Android music folder {path_str}: {err}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut loaded_settings = db.load_settings().unwrap_or_else(|err| {
+                log::warn!("Failed to load v2 settings, using defaults: {err}");
+                AppSettings::default()
+            });
+            loaded_settings.volume = crate::audio::sanitize_volume(loaded_settings.volume);
+            loaded_settings.crossfade_seconds = loaded_settings.crossfade_seconds.min(10);
+
+            let audio = AudioEngine::new();
+            let _ = audio.set_volume(loaded_settings.volume);
+            audio.set_equalizer(loaded_settings.equalizer.clone());
+            loaded_settings.equalizer = audio.get_equalizer();
+            audio.set_crossfade(loaded_settings.crossfade_seconds);
+            let _ = audio.init_media_controls();
+
+            let app_state = AppState {
+                db,
+                indexer: Indexer::new(),
+                audio,
+                integrations: Integrations::with_app_data_dir(&app_data_dir),
+                settings: Mutex::new(loaded_settings),
+            };
+
+            app.manage(app_state);
+
+            #[cfg(not(target_os = "android"))]
             setup_tray(app)?;
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            is_mobile,
             get_folders,
             add_folder,
             remove_folder,

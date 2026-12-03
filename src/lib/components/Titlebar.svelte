@@ -14,6 +14,7 @@
     } from 'lucide-svelte';
     import { onDestroy } from 'svelte';
     import { closeWindow, minimizeWindow, toggleMaximizeWindow } from '../api';
+    import { isAndroidUA } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { NavSection } from '../types';
 
@@ -24,6 +25,8 @@
     let { onToggleSettings }: Props = $props();
 
     let searchInput = $state<HTMLInputElement | null>(null);
+    let mobileSearchInput = $state<HTMLInputElement | null>(null);
+    let mobileSearchOpen = $state(false);
     let localQuery = $state(appStore.searchQuery);
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -36,6 +39,32 @@
         { id: 'folders', label: 'Folders' },
         { id: 'playlists', label: 'Playlists' },
     ];
+
+    const sectionTitles: Record<NavSection, string> = {
+        home: 'Home',
+        artists: 'Artists',
+        genres: 'Genres',
+        albums: 'Albums',
+        tracks: 'Tracks',
+        folders: 'Folders',
+        playlists: 'Playlists',
+        settings: 'Settings',
+        'now-playing': 'Now Playing',
+    };
+
+    let currentTitle = $derived(sectionTitles[appStore.activeSection] ?? 'Dopamine');
+
+    function openMobileSearch() {
+        mobileSearchOpen = true;
+        queueMicrotask(() => {
+            mobileSearchInput?.focus();
+        });
+    }
+
+    function closeMobileSearch() {
+        clearSearch();
+        mobileSearchOpen = false;
+    }
 
     function handleSearchInput(val: string) {
         localQuery = val;
@@ -66,11 +95,37 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<header class="top-bar">
+<header class="top-bar" class:android-ua={isAndroidUA} class:mobile-searching={mobileSearchOpen}>
     <!-- Crisp Dopamine headphones mark (no decorative glow) -->
     <div class="brand" data-tauri-drag-region aria-label="Dopamine">
         <Headphones size={17} strokeWidth={2} />
     </div>
+
+    <!-- Mobile section title (hidden on desktop) -->
+    <div class="mobile-title truncate">{currentTitle}</div>
+
+    <!-- Mobile expanded collapsible search bar -->
+    {#if mobileSearchOpen}
+        <div class="mobile-search-bar">
+            <Search size={15} class="m-search-icon" />
+            <input
+                bind:this={mobileSearchInput}
+                type="text"
+                class="mobile-search-input"
+                placeholder="Search library…"
+                aria-label="Search library"
+                value={localQuery}
+                oninput={(e) => handleSearchInput(e.currentTarget.value)}
+            />
+            <button
+                class="m-search-close"
+                aria-label="Close search"
+                onclick={closeMobileSearch}
+            >
+                <X size={16} />
+            </button>
+        </div>
+    {/if}
 
     <!-- Horizontal Dopamine collection tabs -->
     <nav class="nav-tabs" aria-label="Collection sections">
@@ -90,6 +145,15 @@
 
     <!-- Right-aligned compact search + quick actions + window controls -->
     <div class="right-cluster">
+        <button
+            class="mobile-search-trigger"
+            class:has-query={localQuery.length > 0}
+            aria-label="Search library"
+            onclick={openMobileSearch}
+        >
+            <Search size={18} />
+        </button>
+
         <div class="search-box">
             <Search size={13} class="search-icon" />
             <input
@@ -112,39 +176,41 @@
             {/if}
         </div>
 
-        <Tooltip.Root>
-            <Tooltip.Trigger
-                class="tool-btn"
-                aria-label="Compact Mini-Player"
-                onclick={() => {
-                    appStore.miniPlayerMode = true;
-                }}
-            >
-                <Minimize2 size={14} />
-            </Tooltip.Trigger>
-            <Tooltip.Portal>
-                <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
-                    Mini-Player
-                </Tooltip.Content>
-            </Tooltip.Portal>
-        </Tooltip.Root>
+        {#if !isAndroidUA}
+            <Tooltip.Root>
+                <Tooltip.Trigger
+                    class="tool-btn desktop-only"
+                    aria-label="Compact Mini-Player"
+                    onclick={() => {
+                        appStore.miniPlayerMode = true;
+                    }}
+                >
+                    <Minimize2 size={14} />
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                    <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
+                        Mini-Player
+                    </Tooltip.Content>
+                </Tooltip.Portal>
+            </Tooltip.Root>
 
-        <Tooltip.Root>
-            <Tooltip.Trigger
-                class="tool-btn"
-                aria-label="Keyboard shortcuts"
-                onclick={() => {
-                    appStore.shortcutsModalOpen = true;
-                }}
-            >
-                <Keyboard size={15} />
-            </Tooltip.Trigger>
-            <Tooltip.Portal>
-                <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
-                    Keyboard shortcuts (?)
-                </Tooltip.Content>
-            </Tooltip.Portal>
-        </Tooltip.Root>
+            <Tooltip.Root>
+                <Tooltip.Trigger
+                    class="tool-btn desktop-only"
+                    aria-label="Keyboard shortcuts"
+                    onclick={() => {
+                        appStore.shortcutsModalOpen = true;
+                    }}
+                >
+                    <Keyboard size={15} />
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                    <Tooltip.Content class="dopamine-tooltip" sideOffset={6}>
+                        Keyboard shortcuts (?)
+                    </Tooltip.Content>
+                </Tooltip.Portal>
+            </Tooltip.Root>
+        {/if}
 
         <Tooltip.Root>
             <Tooltip.Trigger
@@ -180,29 +246,31 @@
             </Tooltip.Portal>
         </Tooltip.Root>
 
-        <div class="win-controls">
-            <button
-                class="win-btn"
-                aria-label="Minimize window"
-                onclick={() => void minimizeWindow()}
-            >
-                <Minus size={14} />
-            </button>
-            <button
-                class="win-btn"
-                aria-label="Maximize window"
-                onclick={() => void toggleMaximizeWindow()}
-            >
-                <Square size={11} />
-            </button>
-            <button
-                class="win-btn close"
-                aria-label="Close window"
-                onclick={() => void closeWindow()}
-            >
-                <X size={14} />
-            </button>
-        </div>
+        {#if !isAndroidUA}
+            <div class="win-controls">
+                <button
+                    class="win-btn"
+                    aria-label="Minimize window"
+                    onclick={() => void minimizeWindow()}
+                >
+                    <Minus size={14} />
+                </button>
+                <button
+                    class="win-btn"
+                    aria-label="Maximize window"
+                    onclick={() => void toggleMaximizeWindow()}
+                >
+                    <Square size={11} />
+                </button>
+                <button
+                    class="win-btn close"
+                    aria-label="Close window"
+                    onclick={() => void closeWindow()}
+                >
+                    <X size={14} />
+                </button>
+            </div>
+        {/if}
     </div>
 </header>
 
@@ -366,6 +434,12 @@
         color: var(--color-on-danger);
     }
 
+    .mobile-title,
+    .mobile-search-bar,
+    .mobile-search-trigger {
+        display: none;
+    }
+
     @media (max-width: 980px) {
         .nav-tab {
             padding: 0 12px;
@@ -373,6 +447,103 @@
         }
         .search-box {
             width: 155px;
+        }
+    }
+
+    @media (max-width: 768px) {
+        .top-bar {
+            height: calc(52px + var(--safe-top));
+            padding: var(--safe-top) 6px 0 4px;
+            align-items: center;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .brand {
+            width: 40px;
+            height: 44px;
+        }
+
+        .mobile-title {
+            display: block;
+            flex: 1;
+            min-width: 0;
+            font-size: 17px;
+            font-weight: 500;
+            letter-spacing: -0.015em;
+            color: var(--text-primary);
+        }
+
+        .nav-tabs,
+        .drag-spacer,
+        .search-box,
+        .win-controls,
+        .right-cluster :global(.desktop-only) {
+            display: none;
+        }
+
+        .mobile-search-trigger {
+            display: grid;
+            place-items: center;
+            width: 44px;
+            height: 44px;
+            border-radius: var(--radius-md);
+            color: var(--text-secondary);
+        }
+
+        .mobile-search-trigger.has-query {
+            color: var(--accent-color);
+        }
+
+        .right-cluster :global(.tool-btn) {
+            width: 44px;
+            height: 44px;
+            border-radius: var(--radius-md);
+        }
+
+        .top-bar.mobile-searching .brand,
+        .top-bar.mobile-searching .mobile-title,
+        .top-bar.mobile-searching .right-cluster {
+            display: none;
+        }
+
+        .mobile-search-bar {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex: 1;
+            min-width: 0;
+            height: 40px;
+            padding: 0 4px 0 12px;
+            margin: 0 4px;
+            border-radius: 999px;
+            background: var(--bg-input);
+            border: 1px solid var(--accent-ring);
+        }
+
+        .mobile-search-bar :global(.m-search-icon) {
+            color: var(--text-muted);
+            flex-shrink: 0;
+        }
+
+        .mobile-search-input {
+            flex: 1;
+            min-width: 0;
+            height: 100%;
+            background: transparent;
+            border: none;
+            outline: none;
+            font-size: 14px;
+            color: var(--text-primary);
+        }
+
+        .m-search-close {
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            display: grid;
+            place-items: center;
+            color: var(--text-secondary);
+            flex-shrink: 0;
         }
     }
 </style>

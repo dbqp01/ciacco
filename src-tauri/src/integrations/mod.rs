@@ -13,6 +13,8 @@ pub mod artist_info;
 pub mod discord;
 pub mod lyrics;
 
+use std::path::Path;
+
 use thiserror::Error;
 
 use crate::integrations::artist_info::ArtistInfoCache;
@@ -56,6 +58,18 @@ impl Integrations {
             http,
             discord: DiscordPresence::new(),
             artist_cache: ArtistInfoCache::new_default(),
+        }
+    }
+
+    pub fn with_app_data_dir(app_data_dir: &Path) -> Self {
+        let http = reqwest::Client::builder()
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        Self {
+            http,
+            discord: DiscordPresence::new(),
+            artist_cache: ArtistInfoCache::in_app_data_dir(app_data_dir),
         }
     }
 

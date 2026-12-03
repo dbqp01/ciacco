@@ -286,4 +286,24 @@
             transform: rotate(360deg);
         }
     }
+
+    @media (max-width: 768px) {
+        .synced-viewport {
+            padding: 0 18px;
+            gap: 14px;
+        }
+
+        .lyric-line {
+            font-size: 21px;
+            line-height: 1.38;
+        }
+
+        .unsynced-viewport {
+            padding: 12px 18px 28px;
+        }
+
+        .plain-lyrics {
+            font-size: 15.5px;
+        }
+    }
 </style>

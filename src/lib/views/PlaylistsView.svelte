@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { ListMusic, Play, Plus, Shuffle, Trash2, X } from 'lucide-svelte';
+    import { ArrowLeft, ChevronRight, ListMusic, MoreVertical, Play, Plus, Shuffle, Trash2, X } from 'lucide-svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
@@ -9,6 +9,7 @@
     let newPlaylistName = $state('');
     let trackPickerQuery = $state('');
     let showTrackPicker = $state(false);
+    let mobileDetailOpen = $state(false);
 
     let selectedCustom = $derived<CustomPlaylist | null>(
         appStore.selectedPlaylistId
@@ -60,7 +61,7 @@
     }
 </script>
 
-<section class="playlists-split">
+<section class="playlists-split" class:mobile-detail={mobileDetailOpen && Boolean(selectedCustom)}>
     <aside class="sidebar-col">
         <div class="pane-head">
             <span class="pane-count">{appStore.customPlaylists.length}</span>
@@ -94,6 +95,7 @@
                     onclick={() => {
                         appStore.selectedPlaylistId = pl.id;
                         showTrackPicker = false;
+                        mobileDetailOpen = true;
                     }}
                     ondblclick={() => {
                         const list = pl.trackIds
@@ -102,7 +104,10 @@
                         if (list.length > 0) void appStore.playTracks(list, 0);
                     }}
                     onkeydown={(e) => {
-                        if (e.key === 'Enter') appStore.selectedPlaylistId = pl.id;
+                        if (e.key === 'Enter') {
+                            appStore.selectedPlaylistId = pl.id;
+                            mobileDetailOpen = true;
+                        }
                     }}
                 >
                     <ListMusic size={15} />
@@ -121,6 +126,7 @@
                     >
                         <Trash2 size={13} />
                     </button>
+                    <ChevronRight size={15} class="mobile-chevron" />
                 </div>
             {/each}
 
@@ -141,6 +147,17 @@
 
     <div class="detail-col">
         {#if selectedCustom}
+            <div class="mobile-back-bar">
+                <button
+                    class="mobile-back-btn"
+                    onclick={() => {
+                        mobileDetailOpen = false;
+                    }}
+                >
+                    <ArrowLeft size={18} />
+                    <span>Playlists</span>
+                </button>
+            </div>
             <div class="detail-header">
                 <div>
                     <h2>{selectedCustom.name}</h2>
@@ -265,6 +282,14 @@
                                 }}
                             >
                                 <X size={13} />
+                            </button>
+                            <button
+                                class="mobile-more-btn"
+                                aria-label="Track options"
+                                onclick={(e) =>
+                                    appStore.openTrackContextMenu(e, track, selectedTracks)}
+                            >
+                                <MoreVertical size={16} />
                             </button>
                         </div>
                     {/each}
@@ -649,5 +674,124 @@
         color: var(--text-muted);
         text-align: center;
         padding: 24px;
+    }
+
+    .mobile-back-bar,
+    .mobile-more-btn,
+    :global(.mobile-chevron) {
+        display: none;
+    }
+
+    @media (max-width: 768px) {
+        .playlists-split {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .playlists-split:not(.mobile-detail) .detail-col {
+            display: none;
+        }
+
+        .playlists-split.mobile-detail .sidebar-col {
+            display: none;
+        }
+
+        .sidebar-col {
+            flex: 1;
+            background: var(--bg-primary);
+            padding: 12px 12px 20px;
+        }
+
+        .name-input,
+        .create-btn {
+            height: 40px;
+        }
+
+        .create-btn {
+            width: 44px;
+        }
+
+        .pl-item {
+            min-height: 50px;
+            padding: 8px 10px;
+        }
+
+        .del-btn {
+            opacity: 1;
+            width: 36px;
+            height: 36px;
+        }
+
+        :global(.mobile-chevron) {
+            display: block;
+            color: var(--text-muted);
+            flex-shrink: 0;
+        }
+
+        .detail-col {
+            flex: 1;
+            padding: 0 12px 16px;
+        }
+
+        .mobile-back-bar {
+            display: flex;
+            align-items: center;
+            margin: 0 -12px;
+            padding: 4px 6px;
+            background: var(--bg-side-pane);
+            border-bottom: 1px solid var(--border-subtle);
+            flex-shrink: 0;
+        }
+
+        .mobile-back-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-height: 44px;
+            padding: 0 8px;
+            color: var(--accent-color);
+            font-size: 14px;
+            font-weight: 500;
+        }
+
+        .detail-header {
+            flex-wrap: wrap;
+            padding-top: 8px;
+        }
+
+        .secondary-btn,
+        .play-btn {
+            min-height: 36px;
+        }
+
+        .shuffle-icon {
+            width: 38px;
+            height: 38px;
+        }
+
+        .track-row {
+            min-height: 52px;
+            padding: 6px 2px 6px 6px;
+        }
+
+        .num {
+            display: none;
+        }
+
+        .rm-btn {
+            opacity: 1;
+            width: 36px;
+            height: 36px;
+        }
+
+        .mobile-more-btn {
+            display: grid;
+            place-items: center;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            color: var(--text-muted);
+            flex-shrink: 0;
+        }
     }
 </style>

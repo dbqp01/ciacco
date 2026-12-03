@@ -1,11 +1,13 @@
 <script lang="ts">
     import {
+        ArrowLeft,
         ChevronRight,
         CornerLeftUp,
         Folder as FolderIcon,
         FolderOpen,
         FolderPlus,
         Heart,
+        MoreVertical,
         Play,
         Shuffle,
         Trash2,
@@ -20,6 +22,7 @@
     let showAddForm = $state(false);
     let currentSubPath = $state('');
     let includeSubfolders = $state(true);
+    let mobileTracksOpen = $state(false);
 
     let folders = $derived(appStore.folders);
 
@@ -128,6 +131,7 @@
     function selectRoot(folder: Folder) {
         appStore.selectedFolderPath = folder.path;
         currentSubPath = '';
+        mobileTracksOpen = true;
     }
 
     function navigateUp() {
@@ -155,7 +159,7 @@
     }
 </script>
 
-<section class="folders-split">
+<section class="folders-split" class:mobile-tracks={mobileTracksOpen && Boolean(activeRoot)}>
     <!-- Left pane: Monitored root folders & nested subfolder browser -->
     <aside class="folder-pane">
         <div class="pane-head">
@@ -254,6 +258,7 @@
                                 class="sub-row"
                                 onclick={() => {
                                     currentSubPath = sub.relPath;
+                                    mobileTracksOpen = true;
                                 }}
                             >
                                 <FolderIcon size={15} class="folder-glyph" />
@@ -270,6 +275,22 @@
     <!-- Right pane: Breadcrumbs + Tracks inside active folder/subfolder -->
     <div class="tracks-pane">
         {#if activeRoot}
+            <div class="mobile-back-bar">
+                <button
+                    class="mobile-back-btn"
+                    onclick={() => {
+                        if (currentSubPath) {
+                            navigateUp();
+                        } else {
+                            mobileTracksOpen = false;
+                        }
+                    }}
+                >
+                    <ArrowLeft size={18} />
+                    <span>{currentSubPath ? 'Up' : 'Folders'}</span>
+                </button>
+            </div>
+
             <div class="tracks-header">
                 <nav class="breadcrumbs" aria-label="Folder breadcrumbs">
                     {#each breadcrumbs as crumb, idx (crumb.relPath)}
@@ -313,6 +334,23 @@
                     {/if}
                 </div>
             </div>
+
+            {#if childSubfolders.length > 0}
+                <div class="mobile-subfolders-strip">
+                    {#each childSubfolders as sub (sub.relPath)}
+                        <button
+                            class="mobile-sub-chip"
+                            onclick={() => {
+                                currentSubPath = sub.relPath;
+                            }}
+                        >
+                            <FolderIcon size={14} />
+                            <span class="truncate">{sub.name}</span>
+                            <span class="sub-chip-count tabular-num">{sub.trackCount}</span>
+                        </button>
+                    {/each}
+                </div>
+            {/if}
 
             {#if activeTracks.length === 0}
                 <div class="empty-pane">
@@ -366,6 +404,14 @@
                                 <Heart size={13} fill={track.love === 1 ? 'currentColor' : 'none'} />
                             </button>
                             <span class="t-dur">{formatDuration(track.durationMs)}</span>
+                            <button
+                                class="mobile-more-btn"
+                                aria-label="Track options"
+                                onclick={(e) =>
+                                    appStore.openTrackContextMenu(e, track, activeTracks)}
+                            >
+                                <MoreVertical size={16} />
+                            </button>
                         </div>
                     {/each}
                 </div>
@@ -778,5 +824,144 @@
         text-align: center;
         font-size: 12.5px;
         color: var(--text-muted);
+    }
+
+    .mobile-back-bar,
+    .mobile-subfolders-strip,
+    .mobile-more-btn {
+        display: none;
+    }
+
+    @media (max-width: 768px) {
+        .folders-split {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .folders-split:not(.mobile-tracks) .tracks-pane {
+            display: none;
+        }
+
+        .folders-split.mobile-tracks .folder-pane {
+            display: none;
+        }
+
+        .folder-pane {
+            flex: 1;
+            background: var(--bg-primary);
+        }
+
+        .path-input,
+        .add-submit {
+            height: 40px;
+            font-size: 14px;
+        }
+
+        .add-toggle-btn {
+            width: 40px;
+            height: 40px;
+        }
+
+        .root-row,
+        .sub-row {
+            min-height: 48px;
+            padding: 8px 10px;
+            font-size: 14px;
+        }
+
+        .rm-root-btn {
+            opacity: 1;
+            width: 36px;
+            height: 36px;
+        }
+
+        .mobile-back-bar {
+            display: flex;
+            align-items: center;
+            padding: 4px 6px;
+            background: var(--bg-side-pane);
+            border-bottom: 1px solid var(--border-subtle);
+            flex-shrink: 0;
+        }
+
+        .mobile-back-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-height: 44px;
+            padding: 0 8px;
+            color: var(--accent-color);
+            font-size: 14px;
+            font-weight: 500;
+        }
+
+        .tracks-header {
+            flex-wrap: wrap;
+            padding: 10px 12px;
+            gap: 8px;
+        }
+
+        .play-btn {
+            min-height: 36px;
+        }
+
+        .shuffle-icon {
+            width: 38px;
+            height: 38px;
+        }
+
+        .mobile-subfolders-strip {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            overflow-x: auto;
+            padding: 8px 12px;
+            border-bottom: 1px solid var(--border-subtle);
+            flex-shrink: 0;
+        }
+
+        .mobile-sub-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-height: 38px;
+            padding: 0 12px;
+            border-radius: 999px;
+            background: var(--bg-side-pane);
+            border: 1px solid var(--border-subtle);
+            color: var(--text-primary);
+            font-size: 12.5px;
+            flex-shrink: 0;
+            max-width: 200px;
+        }
+
+        .sub-chip-count {
+            font-size: 11px;
+            color: var(--text-muted);
+        }
+
+        .track-list {
+            padding: 6px 8px 18px;
+        }
+
+        .track-row {
+            min-height: 52px;
+            padding: 6px 4px 6px 8px;
+        }
+
+        .t-num,
+        .love-btn {
+            display: none;
+        }
+
+        .mobile-more-btn {
+            display: grid;
+            place-items: center;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            color: var(--text-muted);
+            flex-shrink: 0;
+        }
     }
 </style>

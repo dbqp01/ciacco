@@ -1,6 +1,16 @@
 <script lang="ts">
     import { Select } from 'bits-ui';
-    import { Check, ChevronDown, Disc3, FolderPlus, Heart, Play, Shuffle } from 'lucide-svelte';
+    import {
+        ArrowLeft,
+        Check,
+        ChevronDown,
+        Disc3,
+        FolderPlus,
+        Heart,
+        MoreVertical,
+        Play,
+        Shuffle,
+    } from 'lucide-svelte';
     import { formatAlbumArtist, formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
@@ -11,6 +21,7 @@
 
     type AlbumSort = 'title' | 'artist' | 'year' | 'dateAdded';
     let sortBy = $state<AlbumSort>('title');
+    let mobileDetailOpen = $state(Boolean(appStore.selectedAlbumKey));
 
     const sortItems: { value: AlbumSort; label: string }[] = [
         { value: 'title', label: 'By title' },
@@ -58,7 +69,7 @@
     }
 </script>
 
-<section class="albums-split">
+<section class="albums-split" class:mobile-detail={mobileDetailOpen && Boolean(selectedAlbum)}>
     <!-- Left pane: Album cover grid -->
     <div class="grid-pane">
         <div class="pane-head">
@@ -131,10 +142,14 @@
                             tabindex="0"
                             onclick={() => {
                                 appStore.selectedAlbumKey = album.albumKey;
+                                mobileDetailOpen = true;
                             }}
                             ondblclick={() => playAlbum(album)}
                             onkeydown={(e) => {
-                                if (e.key === 'Enter') appStore.selectedAlbumKey = album.albumKey;
+                                if (e.key === 'Enter') {
+                                    appStore.selectedAlbumKey = album.albumKey;
+                                    mobileDetailOpen = true;
+                                }
                             }}
                         >
                             <div class="cover-wrap">
@@ -169,6 +184,17 @@
     <!-- Right pane: Selected album tracklist -->
     <aside class="detail-pane">
         {#if selectedAlbum}
+            <div class="mobile-back-bar">
+                <button
+                    class="mobile-back-btn"
+                    onclick={() => {
+                        mobileDetailOpen = false;
+                    }}
+                >
+                    <ArrowLeft size={18} />
+                    <span>Albums</span>
+                </button>
+            </div>
             <div class="album-hero">
                 <CoverArt
                     artworkId={selectedAlbum.artworkId}
@@ -254,6 +280,13 @@
                             <Heart size={13} fill={track.love === 1 ? 'currentColor' : 'none'} />
                         </button>
                         <span class="t-dur tabular-num">{formatDuration(track.durationMs)}</span>
+                        <button
+                            class="mobile-more-btn"
+                            aria-label="Track options"
+                            onclick={(e) => appStore.openTrackContextMenu(e, track, albumTracks)}
+                        >
+                            <MoreVertical size={16} />
+                        </button>
                     </div>
                 {/each}
             </div>
@@ -609,5 +642,96 @@
 
     .empty-cta:hover {
         background: var(--accent-color-hover);
+    }
+
+    .mobile-back-bar,
+    .mobile-more-btn {
+        display: none;
+    }
+
+    @media (max-width: 768px) {
+        .albums-split {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .albums-split:not(.mobile-detail) .detail-pane {
+            display: none;
+        }
+
+        .albums-split.mobile-detail .grid-pane {
+            display: none;
+        }
+
+        .pane-head {
+            padding: 10px 14px 8px;
+        }
+
+        .grid-scroll {
+            padding: 4px 12px 20px;
+        }
+
+        .album-grid {
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px 10px;
+        }
+
+        .skeleton-grid {
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px 10px;
+            padding: 4px 12px 20px;
+        }
+
+        .mobile-back-bar {
+            display: flex;
+            align-items: center;
+            padding: 6px 8px;
+            border-bottom: 1px solid var(--border-subtle);
+            flex-shrink: 0;
+        }
+
+        .mobile-back-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-height: 44px;
+            padding: 0 10px;
+            border-radius: var(--radius-md);
+            font-size: 14px;
+            font-weight: 500;
+            color: var(--accent-color);
+        }
+
+        .album-hero {
+            padding: 14px 14px 12px;
+        }
+
+        .play-btn,
+        .shuffle-btn {
+            min-height: 36px;
+        }
+
+        .detail-tracks {
+            padding: 4px 8px 20px;
+        }
+
+        .track-row {
+            min-height: 52px;
+            padding: 6px 4px 6px 8px;
+        }
+
+        .love-btn {
+            display: none;
+        }
+
+        .mobile-more-btn {
+            display: grid;
+            place-items: center;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            color: var(--text-muted);
+            flex-shrink: 0;
+        }
     }
 </style>

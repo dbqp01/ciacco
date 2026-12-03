@@ -290,4 +290,45 @@
         font-size: 11.5px;
         color: var(--text-muted);
     }
+
+    @media (max-width: 768px) {
+        .ctx-backdrop {
+            background: rgba(0, 0, 0, 0.48);
+            display: flex;
+            align-items: flex-end;
+        }
+
+        .ctx-menu {
+            position: fixed;
+            left: 0 !important;
+            right: 0;
+            top: auto !important;
+            bottom: 0;
+            width: 100%;
+            max-width: 100%;
+            max-height: 82vh;
+            overflow-y: auto;
+            border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+            border-bottom: none;
+            padding: 12px 10px calc(14px + var(--safe-bottom));
+            animation: dp-sheet-up 200ms var(--ease-out-quart) both;
+        }
+
+        .ctx-track-head {
+            padding: 6px 12px 10px;
+        }
+
+        .ctx-title {
+            font-size: 14.5px;
+        }
+
+        .ctx-sub {
+            font-size: 12.5px;
+        }
+
+        .ctx-sub-item {
+            min-height: 44px;
+            font-size: 13.5px;
+        }
+    }
 </style>

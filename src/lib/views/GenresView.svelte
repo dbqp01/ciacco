@@ -1,17 +1,31 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
-    import { Heart, Play, Shuffle } from 'lucide-svelte';
-    import { untrack } from 'svelte';
+    import { ArrowLeft, ChevronRight, Heart, MoreVertical, Play, Shuffle } from 'lucide-svelte';
+    import { onMount, untrack } from 'svelte';
     import { formatAlbumArtist, formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
+    import { isMobileViewport } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { Album, Track } from '../types';
 
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
     let selectedAlbumKey = $state<string | null>(null);
+    let mobileDetailOpen = $state(Boolean(appStore.selectedGenreName));
+    let isMobile = $state(isMobileViewport());
     let trackScrollEl = $state<HTMLDivElement | null>(null);
+
+    onMount(() => {
+        if (typeof window === 'undefined' || !window.matchMedia) return;
+        const mq = window.matchMedia('(max-width: 768px)');
+        isMobile = mq.matches;
+        const handler = (e: MediaQueryListEvent) => {
+            isMobile = e.matches;
+        };
+        mq.addEventListener('change', handler);
+        return () => mq.removeEventListener('change', handler);
+    });
 
     let genres = $derived(appStore.filteredGenres);
 
@@ -64,30 +78,36 @@
     const trackVirtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
         count: 0,
         getScrollElement: () => trackScrollEl,
-        estimateSize: () => 44,
+        estimateSize: () => (isMobile ? 54 : 44),
         overscan: 6,
     });
 
     let lastTrackCount = -1;
     let lastTrackScrollEl: HTMLDivElement | null = null;
+    let lastMobile = false;
 
     $effect(() => {
         const count = visibleTracks.length;
         const el = trackScrollEl;
-        if (count === lastTrackCount && el === lastTrackScrollEl) return;
+        const mobile = isMobile;
+        if (count === lastTrackCount && el === lastTrackScrollEl && mobile === lastMobile) return;
         lastTrackCount = count;
         lastTrackScrollEl = el;
+        lastMobile = mobile;
         untrack(() => {
             $trackVirtualizer.setOptions({
                 count,
                 getScrollElement: () => el,
+                estimateSize: () => (mobile ? 54 : 44),
             });
+            $trackVirtualizer.measure();
         });
     });
 
-    function selectGenre(name: string | null) {
+    function selectGenre(name: string | null, openDetail = true) {
         appStore.selectedGenreName = name;
         selectedAlbumKey = null;
+        if (openDetail) mobileDetailOpen = true;
     }
 
     function playShuffled(list: Track[]) {
@@ -98,9 +118,9 @@
     }
 </script>
 
-<section class="split-3">
+<section class="split-3" class:mobile-detail={mobileDetailOpen}>
     <!-- Pane 1: Genres -->
-    <div class="pane pane-side">
+    <div class="pane pane-side pane-genres">
         <div class="pane-head">
             <span class="pane-count tabular-num">{genres.length}</span>
             <span class="pane-title">Genres</span>
@@ -113,7 +133,10 @@
                 onclick={() => selectGenre(null)}
             >
                 <span class="truncate">All Genres</span>
-                <span class="row-count tabular-num">{appStore.genres.length}</span>
+                <span class="row-right">
+                    <span class="row-count tabular-num">{appStore.genres.length}</span>
+                    <ChevronRight size={15} class="mobile-chevron" />
+                </span>
             </button>
 
             {#if genres.length === 0}
@@ -134,15 +157,33 @@
                         }}
                     >
                         <span class="truncate">{genre.name}</span>
-                        <span class="row-count tabular-num">{genre.trackCount}</span>
+                        <span class="row-right">
+                            <span class="row-count tabular-num">{genre.trackCount}</span>
+                            <ChevronRight size={15} class="mobile-chevron" />
+                        </span>
                     </button>
                 {/each}
             {/if}
         </div>
     </div>
 
+    <!-- Mobile drill-down back bar -->
+    <div class="mobile-back-bar">
+        <button
+            class="mobile-back-btn"
+            onclick={() => {
+                mobileDetailOpen = false;
+                selectedAlbumKey = null;
+            }}
+        >
+            <ArrowLeft size={18} />
+            <span>Genres</span>
+        </button>
+        <span class="mobile-detail-title truncate">{selectedGenre ?? 'All Genres'}</span>
+    </div>
+
     <!-- Pane 2: Albums -->
-    <div class="pane pane-center">
+    <div class="pane pane-center pane-albums">
         <div class="pane-head">
             <span class="pane-count tabular-num">{genreAlbums.length}</span>
             <span class="pane-title">Albums</span>
@@ -281,6 +322,14 @@
                                 />
                             </button>
                             <span class="t-dur tabular-num">{formatDuration(track.durationMs)}</span>
+                            <button
+                                class="mobile-more-btn"
+                                aria-label="Track options"
+                                onclick={(e) =>
+                                    appStore.openTrackContextMenu(e, track, visibleTracks)}
+                            >
+                                <MoreVertical size={16} />
+                            </button>
                         </div>
                     {/each}
                 </div>
@@ -569,5 +618,142 @@
         text-align: center;
         font-size: 12.5px;
         color: var(--text-muted);
+    }
+
+    .row-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+    }
+
+    .mobile-back-bar,
+    .mobile-more-btn,
+    :global(.mobile-chevron) {
+        display: none;
+    }
+
+    @media (max-width: 768px) {
+        .split-3 {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .split-3:not(.mobile-detail) .mobile-back-bar,
+        .split-3:not(.mobile-detail) .pane-albums,
+        .split-3:not(.mobile-detail) .pane-right {
+            display: none;
+        }
+
+        .split-3.mobile-detail .pane-genres {
+            display: none;
+        }
+
+        .pane-genres {
+            flex: 1;
+            background: var(--bg-primary);
+        }
+
+        .list-row {
+            min-height: 46px;
+            padding: 8px 10px;
+            font-size: 14px;
+        }
+
+        :global(.mobile-chevron) {
+            display: block;
+            color: var(--text-muted);
+        }
+
+        .mobile-back-bar {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 4px 12px 4px 6px;
+            background: var(--bg-side-pane);
+            border-bottom: 1px solid var(--border-subtle);
+            flex-shrink: 0;
+        }
+
+        .mobile-back-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-height: 44px;
+            padding: 0 8px;
+            color: var(--accent-color);
+            font-size: 14px;
+            font-weight: 500;
+            flex-shrink: 0;
+        }
+
+        .mobile-detail-title {
+            font-size: 14.5px;
+            font-weight: 500;
+            color: var(--text-primary);
+            min-width: 0;
+        }
+
+        .pane-albums {
+            height: auto;
+            flex-shrink: 0;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .pane-albums .pane-head {
+            padding: 10px 14px 4px;
+        }
+
+        .album-grid-wrap {
+            overflow-x: auto;
+            overflow-y: hidden;
+            padding: 4px 12px 10px;
+        }
+
+        .album-grid {
+            display: flex;
+            flex-direction: row;
+            gap: 10px;
+        }
+
+        .album-tile {
+            flex: 0 0 112px;
+            width: 112px;
+        }
+
+        .pane-right {
+            flex: 1;
+            min-height: 0;
+            background: var(--bg-primary);
+        }
+
+        .pane-right .pane-head {
+            padding: 10px 14px 6px;
+        }
+
+        .mini-btn {
+            min-height: 34px;
+            padding: 4px 12px;
+        }
+
+        .mini-icon {
+            width: 36px;
+            height: 36px;
+        }
+
+        .t-num,
+        .love-btn {
+            display: none;
+        }
+
+        .mobile-more-btn {
+            display: grid;
+            place-items: center;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            color: var(--text-muted);
+            flex-shrink: 0;
+        }
     }
 </style>

@@ -360,4 +360,49 @@
             gap: 28px;
         }
     }
+
+    @media (max-width: 768px) {
+        .np-artist-info {
+            padding: 12px 16px 20px;
+            overflow-y: auto;
+        }
+
+        .artist-layout {
+            flex-direction: column;
+            height: auto;
+            gap: 20px;
+        }
+
+        .artist-left {
+            --photo-size: 132px;
+            flex: none;
+            width: 100%;
+            align-items: center;
+            text-align: center;
+        }
+
+        .artist-name {
+            font-size: 22px;
+        }
+
+        .left-actions {
+            justify-content: center;
+        }
+
+        .ext-btn,
+        .subtle-btn {
+            min-height: 40px;
+        }
+
+        .artist-right {
+            overflow-y: visible;
+            padding-right: 0;
+            gap: 22px;
+        }
+
+        .similar-grid {
+            grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+            gap: 10px;
+        }
+    }
 </style>

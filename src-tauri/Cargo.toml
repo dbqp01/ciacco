@@ -15,7 +15,7 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset"] }
+tauri = { version = "2", features = ["protocol-asset", "image-png"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -25,8 +25,6 @@ lofty = "0.22"
 symphonia = { version = "0.5", features = ["all"] }
 cpal = "0.15"
 rustfft = "6"
-souvlaki = "0.8"
-discord-rich-presence = "1.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 walkdir = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
@@ -34,3 +32,8 @@ dirs = "6"
 log = "0.4"
 env_logger = "0.11"
 thiserror = "2"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+souvlaki = "0.8"
+discord-rich-presence = "1.1"

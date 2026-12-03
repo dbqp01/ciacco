@@ -1,11 +1,22 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
     import { DropdownMenu } from 'bits-ui';
-    import { ArrowDown, ArrowUp, FolderPlus, Heart, Music, Play, Plus, Shuffle } from 'lucide-svelte';
-    import { untrack } from 'svelte';
+    import {
+        ArrowDown,
+        ArrowUp,
+        FolderPlus,
+        Heart,
+        MoreVertical,
+        Music,
+        Play,
+        Plus,
+        Shuffle,
+    } from 'lucide-svelte';
+    import { onMount, untrack } from 'svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
+    import { isMobileViewport } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { Track } from '../types';
 
@@ -24,6 +35,18 @@
     let sortKey = $state<SortKey>('title');
     let sortDir = $state<'asc' | 'desc'>('asc');
     let scrollEl = $state<HTMLDivElement | null>(null);
+    let isMobile = $state(isMobileViewport());
+
+    onMount(() => {
+        if (typeof window === 'undefined' || !window.matchMedia) return;
+        const mq = window.matchMedia('(max-width: 768px)');
+        isMobile = mq.matches;
+        const handler = (e: MediaQueryListEvent) => {
+            isMobile = e.matches;
+        };
+        mq.addEventListener('change', handler);
+        return () => mq.removeEventListener('change', handler);
+    });
 
     let sourceTracks = $derived(tracks ?? appStore.filteredTracks);
 
@@ -50,26 +73,31 @@
     const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
         count: 0,
         getScrollElement: () => scrollEl,
-        estimateSize: () => 44,
+        estimateSize: () => (isMobile ? 56 : 44),
         overscan: 6,
     });
 
     let lastCount = -1;
     let lastScrollEl: HTMLDivElement | null = null;
+    let lastMobile = false;
 
     // CRITICAL: Never read $virtualizer as a dependency inside $effect — setOptions() writes to
     // the virtualizer store, which otherwise creates an infinite reactive scroll freeze in WebView2.
     $effect(() => {
         const count = sortedTracks.length;
         const el = scrollEl;
-        if (count === lastCount && el === lastScrollEl) return;
+        const mobile = isMobile;
+        if (count === lastCount && el === lastScrollEl && mobile === lastMobile) return;
         lastCount = count;
         lastScrollEl = el;
+        lastMobile = mobile;
         untrack(() => {
             $virtualizer.setOptions({
                 count,
                 getScrollElement: () => el,
+                estimateSize: () => (mobile ? 56 : 44),
             });
+            $virtualizer.measure();
         });
     });
 
@@ -208,15 +236,18 @@
                             {/if}
                         </span>
                         <div class="col-title">
-                            <CoverArt artworkId={track.artworkId} size={30} rounded="sm" />
-                            <span class="title-text truncate">{track.title || track.fileName}</span>
+                            <CoverArt artworkId={track.artworkId} size={isMobile ? 38 : 30} rounded="sm" />
+                            <div class="title-stack">
+                                <span class="title-text truncate">{track.title || track.fileName}</span>
+                                <span class="mobile-artist truncate">{formatTrackArtist(track)}</span>
+                            </div>
                         </div>
                         <span class="col-text truncate">{formatTrackArtist(track)}</span>
                         <span class="col-text truncate">{track.albumTitle || 'Unknown Album'}</span>
-                        <span class="col-right muted tabular-num">
+                        <span class="col-right col-year muted tabular-num">
                             {track.year > 0 ? track.year : '—'}
                         </span>
-                        <span class="col-right muted tabular-num">
+                        <span class="col-right col-dur muted tabular-num">
                             {formatDuration(track.durationMs)}
                         </span>
                         <div
@@ -225,7 +256,7 @@
                             onclick={(e) => e.stopPropagation()}
                         >
                             <button
-                                class="row-icon"
+                                class="row-icon desktop-action"
                                 class:loved={track.love === 1}
                                 aria-label={track.love === 1 ? 'Unlove track' : 'Love track'}
                                 onclick={() => void appStore.toggleTrackLove(track)}
@@ -238,7 +269,7 @@
                             {#if appStore.customPlaylists.length > 0}
                                 <DropdownMenu.Root>
                                     <DropdownMenu.Trigger
-                                        class="row-icon"
+                                        class="row-icon desktop-action"
                                         aria-label="Add to playlist"
                                     >
                                         <Plus size={14} />
@@ -266,6 +297,14 @@
                                     </DropdownMenu.Portal>
                                 </DropdownMenu.Root>
                             {/if}
+                            <button
+                                class="row-icon mobile-more-btn"
+                                aria-label="Track options"
+                                onclick={(e) =>
+                                    appStore.openTrackContextMenu(e, track, sortedTracks)}
+                            >
+                                <MoreVertical size={17} />
+                            </button>
                         </div>
                     </div>
                 {/each}
@@ -546,5 +585,63 @@
 
     .empty-cta:hover {
         background: var(--accent-color-hover);
+    }
+
+    .title-stack {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        flex: 1;
+    }
+
+    .mobile-artist,
+    .col-actions :global(.mobile-more-btn) {
+        display: none;
+    }
+
+    @media (max-width: 768px) {
+        .tracks-view {
+            padding: 10px 10px 0;
+        }
+
+        .view-header {
+            margin-bottom: 8px;
+        }
+
+        .play-all-btn,
+        .shuffle-btn {
+            min-height: 36px;
+        }
+
+        .table-head {
+            display: none;
+        }
+
+        .track-row {
+            grid-template-columns: 1fr auto 44px;
+            gap: 8px;
+            padding: 0 4px 0 8px;
+        }
+
+        .col-num,
+        .col-text,
+        .col-year,
+        .col-actions :global(.desktop-action) {
+            display: none;
+        }
+
+        .mobile-artist {
+            display: block;
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+
+        .col-actions :global(.mobile-more-btn) {
+            display: grid;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            color: var(--text-muted);
+        }
     }
 </style>

@@ -1,0 +1,183 @@
+<script lang="ts">
+    import { DropdownMenu } from 'bits-ui';
+    import {
+        Check,
+        Disc3,
+        Folder,
+        Home,
+        Library,
+        ListMusic,
+        Music,
+        Tag,
+        UserRound,
+    } from 'lucide-svelte';
+    import { appStore } from '../stores/app.svelte';
+    import type { NavSection } from '../types';
+
+    const primaryTabs: { id: NavSection; label: string }[] = [
+        { id: 'home', label: 'Home' },
+        { id: 'albums', label: 'Albums' },
+        { id: 'artists', label: 'Artists' },
+        { id: 'tracks', label: 'Tracks' },
+    ];
+
+    const moreTabs: { id: NavSection; label: string }[] = [
+        { id: 'playlists', label: 'Playlists' },
+        { id: 'folders', label: 'Folders' },
+        { id: 'genres', label: 'Genres' },
+    ];
+
+    let moreActive = $derived(
+        appStore.activeSection === 'playlists' ||
+            appStore.activeSection === 'folders' ||
+            appStore.activeSection === 'genres',
+    );
+
+    let moreLabel = $derived.by(() => {
+        if (appStore.activeSection === 'playlists') return 'Playlists';
+        if (appStore.activeSection === 'folders') return 'Folders';
+        if (appStore.activeSection === 'genres') return 'Genres';
+        return 'Library';
+    });
+</script>
+
+<nav class="mobile-bottom-nav" aria-label="Primary navigation">
+    {#each primaryTabs as tab (tab.id)}
+        {@const isActive = appStore.activeSection === tab.id}
+        <button
+            class="m-nav-item"
+            class:active={isActive}
+            aria-current={isActive ? 'page' : undefined}
+            onclick={() => appStore.setSection(tab.id)}
+        >
+            <span class="m-nav-icon">
+                {#if tab.id === 'home'}
+                    <Home size={20} strokeWidth={isActive ? 2.2 : 1.75} />
+                {:else if tab.id === 'albums'}
+                    <Disc3 size={20} strokeWidth={isActive ? 2.2 : 1.75} />
+                {:else if tab.id === 'artists'}
+                    <UserRound size={20} strokeWidth={isActive ? 2.2 : 1.75} />
+                {:else}
+                    <Music size={20} strokeWidth={isActive ? 2.2 : 1.75} />
+                {/if}
+            </span>
+            <span class="m-nav-label">{tab.label}</span>
+        </button>
+    {/each}
+
+    <DropdownMenu.Root>
+        <DropdownMenu.Trigger
+            class="m-nav-item {moreActive ? 'active' : ''}"
+            aria-label="Playlists, Folders and Genres"
+        >
+            <span class="m-nav-icon">
+                {#if appStore.activeSection === 'playlists'}
+                    <ListMusic size={20} strokeWidth={2.2} />
+                {:else if appStore.activeSection === 'folders'}
+                    <Folder size={20} strokeWidth={2.2} />
+                {:else if appStore.activeSection === 'genres'}
+                    <Tag size={20} strokeWidth={2.2} />
+                {:else}
+                    <Library size={20} strokeWidth={1.75} />
+                {/if}
+            </span>
+            <span class="m-nav-label">{moreLabel}</span>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+            <DropdownMenu.Content
+                class="dopamine-menu-content mobile-more-menu"
+                side="top"
+                sideOffset={10}
+                align="end"
+            >
+                {#each moreTabs as item (item.id)}
+                    {@const active = appStore.activeSection === item.id}
+                    <DropdownMenu.Item
+                        class="dopamine-menu-item"
+                        onSelect={() => appStore.setSection(item.id)}
+                    >
+                        <span class="more-item-left">
+                            {#if item.id === 'playlists'}
+                                <ListMusic size={16} />
+                            {:else if item.id === 'folders'}
+                                <Folder size={16} />
+                            {:else}
+                                <Tag size={16} />
+                            {/if}
+                            <span>{item.label}</span>
+                        </span>
+                        {#if active}
+                            <Check size={15} />
+                        {/if}
+                    </DropdownMenu.Item>
+                {/each}
+            </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+</nav>
+
+<style>
+    .mobile-bottom-nav {
+        display: none;
+    }
+
+    @media (max-width: 768px) {
+        .mobile-bottom-nav {
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            align-items: stretch;
+            min-height: calc(var(--mobile-nav-height) + var(--safe-bottom));
+            padding-bottom: var(--safe-bottom);
+            background: var(--bg-header);
+            border-top: 1px solid var(--border-subtle);
+            flex-shrink: 0;
+            z-index: 45;
+        }
+
+        .mobile-bottom-nav :global(.m-nav-item) {
+            min-height: 52px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 3px;
+            padding: 6px 2px;
+            color: var(--text-muted);
+            position: relative;
+        }
+
+        .mobile-bottom-nav :global(.m-nav-item.active) {
+            color: var(--accent-color);
+        }
+
+        .m-nav-icon {
+            display: grid;
+            place-items: center;
+            width: 32px;
+            height: 24px;
+            border-radius: 999px;
+            transition: background-color 160ms var(--ease-out-quart);
+        }
+
+        .mobile-bottom-nav :global(.m-nav-item.active .m-nav-icon) {
+            background: var(--accent-soft);
+        }
+
+        .m-nav-label {
+            font-size: 10.5px;
+            font-weight: 500;
+            letter-spacing: 0.01em;
+            line-height: 1;
+        }
+    }
+
+    :global(.mobile-more-menu) {
+        min-width: 184px;
+    }
+
+    .more-item-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+    }
+</style>

@@ -47,6 +47,11 @@ impl ArtistInfoCache {
         Self::with_config(path, MAX_CACHE_ENTRIES, CACHE_TTL_SECS)
     }
 
+    pub fn in_app_data_dir(app_data_dir: &Path) -> Self {
+        let path = app_data_dir.join("Cache").join("artist-info-cache.json");
+        Self::with_config(path, MAX_CACHE_ENTRIES, CACHE_TTL_SECS)
+    }
+
     pub fn with_config(path: PathBuf, max_entries: usize, ttl_secs: u64) -> Self {
         Self {
             path,

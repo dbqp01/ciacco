@@ -577,4 +577,84 @@
         border: 2px solid var(--accent-color);
         box-shadow: var(--shadow-sm);
     }
+
+    @media (max-width: 768px) {
+        .eq-backdrop {
+            padding: 0;
+            align-items: flex-end;
+        }
+
+        .eq-panel {
+            width: 100%;
+            max-height: 86vh;
+            overflow-y: auto;
+            border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+            border-left: none;
+            border-right: none;
+            border-bottom: none;
+            padding: 16px 14px calc(18px + var(--safe-bottom));
+            animation: dp-sheet-up 220ms var(--ease-out-quart) both;
+        }
+
+        .close-btn {
+            width: 40px;
+            height: 40px;
+        }
+
+        .reset-btn {
+            min-height: 40px;
+            padding: 0 14px;
+        }
+
+        .bands-stage {
+            overflow-x: auto;
+            padding: 14px 10px 12px;
+        }
+
+        .db-guides {
+            display: none;
+        }
+
+        .bands-grid {
+            display: flex;
+            gap: 6px;
+            min-width: max-content;
+        }
+
+        .band-col {
+            width: 44px;
+            flex-shrink: 0;
+        }
+
+        .band-slider-wrap {
+            height: 160px;
+        }
+
+        .band-slider-wrap :global(.eq-slider-root) {
+            width: 40px;
+            height: 152px;
+        }
+
+        .eq-track {
+            width: 6px;
+        }
+
+        .band-slider-wrap :global(.eq-thumb) {
+            width: 20px;
+            height: 20px;
+        }
+
+        .crossfade-section :global(.cf-slider-root) {
+            height: 36px;
+        }
+
+        .cf-track {
+            height: 6px;
+        }
+
+        .crossfade-section :global(.cf-thumb) {
+            width: 20px;
+            height: 20px;
+        }
+    }
 </style>

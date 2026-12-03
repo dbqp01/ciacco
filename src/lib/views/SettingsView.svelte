@@ -777,4 +777,49 @@
             transform: rotate(360deg);
         }
     }
+
+    @media (max-width: 768px) {
+        .settings-view {
+            padding: 14px 14px 28px;
+        }
+
+        .card {
+            padding: 14px;
+        }
+
+        .card-head {
+            flex-direction: column;
+            align-items: flex-start;
+        }
+
+        .primary-btn,
+        .secondary-btn,
+        .back-btn {
+            min-height: 40px;
+        }
+
+        .text-input {
+            height: 40px;
+            font-size: 14px;
+        }
+
+        .preset-grid {
+            grid-template-columns: repeat(2, 1fr);
+        }
+
+        .setting-row {
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .swatches {
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .swatch {
+            width: 28px;
+            height: 28px;
+        }
+    }
 </style>

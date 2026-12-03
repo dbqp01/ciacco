@@ -18,6 +18,13 @@
 </script>
 
 {#if appStore.queueDrawerOpen}
+    <div
+        class="queue-mobile-backdrop"
+        role="presentation"
+        onclick={() => {
+            appStore.queueDrawerOpen = false;
+        }}
+    ></div>
     <aside class="queue-drawer" aria-label="Playback Queue">
         <div class="drawer-header">
             <div>
@@ -352,5 +359,65 @@
 
     .row-btn.danger:hover {
         color: var(--color-danger);
+    }
+
+    .queue-mobile-backdrop {
+        display: none;
+    }
+
+    @media (max-width: 768px) {
+        .queue-mobile-backdrop {
+            display: block;
+            position: fixed;
+            inset: 0;
+            z-index: 120;
+            background: rgba(0, 0, 0, 0.48);
+        }
+
+        .queue-drawer {
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            width: 100%;
+            height: 74vh;
+            max-height: 74vh;
+            z-index: 130;
+            border-left: none;
+            border-top: 1px solid var(--border-strong);
+            border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+            background: var(--bg-elevated);
+            padding-bottom: var(--safe-bottom);
+            box-shadow: var(--shadow-lg);
+            animation: dp-sheet-up 220ms var(--ease-out-quart) both;
+        }
+
+        .drawer-header {
+            padding: 14px 14px 10px;
+        }
+
+        .icon-btn {
+            width: 40px;
+            height: 40px;
+        }
+
+        .text-btn {
+            min-height: 36px;
+            padding: 4px 10px;
+        }
+
+        .queue-item {
+            min-height: 54px;
+        }
+
+        .item-controls {
+            opacity: 1;
+            gap: 2px;
+        }
+
+        .row-btn {
+            width: 34px;
+            height: 34px;
+        }
     }
 </style>

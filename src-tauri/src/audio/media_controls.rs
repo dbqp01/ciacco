@@ -1,13 +1,18 @@
-//! Native OS media controls integration via `souvlaki` (Windows SMTC / Linux MPRIS / macOS).
+//! Native OS media controls integration via `souvlaki` (Windows SMTC / Linux MPRIS / macOS),
+//! with a clean no-op stub on Android.
 //!
 //! Gracefully degrades with a warning log when running headless or when no platform
 //! window handle is available — never panics.
 
 use std::ffi::c_void;
-use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::Sender;
+
+#[cfg(not(target_os = "android"))]
+use std::panic::{self, AssertUnwindSafe};
+#[cfg(not(target_os = "android"))]
 use std::time::Duration;
 
+#[cfg(not(target_os = "android"))]
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
 };
@@ -27,11 +32,13 @@ pub enum MediaEvent {
     SetVolume(f32),
 }
 
+#[cfg(not(target_os = "android"))]
 /// Safe wrapper around `souvlaki::MediaControls`.
 pub struct OsMediaControls {
     controls: Option<MediaControls>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl OsMediaControls {
     /// Attempts to initialize OS media controls without a platform window handle.
     /// Never panics; degrades gracefully with a warning log when unavailable.
@@ -174,4 +181,27 @@ impl OsMediaControls {
             log::warn!("[MediaControls] Failed to update playback state: {:?}", err);
         }
     }
+}
+
+#[cfg(target_os = "android")]
+/// No-op OS media controls stub on Android (background playback is managed by Android Foreground Service).
+pub struct OsMediaControls;
+
+#[cfg(target_os = "android")]
+impl OsMediaControls {
+    pub fn try_new(_event_tx: Sender<MediaEvent>) -> Self {
+        Self
+    }
+
+    pub fn try_new_with_hwnd(_event_tx: Sender<MediaEvent>, _hwnd: Option<*mut c_void>) -> Self {
+        Self
+    }
+
+    pub fn is_active(&self) -> bool {
+        false
+    }
+
+    pub fn update_metadata(&mut self, _track: &Track) {}
+
+    pub fn update_playback(&mut self, _is_playing: bool, _is_paused: bool, _position_ms: u64) {}
 }

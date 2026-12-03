@@ -59,10 +59,27 @@ pub(crate) struct ExistingTrackIndex {
 /// Resolves the legacy-compatible Dopamine application data directory:
 /// - Windows: `%APPDATA%\Dopamine`
 /// - Linux:   `$XDG_CONFIG_HOME/Dopamine` (fallback `~/.config/Dopamine`)
+/// - Android: Tauri `app.path().app_data_dir()` is preferred via `Database::open_at`
 pub fn default_app_data_dir() -> PathBuf {
     dirs::config_dir()
+        .or_else(dirs::data_dir)
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Dopamine")
+}
+
+/// Resolves the default user music folder, checking `/storage/emulated/0/Music` on Android
+/// when `dirs::audio_dir()` returns `None`.
+pub fn default_music_dir() -> Option<PathBuf> {
+    dirs::audio_dir().or_else(|| {
+        #[cfg(target_os = "android")]
+        {
+            let candidate = PathBuf::from("/storage/emulated/0/Music");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+        None
+    })
 }
 
 /// Manages the SQLite `Dopamine.db` connection, queries, queue persistence,

@@ -3,8 +3,10 @@
         ArrowLeft,
         Disc3,
         Heart,
+        ListMusic,
         Minimize2,
         Minus,
+        SlidersVertical,
         Square,
         X,
     } from 'lucide-svelte';
@@ -21,7 +23,16 @@
     import QueueDrawer from '../components/QueueDrawer.svelte';
     import SyncedLyrics from '../components/SyncedLyrics.svelte';
     import VisualizerCanvas from '../components/VisualizerCanvas.svelte';
+    import { isAndroidUA } from '../mobile';
     import { appStore } from '../stores/app.svelte';
+    import type { NowPlayingTab } from '../types';
+
+    const mobileTabs: { id: NowPlayingTab; label: string }[] = [
+        { id: 'cover', label: 'Cover' },
+        { id: 'lyrics', label: 'Lyrics' },
+        { id: 'artist', label: 'Artist' },
+        { id: 'visualizer', label: 'Visualizer' },
+    ];
 
     interface Props {
         onBack: () => void;
@@ -80,8 +91,8 @@
         {/if}
     </div>
 
-    <!-- Floating minimalist top bar: iconic square ← back button + drag area + mini-player + window controls -->
-    <header class="np-topbar">
+    <!-- Floating minimalist top bar: iconic square ← back button + mobile view switcher pills + drag area + window controls -->
+    <header class="np-topbar" class:android-ua={isAndroidUA}>
         <button
             class="square-btn back-btn"
             title="Back to Collection (Esc)"
@@ -91,44 +102,87 @@
             <ArrowLeft size={18} />
         </button>
 
-        <div class="drag-region" data-tauri-drag-region></div>
+        <!-- Mobile view switcher pills (hidden on desktop) -->
+        <div class="mobile-np-pills" role="tablist" aria-label="Now Playing views">
+            {#each mobileTabs as tab (tab.id)}
+                <button
+                    class="np-pill"
+                    class:active={appStore.nowPlayingTab === tab.id}
+                    role="tab"
+                    aria-selected={appStore.nowPlayingTab === tab.id}
+                    onclick={() => {
+                        appStore.nowPlayingTab = tab.id;
+                    }}
+                >
+                    {tab.label}
+                </button>
+            {/each}
+        </div>
 
-        <div class="win-controls">
+        <!-- Mobile EQ & Queue quick actions (hidden on desktop) -->
+        <div class="mobile-np-actions">
             <button
-                class="square-btn"
-                title="Compact Mini-Player"
-                aria-label="Switch to Mini-Player"
+                class="mobile-np-icon"
+                class:active={appStore.equalizer.enabled || appStore.eqModalOpen}
+                aria-label="Equalizer"
                 onclick={() => {
-                    appStore.miniPlayerMode = true;
+                    appStore.eqModalOpen = !appStore.eqModalOpen;
                 }}
             >
-                <Minimize2 size={15} />
+                <SlidersVertical size={18} />
             </button>
             <button
-                class="square-btn"
-                title="Minimize"
-                aria-label="Minimize window"
-                onclick={() => void minimizeWindow()}
+                class="mobile-np-icon"
+                class:active={appStore.queueDrawerOpen}
+                aria-label="Playback Queue"
+                onclick={() => {
+                    appStore.queueDrawerOpen = !appStore.queueDrawerOpen;
+                }}
             >
-                <Minus size={14} />
-            </button>
-            <button
-                class="square-btn"
-                title="Maximize / Restore"
-                aria-label="Maximize window"
-                onclick={() => void toggleMaximizeWindow()}
-            >
-                <Square size={11} />
-            </button>
-            <button
-                class="square-btn close"
-                title="Close"
-                aria-label="Close window"
-                onclick={() => void closeWindow()}
-            >
-                <X size={14} />
+                <ListMusic size={19} />
             </button>
         </div>
+
+        <div class="drag-region" data-tauri-drag-region></div>
+
+        {#if !isAndroidUA}
+            <div class="win-controls">
+                <button
+                    class="square-btn"
+                    title="Compact Mini-Player"
+                    aria-label="Switch to Mini-Player"
+                    onclick={() => {
+                        appStore.miniPlayerMode = true;
+                    }}
+                >
+                    <Minimize2 size={15} />
+                </button>
+                <button
+                    class="square-btn"
+                    title="Minimize"
+                    aria-label="Minimize window"
+                    onclick={() => void minimizeWindow()}
+                >
+                    <Minus size={14} />
+                </button>
+                <button
+                    class="square-btn"
+                    title="Maximize / Restore"
+                    aria-label="Maximize window"
+                    onclick={() => void toggleMaximizeWindow()}
+                >
+                    <Square size={11} />
+                </button>
+                <button
+                    class="square-btn close"
+                    title="Close"
+                    aria-label="Close window"
+                    onclick={() => void closeWindow()}
+                >
+                    <X size={14} />
+                </button>
+            </div>
+        {/if}
     </header>
 
     <!-- Main Now Playing stage + optional QueueDrawer -->
@@ -654,6 +708,11 @@
         box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
     }
 
+    .mobile-np-pills,
+    .mobile-np-actions {
+        display: none;
+    }
+
     @media (max-width: 820px) {
         .showcase-view {
             padding: 24px 28px;
@@ -664,6 +723,156 @@
         .lyrics-split {
             padding: 20px 28px;
             gap: 24px;
+        }
+    }
+
+    @media (max-width: 768px) {
+        .np-topbar {
+            height: calc(54px + var(--safe-top));
+            padding: var(--safe-top) 6px 0 4px;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .square-btn.back-btn {
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            opacity: 0.95;
+            flex-shrink: 0;
+        }
+
+        .drag-region,
+        .win-controls {
+            display: none;
+        }
+
+        .mobile-np-pills {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            flex: 1;
+            min-width: 0;
+            justify-content: center;
+            overflow-x: auto;
+            scrollbar-width: none;
+            padding: 3px;
+            border-radius: 999px;
+            background: color-mix(in oklab, var(--bg-elevated) 68%, transparent);
+            border: 1px solid var(--border-subtle);
+        }
+
+        .mobile-np-pills::-webkit-scrollbar {
+            display: none;
+        }
+
+        .np-pill {
+            min-height: 32px;
+            padding: 0 9px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: 500;
+            color: var(--text-secondary);
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+
+        .np-pill.active {
+            background: var(--accent-color);
+            color: var(--color-on-accent);
+        }
+
+        .mobile-np-actions {
+            display: flex;
+            align-items: center;
+            flex-shrink: 0;
+        }
+
+        .mobile-np-icon {
+            width: 42px;
+            height: 42px;
+            border-radius: 50%;
+            display: grid;
+            place-items: center;
+            color: var(--text-primary);
+            opacity: 0.88;
+        }
+
+        .mobile-np-icon.active {
+            color: var(--accent-color);
+            opacity: 1;
+        }
+
+        /* Vertical Showcase stack */
+        .showcase-view {
+            padding: 12px 22px 16px;
+            align-items: center;
+        }
+
+        .showcase-inner {
+            flex-direction: column;
+            align-items: center;
+            gap: 20px;
+            text-align: center;
+        }
+
+        .showcase-cover {
+            --cover-size: min(76vw, 44vh, 340px);
+        }
+
+        .showcase-meta {
+            width: 100%;
+            align-items: center;
+            padding-bottom: 0;
+            gap: 5px;
+        }
+
+        .sc-title {
+            font-size: clamp(21px, 5.5vw, 28px);
+            font-weight: 400;
+        }
+
+        .sc-artist {
+            font-size: 15.5px;
+        }
+
+        .sc-album {
+            font-size: 13px;
+        }
+
+        .sc-actions {
+            margin-top: 8px;
+            justify-content: center;
+        }
+
+        .love-pill {
+            min-height: 38px;
+            padding: 6px 16px;
+        }
+
+        /* Full-height Synced Lyrics on mobile */
+        .lyrics-split {
+            flex-direction: column;
+            padding: 8px 6px 8px;
+            gap: 0;
+        }
+
+        .lyrics-left {
+            display: none;
+        }
+
+        .lyrics-right {
+            flex: 1;
+            min-height: 0;
+        }
+
+        /* Visualizer stage on mobile */
+        .visualizer-stage {
+            padding: 12px 16px 8px;
+        }
+
+        .viz-title {
+            font-size: 19px;
         }
     }
 </style>

@@ -3,6 +3,7 @@
     import { onDestroy, onMount } from 'svelte';
     import EqualizerModal from './lib/components/EqualizerModal.svelte';
     import MiniPlayer from './lib/components/MiniPlayer.svelte';
+    import MobileBottomNav from './lib/components/MobileBottomNav.svelte';
     import PlaybackBar from './lib/components/PlaybackBar.svelte';
     import QueueDrawer from './lib/components/QueueDrawer.svelte';
     import ShortcutsModal from './lib/components/ShortcutsModal.svelte';
@@ -204,6 +205,7 @@
             </div>
 
             <PlaybackBar mode="collection" />
+            <MobileBottomNav />
         </div>
     {/if}
 
@@ -294,5 +296,15 @@
         box-shadow: var(--shadow-md);
         pointer-events: none;
         animation: dp-view-enter 180ms var(--ease-out-quart) both;
+    }
+
+    @media (max-width: 768px) {
+        .toast-pill {
+            bottom: calc(
+                var(--mobile-nav-height) + var(--mobile-mini-bar-height) + var(--safe-bottom) + 12px
+            );
+            max-width: calc(100vw - 32px);
+            text-align: center;
+        }
     }
 </style>

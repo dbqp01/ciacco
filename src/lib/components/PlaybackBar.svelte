@@ -38,6 +38,11 @@
     let volume = $derived(appStore.playback.volume);
     let eqEnabled = $derived(appStore.equalizer.enabled);
     let sleepBadge = $derived(appStore.sleepTimerBadge);
+    let progressRatio = $derived(
+        appStore.playback.durationMs > 0
+            ? Math.max(0, Math.min(1, appStore.playback.positionMs / appStore.playback.durationMs))
+            : 0,
+    );
 
     const npTabs: { id: NowPlayingTab; label: string }[] = [
         { id: 'cover', label: 'Showcase' },
@@ -56,14 +61,83 @@
     ];
 </script>
 
-<footer class="playback-pane" class:translucent={mode === 'now-playing'}>
+<footer
+    class="playback-pane"
+    class:translucent={mode === 'now-playing'}
+    class:mode-collection={mode === 'collection'}
+    class:mode-np={mode === 'now-playing'}
+>
+    {#if mode === 'collection'}
+        <!-- Sleek Mobile Mini Playback Strip (<= 768px only) -->
+        <div class="mobile-mini-strip">
+            <div class="mini-progress-track" aria-hidden="true">
+                <div
+                    class="mini-progress-fill"
+                    style="transform: scaleX({progressRatio});"
+                ></div>
+            </div>
+            <button
+                class="mini-strip-main"
+                aria-label="Open Now Playing"
+                onclick={() => appStore.openNowPlaying()}
+            >
+                <div class="mini-cover">
+                    <CoverArt
+                        artworkId={track?.artworkId ?? null}
+                        alt={track?.albumTitle || track?.title || 'Nothing playing'}
+                        size={42}
+                        rounded="sm"
+                        shadow="sm"
+                    />
+                </div>
+                <div class="mini-meta">
+                    <div class="mini-title truncate">
+                        {track ? track.title || track.fileName : 'Nothing playing'}
+                    </div>
+                    <div class="mini-artist truncate">
+                        {track ? formatTrackArtist(track) : 'Tap any track to play'}
+                    </div>
+                </div>
+            </button>
+            <div class="mini-controls">
+                <button
+                    class="mini-ctrl-btn primary"
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                    onclick={() => void appStore.togglePlayPause()}
+                >
+                    {#if isPlaying}
+                        <Pause size={20} fill="currentColor" />
+                    {:else}
+                        <Play size={20} fill="currentColor" class="play-nudge" />
+                    {/if}
+                </button>
+                <button
+                    class="mini-ctrl-btn"
+                    aria-label="Next track"
+                    onclick={() => void appStore.nextTrack(true)}
+                >
+                    <SkipForward size={20} />
+                </button>
+            </div>
+        </div>
+    {/if}
+
     <!-- Full-width wavy progress bar flush along top edge -->
-    <WavyProgressBar
-        positionMs={appStore.playback.positionMs}
-        durationMs={appStore.playback.durationMs}
-        {isPlaying}
-        onSeek={(ms) => void appStore.seek(ms)}
-    />
+    <div class="wavy-wrap">
+        <WavyProgressBar
+            positionMs={appStore.playback.positionMs}
+            durationMs={appStore.playback.durationMs}
+            {isPlaying}
+            onSeek={(ms) => void appStore.seek(ms)}
+        />
+    </div>
+
+    {#if mode === 'now-playing'}
+        <div class="mobile-np-times tabular-num" aria-label="Playback time">
+            <span>{formatDuration(appStore.playback.positionMs)}</span>
+            <span>{formatDuration(appStore.playback.durationMs)}</span>
+        </div>
+    {/if}
 
     <div class="controls-row">
         <!-- Left zone -->
@@ -632,9 +706,162 @@
         transform: scale(1.18);
     }
 
+    .mobile-mini-strip,
+    .mobile-np-times {
+        display: none;
+    }
+
+    .wavy-wrap {
+        width: 100%;
+        flex-shrink: 0;
+    }
+
     @media (max-width: 920px) {
         .time-readout {
             display: none;
+        }
+    }
+
+    @media (max-width: 768px) {
+        /* Collection mode: sleek compact mini strip docked above bottom nav */
+        .playback-pane.mode-collection {
+            height: var(--mobile-mini-bar-height);
+            border-top: 1px solid var(--border-subtle);
+            background: var(--bg-elevated);
+        }
+
+        .playback-pane.mode-collection .wavy-wrap,
+        .playback-pane.mode-collection .controls-row {
+            display: none;
+        }
+
+        .playback-pane.mode-collection .mobile-mini-strip {
+            display: flex;
+            align-items: center;
+            height: 100%;
+            width: 100%;
+            position: relative;
+            padding: 0 6px 0 10px;
+            gap: 4px;
+        }
+
+        .mini-progress-track {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 2.5px;
+            background: var(--border-subtle);
+            overflow: hidden;
+            pointer-events: none;
+        }
+
+        .mini-progress-fill {
+            width: 100%;
+            height: 100%;
+            background: var(--accent-color);
+            transform-origin: left center;
+            will-change: transform;
+        }
+
+        .mini-strip-main {
+            flex: 1;
+            min-width: 0;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            text-align: left;
+            padding: 4px 4px 4px 0;
+        }
+
+        .mini-cover {
+            width: 42px;
+            height: 42px;
+            flex-shrink: 0;
+        }
+
+        .mini-meta {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+        }
+
+        .mini-title {
+            font-size: 13.5px;
+            font-weight: 500;
+            color: var(--text-primary);
+        }
+
+        .mini-artist {
+            font-size: 12px;
+            color: var(--text-secondary);
+        }
+
+        .mini-controls {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            flex-shrink: 0;
+        }
+
+        .mini-ctrl-btn {
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            display: grid;
+            place-items: center;
+            color: var(--text-primary);
+        }
+
+        .mini-ctrl-btn.primary {
+            color: var(--accent-color);
+        }
+
+        /* Now Playing mode: spacious thumb-friendly transport bar */
+        .playback-pane.mode-np {
+            height: auto;
+            padding: 6px 16px calc(16px + var(--safe-bottom));
+            gap: 8px;
+        }
+
+        .playback-pane.mode-np .mobile-np-times {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 11.5px;
+            color: var(--text-secondary);
+            padding: 0 2px;
+        }
+
+        .playback-pane.mode-np .controls-row {
+            display: flex;
+            justify-content: center;
+            padding: 4px 0 0;
+        }
+
+        .playback-pane.mode-np .zone-left,
+        .playback-pane.mode-np .zone-right {
+            display: none;
+        }
+
+        .playback-pane.mode-np .zone-center {
+            width: 100%;
+            justify-content: space-between;
+            max-width: 340px;
+            gap: 8px;
+        }
+
+        .playback-pane.mode-np .zone-center :global(.ctrl-btn) {
+            width: 46px;
+            height: 46px;
+        }
+
+        .playback-pane.mode-np .play-btn {
+            width: 58px;
+            height: 58px;
         }
     }
 </style>

@@ -6,6 +6,7 @@
         Flame,
         FolderPlus,
         Heart,
+        MoreVertical,
         Play,
         Shuffle,
         Sparkles,
@@ -298,6 +299,13 @@
                                 <span class="loved-dur tabular-num">
                                     {formatDuration(track.durationMs)}
                                 </span>
+                                <button
+                                    class="mobile-more-btn"
+                                    aria-label="Track options"
+                                    onclick={(e) => appStore.openTrackContextMenu(e, track, lovedTracks)}
+                                >
+                                    <MoreVertical size={16} />
+                                </button>
                             </div>
                         {/each}
                     </div>
@@ -700,5 +708,79 @@
         font-size: 13px;
         color: var(--text-muted);
         margin-bottom: 6px;
+    }
+
+    .mobile-more-btn {
+        display: none;
+    }
+
+    @media (max-width: 768px) {
+        .home-view {
+            padding: 14px 14px 24px;
+        }
+
+        .home-inner {
+            gap: 20px;
+        }
+
+        .hero-strip {
+            padding: 16px;
+            gap: 12px;
+        }
+
+        h1 {
+            font-size: 22px;
+        }
+
+        .hero-actions {
+            width: 100%;
+            flex-wrap: wrap;
+        }
+
+        .hero-primary,
+        .hero-secondary {
+            min-height: 40px;
+            flex: 1;
+            justify-content: center;
+        }
+
+        .rail-nav {
+            display: none;
+        }
+
+        .rail-card {
+            flex: 0 0 134px;
+            width: 134px;
+        }
+
+        .rotation-grid {
+            grid-template-columns: repeat(2, 1fr);
+            gap: 10px;
+        }
+
+        .loved-list {
+            grid-template-columns: 1fr;
+            padding: 6px;
+        }
+
+        .loved-row {
+            min-height: 52px;
+            padding: 6px;
+        }
+
+        .loved-idx,
+        .loved-heart {
+            display: none;
+        }
+
+        .mobile-more-btn {
+            display: grid;
+            place-items: center;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            color: var(--text-muted);
+            flex-shrink: 0;
+        }
     }
 </style>

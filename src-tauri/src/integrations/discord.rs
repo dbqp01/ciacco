@@ -1,6 +1,9 @@
 //! Discord Rich Presence (`discord-rich-presence`) with Deezer album cover lookup,
 //! in-memory LRU/TTL cache, and non-blocking background IPC handling.
+//! On Android, provides a clean no-op `DiscordPresence` stub.
 
+#[cfg(not(target_os = "android"))]
+mod desktop {
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Mutex;
@@ -586,3 +589,50 @@ mod tests {
         assert_eq!(clamp_discord_field(&long, "Dopamine").chars().count(), 128);
     }
 }
+}
+
+#[cfg(not(target_os = "android"))]
+pub use desktop::DiscordPresence;
+
+#[cfg(target_os = "android")]
+mod android {
+    use crate::models::Track;
+
+    /// No-op Discord Rich Presence stub on Android.
+    pub struct DiscordPresence;
+
+    impl DiscordPresence {
+        pub fn new() -> Self {
+            Self
+        }
+
+        pub async fn resolve_cover_url(
+            &self,
+            _http: &reqwest::Client,
+            _artist: &str,
+            _album: &str,
+        ) -> String {
+            "icon".to_string()
+        }
+
+        pub async fn update(
+            &self,
+            _http: &reqwest::Client,
+            _track: &Track,
+            _is_playing: bool,
+            _position_ms: u64,
+        ) {
+        }
+
+        pub fn clear(&self) {}
+    }
+
+    impl Default for DiscordPresence {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use android::DiscordPresence;
