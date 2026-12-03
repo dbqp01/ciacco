@@ -1,0 +1,467 @@
+//! Synced lyrics lookup: local `.lrc` sidecar files + LRCLIB online API with auto-save.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::integrations::{IntegrationsResult, LRCLIB_BASE_URL};
+use crate::models::{LyricsLine, LyricsResult, LyricsSource, Track};
+
+/// Required `Lrclib-Client` header value.
+pub const LRCLIB_CLIENT_HEADER: &str = "Dopamine/2.0 (https://github.com/digimezzo/dopamine)";
+
+/// HTTP timeout for LRCLIB requests.
+const LRCLIB_TIMEOUT: Duration = Duration::from_secs(4);
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LrclibResponse {
+    #[serde(default)]
+    synced_lyrics: Option<String>,
+    #[serde(default)]
+    plain_lyrics: Option<String>,
+    #[serde(default)]
+    duration: Option<f64>,
+}
+
+/// Compute the local sidecar `.lrc` path for an audio track (`<track_without_ext>.lrc`).
+pub fn lrc_path_for_track(track_path: &str) -> Option<PathBuf> {
+    let trimmed = track_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    if path.file_name().is_none() {
+        return None;
+    }
+    Some(path.with_extension("lrc"))
+}
+
+/// Parse LRC content containing `[mm:ss.xx]` (or `[mm:ss.xxx]` / `[mm:ss]`) timestamps
+/// into a sorted `Vec<LyricsLine>`.
+///
+/// Supports multiple timestamps per line (e.g. `[00:12.00][01:02.50]Chorus`) and
+/// optional `[offset:ms]` metadata tags.
+pub fn parse_lrc(content: &str) -> Vec<LyricsLine> {
+    let cleaned = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let mut offset_ms: i64 = 0;
+    let mut parsed: Vec<LyricsLine> = Vec::new();
+
+    for raw_line in cleaned.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        // Check for [offset:...] metadata tag.
+        if let Some(rest) = line.strip_prefix("[offset:").and_then(|s| s.strip_suffix(']')) {
+            if let Ok(val) = rest.trim().parse::<i64>() {
+                offset_ms = val;
+            }
+            continue;
+        }
+
+        // Extract one or more leading [timestamp] tags.
+        let mut cursor = line;
+        let mut timestamps: Vec<u64> = Vec::new();
+
+        while cursor.starts_with('[') {
+            if let Some(close_idx) = cursor.find(']') {
+                let tag = &cursor[1..close_idx];
+                if let Some(ts_ms) = parse_lrc_timestamp(tag) {
+                    timestamps.push(ts_ms);
+                    cursor = &cursor[close_idx + 1..];
+                    continue;
+                }
+            }
+            break;
+        }
+
+        if timestamps.is_empty() {
+            continue;
+        }
+
+        let text = cursor.trim().to_string();
+        for ts in timestamps {
+            let adjusted = (ts as i64 - offset_ms).max(0) as u64;
+            parsed.push(LyricsLine {
+                time_ms: adjusted,
+                text: text.clone(),
+            });
+        }
+    }
+
+    parsed.sort_by_key(|l| l.time_ms);
+    parsed
+}
+
+/// Parse a single LRC timestamp body (inside `[...]`), e.g. `01:23.45`, `01:23.456`, `01:23`.
+fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
+    let (min_str, rest) = tag.trim().split_once(':')?;
+    if min_str.is_empty() || !min_str.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let minutes: u64 = min_str.parse().ok()?;
+
+    let (sec_str, frac_str) = if let Some((s, f)) = rest.split_once('.') {
+        (s, Some(f))
+    } else if let Some((s, f)) = rest.split_once(':') {
+        (s, Some(f))
+    } else {
+        (rest, None)
+    };
+
+    if sec_str.is_empty() || !sec_str.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let seconds: u64 = sec_str.parse().ok()?;
+
+    let millis: u64 = match frac_str {
+        None | Some("") => 0,
+        Some(f) => {
+            if !f.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            match f.len() {
+                1 => f.parse::<u64>().ok()? * 100,
+                2 => f.parse::<u64>().ok()? * 10,
+                3 => f.parse::<u64>().ok()?,
+                _ => f[..3].parse::<u64>().ok()?,
+            }
+        }
+    };
+
+    Some(minutes * 60_000 + seconds * 1_000 + millis)
+}
+
+/// Retrieve lyrics for a track:
+/// 1. Check local `<track_without_ext>.lrc` first.
+/// 2. If not found and `allow_online` is true, query LRCLIB (`/api/get`, fallback `/api/search`).
+/// 3. If LRCLIB returns synced lyrics and `save_lrc` is true, auto-save `.lrc` next to the audio file.
+pub async fn get_lyrics(
+    http: &reqwest::Client,
+    track: &Track,
+    allow_online: bool,
+    save_lrc: bool,
+) -> IntegrationsResult<LyricsResult> {
+    let lrc_path = lrc_path_for_track(&track.path);
+
+    // 1. Local .lrc sidecar lookup
+    if let Some(ref path) = lrc_path {
+        if path.is_file() {
+            if let Ok(content) = std::fs::read_to_string(path) {
+                let lines = parse_lrc(&content);
+                if !lines.is_empty() {
+                    let text = lines
+                        .iter()
+                        .map(|l| l.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    return Ok(LyricsResult {
+                        source: LyricsSource::Lrc,
+                        text,
+                        is_synced: true,
+                        lines,
+                        saved_lrc_path: Some(path.to_string_lossy().into_owned()),
+                    });
+                }
+
+                let trimmed = content.trim();
+                if !trimmed.is_empty() {
+                    return Ok(LyricsResult {
+                        source: LyricsSource::Lrc,
+                        text: trimmed.to_string(),
+                        is_synced: false,
+                        lines: Vec::new(),
+                        saved_lrc_path: Some(path.to_string_lossy().into_owned()),
+                    });
+                }
+            }
+        }
+    }
+
+    if !allow_online {
+        return Ok(LyricsResult::default());
+    }
+
+    let title = track.title.trim();
+    let artist = track
+        .artists
+        .first()
+        .or_else(|| track.album_artists.first())
+        .map(|s| s.trim())
+        .unwrap_or("");
+
+    if title.is_empty() && artist.is_empty() {
+        return Ok(LyricsResult::default());
+    }
+
+    // 2. Query LRCLIB (/api/get then /api/search fallback)
+    let lrclib_hit = match fetch_lrclib_get(http, title, artist, &track.album_title, track.duration_ms).await {
+        Some(hit) => Some(hit),
+        None => fetch_lrclib_search(http, title, artist, track.duration_ms).await,
+    };
+
+    let Some(hit) = lrclib_hit else {
+        return Ok(LyricsResult::default());
+    };
+
+    // 3. Prefer synced lyrics; auto-save .lrc if enabled and not already present.
+    if let Some(synced) = hit.synced_lyrics.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let lines = parse_lrc(synced);
+        if !lines.is_empty() {
+            let mut saved_path: Option<String> = None;
+            if save_lrc {
+                if let Some(ref path) = lrc_path {
+                    if !path.exists()
+                        && path.parent().map(|p| p.is_dir()).unwrap_or(false)
+                        && std::fs::write(path, synced).is_ok()
+                    {
+                        saved_path = Some(path.to_string_lossy().into_owned());
+                    }
+                }
+            }
+
+            let text = lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            return Ok(LyricsResult {
+                source: LyricsSource::Lrclib,
+                text,
+                is_synced: true,
+                lines,
+                saved_lrc_path: saved_path,
+            });
+        }
+    }
+
+    // 4. Plain lyrics fallback
+    if let Some(plain) = hit.plain_lyrics.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(LyricsResult {
+            source: LyricsSource::Lrclib,
+            text: plain.to_string(),
+            is_synced: false,
+            lines: Vec::new(),
+            saved_lrc_path: None,
+        });
+    }
+
+    Ok(LyricsResult::default())
+}
+
+async fn fetch_lrclib_get(
+    http: &reqwest::Client,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: u64,
+) -> Option<LrclibResponse> {
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+
+    let url = format!("{}/get", LRCLIB_BASE_URL);
+    let mut params: Vec<(&str, String)> = vec![
+        ("track_name", title.to_string()),
+        ("artist_name", artist.to_string()),
+    ];
+    let album_trimmed = album.trim();
+    if !album_trimmed.is_empty() {
+        params.push(("album_name", album_trimmed.to_string()));
+    }
+    if duration_ms >= 1000 {
+        params.push(("duration", (duration_ms / 1000).to_string()));
+    }
+
+    let resp = http
+        .get(&url)
+        .header("Lrclib-Client", LRCLIB_CLIENT_HEADER)
+        .header("User-Agent", LRCLIB_CLIENT_HEADER)
+        .timeout(LRCLIB_TIMEOUT)
+        .query(&params)
+        .send()
+        .await
+        .ok()?;
+
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let data: LrclibResponse = resp.json().await.ok()?;
+    let has_synced = data
+        .synced_lyrics
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_plain = data
+        .plain_lyrics
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    if has_synced || has_plain {
+        Some(data)
+    } else {
+        None
+    }
+}
+
+async fn fetch_lrclib_search(
+    http: &reqwest::Client,
+    title: &str,
+    artist: &str,
+    duration_ms: u64,
+) -> Option<LrclibResponse> {
+    let url = format!("{}/search", LRCLIB_BASE_URL);
+    let mut params: Vec<(&str, String)> = Vec::new();
+    if !title.is_empty() && !artist.is_empty() {
+        params.push(("track_name", title.to_string()));
+        params.push(("artist_name", artist.to_string()));
+    } else {
+        let q = format!("{} {}", artist, title).trim().to_string();
+        if q.is_empty() {
+            return None;
+        }
+        params.push(("q", q));
+    }
+
+    let resp = http
+        .get(&url)
+        .header("Lrclib-Client", LRCLIB_CLIENT_HEADER)
+        .header("User-Agent", LRCLIB_CLIENT_HEADER)
+        .timeout(LRCLIB_TIMEOUT)
+        .query(&params)
+        .send()
+        .await
+        .ok()?;
+
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let items: Vec<LrclibResponse> = resp.json().await.ok()?;
+    let target_secs = if duration_ms >= 1000 {
+        Some(duration_ms as f64 / 1000.0)
+    } else {
+        None
+    };
+
+    // Prefer entries with synced lyrics and closest duration.
+    items
+        .into_iter()
+        .filter(|item| {
+            item.synced_lyrics
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+                || item
+                    .plain_lyrics
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+        })
+        .min_by(|a, b| {
+            let a_synced = a
+                .synced_lyrics
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            let b_synced = b
+                .synced_lyrics
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+
+            match (a_synced, b_synced) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                _ => {
+                    if let Some(target) = target_secs {
+                        let da = a
+                            .duration
+                            .map(|d| (d - target).abs())
+                            .unwrap_or(f64::MAX);
+                        let db = b
+                            .duration
+                            .map(|d| (d - target).abs())
+                            .unwrap_or(f64::MAX);
+                        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                }
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_standard_and_multi_timestamp_lrc() {
+        let sample = "\u{feff}[ar:Test Artist]
+[ti:Test Song]
+[00:12.50]First line
+[00:25.125]Second line
+[00:05.00][01:02.30]Repeated chorus
+[00:18]No fraction line
+";
+        let lines = parse_lrc(sample);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0].time_ms, 5_000);
+        assert_eq!(lines[0].text, "Repeated chorus");
+        assert_eq!(lines[1].time_ms, 12_500);
+        assert_eq!(lines[1].text, "First line");
+        assert_eq!(lines[2].time_ms, 18_000);
+        assert_eq!(lines[2].text, "No fraction line");
+        assert_eq!(lines[3].time_ms, 25_125);
+        assert_eq!(lines[3].text, "Second line");
+        assert_eq!(lines[4].time_ms, 62_300);
+        assert_eq!(lines[4].text, "Repeated chorus");
+    }
+
+    #[test]
+    fn parses_lrc_with_offset() {
+        let sample = "[offset:500]\n[00:01.00]Hello\n[00:00.20]Clamped";
+        let lines = parse_lrc(sample);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].time_ms, 0);
+        assert_eq!(lines[0].text, "Clamped");
+        assert_eq!(lines[1].time_ms, 500);
+        assert_eq!(lines[1].text, "Hello");
+    }
+
+    #[tokio::test]
+    async fn loads_local_lrc_sidecar_offline() {
+        let dir = std::env::temp_dir().join(format!("dopamine_lrc_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let audio_path = dir.join("song.flac");
+        let lrc_path = dir.join("song.lrc");
+        std::fs::write(&lrc_path, "[00:01.50]Line one\n[00:04.00]Line two\n")
+            .expect("failed to write test lrc");
+
+        let track = Track {
+            path: audio_path.to_string_lossy().into_owned(),
+            title: "Song".to_string(),
+            artists: vec!["Artist".to_string()],
+            ..Track::default()
+        };
+
+        let client = reqwest::Client::new();
+        let res = get_lyrics(&client, &track, false, false).await.unwrap();
+
+        let _ = std::fs::remove_file(&lrc_path);
+        let _ = std::fs::remove_dir(&dir);
+
+        assert_eq!(res.source, LyricsSource::Lrc);
+        assert!(res.is_synced);
+        assert_eq!(res.lines.len(), 2);
+        assert_eq!(res.lines[0].time_ms, 1500);
+        assert_eq!(res.lines[1].text, "Line two");
+    }
+}

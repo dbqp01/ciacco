@@ -1,0 +1,406 @@
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use image::{ImageBuffer, Rgb};
+use rusqlite::params;
+
+use crate::db::indexer::extract_and_save_cover_art;
+use crate::db::schema::{
+    compute_album_key, format_delimited, parse_delimited, LEGACY_SCHEMA_VERSION,
+};
+use crate::db::{Database, Indexer, QueuedTrackEntry};
+
+fn unique_temp_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "dopamine_db_test_{label}_{}_{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp test dir");
+    dir
+}
+
+#[test]
+fn initializes_legacy_schema_version_14_and_all_tables() {
+    let tmp = unique_temp_dir("schema");
+    let db = Database::open_at(tmp.clone()).expect("open db");
+
+    {
+        let conn = db.lock_conn().expect("lock");
+        let version: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(version, LEGACY_SCHEMA_VERSION);
+
+        let expected_tables = [
+            "Folder",
+            "Track",
+            "AlbumArtwork",
+            "ArtistArtwork",
+            "FolderTrack",
+            "RemovedTrack",
+            "QueuedTrack",
+            "TrackStatistic",
+            "PlaylistSession",
+            "PlaylistSessionTrack",
+        ];
+
+        for table in expected_tables {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .expect("check table");
+            assert_eq!(exists, 1, "expected legacy table {table} to exist");
+        }
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn parses_and_formats_semicolon_delimited_columns() {
+    assert_eq!(
+        parse_delimited(Some(";Daft Punk;;Pharrell Williams;")),
+        vec!["Daft Punk", "Pharrell Williams"]
+    );
+    assert_eq!(
+        parse_delimited(Some("Rock; Alternative ; rock ; ; Electronic")),
+        vec!["Rock", "Alternative", "Electronic"]
+    );
+    assert!(parse_delimited(None).is_empty());
+    assert!(parse_delimited(Some(";;")).is_empty());
+
+    assert_eq!(
+        format_delimited(&["Daft Punk".into(), "Nile Rodgers".into()]),
+        ";Daft Punk;;Nile Rodgers;"
+    );
+    assert_eq!(
+        compute_album_key("Discovery", &["Daft Punk".into()], &[]),
+        ";Discovery;;Daft Punk;"
+    );
+}
+
+#[test]
+fn queries_legacy_dopamine_db_tracks_albums_artists_genres_and_search() {
+    let tmp = unique_temp_dir("legacy_queries");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).expect("open mem db");
+
+    // Seed rows in exact legacy Dopamine.db format (including NULLs & ;...; delimiters).
+    {
+        let conn = db.lock_conn().expect("lock");
+        conn.execute(
+            "INSERT INTO Track (
+                TrackID, Artists, Genres, AlbumTitle, AlbumArtists, AlbumKey,
+                Path, SafePath, FileName, MimeType, FileSize, BitRate, SampleRate,
+                TrackTitle, TrackNumber, TrackCount, DiscNumber, DiscCount,
+                Duration, Year, HasLyrics, DateAdded, IndexingSuccess, Rating, Love
+            ) VALUES (
+                1, ';Daft Punk;;Pharrell Williams;', ';Electronic;;Funk;', 'Random Access Memories',
+                ';Daft Punk;', ';Random Access Memories;;Daft Punk;',
+                'C:\\Music\\Get Lucky.flac', 'c:\\music\\get lucky.flac', 'Get Lucky.flac',
+                'audio/flac', 40000000, 1000, 44100,
+                'Get Lucky', 8, 13, 1, 1, 369000, 2013, 1, 1700000000000, 1, 4, 1
+            )",
+            [],
+        )
+        .expect("insert track 1");
+
+        conn.execute(
+            "INSERT INTO Track (
+                TrackID, Artists, Genres, AlbumTitle, AlbumArtists, AlbumKey,
+                Path, SafePath, FileName, MimeType, FileSize, BitRate, SampleRate,
+                TrackTitle, TrackNumber, Duration, Year, DateAdded, IndexingSuccess
+            ) VALUES (
+                2, ';Daft Punk;', ';Electronic;', 'Random Access Memories',
+                ';Daft Punk;', ';Random Access Memories;;Daft Punk;',
+                'C:\\Music\\Instant Crush.flac', 'c:\\music\\instant crush.flac', 'Instant Crush.flac',
+                'audio/flac', 35000000, 950, 44100,
+                'Instant Crush', 5, 337000, 2013, 1700000001000, 1
+            )",
+            [],
+        )
+        .expect("insert track 2");
+
+        conn.execute(
+            "INSERT INTO AlbumArtwork (AlbumKey, ArtworkID, IsManuallySet)
+             VALUES (';Random Access Memories;;Daft Punk;', 'album-ram-1234', 0)",
+            [],
+        )
+        .expect("insert album art");
+
+        conn.execute(
+            "INSERT INTO ArtistArtwork (Artist, ArtworkID, IsManuallySet)
+             VALUES ('Daft Punk', 'artist-dp-9999', 0)",
+            [],
+        )
+        .expect("insert artist art");
+    }
+
+    // Tracks
+    let tracks = db.get_tracks(None).expect("get_tracks");
+    assert_eq!(tracks.len(), 2);
+    // Ordered by AlbumTitle, DiscNumber, TrackNumber -> Track 5 before Track 8
+    assert_eq!(tracks[0].title, "Instant Crush");
+    assert_eq!(tracks[1].title, "Get Lucky");
+    assert_eq!(tracks[1].artists, vec!["Daft Punk", "Pharrell Williams"]);
+    assert_eq!(tracks[1].genres, vec!["Electronic", "Funk"]);
+    let expected_cover = tmp
+        .join("Cache")
+        .join("CoverArt")
+        .join("album-ram-1234.jpg")
+        .to_string_lossy()
+        .to_string();
+    assert_eq!(tracks[1].artwork_id.as_deref(), Some(expected_cover.as_str()));
+
+    // Albums grouped by AlbumKey
+    let albums = db.get_albums(None).expect("get_albums");
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0].title, "Random Access Memories");
+    assert_eq!(albums[0].track_count, 2);
+    assert_eq!(albums[0].duration_ms, 369000 + 337000);
+    assert_eq!(albums[0].artwork_id.as_deref(), Some(expected_cover.as_str()));
+
+    // Artists with semicolon splitting + ArtistArtwork lookup
+    let artists = db.get_artists(None).expect("get_artists");
+    assert_eq!(artists.len(), 2);
+    let dp = artists.iter().find(|a| a.name == "Daft Punk").expect("Daft Punk");
+    assert_eq!(dp.track_count, 2);
+    assert_eq!(dp.album_count, 1);
+    let expected_artist_art = tmp
+        .join("Cache")
+        .join("ArtistArt")
+        .join("artist-dp-9999.jpg")
+        .to_string_lossy()
+        .to_string();
+    assert_eq!(dp.artwork_id.as_deref(), Some(expected_artist_art.as_str()));
+
+    let pharrell = artists
+        .iter()
+        .find(|a| a.name == "Pharrell Williams")
+        .expect("Pharrell");
+    assert_eq!(pharrell.track_count, 1);
+    assert_eq!(pharrell.album_count, 1);
+
+    // Genres
+    let genres = db.get_genres().expect("get_genres");
+    assert_eq!(genres.len(), 2);
+    let electronic = genres.iter().find(|g| g.name == "Electronic").expect("Electronic");
+    assert_eq!(electronic.track_count, 2);
+    assert_eq!(electronic.album_count, 1);
+
+    // Instant Search
+    assert_eq!(db.get_tracks(Some("pharrell")).unwrap().len(), 1);
+    assert_eq!(db.get_tracks(Some("funk")).unwrap().len(), 1);
+    assert_eq!(db.get_albums(Some("memories")).unwrap().len(), 1);
+    assert_eq!(db.get_albums(Some("nonexistent")).unwrap().len(), 0);
+    assert_eq!(db.get_artists(Some("daft")).unwrap().len(), 1);
+
+    // Ratings & Love
+    db.set_track_rating(1, 5).expect("set rating");
+    db.set_track_love(1, -1).expect("set love");
+    let updated = db.get_track_by_id(1).expect("by id").expect("exists");
+    assert_eq!(updated.rating, 5);
+    assert_eq!(updated.love, -1);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn persists_and_restores_queue_and_settings() {
+    let tmp = unique_temp_dir("queue_settings");
+    let db = Database::open_at(tmp.clone()).expect("open db");
+
+    let queue = vec![
+        QueuedTrackEntry {
+            path: "C:\\Music\\a.flac".into(),
+            is_playing: false,
+            progress_seconds: 0,
+            order_id: 1,
+        },
+        QueuedTrackEntry {
+            path: "C:\\Music\\b.mp3".into(),
+            is_playing: true,
+            progress_seconds: 42,
+            order_id: 2,
+        },
+    ];
+    db.save_queue(&queue).expect("save_queue");
+    let restored = db.restore_queue().expect("restore_queue");
+    assert_eq!(restored, queue);
+
+    // Settings defaults + round-trip
+    let defaults = db.load_settings().expect("load defaults");
+    assert_eq!(defaults.theme, "dark");
+
+    let mut custom = defaults;
+    custom.theme = "light".into();
+    custom.accent_color = "#ff5500".into();
+    custom.follow_album_cover_color = true;
+    db.save_settings(&custom).expect("save settings");
+
+    let reloaded = db.load_settings().expect("reload settings");
+    assert_eq!(reloaded.theme, "light");
+    assert_eq!(reloaded.accent_color, "#ff5500");
+    assert!(reloaded.follow_album_cover_color);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn manages_m3u8_playlists_end_to_end() {
+    let tmp = unique_temp_dir("playlists");
+    let playlists_dir = tmp.join("Playlists");
+    let db = Database::open_at_with_playlists(tmp.clone(), playlists_dir.clone()).expect("open db");
+
+    let pl = db
+        .create_playlist("Favorites", Some("Workout"))
+        .expect("create playlist");
+    assert_eq!(pl.name, "Favorites");
+    assert_eq!(pl.folder_name, "Workout");
+    assert_eq!(pl.track_count, 0);
+
+    let count = db
+        .add_tracks_to_playlist(
+            &pl.path,
+            &["C:\\Music\\one.mp3".into(), "C:\\Music\\two.flac".into()],
+        )
+        .expect("add tracks");
+    assert_eq!(count, 2);
+
+    let listed = db.get_playlists().expect("list playlists");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].track_count, 2);
+
+    let tracks = db.get_playlist_tracks(&pl.path).expect("read tracks");
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks[0].title, "one");
+
+    let remaining = db
+        .remove_tracks_from_playlist(&pl.path, &["c:\\music\\one.mp3".into()])
+        .expect("remove track");
+    assert_eq!(remaining, 1);
+
+    db.delete_playlist(&pl.path).expect("delete playlist");
+    assert!(db.get_playlists().expect("list empty").is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn incremental_indexer_scans_skips_unchanged_and_prunes_deleted() {
+    let tmp = unique_temp_dir("indexer");
+    let music_dir = tmp.join("Music");
+    let album_dir = music_dir.join("TestAlbum");
+    fs::create_dir_all(&album_dir).expect("create album dir");
+
+    // Write a minimal valid 1-second silent PCM WAV file (44.1kHz, 16-bit mono).
+    let wav_path = album_dir.join("01 - Silence.wav");
+    write_minimal_wav(&wav_path);
+
+    // Write a 600x400 cover.png to verify resizing to <= 360px JPEG.
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(600, 400, Rgb([20, 120, 220]));
+    img.save(album_dir.join("cover.png")).expect("save cover.png");
+
+    let db = Database::open_at(tmp.clone()).expect("open db");
+    let folder = db
+        .add_folder(&music_dir.to_string_lossy())
+        .expect("add folder");
+    assert!(folder.show_in_collection);
+
+    // Duplicate add returns same folder ID.
+    let dup = db
+        .add_folder(&music_dir.to_string_lossy().to_uppercase())
+        .expect("dup add");
+    assert_eq!(dup.id, folder.id);
+
+    let indexer = Indexer::new();
+    let first_count = indexer.index_all_sync(&db).expect("first index");
+    assert_eq!(first_count, 1);
+
+    let tracks = db.get_tracks(None).expect("get_tracks");
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].title, "01 - Silence");
+    assert_eq!(tracks[0].mime_type, "audio/wav");
+
+    // Second run should skip the unchanged file.
+    let second_count = indexer.index_all_sync(&db).expect("second index");
+    assert_eq!(second_count, 0);
+
+    // Deleting the file should prune it on next scan.
+    fs::remove_file(&wav_path).expect("remove wav");
+    let third_count = indexer.index_all_sync(&db).expect("third index");
+    assert_eq!(third_count, 0);
+    assert!(db.get_tracks(None).expect("empty tracks").is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn extracts_and_resizes_folder_cover_art_to_max_360px_jpeg() {
+    let tmp = unique_temp_dir("cover_art");
+    let album_dir = tmp.join("Album");
+    let cover_dir = tmp.join("Cache").join("CoverArt");
+    fs::create_dir_all(&album_dir).expect("create album dir");
+
+    let dummy_audio = album_dir.join("track.flac");
+    fs::write(&dummy_audio, b"not-a-real-flac").expect("write dummy");
+
+    // 600x400 PNG -> should be resized to 360x240 JPEG
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(600, 400, Rgb([20, 120, 220]));
+    img.save(album_dir.join("folder.png"))
+        .expect("save folder.png");
+
+    let artwork_id = extract_and_save_cover_art(
+        &dummy_audio,
+        ";My Album;;My Artist;",
+        &cover_dir,
+        None,
+    )
+    .expect("expected artwork id");
+
+    let saved_path = cover_dir.join(format!("{artwork_id}.jpg"));
+    assert!(saved_path.exists(), "expected cached JPEG at {saved_path:?}");
+
+    let decoded = image::open(&saved_path).expect("decode cached jpeg");
+    assert!(decoded.width() <= 360 && decoded.height() <= 360);
+    assert_eq!(decoded.width(), 360);
+    assert_eq!(decoded.height(), 240);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+fn write_minimal_wav(path: &PathBuf) {
+    let sample_rate: u32 = 44100;
+    let num_channels: u16 = 1;
+    let bits_per_sample: u16 = 16;
+    let num_samples: u32 = 4410; // 100ms
+    let data_size = num_samples * (num_channels as u32) * (bits_per_sample as u32 / 8);
+    let chunk_size = 36 + data_size;
+    let byte_rate = sample_rate * (num_channels as u32) * (bits_per_sample as u32 / 8);
+    let block_align = num_channels * (bits_per_sample / 8);
+
+    let mut bytes = Vec::with_capacity((44 + data_size) as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&chunk_size.to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    bytes.extend_from_slice(&num_channels.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&byte_rate.to_le_bytes());
+    bytes.extend_from_slice(&block_align.to_le_bytes());
+    bytes.extend_from_slice(&bits_per_sample.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_size.to_le_bytes());
+    bytes.resize((44 + data_size) as usize, 0u8);
+
+    fs::write(path, bytes).expect("write wav");
+}

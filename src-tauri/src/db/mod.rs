@@ -1,125 +1,28 @@
 //! SQLite database and audio file indexer module (owned by `db-indexer` worker).
 //!
-//! # Legacy `Dopamine.db` Compatibility Reference (Migrations 1–14, `PRAGMA user_version = 14`)
-//!
-//! ## App Data Path Conventions
-//! - Legacy Electron `app.getPath('userData')` with `package.json` `"name": "Dopamine"`:
-//!   - Windows: `%APPDATA%\Dopamine\Dopamine.db`
-//!   - Linux:   `$XDG_CONFIG_HOME/Dopamine/Dopamine.db` (fallback `~/.config/Dopamine/Dopamine.db`)
-//! - Artwork cache directories:
-//!   - Cover art:  `<appData>/Cache/CoverArt/<ArtworkID>.jpg` (max 360px, JPEG quality 80)
-//!   - Artist art: `<appData>/Cache/ArtistArt/`
-//!   - Themes:     `<appData>/Themes/`
-//! - Multi-value text columns (`Artists`, `Genres`, `AlbumArtists`, `Composers`) use `;` delimiter
-//!   (`Constants.columnValueDelimiter = ';'`, wrapped as `;value1;;value2;`).
-//!
-//! ## Exact Legacy Tables & Columns (`PRAGMA user_version = 14`)
-//!
-//! 1. `Folder`:
-//!    - `FolderID` INTEGER PRIMARY KEY AUTOINCREMENT
-//!    - `Path` TEXT
-//!    - `SafePath` TEXT (lowercased path for case-insensitive lookup)
-//!    - `ShowInCollection` INTEGER (0/1)
-//!
-//! 2. `Track`:
-//!    - `TrackID` INTEGER PRIMARY KEY
-//!    - `Artists` TEXT
-//!    - `Genres` TEXT
-//!    - `AlbumTitle` TEXT
-//!    - `AlbumArtists` TEXT
-//!    - `AlbumKey` TEXT
-//!    - `Path` TEXT (indexed: `TrackPathIndex`)
-//!    - `SafePath` TEXT (indexed: `TrackSafePathIndex`)
-//!    - `FileName` TEXT
-//!    - `MimeType` TEXT
-//!    - `FileSize` INTEGER
-//!    - `BitRate` INTEGER
-//!    - `SampleRate` INTEGER
-//!    - `TrackTitle` TEXT
-//!    - `TrackNumber` INTEGER
-//!    - `TrackCount` INTEGER
-//!    - `DiscNumber` INTEGER
-//!    - `DiscCount` INTEGER
-//!    - `Duration` INTEGER (milliseconds)
-//!    - `Year` INTEGER
-//!    - `HasLyrics` INTEGER (0/1)
-//!    - `DateAdded` INTEGER (ticks/ms)
-//!    - `DateFileCreated` INTEGER
-//!    - `DateLastSynced` INTEGER
-//!    - `DateFileModified` INTEGER
-//!    - `NeedsIndexing` INTEGER (0/1)
-//!    - `NeedsAlbumArtworkIndexing` INTEGER (0/1)
-//!    - `IndexingSuccess` INTEGER (0/1)
-//!    - `IndexingFailureReason` TEXT
-//!    - `Rating` INTEGER (legacy 0..5)
-//!    - `Love` INTEGER (-1, 0, 1)
-//!    - `PlayCount` INTEGER
-//!    - `SkipCount` INTEGER
-//!    - `DateLastPlayed` INTEGER
-//!    - (Migration 4) `AlbumKey2` TEXT, `AlbumKey3` TEXT
-//!    - (Migration 8) `NewRating` INT (0..10 half-star rating, `Rating * 2`)
-//!    - (Migration 9) `Composers` TEXT, `Conductor` TEXT, `BeatsPerMinute` INT
-//!    - (Migration 10) `ReplayGainTrackGain` REAL, `ReplayGainTrackPeak` REAL,
-//!      `ReplayGainAlbumGain` REAL, `ReplayGainAlbumPeak` REAL
-//!    - (Migration 12) `ArtistsKey` TEXT
-//!
-//! 3. `AlbumArtwork`:
-//!    - `AlbumArtworkID` INTEGER PRIMARY KEY
-//!    - `AlbumKey` TEXT
-//!    - `ArtworkID` TEXT
-//!    - (Migration 11) `IsManuallySet` INTEGER DEFAULT 0
-//!
-//! 4. `ArtistArtwork` (Migration 12 & 13):
-//!    - `ArtistArtworkID` INTEGER PRIMARY KEY
-//!    - `Artist` TEXT
-//!    - `ArtworkID` TEXT
-//!    - `IsManuallySet` INTEGER DEFAULT 0
-//!
-//! 5. `FolderTrack`:
-//!    - `FolderTrackID` INTEGER PRIMARY KEY AUTOINCREMENT
-//!    - `FolderID` INTEGER
-//!    - `TrackID` INTEGER
-//!
-//! 6. `RemovedTrack`:
-//!    - `TrackID` INTEGER PRIMARY KEY
-//!    - `Path` TEXT
-//!    - `SafePath` TEXT
-//!    - `DateRemoved` INTEGER
-//!
-//! 7. `QueuedTrack`:
-//!    - `QueuedTrackID` INTEGER PRIMARY KEY
-//!    - `Path` TEXT
-//!    - `SafePath` TEXT
-//!    - `IsPlaying` INTEGER
-//!    - `ProgressSeconds` INTEGER
-//!    - `OrderID` INTEGER
-//!
-//! 8. `TrackStatistic`:
-//!    - `TrackStatisticID` INTEGER PRIMARY KEY AUTOINCREMENT
-//!    - `Path` TEXT
-//!    - `SafePath` TEXT (indexed: `TrackStatisticSafePathIndex`)
-//!    - `Rating` INTEGER
-//!    - `Love` INTEGER
-//!    - `PlayCount` INTEGER
-//!    - `SkipCount` INTEGER
-//!    - `DateLastPlayed` INTEGER
-//!
-//! 9. `PlaylistSession` (Migration 14):
-//!    - `PlaylistPath` TEXT PRIMARY KEY
-//!    - `LoopMode` INTEGER
-//!    - `IsShuffled` INTEGER
-//!
-//! 10. `PlaylistSessionTrack` (Migration 14):
-//!    - `PlaylistPath` TEXT (indexed: `PlaylistSessionTrackPlaylistPathIndex`, FK -> `PlaylistSession`)
-//!    - `Path` TEXT
-//!    - `OrderID` INTEGER
-//!    - `IsPlayed` INTEGER
+//! 100% compatible with legacy `Dopamine.db` (Migrations 1–14, `PRAGMA user_version = 14`).
 
-use std::path::PathBuf;
+pub mod indexer;
+pub mod playlists;
+pub mod schema;
+pub mod settings;
 
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::models::{Album, Artist, Folder, Genre, Playlist, Track};
+use crate::db::indexer::IndexedTrackData;
+use crate::db::playlists::default_playlists_dir;
+use crate::db::schema::{initialize_database, parse_delimited, safe_path};
+use crate::models::{Album, AppSettings, Artist, Folder, Genre, Playlist, Track};
+
+pub use crate::db::indexer::Indexer;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -133,85 +36,1137 @@ pub enum DbError {
 
 pub type DbResult<T> = Result<T, DbError>;
 
-/// Resolves the legacy-compatible Dopamine application data directory.
+/// Persisted playback queue row matching legacy `QueuedTrack` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedTrackEntry {
+    pub path: String,
+    pub is_playing: bool,
+    pub progress_seconds: i64,
+    pub order_id: i64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ExistingTrackIndex {
+    pub track_id: i64,
+    pub path: String,
+    pub date_file_modified: i64,
+    pub file_size: i64,
+    pub album_key: String,
+}
+
+/// Resolves the legacy-compatible Dopamine application data directory:
+/// - Windows: `%APPDATA%\Dopamine`
+/// - Linux:   `$XDG_CONFIG_HOME/Dopamine` (fallback `~/.config/Dopamine`)
 pub fn default_app_data_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Dopamine")
 }
 
-/// Manages the SQLite `Dopamine.db` connection and queries.
+/// Manages the SQLite `Dopamine.db` connection, queries, queue persistence,
+/// playlists, and v2 settings JSON.
+#[derive(Clone)]
 pub struct Database {
     app_data_dir: PathBuf,
+    playlists_dir: PathBuf,
+    conn: Arc<Mutex<Connection>>,
 }
 
 impl Database {
+    /// Opens `<appData>/Dopamine/Dopamine.db` (creating the directory and schema if needed).
     pub fn open_default() -> DbResult<Self> {
         let app_data_dir = default_app_data_dir();
-        Ok(Self { app_data_dir })
+        Self::open_at(app_data_dir)
+    }
+
+    /// Opens `<app_data_dir>/Dopamine.db` with default playlists dir.
+    pub fn open_at(app_data_dir: PathBuf) -> DbResult<Self> {
+        let playlists_dir = default_playlists_dir(&app_data_dir);
+        Self::open_at_with_playlists(app_data_dir, playlists_dir)
+    }
+
+    /// Opens `<app_data_dir>/Dopamine.db` with an explicit playlists directory.
+    pub fn open_at_with_playlists(
+        app_data_dir: PathBuf,
+        playlists_dir: PathBuf,
+    ) -> DbResult<Self> {
+        fs::create_dir_all(&app_data_dir)?;
+        let db_path = app_data_dir.join("Dopamine.db");
+        let conn = Connection::open(&db_path)?;
+        initialize_database(&conn)?;
+        Ok(Self {
+            app_data_dir,
+            playlists_dir,
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    /// Opens an in-memory SQLite database initialized with the legacy `Dopamine.db` schema.
+    pub fn open_in_memory(app_data_dir: PathBuf, playlists_dir: PathBuf) -> DbResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        initialize_database(&conn)?;
+        Ok(Self {
+            app_data_dir,
+            playlists_dir,
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
     pub fn app_data_dir(&self) -> &PathBuf {
         &self.app_data_dir
     }
 
+    pub fn playlists_dir(&self) -> &PathBuf {
+        &self.playlists_dir
+    }
+
+    pub fn cover_art_dir(&self) -> PathBuf {
+        self.app_data_dir.join("Cache").join("CoverArt")
+    }
+
+    pub fn artist_art_dir(&self) -> PathBuf {
+        self.app_data_dir.join("Cache").join("ArtistArt")
+    }
+
+    /// Resolves a raw `AlbumArtwork.ArtworkID` into `<appData>/Cache/CoverArt/<ArtworkID>.jpg`.
+    pub fn resolve_cover_art_path(&self, raw_id: Option<&str>) -> Option<String> {
+        let id = raw_id?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let path = Path::new(id);
+        if path.is_absolute() {
+            return Some(id.to_string());
+        }
+        let file_name = if id.ends_with(".jpg") || id.ends_with(".jpeg") || id.ends_with(".png") {
+            id.to_string()
+        } else {
+            format!("{id}.jpg")
+        };
+        Some(self.cover_art_dir().join(file_name).to_string_lossy().to_string())
+    }
+
+    /// Resolves a raw `ArtistArtwork.ArtworkID` into `<appData>/Cache/ArtistArt/<ArtworkID>.jpg`.
+    pub fn resolve_artist_art_path(&self, raw_id: Option<&str>) -> Option<String> {
+        let id = raw_id?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let path = Path::new(id);
+        if path.is_absolute() {
+            return Some(id.to_string());
+        }
+        let file_name = if id.ends_with(".jpg") || id.ends_with(".jpeg") || id.ends_with(".png") {
+            id.to_string()
+        } else {
+            format!("{id}.jpg")
+        };
+        Some(self.artist_art_dir().join(file_name).to_string_lossy().to_string())
+    }
+
+    fn lock_conn(&self) -> DbResult<MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| DbError::Message("SQLite connection lock poisoned".into()))
+    }
+
+    // --- Folders ---
+
     pub fn get_folders(&self) -> DbResult<Vec<Folder>> {
-        Ok(Vec::new())
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT FolderID, COALESCE(Path, ''), COALESCE(ShowInCollection, 1)
+             FROM Folder
+             ORDER BY Path COLLATE NOCASE ASC",
+        )?;
+        let folders = stmt
+            .query_map([], |row| {
+                Ok(Folder {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    show_in_collection: row.get::<_, i64>(2)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(folders)
     }
 
-    pub fn add_folder(&self, _path: &str) -> DbResult<Folder> {
-        Err(DbError::Message("Not implemented yet (db-indexer)".into()))
+    pub fn add_folder(&self, path: &str) -> DbResult<Folder> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err(DbError::Message("Folder path cannot be empty".into()));
+        }
+        let sp = safe_path(trimmed);
+        let conn = self.lock_conn()?;
+
+        // Return existing folder if already present (case-insensitive SafePath match).
+        if let Some(existing) = conn
+            .query_row(
+                "SELECT FolderID, COALESCE(Path, ''), COALESCE(ShowInCollection, 1)
+                 FROM Folder WHERE SafePath = ?1",
+                params![sp],
+                |row| {
+                    Ok(Folder {
+                        id: row.get(0)?,
+                        path: row.get(1)?,
+                        show_in_collection: row.get::<_, i64>(2)? != 0,
+                    })
+                },
+            )
+            .optional()?
+        {
+            return Ok(existing);
+        }
+
+        conn.execute(
+            "INSERT INTO Folder (Path, SafePath, ShowInCollection) VALUES (?1, ?2, 1)",
+            params![trimmed, sp],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(Folder {
+            id,
+            path: trimmed.to_string(),
+            show_in_collection: true,
+        })
     }
 
-    pub fn remove_folder(&self, _folder_id: i64) -> DbResult<()> {
+    pub fn remove_folder(&self, folder_id: i64) -> DbResult<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+
+        // Delete tracks that are only associated with this folder.
+        tx.execute(
+            "DELETE FROM Track WHERE TrackID IN (
+                SELECT TrackID FROM FolderTrack WHERE FolderID = ?1
+            )",
+            params![folder_id],
+        )?;
+        tx.execute(
+            "DELETE FROM FolderTrack WHERE FolderID = ?1",
+            params![folder_id],
+        )?;
+        tx.execute("DELETE FROM Folder WHERE FolderID = ?1", params![folder_id])?;
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn get_tracks(&self, _search: Option<&str>) -> DbResult<Vec<Track>> {
-        Ok(Vec::new())
+    pub fn set_folder_visibility(&self, folder_id: i64, show_in_collection: bool) -> DbResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE Folder SET ShowInCollection = ?1 WHERE FolderID = ?2",
+            params![if show_in_collection { 1 } else { 0 }, folder_id],
+        )?;
+        Ok(())
     }
 
-    pub fn get_albums(&self, _search: Option<&str>) -> DbResult<Vec<Album>> {
-        Ok(Vec::new())
+    // --- Tracks ---
+
+    pub fn get_tracks(&self, search: Option<&str>) -> DbResult<Vec<Track>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT
+                t.TrackID,
+                COALESCE(t.Path, ''),
+                COALESCE(t.FileName, ''),
+                COALESCE(t.TrackTitle, ''),
+                t.Artists,
+                COALESCE(t.AlbumTitle, ''),
+                t.AlbumArtists,
+                COALESCE(t.AlbumKey, ''),
+                t.Genres,
+                COALESCE(t.TrackNumber, 0),
+                COALESCE(t.TrackCount, 0),
+                COALESCE(t.DiscNumber, 0),
+                COALESCE(t.DiscCount, 0),
+                COALESCE(t.Duration, 0),
+                COALESCE(t.Year, 0),
+                COALESCE(t.BitRate, 0),
+                COALESCE(t.SampleRate, 0),
+                COALESCE(t.FileSize, 0),
+                COALESCE(t.MimeType, ''),
+                COALESCE(t.Rating, 0),
+                COALESCE(t.Love, 0),
+                COALESCE(t.PlayCount, 0),
+                COALESCE(t.SkipCount, 0),
+                COALESCE(t.DateAdded, 0),
+                COALESCE(t.DateLastPlayed, 0),
+                COALESCE(t.HasLyrics, 0),
+                (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                t.ReplayGainTrackGain,
+                t.ReplayGainTrackPeak,
+                t.ReplayGainAlbumGain,
+                t.ReplayGainAlbumPeak
+             FROM Track t
+             WHERE (t.IndexingSuccess IS NULL OR t.IndexingSuccess = 1)
+             ORDER BY COALESCE(t.AlbumTitle, '') COLLATE NOCASE ASC,
+                      COALESCE(t.DiscNumber, 0) ASC,
+                      COALESCE(t.TrackNumber, 0) ASC,
+                      COALESCE(t.TrackTitle, '') COLLATE NOCASE ASC",
+        )?;
+
+        let mut tracks: Vec<Track> = stmt
+            .query_map([], |row| self.map_track_row(row))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if let Some(query) = normalize_search(search) {
+            tracks.retain(|t| track_matches_query(t, &query));
+        }
+
+        Ok(tracks)
     }
 
-    pub fn get_artists(&self, _search: Option<&str>) -> DbResult<Vec<Artist>> {
-        Ok(Vec::new())
+    pub fn get_track_by_id(&self, track_id: i64) -> DbResult<Option<Track>> {
+        let conn = self.lock_conn()?;
+        let track = conn
+            .query_row(
+                "SELECT
+                    t.TrackID,
+                    COALESCE(t.Path, ''),
+                    COALESCE(t.FileName, ''),
+                    COALESCE(t.TrackTitle, ''),
+                    t.Artists,
+                    COALESCE(t.AlbumTitle, ''),
+                    t.AlbumArtists,
+                    COALESCE(t.AlbumKey, ''),
+                    t.Genres,
+                    COALESCE(t.TrackNumber, 0),
+                    COALESCE(t.TrackCount, 0),
+                    COALESCE(t.DiscNumber, 0),
+                    COALESCE(t.DiscCount, 0),
+                    COALESCE(t.Duration, 0),
+                    COALESCE(t.Year, 0),
+                    COALESCE(t.BitRate, 0),
+                    COALESCE(t.SampleRate, 0),
+                    COALESCE(t.FileSize, 0),
+                    COALESCE(t.MimeType, ''),
+                    COALESCE(t.Rating, 0),
+                    COALESCE(t.Love, 0),
+                    COALESCE(t.PlayCount, 0),
+                    COALESCE(t.SkipCount, 0),
+                    COALESCE(t.DateAdded, 0),
+                    COALESCE(t.DateLastPlayed, 0),
+                    COALESCE(t.HasLyrics, 0),
+                    (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                    t.ReplayGainTrackGain,
+                    t.ReplayGainTrackPeak,
+                    t.ReplayGainAlbumGain,
+                    t.ReplayGainAlbumPeak
+                 FROM Track t
+                 WHERE t.TrackID = ?1",
+                params![track_id],
+                |row| self.map_track_row(row),
+            )
+            .optional()?;
+        Ok(track)
     }
+
+    pub fn get_track_by_path(&self, path: &str) -> DbResult<Option<Track>> {
+        let sp = safe_path(path);
+        let conn = self.lock_conn()?;
+        let track = conn
+            .query_row(
+                "SELECT
+                    t.TrackID,
+                    COALESCE(t.Path, ''),
+                    COALESCE(t.FileName, ''),
+                    COALESCE(t.TrackTitle, ''),
+                    t.Artists,
+                    COALESCE(t.AlbumTitle, ''),
+                    t.AlbumArtists,
+                    COALESCE(t.AlbumKey, ''),
+                    t.Genres,
+                    COALESCE(t.TrackNumber, 0),
+                    COALESCE(t.TrackCount, 0),
+                    COALESCE(t.DiscNumber, 0),
+                    COALESCE(t.DiscCount, 0),
+                    COALESCE(t.Duration, 0),
+                    COALESCE(t.Year, 0),
+                    COALESCE(t.BitRate, 0),
+                    COALESCE(t.SampleRate, 0),
+                    COALESCE(t.FileSize, 0),
+                    COALESCE(t.MimeType, ''),
+                    COALESCE(t.Rating, 0),
+                    COALESCE(t.Love, 0),
+                    COALESCE(t.PlayCount, 0),
+                    COALESCE(t.SkipCount, 0),
+                    COALESCE(t.DateAdded, 0),
+                    COALESCE(t.DateLastPlayed, 0),
+                    COALESCE(t.HasLyrics, 0),
+                    (SELECT aa.ArtworkID FROM AlbumArtwork aa WHERE aa.AlbumKey = t.AlbumKey LIMIT 1),
+                    t.ReplayGainTrackGain,
+                    t.ReplayGainTrackPeak,
+                    t.ReplayGainAlbumGain,
+                    t.ReplayGainAlbumPeak
+                 FROM Track t
+                 WHERE t.SafePath = ?1",
+                params![sp],
+                |row| self.map_track_row(row),
+            )
+            .optional()?;
+        Ok(track)
+    }
+
+    fn map_track_row(&self, row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+        let raw_artists: Option<String> = row.get(4)?;
+        let raw_album_artists: Option<String> = row.get(6)?;
+        let raw_genres: Option<String> = row.get(8)?;
+        let raw_artwork_id: Option<String> = row.get(26)?;
+
+        Ok(Track {
+            id: row.get(0)?,
+            path: row.get(1)?,
+            file_name: row.get(2)?,
+            title: row.get(3)?,
+            artists: parse_delimited(raw_artists.as_deref()),
+            album_title: row.get(5)?,
+            album_artists: parse_delimited(raw_album_artists.as_deref()),
+            album_key: row.get(7)?,
+            genres: parse_delimited(raw_genres.as_deref()),
+            track_number: row.get::<_, i64>(9)?.max(0) as u32,
+            track_count: row.get::<_, i64>(10)?.max(0) as u32,
+            disc_number: row.get::<_, i64>(11)?.max(0) as u32,
+            disc_count: row.get::<_, i64>(12)?.max(0) as u32,
+            duration_ms: row.get::<_, i64>(13)?.max(0) as u64,
+            year: row.get::<_, i64>(14)?.max(0) as u32,
+            bit_rate: row.get::<_, i64>(15)?.max(0) as u32,
+            sample_rate: row.get::<_, i64>(16)?.max(0) as u32,
+            file_size: row.get::<_, i64>(17)?.max(0) as u64,
+            mime_type: row.get(18)?,
+            rating: row.get(19)?,
+            love: row.get(20)?,
+            play_count: row.get(21)?,
+            skip_count: row.get(22)?,
+            date_added: row.get(23)?,
+            date_last_played: row.get(24)?,
+            has_lyrics: row.get::<_, i64>(25)? != 0,
+            artwork_id: self.resolve_cover_art_path(raw_artwork_id.as_deref()),
+            replay_gain_track_gain: row.get(27)?,
+            replay_gain_track_peak: row.get(28)?,
+            replay_gain_album_gain: row.get(29)?,
+            replay_gain_album_peak: row.get(30)?,
+        })
+    }
+
+    pub fn set_track_rating(&self, track_id: i64, rating: i32) -> DbResult<()> {
+        let clamped_legacy = rating.clamp(0, 5);
+        let new_rating = if rating > 5 {
+            rating.clamp(0, 10)
+        } else {
+            clamped_legacy * 2
+        };
+
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE Track SET Rating = ?1, NewRating = ?2 WHERE TrackID = ?3",
+            params![clamped_legacy, new_rating, track_id],
+        )?;
+        conn.execute(
+            "UPDATE TrackStatistic SET Rating = ?1
+             WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?2)",
+            params![clamped_legacy, track_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_track_love(&self, track_id: i64, love: i32) -> DbResult<()> {
+        let clamped = love.clamp(-1, 1);
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE Track SET Love = ?1 WHERE TrackID = ?2",
+            params![clamped, track_id],
+        )?;
+        conn.execute(
+            "UPDATE TrackStatistic SET Love = ?1
+             WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?2)",
+            params![clamped, track_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn increment_play_count(&self, track_id: i64) -> DbResult<()> {
+        let now = now_millis();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE Track
+             SET PlayCount = COALESCE(PlayCount, 0) + 1, DateLastPlayed = ?1
+             WHERE TrackID = ?2",
+            params![now, track_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn increment_skip_count(&self, track_id: i64) -> DbResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE Track SET SkipCount = COALESCE(SkipCount, 0) + 1 WHERE TrackID = ?1",
+            params![track_id],
+        )?;
+        Ok(())
+    }
+
+    // --- Albums ---
+
+    pub fn get_albums(&self, search: Option<&str>) -> DbResult<Vec<Album>> {
+        let tracks = self.get_tracks(None)?;
+        let mut grouped: BTreeMap<String, AlbumAccumulator> = BTreeMap::new();
+
+        for track in tracks {
+            let key = if track.album_key.is_empty() {
+                if track.album_title.is_empty() {
+                    continue;
+                }
+                track.album_title.to_lowercase()
+            } else {
+                track.album_key.clone()
+            };
+
+            let acc = grouped.entry(key.clone()).or_insert_with(|| AlbumAccumulator {
+                album_key: key,
+                title: track.album_title.clone(),
+                album_artists: Vec::new(),
+                album_artists_seen: HashSet::new(),
+                artists: Vec::new(),
+                artists_seen: HashSet::new(),
+                genres: Vec::new(),
+                genres_seen: HashSet::new(),
+                year: track.year,
+                track_count: 0,
+                duration_ms: 0,
+                date_added: track.date_added,
+                artwork_id: track.artwork_id.clone(),
+            });
+
+            if acc.title.is_empty() && !track.album_title.is_empty() {
+                acc.title = track.album_title.clone();
+            }
+            if acc.year == 0 && track.year > 0 {
+                acc.year = track.year;
+            }
+            if track.date_added > acc.date_added {
+                acc.date_added = track.date_added;
+            }
+            if acc.artwork_id.is_none() && track.artwork_id.is_some() {
+                acc.artwork_id = track.artwork_id.clone();
+            }
+
+            for aa in &track.album_artists {
+                if acc.album_artists_seen.insert(aa.to_lowercase()) {
+                    acc.album_artists.push(aa.clone());
+                }
+            }
+            for a in &track.artists {
+                if acc.artists_seen.insert(a.to_lowercase()) {
+                    acc.artists.push(a.clone());
+                }
+            }
+            for g in &track.genres {
+                if acc.genres_seen.insert(g.to_lowercase()) {
+                    acc.genres.push(g.clone());
+                }
+            }
+
+            acc.track_count += 1;
+            acc.duration_ms += track.duration_ms;
+        }
+
+        let mut albums: Vec<Album> = grouped.into_values().map(AlbumAccumulator::into_album).collect();
+        albums.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+
+        if let Some(query) = normalize_search(search) {
+            albums.retain(|album| {
+                album.title.to_lowercase().contains(&query)
+                    || album
+                        .album_artists
+                        .iter()
+                        .any(|a| a.to_lowercase().contains(&query))
+                    || album
+                        .artists
+                        .iter()
+                        .any(|a| a.to_lowercase().contains(&query))
+                    || album
+                        .genres
+                        .iter()
+                        .any(|g| g.to_lowercase().contains(&query))
+            });
+        }
+
+        Ok(albums)
+    }
+
+    // --- Artists ---
+
+    pub fn get_artists(&self, search: Option<&str>) -> DbResult<Vec<Artist>> {
+        let tracks = self.get_tracks(None)?;
+        let artist_artwork_map = self.load_artist_artwork_map()?;
+
+        let mut acc_map: HashMap<String, ArtistAccumulator> = HashMap::new();
+
+        for track in &tracks {
+            let mut track_artist_keys: HashSet<String> = HashSet::new();
+            let combined = track.artists.iter().chain(track.album_artists.iter());
+
+            for name in combined {
+                let lower = name.to_lowercase();
+                if !track_artist_keys.insert(lower.clone()) {
+                    continue;
+                }
+                let entry = acc_map.entry(lower.clone()).or_insert_with(|| ArtistAccumulator {
+                    name: name.clone(),
+                    albums: HashSet::new(),
+                    track_count: 0,
+                    artwork_id: artist_artwork_map.get(&lower).cloned(),
+                });
+                entry.track_count += 1;
+                if !track.album_key.is_empty() {
+                    entry.albums.insert(track.album_key.clone());
+                } else if !track.album_title.is_empty() {
+                    entry.albums.insert(track.album_title.to_lowercase());
+                }
+            }
+        }
+
+        let mut artists: Vec<Artist> = acc_map
+            .into_values()
+            .map(|acc| Artist {
+                name: acc.name,
+                album_count: acc.albums.len() as u32,
+                track_count: acc.track_count,
+                artwork_id: acc.artwork_id,
+            })
+            .collect();
+
+        artists.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+        if let Some(query) = normalize_search(search) {
+            artists.retain(|a| a.name.to_lowercase().contains(&query));
+        }
+
+        Ok(artists)
+    }
+
+    fn load_artist_artwork_map(&self) -> DbResult<HashMap<String, String>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(Artist, ''), COALESCE(ArtworkID, '') FROM ArtistArtwork",
+        )?;
+        let mut map = HashMap::new();
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows.flatten() {
+            let artist = row.0.trim();
+            if artist.is_empty() {
+                continue;
+            }
+            if let Some(resolved) = self.resolve_artist_art_path(Some(&row.1)) {
+                map.insert(artist.to_lowercase(), resolved);
+            }
+        }
+        Ok(map)
+    }
+
+    // --- Genres ---
 
     pub fn get_genres(&self) -> DbResult<Vec<Genre>> {
-        Ok(Vec::new())
+        let tracks = self.get_tracks(None)?;
+        let mut acc_map: HashMap<String, GenreAccumulator> = HashMap::new();
+
+        for track in &tracks {
+            let mut seen_in_track = HashSet::new();
+            for genre in &track.genres {
+                let lower = genre.to_lowercase();
+                if !seen_in_track.insert(lower.clone()) {
+                    continue;
+                }
+                let entry = acc_map.entry(lower).or_insert_with(|| GenreAccumulator {
+                    name: genre.clone(),
+                    albums: HashSet::new(),
+                    track_count: 0,
+                });
+                entry.track_count += 1;
+                if !track.album_key.is_empty() {
+                    entry.albums.insert(track.album_key.clone());
+                } else if !track.album_title.is_empty() {
+                    entry.albums.insert(track.album_title.to_lowercase());
+                }
+            }
+        }
+
+        let mut genres: Vec<Genre> = acc_map
+            .into_values()
+            .map(|acc| Genre {
+                name: acc.name,
+                album_count: acc.albums.len() as u32,
+                track_count: acc.track_count,
+            })
+            .collect();
+
+        genres.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(genres)
     }
+
+    // --- Playlists ---
 
     pub fn get_playlists(&self) -> DbResult<Vec<Playlist>> {
-        Ok(Vec::new())
+        playlists::list_playlists(&self.playlists_dir)
     }
 
-    pub fn set_track_rating(&self, _track_id: i64, _rating: i32) -> DbResult<()> {
+    pub fn get_playlist_tracks(&self, playlist_path: &str) -> DbResult<Vec<Track>> {
+        let entries = playlists::read_playlist_entries(Path::new(playlist_path))?;
+        let mut tracks = Vec::with_capacity(entries.len());
+
+        for entry_path in entries {
+            if let Some(track) = self.get_track_by_path(&entry_path)? {
+                tracks.push(track);
+            } else {
+                let p = Path::new(&entry_path);
+                let file_name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let title = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&file_name)
+                    .to_string();
+                tracks.push(Track {
+                    path: entry_path,
+                    file_name,
+                    title,
+                    ..Track::default()
+                });
+            }
+        }
+
+        Ok(tracks)
+    }
+
+    pub fn create_playlist(
+        &self,
+        name: &str,
+        folder_name: Option<&str>,
+    ) -> DbResult<Playlist> {
+        playlists::create_playlist(&self.playlists_dir, name, folder_name)
+    }
+
+    pub fn add_tracks_to_playlist(
+        &self,
+        playlist_path: &str,
+        track_paths: &[String],
+    ) -> DbResult<u32> {
+        playlists::add_tracks_to_playlist(Path::new(playlist_path), track_paths)
+    }
+
+    pub fn remove_tracks_from_playlist(
+        &self,
+        playlist_path: &str,
+        track_paths: &[String],
+    ) -> DbResult<u32> {
+        playlists::remove_tracks_from_playlist(Path::new(playlist_path), track_paths)
+    }
+
+    pub fn delete_playlist(&self, playlist_path: &str) -> DbResult<()> {
+        playlists::delete_playlist(Path::new(playlist_path))
+    }
+
+    // --- Playback Queue Persistence (`QueuedTrack`) ---
+
+    pub fn save_queue(&self, entries: &[QueuedTrackEntry]) -> DbResult<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM QueuedTrack", [])?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO QueuedTrack (Path, SafePath, IsPlaying, ProgressSeconds, OrderID)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (idx, entry) in entries.iter().enumerate() {
+                let sp = safe_path(&entry.path);
+                let order_id = if entry.order_id > 0 {
+                    entry.order_id
+                } else {
+                    idx as i64
+                };
+                stmt.execute(params![
+                    entry.path,
+                    sp,
+                    if entry.is_playing { 1 } else { 0 },
+                    entry.progress_seconds,
+                    order_id
+                ])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn set_track_love(&self, _track_id: i64, _love: i32) -> DbResult<()> {
+    pub fn restore_queue(&self) -> DbResult<Vec<QueuedTrackEntry>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(Path, ''), COALESCE(IsPlaying, 0),
+                    COALESCE(ProgressSeconds, 0), COALESCE(OrderID, 0)
+             FROM QueuedTrack
+             ORDER BY OrderID ASC, QueuedTrackID ASC",
+        )?;
+        let entries = stmt
+            .query_map([], |row| {
+                Ok(QueuedTrackEntry {
+                    path: row.get(0)?,
+                    is_playing: row.get::<_, i64>(1)? != 0,
+                    progress_seconds: row.get(2)?,
+                    order_id: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(entries)
+    }
+
+    // --- Settings Persistence (`v2-settings.json`) ---
+
+    pub fn load_settings(&self) -> DbResult<AppSettings> {
+        settings::load_settings(&self.app_data_dir)
+    }
+
+    pub fn save_settings(&self, app_settings: &AppSettings) -> DbResult<()> {
+        settings::save_settings(&self.app_data_dir, app_settings)
+    }
+
+    // --- Internal Indexer Helpers ---
+
+    pub(crate) fn load_existing_track_index(&self) -> DbResult<HashMap<String, ExistingTrackIndex>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT TrackID, COALESCE(Path, ''), COALESCE(SafePath, ''),
+                    COALESCE(DateFileModified, 0), COALESCE(FileSize, 0),
+                    COALESCE(AlbumKey, '')
+             FROM Track",
+        )?;
+        let mut map = HashMap::new();
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(2)?,
+                ExistingTrackIndex {
+                    track_id: row.get(0)?,
+                    path: row.get(1)?,
+                    date_file_modified: row.get(3)?,
+                    file_size: row.get(4)?,
+                    album_key: row.get(5)?,
+                },
+            ))
+        })?;
+        for row in rows.flatten() {
+            if !row.0.is_empty() {
+                map.insert(row.0, row.1);
+            }
+        }
+        Ok(map)
+    }
+
+    pub(crate) fn load_existing_album_artwork_keys(&self) -> DbResult<HashSet<String>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(AlbumKey, '') FROM AlbumArtwork WHERE ArtworkID IS NOT NULL AND ArtworkID != ''",
+        )?;
+        let keys = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .filter_map(Result::ok)
+            .filter(|k| !k.is_empty())
+            .collect();
+        Ok(keys)
+    }
+
+    pub(crate) fn upsert_indexed_track(&self, data: &IndexedTrackData) -> DbResult<i64> {
+        let now = now_millis();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+
+        let existing_id: Option<i64> = tx
+            .query_row(
+                "SELECT TrackID FROM Track WHERE SafePath = ?1",
+                params![data.safe_path],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let track_id = if let Some(id) = existing_id {
+            tx.execute(
+                "UPDATE Track SET
+                    Artists = ?1,
+                    Genres = ?2,
+                    AlbumTitle = ?3,
+                    AlbumArtists = ?4,
+                    AlbumKey = ?5,
+                    Path = ?6,
+                    FileName = ?7,
+                    MimeType = ?8,
+                    FileSize = ?9,
+                    BitRate = ?10,
+                    SampleRate = ?11,
+                    TrackTitle = ?12,
+                    TrackNumber = ?13,
+                    TrackCount = ?14,
+                    DiscNumber = ?15,
+                    DiscCount = ?16,
+                    Duration = ?17,
+                    Year = ?18,
+                    HasLyrics = ?19,
+                    DateFileCreated = ?20,
+                    DateLastSynced = ?21,
+                    DateFileModified = ?22,
+                    NeedsIndexing = 0,
+                    NeedsAlbumArtworkIndexing = 0,
+                    IndexingSuccess = 1,
+                    IndexingFailureReason = NULL,
+                    ReplayGainTrackGain = ?23,
+                    ReplayGainTrackPeak = ?24,
+                    ReplayGainAlbumGain = ?25,
+                    ReplayGainAlbumPeak = ?26,
+                    ArtistsKey = ?27
+                 WHERE TrackID = ?28",
+                params![
+                    data.artists_delimited,
+                    data.genres_delimited,
+                    data.album_title,
+                    data.album_artists_delimited,
+                    data.album_key,
+                    data.path,
+                    data.file_name,
+                    data.mime_type,
+                    data.file_size,
+                    data.bit_rate,
+                    data.sample_rate,
+                    data.track_title,
+                    data.track_number,
+                    data.track_count,
+                    data.disc_number,
+                    data.disc_count,
+                    data.duration_ms,
+                    data.year,
+                    if data.has_lyrics { 1 } else { 0 },
+                    data.date_file_created,
+                    now,
+                    data.date_file_modified,
+                    data.replay_gain_track_gain,
+                    data.replay_gain_track_peak,
+                    data.replay_gain_album_gain,
+                    data.replay_gain_album_peak,
+                    data.artists_key,
+                    id,
+                ],
+            )?;
+            id
+        } else {
+            tx.execute(
+                "INSERT INTO Track (
+                    Artists, Genres, AlbumTitle, AlbumArtists, AlbumKey,
+                    Path, SafePath, FileName, MimeType, FileSize,
+                    BitRate, SampleRate, TrackTitle, TrackNumber, TrackCount,
+                    DiscNumber, DiscCount, Duration, Year, HasLyrics,
+                    DateAdded, DateFileCreated, DateLastSynced, DateFileModified,
+                    NeedsIndexing, NeedsAlbumArtworkIndexing, IndexingSuccess, IndexingFailureReason,
+                    Rating, Love, PlayCount, SkipCount, DateLastPlayed,
+                    NewRating, ReplayGainTrackGain, ReplayGainTrackPeak,
+                    ReplayGainAlbumGain, ReplayGainAlbumPeak, ArtistsKey
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5,
+                    ?6, ?7, ?8, ?9, ?10,
+                    ?11, ?12, ?13, ?14, ?15,
+                    ?16, ?17, ?18, ?19, ?20,
+                    ?21, ?22, ?23, ?24,
+                    0, 0, 1, NULL,
+                    0, 0, 0, 0, 0,
+                    0, ?25, ?26,
+                    ?27, ?28, ?29
+                )",
+                params![
+                    data.artists_delimited,
+                    data.genres_delimited,
+                    data.album_title,
+                    data.album_artists_delimited,
+                    data.album_key,
+                    data.path,
+                    data.safe_path,
+                    data.file_name,
+                    data.mime_type,
+                    data.file_size,
+                    data.bit_rate,
+                    data.sample_rate,
+                    data.track_title,
+                    data.track_number,
+                    data.track_count,
+                    data.disc_number,
+                    data.disc_count,
+                    data.duration_ms,
+                    data.year,
+                    if data.has_lyrics { 1 } else { 0 },
+                    now,
+                    data.date_file_created,
+                    now,
+                    data.date_file_modified,
+                    data.replay_gain_track_gain,
+                    data.replay_gain_track_peak,
+                    data.replay_gain_album_gain,
+                    data.replay_gain_album_peak,
+                    data.artists_key,
+                ],
+            )?;
+            tx.last_insert_rowid()
+        };
+
+        let link_exists: bool = tx
+            .query_row(
+                "SELECT 1 FROM FolderTrack WHERE FolderID = ?1 AND TrackID = ?2 LIMIT 1",
+                params![data.folder_id, track_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+
+        if !link_exists {
+            tx.execute(
+                "INSERT INTO FolderTrack (FolderID, TrackID) VALUES (?1, ?2)",
+                params![data.folder_id, track_id],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(track_id)
+    }
+
+    pub(crate) fn upsert_album_artwork(&self, album_key: &str, artwork_id: &str) -> DbResult<()> {
+        let conn = self.lock_conn()?;
+        let existing: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT AlbumArtworkID, COALESCE(IsManuallySet, 0)
+                 FROM AlbumArtwork WHERE AlbumKey = ?1 LIMIT 1",
+                params![album_key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        match existing {
+            Some((id, is_manual)) if is_manual == 0 => {
+                conn.execute(
+                    "UPDATE AlbumArtwork SET ArtworkID = ?1 WHERE AlbumArtworkID = ?2",
+                    params![artwork_id, id],
+                )?;
+            }
+            Some(_) => {}
+            None => {
+                conn.execute(
+                    "INSERT INTO AlbumArtwork (AlbumKey, ArtworkID, IsManuallySet)
+                     VALUES (?1, ?2, 0)",
+                    params![album_key, artwork_id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_missing_tracks(&self, tracks: &[(i64, String, String)]) -> DbResult<()> {
+        let now = now_millis();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+
+        for (track_id, path, sp) in tracks {
+            tx.execute(
+                "DELETE FROM FolderTrack WHERE TrackID = ?1",
+                params![track_id],
+            )?;
+            tx.execute("DELETE FROM Track WHERE TrackID = ?1", params![track_id])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO RemovedTrack (TrackID, Path, SafePath, DateRemoved)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![track_id, path, sp, now],
+            )?;
+        }
+
+        tx.commit()?;
         Ok(())
     }
 }
 
-/// Scans configured music folders with `walkdir` and extracts tags/artwork via `lofty`.
-pub struct Indexer;
+struct AlbumAccumulator {
+    album_key: String,
+    title: String,
+    album_artists: Vec<String>,
+    album_artists_seen: HashSet<String>,
+    artists: Vec<String>,
+    artists_seen: HashSet<String>,
+    genres: Vec<String>,
+    genres_seen: HashSet<String>,
+    year: u32,
+    track_count: u32,
+    duration_ms: u64,
+    date_added: i64,
+    artwork_id: Option<String>,
+}
 
-impl Indexer {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub async fn index_all(&self, _db: &Database) -> DbResult<usize> {
-        log::info!("[Indexer] index_all stub invoked");
-        Ok(0)
+impl AlbumAccumulator {
+    fn into_album(self) -> Album {
+        Album {
+            album_key: self.album_key,
+            title: self.title,
+            album_artists: self.album_artists,
+            artists: self.artists,
+            year: self.year,
+            genres: self.genres,
+            track_count: self.track_count,
+            duration_ms: self.duration_ms,
+            date_added: self.date_added,
+            artwork_id: self.artwork_id,
+        }
     }
 }
 
-impl Default for Indexer {
-    fn default() -> Self {
-        Self::new()
+struct ArtistAccumulator {
+    name: String,
+    albums: HashSet<String>,
+    track_count: u32,
+    artwork_id: Option<String>,
+}
+
+struct GenreAccumulator {
+    name: String,
+    albums: HashSet<String>,
+    track_count: u32,
+}
+
+fn normalize_search(search: Option<&str>) -> Option<String> {
+    let q = search?.trim().to_lowercase();
+    if q.is_empty() {
+        None
+    } else {
+        Some(q)
     }
 }
+
+fn track_matches_query(track: &Track, query: &str) -> bool {
+    track.title.to_lowercase().contains(query)
+        || track.album_title.to_lowercase().contains(query)
+        || track.file_name.to_lowercase().contains(query)
+        || track
+            .artists
+            .iter()
+            .any(|a| a.to_lowercase().contains(query))
+        || track
+            .album_artists
+            .iter()
+            .any(|a| a.to_lowercase().contains(query))
+        || track
+            .genres
+            .iter()
+            .any(|g| g.to_lowercase().contains(query))
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests;

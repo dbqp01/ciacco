@@ -1,13 +1,38 @@
 //! Native audio playback engine module (owned by `audio-engine` worker).
 //!
-//! Uses `symphonia` for decoding, `cpal` for audio output, `rustfft` for live
-//! spectrum analysis, and `souvlaki` for Windows SMTC / Linux MPRIS media controls.
+//! Uses `symphonia` for decoding (FLAC, MP3, OGG/Vorbis, WAV, M4A/AAC/ALAC),
+//! `cpal` for cross-platform audio output, `rustfft` for live spectrum analysis,
+//! and `souvlaki` for Windows SMTC / Linux MPRIS media controls.
 
+pub mod decoder;
+pub mod fft;
+pub mod media_controls;
+pub mod resampler;
+pub mod ring_buffer;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use thiserror::Error;
 
 use crate::models::{PlaybackState, Track, VisualizerData};
+
+use decoder::SymphoniaDecoder;
+use fft::{SpectrumAnalyzer, FFT_SIZE};
+use media_controls::{MediaEvent, OsMediaControls};
+use resampler::Resampler;
+use ring_buffer::{FftRingBuffer, PcmRingBuffer};
+
+const PCM_RING_CAPACITY: usize = 65_536;
+const FFT_RING_CAPACITY: usize = 2_048;
+const DEFAULT_SAMPLE_RATE: u32 = 48_000;
+const DEFAULT_CHANNELS: usize = 2;
 
 #[derive(Debug, Error)]
 pub enum AudioError {
@@ -17,104 +42,238 @@ pub enum AudioError {
 
 pub type AudioResult<T> = Result<T, AudioError>;
 
-/// Stubbed native audio engine holding playback state and FFT visualizer bins.
+/// Lock-free shared state accessed by the real-time `cpal` callback and the engine.
+struct SharedAudio {
+    pcm_ring: PcmRingBuffer,
+    fft_ring: FftRingBuffer,
+    is_playing: AtomicBool,
+    is_muted: AtomicBool,
+    volume_bits: AtomicU32,
+    output_sample_rate: AtomicU32,
+    output_channels: AtomicUsize,
+    stream_active: AtomicBool,
+    played_frames: AtomicU64,
+    gapless_boundary_frames: AtomicU64,
+    track_transition_count: AtomicU64,
+}
+
+impl SharedAudio {
+    fn new() -> Self {
+        Self {
+            pcm_ring: PcmRingBuffer::new(PCM_RING_CAPACITY),
+            fft_ring: FftRingBuffer::new(FFT_RING_CAPACITY),
+            is_playing: AtomicBool::new(false),
+            is_muted: AtomicBool::new(false),
+            volume_bits: AtomicU32::new(0.75_f32.to_bits()),
+            output_sample_rate: AtomicU32::new(DEFAULT_SAMPLE_RATE),
+            output_channels: AtomicUsize::new(DEFAULT_CHANNELS),
+            stream_active: AtomicBool::new(false),
+            played_frames: AtomicU64::new(0),
+            gapless_boundary_frames: AtomicU64::new(u64::MAX),
+            track_transition_count: AtomicU64::new(0),
+        }
+    }
+
+    fn set_volume(&self, volume: f32) {
+        self.volume_bits
+            .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+    }
+
+    fn position_ms(&self) -> u64 {
+        let frames = self.played_frames.load(Ordering::Acquire);
+        let rate = self.output_sample_rate.load(Ordering::Acquire).max(1) as u64;
+        frames.saturating_mul(1000) / rate
+    }
+}
+
+enum EngineCommand {
+    Play {
+        track: Track,
+        reply: Sender<AudioResult<PlaybackState>>,
+    },
+    Pause {
+        reply: Sender<AudioResult<PlaybackState>>,
+    },
+    Resume {
+        reply: Sender<AudioResult<PlaybackState>>,
+    },
+    Stop {
+        reply: Sender<AudioResult<PlaybackState>>,
+    },
+    Seek {
+        position_ms: u64,
+        reply: Sender<AudioResult<PlaybackState>>,
+    },
+    SetVolume {
+        volume: f32,
+        reply: Sender<AudioResult<PlaybackState>>,
+    },
+    PreloadNext {
+        path: Option<String>,
+        reply: Sender<AudioResult<()>>,
+    },
+    InitMediaControls {
+        reply: Sender<AudioResult<()>>,
+    },
+    Shutdown,
+}
+
+/// Native Rust audio playback engine with dedicated decoder/output thread,
+/// lock-free ring buffers, real-time FFT spectrum analysis, and OS media controls.
 pub struct AudioEngine {
     state: Arc<Mutex<PlaybackState>>,
+    shared: Arc<SharedAudio>,
+    analyzer: Mutex<SpectrumAnalyzer>,
+    cmd_tx: Mutex<Sender<EngineCommand>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AudioEngine {
     pub fn new() -> Self {
+        let state = Arc::new(Mutex::new(PlaybackState::default()));
+        let shared = Arc::new(SharedAudio::new());
+        let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCommand>();
+
+        let worker_state = Arc::clone(&state);
+        let worker_shared = Arc::clone(&shared);
+
+        let handle = thread::Builder::new()
+            .name("dopamine-audio-engine".to_string())
+            .spawn(move || {
+                run_audio_worker(cmd_rx, worker_state, worker_shared);
+            })
+            .expect("failed to spawn Dopamine audio engine thread");
+
         Self {
-            state: Arc::new(Mutex::new(PlaybackState::default())),
+            state,
+            shared,
+            analyzer: Mutex::new(SpectrumAnalyzer::new()),
+            cmd_tx: Mutex::new(cmd_tx),
+            worker: Mutex::new(Some(handle)),
         }
+    }
+
+    fn send_command(&self, cmd: EngineCommand) -> AudioResult<()> {
+        let tx = self
+            .cmd_tx
+            .lock()
+            .map_err(|_| AudioError::Message("Audio command channel lock poisoned".into()))?;
+        tx.send(cmd)
+            .map_err(|_| AudioError::Message("Audio worker thread is no longer running".into()))
     }
 
     /// Initializes OS media controls (Windows SMTC / Linux MPRIS via `souvlaki`).
+    /// Never panics; degrades gracefully if headless or unavailable.
     pub fn init_media_controls(&self) -> AudioResult<()> {
-        log::info!("[AudioEngine] SMTC/MPRIS hook stub initialized");
-        Ok(())
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_command(EngineCommand::InitMediaControls { reply: reply_tx })?;
+        reply_rx
+            .recv()
+            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
     pub fn play(&self, track: Track) -> AudioResult<PlaybackState> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
-        guard.duration_ms = track.duration_ms;
-        guard.position_ms = 0;
-        guard.current_track = Some(track);
-        guard.is_playing = true;
-        guard.is_paused = false;
-        Ok(guard.clone())
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_command(EngineCommand::Play {
+            track,
+            reply: reply_tx,
+        })?;
+        reply_rx
+            .recv()
+            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
     pub fn pause(&self) -> AudioResult<PlaybackState> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
-        guard.is_playing = false;
-        guard.is_paused = true;
-        Ok(guard.clone())
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_command(EngineCommand::Pause { reply: reply_tx })?;
+        reply_rx
+            .recv()
+            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
     pub fn resume(&self) -> AudioResult<PlaybackState> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
-        if guard.current_track.is_some() {
-            guard.is_playing = true;
-            guard.is_paused = false;
-        }
-        Ok(guard.clone())
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_command(EngineCommand::Resume { reply: reply_tx })?;
+        reply_rx
+            .recv()
+            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
     pub fn stop(&self) -> AudioResult<PlaybackState> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
-        guard.is_playing = false;
-        guard.is_paused = false;
-        guard.position_ms = 0;
-        Ok(guard.clone())
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_command(EngineCommand::Stop { reply: reply_tx })?;
+        reply_rx
+            .recv()
+            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
     pub fn seek(&self, position_ms: u64) -> AudioResult<PlaybackState> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
-        guard.position_ms = position_ms.min(guard.duration_ms);
-        Ok(guard.clone())
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_command(EngineCommand::Seek {
+            position_ms,
+            reply: reply_tx,
+        })?;
+        reply_rx
+            .recv()
+            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
     pub fn set_volume(&self, volume: f32) -> AudioResult<PlaybackState> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
-        guard.volume = volume.clamp(0.0, 1.0);
-        Ok(guard.clone())
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_command(EngineCommand::SetVolume {
+            volume: volume.clamp(0.0, 1.0),
+            reply: reply_tx,
+        })?;
+        reply_rx
+            .recv()
+            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
-    pub fn preload_next(&self, _path: Option<String>) -> AudioResult<()> {
-        Ok(())
+    pub fn preload_next(&self, path: Option<String>) -> AudioResult<()> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_command(EngineCommand::PreloadNext {
+            path,
+            reply: reply_tx,
+        })?;
+        reply_rx
+            .recv()
+            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
     pub fn get_state(&self) -> AudioResult<PlaybackState> {
-        let guard = self
+        let mut snapshot = self
             .state
             .lock()
-            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
-        Ok(guard.clone())
+            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?
+            .clone();
+
+        if snapshot.is_playing && self.shared.stream_active.load(Ordering::Acquire) {
+            let live_pos = self.shared.position_ms();
+            snapshot.position_ms = if snapshot.duration_ms > 0 {
+                live_pos.min(snapshot.duration_ms)
+            } else {
+                live_pos
+            };
+        }
+
+        Ok(snapshot)
     }
 
+    /// Computes normalized logarithmic FFT spectrum bins (`0.0..=1.0`) and RMS
+    /// from the latest audio output ring buffer snapshot.
     pub fn get_fft_bins(&self, bin_count: usize) -> VisualizerData {
-        VisualizerData {
-            bins: vec![0.0; bin_count.max(1)],
-            rms: 0.0,
+        let mut samples = [0.0_f32; FFT_SIZE];
+        if self.shared.is_playing.load(Ordering::Acquire) {
+            self.shared.fft_ring.read_latest(&mut samples);
+        }
+
+        let sample_rate = self.shared.output_sample_rate.load(Ordering::Acquire);
+        match self.analyzer.lock() {
+            Ok(mut analyzer) => analyzer.analyze(&samples, sample_rate, bin_count),
+            Err(_) => VisualizerData {
+                bins: vec![0.0; bin_count.max(1)],
+                rms: 0.0,
+            },
         }
     }
 }
@@ -122,5 +281,921 @@ impl AudioEngine {
 impl Default for AudioEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        if let Ok(tx) = self.cmd_tx.lock() {
+            let _ = tx.send(EngineCommand::Shutdown);
+        }
+        if let Ok(mut guard) = self.worker.lock() {
+            if let Some(handle) = guard.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+// --- Audio Output Stream (cpal) ---
+
+fn open_output_stream(shared: Arc<SharedAudio>) -> Option<(Stream, u32, usize)> {
+    let host = cpal::default_host();
+    let device = match host.default_output_device() {
+        Some(d) => d,
+        None => {
+            log::warn!("[AudioEngine] No default audio output device found");
+            return None;
+        }
+    };
+
+    let supported = match device.default_output_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            log::warn!("[AudioEngine] Failed to query default output config: {}", err);
+            return None;
+        }
+    };
+
+    let sample_format = supported.sample_format();
+    let config: StreamConfig = supported.into();
+    let sample_rate = config.sample_rate.0.max(1);
+    let channels = (config.channels as usize).max(1);
+
+    shared
+        .output_sample_rate
+        .store(sample_rate, Ordering::Release);
+    shared.output_channels.store(channels, Ordering::Release);
+
+    let stream_res = match sample_format {
+        SampleFormat::F32 => build_stream::<f32>(&device, &config, Arc::clone(&shared), channels),
+        SampleFormat::I16 => build_stream::<i16>(&device, &config, Arc::clone(&shared), channels),
+        SampleFormat::U16 => build_stream::<u16>(&device, &config, Arc::clone(&shared), channels),
+        other => {
+            log::warn!(
+                "[AudioEngine] Unsupported sample format {:?}, falling back to f32",
+                other
+            );
+            build_stream::<f32>(&device, &config, Arc::clone(&shared), channels)
+        }
+    };
+
+    match stream_res {
+        Ok(stream) => {
+            if let Err(err) = stream.play() {
+                log::warn!("[AudioEngine] Failed to start cpal output stream: {}", err);
+                return None;
+            }
+            shared.stream_active.store(true, Ordering::Release);
+            log::info!(
+                "[AudioEngine] Output stream started ({} Hz, {} ch, {:?})",
+                sample_rate,
+                channels,
+                sample_format
+            );
+            Some((stream, sample_rate, channels))
+        }
+        Err(err) => {
+            log::warn!("[AudioEngine] Failed to build cpal output stream: {}", err);
+            None
+        }
+    }
+}
+
+fn build_stream<T>(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    shared: Arc<SharedAudio>,
+    channels: usize,
+) -> Result<Stream, cpal::BuildStreamError>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let err_fn = |err| {
+        log::error!("[AudioEngine] cpal stream error: {}", err);
+    };
+
+    device.build_output_stream(
+        config,
+        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            fill_audio_callback(data, &shared, channels);
+        },
+        err_fn,
+        None,
+    )
+}
+
+/// Real-time audio callback hot path: ZERO heap allocations, ZERO mutex locks.
+fn fill_audio_callback<T>(data: &mut [T], shared: &SharedAudio, channels: usize)
+where
+    T: SizedSample + FromSample<f32>,
+{
+    if !shared.is_playing.load(Ordering::Acquire) {
+        for sample in data.iter_mut() {
+            *sample = T::EQUILIBRIUM;
+        }
+        return;
+    }
+
+    let gain = if shared.is_muted.load(Ordering::Acquire) {
+        0.0_f32
+    } else {
+        f32::from_bits(shared.volume_bits.load(Ordering::Acquire))
+    };
+
+    let ch = channels.max(1);
+    let max_chunk = (512 / ch).max(1) * ch;
+    let mut scratch = [0.0_f32; 512];
+    let mut total_frames_popped = 0u64;
+
+    for out_chunk in data.chunks_mut(max_chunk) {
+        let len = out_chunk.len();
+        let popped = shared.pcm_ring.pop_slice(&mut scratch[..len]);
+        let frames_popped = popped / ch;
+        total_frames_popped += frames_popped as u64;
+
+        for f in 0..frames_popped {
+            let base = f * ch;
+            let mut mono_sum = 0.0_f32;
+            for c in 0..ch {
+                let s = (scratch[base + c] * gain).clamp(-1.0, 1.0);
+                out_chunk[base + c] = T::from_sample(s);
+                mono_sum += s;
+            }
+            shared.fft_ring.push_mono(mono_sum / ch as f32);
+        }
+
+        // Fill any underrun tail with silence.
+        for sample in &mut out_chunk[frames_popped * ch..] {
+            *sample = T::EQUILIBRIUM;
+        }
+    }
+
+    if total_frames_popped > 0 {
+        let prev = shared.played_frames.load(Ordering::Relaxed);
+        let next = prev.saturating_add(total_frames_popped);
+        let boundary = shared.gapless_boundary_frames.load(Ordering::Acquire);
+
+        if next >= boundary {
+            shared
+                .played_frames
+                .store(next.saturating_sub(boundary), Ordering::Release);
+            shared
+                .gapless_boundary_frames
+                .store(u64::MAX, Ordering::Release);
+            shared.track_transition_count.fetch_add(1, Ordering::AcqRel);
+        } else {
+            shared.played_frames.store(next, Ordering::Release);
+        }
+    }
+}
+
+// --- Dedicated Audio Worker Thread ---
+
+struct WorkerContext {
+    state: Arc<Mutex<PlaybackState>>,
+    shared: Arc<SharedAudio>,
+    _stream: Option<Stream>,
+    output_rate: u32,
+    output_channels: usize,
+    decoder: Option<SymphoniaDecoder>,
+    preloaded: Option<(SymphoniaDecoder, Track)>,
+    pending_gapless_track: Option<Track>,
+    observed_transitions: u64,
+    resampler: Resampler,
+    raw_buf: Vec<f32>,
+    resampled_buf: Vec<f32>,
+    pending_samples: Vec<f32>,
+    pending_offset: usize,
+    written_frames_in_track: u64,
+    decoder_eof: bool,
+    media_controls: Option<OsMediaControls>,
+    media_tx: Sender<MediaEvent>,
+}
+
+impl WorkerContext {
+    fn snapshot_state(&self) -> AudioResult<PlaybackState> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
+        if guard.is_playing && self.shared.stream_active.load(Ordering::Acquire) {
+            let live_pos = self.shared.position_ms();
+            guard.position_ms = if guard.duration_ms > 0 {
+                live_pos.min(guard.duration_ms)
+            } else {
+                live_pos
+            };
+        }
+        Ok(guard.clone())
+    }
+
+    fn flush_buffers(&mut self) {
+        let active = self.shared.stream_active.load(Ordering::Acquire);
+        self.shared.pcm_ring.request_flush(active);
+        self.pending_samples.clear();
+        self.pending_offset = 0;
+        self.raw_buf.clear();
+        self.resampled_buf.clear();
+        self.resampler.reset();
+        self.shared
+            .gapless_boundary_frames
+            .store(u64::MAX, Ordering::Release);
+        self.pending_gapless_track = None;
+    }
+
+    fn handle_play(&mut self, mut track: Track) -> AudioResult<PlaybackState> {
+        let dec = SymphoniaDecoder::open(&track.path)?;
+        if track.duration_ms == 0 {
+            track.duration_ms = dec.duration_ms();
+        }
+        if track.sample_rate == 0 {
+            track.sample_rate = dec.sample_rate();
+        }
+
+        // Pause playback briefly while flushing ring buffer and resetting cursors.
+        self.shared.is_playing.store(false, Ordering::Release);
+        self.flush_buffers();
+        self.shared.played_frames.store(0, Ordering::Release);
+        self.written_frames_in_track = 0;
+        self.decoder_eof = false;
+
+        self.resampler.reconfigure(dec.sample_rate(), dec.channels());
+        self.decoder = Some(dec);
+
+        // Pre-fill ring buffer slightly so playback starts immediately without underrun.
+        self.pump_decoder_once();
+
+        let state = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
+            guard.duration_ms = track.duration_ms;
+            guard.position_ms = 0;
+            guard.current_track = Some(track.clone());
+            guard.is_playing = true;
+            guard.is_paused = false;
+            guard.clone()
+        };
+
+        self.shared.is_playing.store(true, Ordering::Release);
+
+        if let Some(mc) = self.media_controls.as_mut() {
+            mc.update_metadata(&track);
+            mc.update_playback(true, false, 0);
+        }
+
+        Ok(state)
+    }
+
+    fn handle_pause(&mut self) -> AudioResult<PlaybackState> {
+        self.shared.is_playing.store(false, Ordering::Release);
+        let pos = self.shared.position_ms();
+
+        let state = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
+            guard.is_playing = false;
+            guard.is_paused = true;
+            if self.shared.stream_active.load(Ordering::Acquire) {
+                guard.position_ms = if guard.duration_ms > 0 {
+                    pos.min(guard.duration_ms)
+                } else {
+                    pos
+                };
+            }
+            guard.clone()
+        };
+
+        if let Some(mc) = self.media_controls.as_mut() {
+            mc.update_playback(false, true, state.position_ms);
+        }
+
+        Ok(state)
+    }
+
+    fn handle_resume(&mut self) -> AudioResult<PlaybackState> {
+        let state = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
+            if guard.current_track.is_some() {
+                guard.is_playing = true;
+                guard.is_paused = false;
+                self.shared.is_playing.store(true, Ordering::Release);
+            }
+            guard.clone()
+        };
+
+        if let Some(mc) = self.media_controls.as_mut() {
+            mc.update_playback(state.is_playing, state.is_paused, state.position_ms);
+        }
+
+        Ok(state)
+    }
+
+    fn handle_stop(&mut self) -> AudioResult<PlaybackState> {
+        self.shared.is_playing.store(false, Ordering::Release);
+        self.flush_buffers();
+        self.shared.fft_ring.clear();
+        self.shared.played_frames.store(0, Ordering::Release);
+        self.written_frames_in_track = 0;
+        self.decoder = None;
+        self.decoder_eof = false;
+
+        let state = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
+            guard.is_playing = false;
+            guard.is_paused = false;
+            guard.position_ms = 0;
+            guard.clone()
+        };
+
+        if let Some(mc) = self.media_controls.as_mut() {
+            mc.update_playback(false, false, 0);
+        }
+
+        Ok(state)
+    }
+
+    fn handle_seek(&mut self, position_ms: u64) -> AudioResult<PlaybackState> {
+        let was_playing = self.shared.is_playing.load(Ordering::Acquire);
+        self.shared.is_playing.store(false, Ordering::Release);
+        self.flush_buffers();
+
+        let target_ms = {
+            let guard = self
+                .state
+                .lock()
+                .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
+            if guard.duration_ms > 0 {
+                position_ms.min(guard.duration_ms)
+            } else {
+                position_ms
+            }
+        };
+
+        let actual_ms = if let Some(dec) = self.decoder.as_mut() {
+            let seeked = dec.seek(target_ms)?;
+            self.decoder_eof = false;
+            seeked
+        } else {
+            target_ms
+        };
+
+        let frames = actual_ms.saturating_mul(self.output_rate as u64) / 1000;
+        self.shared.played_frames.store(frames, Ordering::Release);
+        self.written_frames_in_track = frames;
+
+        if was_playing {
+            self.pump_decoder_once();
+        }
+
+        let state = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
+            guard.position_ms = if guard.duration_ms > 0 {
+                actual_ms.min(guard.duration_ms)
+            } else {
+                actual_ms
+            };
+            guard.clone()
+        };
+
+        if was_playing {
+            self.shared.is_playing.store(true, Ordering::Release);
+        }
+
+        if let Some(mc) = self.media_controls.as_mut() {
+            mc.update_playback(state.is_playing, state.is_paused, state.position_ms);
+        }
+
+        Ok(state)
+    }
+
+    fn handle_set_volume(&mut self, volume: f32) -> AudioResult<PlaybackState> {
+        let clamped = volume.clamp(0.0, 1.0);
+        self.shared.set_volume(clamped);
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
+        guard.volume = clamped;
+        Ok(guard.clone())
+    }
+
+    fn handle_preload_next(&mut self, path: Option<String>) -> AudioResult<()> {
+        match path {
+            None => {
+                self.preloaded = None;
+                Ok(())
+            }
+            Some(p) if p.is_empty() => {
+                self.preloaded = None;
+                Ok(())
+            }
+            Some(p) => {
+                let dec = SymphoniaDecoder::open(&p)?;
+                let file_name = Path::new(&p)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                let title = Path::new(&p)
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&file_name)
+                    .to_string();
+                let track = Track {
+                    path: p,
+                    file_name,
+                    title,
+                    duration_ms: dec.duration_ms(),
+                    sample_rate: dec.sample_rate(),
+                    ..Default::default()
+                };
+                self.preloaded = Some((dec, track));
+                Ok(())
+            }
+        }
+    }
+
+    fn handle_media_event(&mut self, event: MediaEvent) {
+        match event {
+            MediaEvent::Play => {
+                let _ = self.handle_resume();
+            }
+            MediaEvent::Pause => {
+                let _ = self.handle_pause();
+            }
+            MediaEvent::Toggle => {
+                if self.shared.is_playing.load(Ordering::Acquire) {
+                    let _ = self.handle_pause();
+                } else {
+                    let _ = self.handle_resume();
+                }
+            }
+            MediaEvent::Stop => {
+                let _ = self.handle_stop();
+            }
+            MediaEvent::Next => {
+                if let Some((_dec, next_track)) = self.preloaded.take() {
+                    let _ = self.handle_play(next_track);
+                }
+            }
+            MediaEvent::Previous => {
+                let _ = self.handle_seek(0);
+            }
+            MediaEvent::Seek(pos_ms) => {
+                let _ = self.handle_seek(pos_ms);
+            }
+            MediaEvent::SetVolume(vol) => {
+                let _ = self.handle_set_volume(vol);
+            }
+        }
+    }
+
+    /// Checks whether the audio callback has crossed a gapless track boundary
+    /// and promotes `pending_gapless_track` to `PlaybackState.current_track`.
+    fn check_gapless_transition(&mut self) {
+        let count = self.shared.track_transition_count.load(Ordering::Acquire);
+        if count != self.observed_transitions {
+            self.observed_transitions = count;
+            if let Some(next_track) = self.pending_gapless_track.take() {
+                if let Ok(mut guard) = self.state.lock() {
+                    guard.duration_ms = next_track.duration_ms;
+                    guard.position_ms = self.shared.position_ms();
+                    guard.current_track = Some(next_track.clone());
+                    guard.is_playing = true;
+                    guard.is_paused = false;
+                }
+                if let Some(mc) = self.media_controls.as_mut() {
+                    mc.update_metadata(&next_track);
+                    mc.update_playback(true, false, 0);
+                }
+                log::info!("[AudioEngine] Gapless transition to '{}'", next_track.path);
+            }
+        }
+    }
+
+    /// Pushes pending samples or decodes the next chunk into the lock-free PCM ring buffer.
+    /// Returns `true` if work was done and the ring buffer can accept more immediately.
+    fn pump_decoder_once(&mut self) -> bool {
+        // First drain any leftover resampled samples from previous packet.
+        if self.pending_offset < self.pending_samples.len() {
+            let pushed = self
+                .shared
+                .pcm_ring
+                .push_slice(&self.pending_samples[self.pending_offset..]);
+            self.pending_offset += pushed;
+            self.written_frames_in_track += (pushed / self.output_channels.max(1)) as u64;
+            if self.pending_offset >= self.pending_samples.len() {
+                self.pending_samples.clear();
+                self.pending_offset = 0;
+            }
+            return pushed > 0;
+        }
+
+        if self.shared.pcm_ring.available_write() < 2048 {
+            return false;
+        }
+
+        let Some(dec) = self.decoder.as_mut() else {
+            return false;
+        };
+
+        if self.decoder_eof {
+            // Wait until the ring buffer has completely drained before finishing the track.
+            if self.shared.pcm_ring.available_read() == 0
+                || !self.shared.stream_active.load(Ordering::Acquire)
+            {
+                self.shared.is_playing.store(false, Ordering::Release);
+                self.shared.fft_ring.clear();
+                if let Ok(mut guard) = self.state.lock() {
+                    guard.is_playing = false;
+                    guard.is_paused = false;
+                    guard.position_ms = guard.duration_ms;
+                }
+                if let Some(mc) = self.media_controls.as_mut() {
+                    mc.update_playback(false, false, 0);
+                }
+                self.decoder = None;
+                self.decoder_eof = false;
+            }
+            return false;
+        }
+
+        self.raw_buf.clear();
+        match dec.decode_next(&mut self.raw_buf) {
+            Ok(true) => {
+                self.resampled_buf.clear();
+                self.resampler
+                    .process(&self.raw_buf, &mut self.resampled_buf);
+
+                let pushed = self.shared.pcm_ring.push_slice(&self.resampled_buf);
+                self.written_frames_in_track += (pushed / self.output_channels.max(1)) as u64;
+
+                if pushed < self.resampled_buf.len() {
+                    self.pending_samples.clear();
+                    self.pending_samples
+                        .extend_from_slice(&self.resampled_buf[pushed..]);
+                    self.pending_offset = 0;
+                }
+                true
+            }
+            Ok(false) => {
+                // Current track hit EOF: seamlessly switch to preloaded track for gapless playback!
+                if let Some((next_dec, next_track)) = self.preloaded.take() {
+                    let boundary = self.written_frames_in_track;
+                    self.resampler
+                        .reconfigure(next_dec.sample_rate(), next_dec.channels());
+                    self.decoder = Some(next_dec);
+                    self.decoder_eof = false;
+                    self.written_frames_in_track = 0;
+
+                    if self.shared.stream_active.load(Ordering::Acquire)
+                        && boundary > self.shared.played_frames.load(Ordering::Acquire)
+                    {
+                        self.pending_gapless_track = Some(next_track);
+                        self.shared
+                            .gapless_boundary_frames
+                            .store(boundary, Ordering::Release);
+                    } else {
+                        // Stream inactive or already at boundary: promote immediately.
+                        self.shared.played_frames.store(0, Ordering::Release);
+                        if let Ok(mut guard) = self.state.lock() {
+                            guard.duration_ms = next_track.duration_ms;
+                            guard.position_ms = 0;
+                            guard.current_track = Some(next_track.clone());
+                        }
+                        if let Some(mc) = self.media_controls.as_mut() {
+                            mc.update_metadata(&next_track);
+                            mc.update_playback(true, false, 0);
+                        }
+                    }
+                    true
+                } else {
+                    self.decoder_eof = true;
+                    false
+                }
+            }
+            Err(err) => {
+                log::error!("[AudioEngine] Decode failure: {}", err);
+                self.decoder_eof = true;
+                false
+            }
+        }
+    }
+}
+
+fn run_audio_worker(
+    cmd_rx: Receiver<EngineCommand>,
+    state: Arc<Mutex<PlaybackState>>,
+    shared: Arc<SharedAudio>,
+) {
+    let (stream, output_rate, output_channels) = match open_output_stream(Arc::clone(&shared)) {
+        Some((s, r, c)) => (Some(s), r, c),
+        None => (None, DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS),
+    };
+
+    let (media_tx, media_rx) = mpsc::channel::<MediaEvent>();
+
+    let mut ctx = WorkerContext {
+        state,
+        shared,
+        _stream: stream,
+        output_rate,
+        output_channels,
+        decoder: None,
+        preloaded: None,
+        pending_gapless_track: None,
+        observed_transitions: 0,
+        resampler: Resampler::new(output_rate, output_channels, output_rate, output_channels),
+        raw_buf: Vec::with_capacity(8192),
+        resampled_buf: Vec::with_capacity(8192),
+        pending_samples: Vec::new(),
+        pending_offset: 0,
+        written_frames_in_track: 0,
+        decoder_eof: false,
+        media_controls: None,
+        media_tx,
+    };
+
+    loop {
+        // Drain any OS media control events.
+        while let Ok(event) = media_rx.try_recv() {
+            ctx.handle_media_event(event);
+        }
+
+        // Check for gapless track boundary crossings.
+        ctx.check_gapless_transition();
+
+        // Pump decoder while playing and ring buffer has space.
+        let is_playing = ctx.shared.is_playing.load(Ordering::Acquire);
+        if is_playing {
+            let mut iterations = 0;
+            while iterations < 8 && ctx.pump_decoder_once() {
+                iterations += 1;
+            }
+            // Keep shared PlaybackState position synced periodically.
+            if ctx.shared.stream_active.load(Ordering::Acquire) {
+                let pos = ctx.shared.position_ms();
+                if let Ok(mut guard) = ctx.state.lock() {
+                    guard.position_ms = if guard.duration_ms > 0 {
+                        pos.min(guard.duration_ms)
+                    } else {
+                        pos
+                    };
+                }
+            }
+        }
+
+        let timeout = if is_playing {
+            Duration::from_millis(5)
+        } else {
+            Duration::from_millis(25)
+        };
+
+        match cmd_rx.recv_timeout(timeout) {
+            Ok(cmd) => {
+                if !dispatch_command(&mut ctx, cmd) {
+                    break;
+                }
+                // Drain any additional queued commands immediately.
+                while let Ok(next_cmd) = cmd_rx.try_recv() {
+                    if !dispatch_command(&mut ctx, next_cmd) {
+                        return;
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
+    match cmd {
+        EngineCommand::Play { track, reply } => {
+            let _ = reply.send(ctx.handle_play(track));
+        }
+        EngineCommand::Pause { reply } => {
+            let _ = reply.send(ctx.handle_pause());
+        }
+        EngineCommand::Resume { reply } => {
+            let _ = reply.send(ctx.handle_resume());
+        }
+        EngineCommand::Stop { reply } => {
+            let _ = reply.send(ctx.handle_stop());
+        }
+        EngineCommand::Seek { position_ms, reply } => {
+            let _ = reply.send(ctx.handle_seek(position_ms));
+        }
+        EngineCommand::SetVolume { volume, reply } => {
+            let _ = reply.send(ctx.handle_set_volume(volume));
+        }
+        EngineCommand::PreloadNext { path, reply } => {
+            let _ = reply.send(ctx.handle_preload_next(path));
+        }
+        EngineCommand::InitMediaControls { reply } => {
+            if ctx.media_controls.is_none() {
+                ctx.media_controls = Some(OsMediaControls::try_new(ctx.media_tx.clone()));
+            }
+            let _ = reply.send(Ok(()));
+        }
+        EngineCommand::Shutdown => {
+            ctx.shared.is_playing.store(false, Ordering::Release);
+            let _ = ctx.snapshot_state();
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::PI;
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    /// Generates a valid 16-bit PCM WAV file containing a sine wave for real symphonia tests.
+    fn write_test_wav(name: &str, sample_rate: u32, channels: u16, duration_secs: f32, freq: f32) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "dopamine_test_{}_{}.wav",
+            std::process::id(),
+            name
+        ));
+        let num_frames = (sample_rate as f32 * duration_secs) as u32;
+        let bits_per_sample: u16 = 16;
+        let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
+        let block_align = channels * (bits_per_sample / 8);
+        let data_size = num_frames * block_align as u32;
+        let riff_size = 36 + data_size;
+
+        let mut f = fs::File::create(&path).expect("create test wav");
+        f.write_all(b"RIFF").unwrap();
+        f.write_all(&riff_size.to_le_bytes()).unwrap();
+        f.write_all(b"WAVE").unwrap();
+        f.write_all(b"fmt ").unwrap();
+        f.write_all(&16u32.to_le_bytes()).unwrap();
+        f.write_all(&1u16.to_le_bytes()).unwrap(); // PCM
+        f.write_all(&channels.to_le_bytes()).unwrap();
+        f.write_all(&sample_rate.to_le_bytes()).unwrap();
+        f.write_all(&byte_rate.to_le_bytes()).unwrap();
+        f.write_all(&block_align.to_le_bytes()).unwrap();
+        f.write_all(&bits_per_sample.to_le_bytes()).unwrap();
+        f.write_all(b"data").unwrap();
+        f.write_all(&data_size.to_le_bytes()).unwrap();
+
+        for i in 0..num_frames {
+            let s = (2.0 * PI * freq * i as f32 / sample_rate as f32).sin();
+            let sample_i16 = (s * 24_000.0) as i16;
+            for _ in 0..channels {
+                f.write_all(&sample_i16.to_le_bytes()).unwrap();
+            }
+        }
+        path
+    }
+
+    #[test]
+    fn volume_clamping_bounds() {
+        let engine = AudioEngine::new();
+
+        let s = engine.set_volume(-0.5).unwrap();
+        assert_eq!(s.volume, 0.0);
+
+        let s = engine.set_volume(1.75).unwrap();
+        assert_eq!(s.volume, 1.0);
+
+        let s = engine.set_volume(0.42).unwrap();
+        assert!((s.volume - 0.42).abs() < 1e-6);
+    }
+
+    #[test]
+    fn state_transitions_with_real_wav_decoding() {
+        let wav_path = write_test_wav("transitions", 44_100, 1, 1.0, 440.0);
+        let engine = AudioEngine::new();
+
+        let track = Track {
+            id: 1,
+            path: wav_path.to_string_lossy().into_owned(),
+            file_name: "transitions.wav".into(),
+            title: "Test Tone".into(),
+            duration_ms: 0, // Let decoder populate duration
+            ..Default::default()
+        };
+
+        let playing = engine.play(track).expect("play real wav");
+        assert!(playing.is_playing);
+        assert!(!playing.is_paused);
+        assert!(playing.duration_ms >= 950 && playing.duration_ms <= 1050);
+        assert!(playing.current_track.is_some());
+
+        let paused = engine.pause().expect("pause");
+        assert!(!paused.is_playing);
+        assert!(paused.is_paused);
+
+        let seeked = engine.seek(500).expect("seek");
+        assert!(seeked.position_ms <= seeked.duration_ms);
+        assert!(seeked.position_ms >= 400 && seeked.position_ms <= 600);
+
+        let resumed = engine.resume().expect("resume");
+        assert!(resumed.is_playing);
+        assert!(!resumed.is_paused);
+
+        let stopped = engine.stop().expect("stop");
+        assert!(!stopped.is_playing);
+        assert!(!stopped.is_paused);
+        assert_eq!(stopped.position_ms, 0);
+
+        let _ = fs::remove_file(wav_path);
+    }
+
+    #[test]
+    fn preload_next_and_media_controls_never_panic() {
+        let wav_path = write_test_wav("preload", 48_000, 2, 0.5, 880.0);
+        let engine = AudioEngine::new();
+
+        assert!(engine.init_media_controls().is_ok());
+        assert!(engine
+            .preload_next(Some(wav_path.to_string_lossy().into_owned()))
+            .is_ok());
+        assert!(engine.preload_next(None).is_ok());
+
+        let _ = fs::remove_file(wav_path);
+    }
+
+    #[test]
+    fn gapless_preload_advances_to_next_track_on_eof() {
+        let wav_a = write_test_wav("gapless_a", 48_000, 2, 0.08, 440.0);
+        let wav_b = write_test_wav("gapless_b", 48_000, 2, 0.5, 660.0);
+
+        let engine = AudioEngine::new();
+        let track_a = Track {
+            id: 10,
+            path: wav_a.to_string_lossy().into_owned(),
+            file_name: "gapless_a.wav".into(),
+            title: "Track A".into(),
+            ..Default::default()
+        };
+
+        engine
+            .preload_next(Some(wav_b.to_string_lossy().into_owned()))
+            .expect("preload B");
+        engine.play(track_a).expect("play A");
+
+        // Wait up to 1.5s for Track A (~80ms) to finish and seamlessly transition to Track B.
+        let mut transitioned = false;
+        for _ in 0..75 {
+            let st = engine.get_state().expect("get state");
+            if let Some(ref current) = st.current_track {
+                if current.path == wav_b.to_string_lossy() && st.is_playing {
+                    transitioned = true;
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let _ = engine.stop();
+        let _ = fs::remove_file(wav_a);
+        let _ = fs::remove_file(wav_b);
+
+        assert!(
+            transitioned,
+            "Expected gapless playback to transition from Track A to preloaded Track B"
+        );
+    }
+
+    #[test]
+    fn fft_bins_api_returns_normalized_bands() {
+        let engine = AudioEngine::new();
+
+        // Push a 1kHz sine wave directly into the FFT ring buffer and mark playing.
+        let sr = engine.shared.output_sample_rate.load(Ordering::Acquire);
+        for i in 0..FFT_SIZE {
+            let s = (2.0 * PI * 1000.0 * i as f32 / sr as f32).sin();
+            engine.shared.fft_ring.push_mono(s);
+        }
+        engine.shared.is_playing.store(true, Ordering::Release);
+
+        let _ = engine.get_fft_bins(48);
+        let vis = engine.get_fft_bins(48);
+        assert_eq!(vis.bins.len(), 48);
+        assert!(vis.bins.iter().all(|&v| (0.0..=1.0).contains(&v)));
+        let max_bin = vis.bins.iter().copied().fold(0.0_f32, f32::max);
+        assert!(max_bin > 0.6, "Expected peak bin > 0.6, got {}", max_bin);
+        assert!(vis.rms > 0.4);
     }
 }

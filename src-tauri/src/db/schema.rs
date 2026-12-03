@@ -1,0 +1,315 @@
+//! Legacy `Dopamine.db` SQLite schema (Migrations 1–14, `PRAGMA user_version = 14`)
+//! and multi-value column helpers.
+
+use std::collections::HashSet;
+
+use rusqlite::Connection;
+
+use crate::db::DbResult;
+
+pub const LEGACY_SCHEMA_VERSION: i32 = 14;
+pub const COLUMN_VALUE_DELIMITER: char = ';';
+
+/// Initializes a new or existing `Dopamine.db` SQLite connection with WAL mode,
+/// foreign keys, busy timeout, and the full Migration 1–14 schema if not yet created.
+pub fn initialize_database(conn: &Connection) -> DbResult<()> {
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = 5000;
+        ",
+    )?;
+
+    let user_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+
+    if user_version == 0 {
+        conn.execute_batch(LEGACY_SCHEMA_SQL)?;
+        conn.pragma_update(None, "user_version", LEGACY_SCHEMA_VERSION)?;
+    } else {
+        // Ensure all tables/indexes exist even if an older legacy DB (< 14) is opened,
+        // without clobbering existing data or breaking legacy reads.
+        conn.execute_batch(LEGACY_SCHEMA_SQL)?;
+        if user_version < LEGACY_SCHEMA_VERSION {
+            ensure_legacy_columns(conn)?;
+            conn.pragma_update(None, "user_version", LEGACY_SCHEMA_VERSION)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Adds any columns introduced in Migrations 4–12 if an older legacy DB is opened.
+fn ensure_legacy_columns(conn: &Connection) -> DbResult<()> {
+    let existing_track_cols = get_table_columns(conn, "Track")?;
+    let track_migrations: &[(&str, &str)] = &[
+        ("AlbumKey2", "ALTER TABLE Track ADD COLUMN AlbumKey2 TEXT;"),
+        ("AlbumKey3", "ALTER TABLE Track ADD COLUMN AlbumKey3 TEXT;"),
+        ("NewRating", "ALTER TABLE Track ADD COLUMN NewRating INT;"),
+        ("Composers", "ALTER TABLE Track ADD COLUMN Composers TEXT;"),
+        ("Conductor", "ALTER TABLE Track ADD COLUMN Conductor TEXT;"),
+        (
+            "BeatsPerMinute",
+            "ALTER TABLE Track ADD COLUMN BeatsPerMinute INT;",
+        ),
+        (
+            "ReplayGainTrackGain",
+            "ALTER TABLE Track ADD COLUMN ReplayGainTrackGain REAL;",
+        ),
+        (
+            "ReplayGainTrackPeak",
+            "ALTER TABLE Track ADD COLUMN ReplayGainTrackPeak REAL;",
+        ),
+        (
+            "ReplayGainAlbumGain",
+            "ALTER TABLE Track ADD COLUMN ReplayGainAlbumGain REAL;",
+        ),
+        (
+            "ReplayGainAlbumPeak",
+            "ALTER TABLE Track ADD COLUMN ReplayGainAlbumPeak REAL;",
+        ),
+        ("ArtistsKey", "ALTER TABLE Track ADD COLUMN ArtistsKey TEXT;"),
+    ];
+
+    for (col, sql) in track_migrations {
+        if !existing_track_cols.contains(*col) {
+            conn.execute_batch(sql)?;
+        }
+    }
+
+    let existing_album_art_cols = get_table_columns(conn, "AlbumArtwork")?;
+    if !existing_album_art_cols.contains("IsManuallySet") {
+        conn.execute_batch(
+            "ALTER TABLE AlbumArtwork ADD COLUMN IsManuallySet INTEGER DEFAULT 0;",
+        )?;
+    }
+
+    let existing_artist_art_cols = get_table_columns(conn, "ArtistArtwork")?;
+    if !existing_artist_art_cols.contains("IsManuallySet") {
+        conn.execute_batch(
+            "ALTER TABLE ArtistArtwork ADD COLUMN IsManuallySet INTEGER DEFAULT 0;",
+        )?;
+    }
+
+    Ok(())
+}
+
+fn get_table_columns(conn: &Connection, table: &str) -> DbResult<HashSet<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(cols)
+}
+
+const LEGACY_SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS Folder (
+    FolderID INTEGER PRIMARY KEY AUTOINCREMENT,
+    Path TEXT,
+    SafePath TEXT,
+    ShowInCollection INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS Track (
+    TrackID INTEGER PRIMARY KEY,
+    Artists TEXT,
+    Genres TEXT,
+    AlbumTitle TEXT,
+    AlbumArtists TEXT,
+    AlbumKey TEXT,
+    Path TEXT,
+    SafePath TEXT,
+    FileName TEXT,
+    MimeType TEXT,
+    FileSize INTEGER,
+    BitRate INTEGER,
+    SampleRate INTEGER,
+    TrackTitle TEXT,
+    TrackNumber INTEGER,
+    TrackCount INTEGER,
+    DiscNumber INTEGER,
+    DiscCount INTEGER,
+    Duration INTEGER,
+    Year INTEGER,
+    HasLyrics INTEGER,
+    DateAdded INTEGER,
+    DateFileCreated INTEGER,
+    DateLastSynced INTEGER,
+    DateFileModified INTEGER,
+    NeedsIndexing INTEGER,
+    NeedsAlbumArtworkIndexing INTEGER,
+    IndexingSuccess INTEGER,
+    IndexingFailureReason TEXT,
+    Rating INTEGER,
+    Love INTEGER,
+    PlayCount INTEGER,
+    SkipCount INTEGER,
+    DateLastPlayed INTEGER,
+    AlbumKey2 TEXT,
+    AlbumKey3 TEXT,
+    NewRating INT,
+    Composers TEXT,
+    Conductor TEXT,
+    BeatsPerMinute INT,
+    ReplayGainTrackGain REAL,
+    ReplayGainTrackPeak REAL,
+    ReplayGainAlbumGain REAL,
+    ReplayGainAlbumPeak REAL,
+    ArtistsKey TEXT
+);
+
+CREATE INDEX IF NOT EXISTS TrackPathIndex ON Track (Path);
+CREATE INDEX IF NOT EXISTS TrackSafePathIndex ON Track (SafePath);
+
+CREATE TABLE IF NOT EXISTS AlbumArtwork (
+    AlbumArtworkID INTEGER PRIMARY KEY,
+    AlbumKey TEXT,
+    ArtworkID TEXT,
+    IsManuallySet INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS ArtistArtwork (
+    ArtistArtworkID INTEGER PRIMARY KEY,
+    Artist TEXT,
+    ArtworkID TEXT,
+    IsManuallySet INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS FolderTrack (
+    FolderTrackID INTEGER PRIMARY KEY AUTOINCREMENT,
+    FolderID INTEGER,
+    TrackID INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS RemovedTrack (
+    TrackID INTEGER PRIMARY KEY,
+    Path TEXT,
+    SafePath TEXT,
+    DateRemoved INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS QueuedTrack (
+    QueuedTrackID INTEGER PRIMARY KEY,
+    Path TEXT,
+    SafePath TEXT,
+    IsPlaying INTEGER,
+    ProgressSeconds INTEGER,
+    OrderID INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS TrackStatistic (
+    TrackStatisticID INTEGER PRIMARY KEY AUTOINCREMENT,
+    Path TEXT,
+    SafePath TEXT,
+    Rating INTEGER,
+    Love INTEGER,
+    PlayCount INTEGER,
+    SkipCount INTEGER,
+    DateLastPlayed INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS TrackStatisticSafePathIndex ON TrackStatistic (SafePath);
+
+CREATE TABLE IF NOT EXISTS PlaylistSession (
+    PlaylistPath TEXT PRIMARY KEY,
+    LoopMode INTEGER,
+    IsShuffled INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS PlaylistSessionTrack (
+    PlaylistPath TEXT,
+    Path TEXT,
+    OrderID INTEGER,
+    IsPlayed INTEGER,
+    FOREIGN KEY (PlaylistPath) REFERENCES PlaylistSession (PlaylistPath) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS PlaylistSessionTrackPlaylistPathIndex ON PlaylistSessionTrack (PlaylistPath);
+"#;
+
+/// Normalizes a filesystem path into legacy Dopamine's `SafePath` (lowercased).
+pub fn safe_path(path: &str) -> String {
+    path.to_lowercase()
+}
+
+/// Parses a legacy `;`-delimited column (e.g., `;Artist A;;Artist B;` or `Artist A;Artist B`)
+/// into a deduplicated list of trimmed non-empty values, preserving original casing & order.
+pub fn parse_delimited(raw: Option<&str>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    for part in raw.split(COLUMN_VALUE_DELIMITER) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        if seen.insert(lower) {
+            out.push(trimmed.to_string());
+        }
+    }
+
+    out
+}
+
+/// Formats values into legacy Dopamine's `;value1;;value2;` column representation.
+pub fn format_delimited(values: &[String]) -> String {
+    let cleaned: Vec<&str> = values
+        .iter()
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for val in cleaned {
+        out.push(COLUMN_VALUE_DELIMITER);
+        out.push_str(val);
+        out.push(COLUMN_VALUE_DELIMITER);
+    }
+    out
+}
+
+/// Computes a deterministic legacy-compatible `AlbumKey` from album title and album artists.
+/// Format mirrors legacy Dopamine: `;AlbumTitle;;AlbumArtist1;;AlbumArtist2;`.
+pub fn compute_album_key(album_title: &str, album_artists: &[String], artists: &[String]) -> String {
+    let title = album_title.trim();
+    if title.is_empty() {
+        return String::new();
+    }
+
+    let key_artists: &[String] = if !album_artists.is_empty() {
+        album_artists
+    } else {
+        artists
+    };
+
+    let mut parts = Vec::with_capacity(1 + key_artists.len());
+    parts.push(title.to_string());
+    for artist in key_artists {
+        let a = artist.trim();
+        if !a.is_empty() {
+            parts.push(a.to_string());
+        }
+    }
+    format_delimited(&parts)
+}
+
+/// Computes a deterministic 64-bit FNV-1a hex ID for cached artwork files without extra dependencies.
+pub fn deterministic_artwork_id(prefix: &str, key: &str) -> String {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME: u64 = 0x100000001b3;
+
+    let mut hash = FNV_OFFSET_BASIS;
+    for byte in key.to_lowercase().as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    format!("{prefix}-{hash:016x}")
+}

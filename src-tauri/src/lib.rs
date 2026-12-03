@@ -232,6 +232,10 @@ fn update_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    state
+        .db
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
     let mut guard = state
         .settings
         .lock()
@@ -307,6 +311,10 @@ pub fn run() {
     env_logger::init();
 
     let db = Database::open_default().expect("failed to initialize Dopamine database handle");
+    let loaded_settings = db.load_settings().unwrap_or_else(|err| {
+        log::warn!("Failed to load v2 settings, using defaults: {err}");
+        AppSettings::default()
+    });
     let audio = AudioEngine::new();
     let _ = audio.init_media_controls();
 
@@ -315,7 +323,7 @@ pub fn run() {
         indexer: Indexer::new(),
         audio,
         integrations: Integrations::new(),
-        settings: Mutex::new(AppSettings::default()),
+        settings: Mutex::new(loaded_settings),
     };
 
     tauri::Builder::default()

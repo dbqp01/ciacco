@@ -8,7 +8,8 @@ edition = "2021"
 
 [lib]
 name = "dopamine_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop-only for Phase 1 (avoids MinGW PE 65,535 export limit on cdylib); cdylib/staticlib are added back for Android in Phase 3.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

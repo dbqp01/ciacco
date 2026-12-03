@@ -1,0 +1,269 @@
+//! Streaming linear resampler and channel converter for smooth playback across
+//! arbitrary source/device sample rates (e.g., 44.1kHz, 48kHz, 96kHz) and channel layouts.
+
+/// Stateful linear resampler + channel upmix/downmix converter.
+pub struct Resampler {
+    src_rate: u32,
+    src_channels: usize,
+    dst_rate: u32,
+    dst_channels: usize,
+    /// Fractional frame position relative to the start of the current input chunk.
+    /// Values in `[-1.0, 0.0)` interpolate between `prev_frame` and `chunk[0]`.
+    phase: f64,
+    /// Last channel-converted frame from the previous chunk for seamless chunk boundaries.
+    prev_frame: Vec<f32>,
+    has_prev: bool,
+    /// Reusable scratch buffer holding channel-converted source frames.
+    converted: Vec<f32>,
+}
+
+impl Resampler {
+    pub fn new(src_rate: u32, src_channels: usize, dst_rate: u32, dst_channels: usize) -> Self {
+        let src_rate = src_rate.max(1);
+        let dst_rate = dst_rate.max(1);
+        let src_channels = src_channels.max(1);
+        let dst_channels = dst_channels.max(1);
+
+        Self {
+            src_rate,
+            src_channels,
+            dst_rate,
+            dst_channels,
+            phase: 0.0,
+            prev_frame: vec![0.0; dst_channels],
+            has_prev: false,
+            converted: Vec::new(),
+        }
+    }
+
+    pub fn src_rate(&self) -> u32 {
+        self.src_rate
+    }
+
+    pub fn dst_rate(&self) -> u32 {
+        self.dst_rate
+    }
+
+    pub fn dst_channels(&self) -> usize {
+        self.dst_channels
+    }
+
+    /// Reconfigures source format and resets interpolation state.
+    pub fn reconfigure(&mut self, src_rate: u32, src_channels: usize) {
+        self.src_rate = src_rate.max(1);
+        self.src_channels = src_channels.max(1);
+        self.reset();
+    }
+
+    /// Resets phase and boundary history (e.g. after seeking or switching tracks).
+    pub fn reset(&mut self) {
+        self.phase = 0.0;
+        self.has_prev = false;
+        self.prev_frame.fill(0.0);
+    }
+
+    /// Processes an interleaved input chunk and appends resampled, channel-converted
+    /// interleaved `f32` samples to `out`.
+    pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        let src_frames = input.len() / self.src_channels;
+        if src_frames == 0 {
+            return;
+        }
+
+        // Fast path: identical sample rate and channel count.
+        if self.src_rate == self.dst_rate && self.src_channels == self.dst_channels {
+            out.extend_from_slice(&input[..src_frames * self.src_channels]);
+            return;
+        }
+
+        // Convert channels into `self.converted` (length = src_frames * dst_channels).
+        self.converted.clear();
+        self.converted.reserve(src_frames * self.dst_channels);
+        convert_channels(
+            &input[..src_frames * self.src_channels],
+            self.src_channels,
+            self.dst_channels,
+            &mut self.converted,
+        );
+
+        // Fast path: same sample rate, only channel conversion needed.
+        if self.src_rate == self.dst_rate {
+            out.extend_from_slice(&self.converted);
+            return;
+        }
+
+        let step = self.src_rate as f64 / self.dst_rate as f64;
+        let dst_ch = self.dst_channels;
+        let max_phase = (src_frames - 1) as f64;
+
+        let estimated_out = ((src_frames as f64 / step).ceil() as usize + 2) * dst_ch;
+        out.reserve(estimated_out);
+
+        while self.phase <= max_phase {
+            if self.phase < 0.0 {
+                // Interpolate between `prev_frame` (at -1.0) and `converted[0]` (at 0.0).
+                let frac = (self.phase + 1.0) as f32;
+                let inv = 1.0 - frac;
+                if self.has_prev {
+                    for c in 0..dst_ch {
+                        let s0 = self.prev_frame[c];
+                        let s1 = self.converted[c];
+                        out.push(s0 * inv + s1 * frac);
+                    }
+                } else {
+                    for c in 0..dst_ch {
+                        out.push(self.converted[c]);
+                    }
+                }
+            } else {
+                let idx0 = self.phase.floor() as usize;
+                let idx1 = (idx0 + 1).min(src_frames - 1);
+                let frac = (self.phase - idx0 as f64) as f32;
+                let inv = 1.0 - frac;
+                let base0 = idx0 * dst_ch;
+                let base1 = idx1 * dst_ch;
+                for c in 0..dst_ch {
+                    let s0 = self.converted[base0 + c];
+                    let s1 = self.converted[base1 + c];
+                    out.push(s0 * inv + s1 * frac);
+                }
+            }
+            self.phase += step;
+        }
+
+        // Save the last frame for seamless interpolation with the next chunk.
+        let last_base = (src_frames - 1) * dst_ch;
+        self.prev_frame
+            .copy_from_slice(&self.converted[last_base..last_base + dst_ch]);
+        self.has_prev = true;
+        self.phase -= src_frames as f64;
+    }
+}
+
+/// Converts interleaved frames from `src_ch` channels to `dst_ch` channels.
+fn convert_channels(input: &[f32], src_ch: usize, dst_ch: usize, out: &mut Vec<f32>) {
+    if src_ch == dst_ch {
+        out.extend_from_slice(input);
+        return;
+    }
+
+    for frame in input.chunks_exact(src_ch) {
+        if src_ch == 1 {
+            // Mono -> N channels: duplicate mono sample across all channels.
+            let m = frame[0];
+            for _ in 0..dst_ch {
+                out.push(m);
+            }
+        } else if dst_ch == 1 {
+            // N channels -> Mono: average all channels.
+            let sum: f32 = frame.iter().copied().sum();
+            out.push(sum / src_ch as f32);
+        } else if dst_ch == 2 && src_ch == 6 {
+            // Standard 5.1 (FL, FR, FC, LFE, RL, RR) -> Stereo downmix.
+            let l = (frame[0] + 0.7071 * frame[2] + 0.5 * frame[4]).clamp(-1.0, 1.0);
+            let r = (frame[1] + 0.7071 * frame[2] + 0.5 * frame[5]).clamp(-1.0, 1.0);
+            out.push(l);
+            out.push(r);
+        } else {
+            for c in 0..dst_ch {
+                out.push(frame.get(c).copied().unwrap_or(0.0));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::PI;
+
+    #[test]
+    fn resampler_identity_passthrough() {
+        let mut r = Resampler::new(48_000, 2, 48_000, 2);
+        let input = vec![0.1, -0.2, 0.3, -0.4, 0.5, -0.6];
+        let mut out = Vec::new();
+        r.process(&input, &mut out);
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn resampler_mono_to_stereo_upmix() {
+        let mut r = Resampler::new(44_100, 1, 44_100, 2);
+        let input = vec![0.25, -0.5, 0.75];
+        let mut out = Vec::new();
+        r.process(&input, &mut out);
+        assert_eq!(out, vec![0.25, 0.25, -0.5, -0.5, 0.75, 0.75]);
+    }
+
+    #[test]
+    fn resampler_upsample_ratio_and_sine_fidelity() {
+        // Upsample 44.1kHz mono 440Hz sine wave -> 48kHz stereo across multiple chunks.
+        let src_rate = 44_100;
+        let dst_rate = 48_000;
+        let freq = 440.0_f32;
+        let duration_secs = 0.5;
+        let total_src_frames = (src_rate as f32 * duration_secs) as usize;
+
+        let src: Vec<f32> = (0..total_src_frames)
+            .map(|i| (2.0 * PI * freq * i as f32 / src_rate as f32).sin())
+            .collect();
+
+        let mut resampler = Resampler::new(src_rate, 1, dst_rate, 2);
+        let mut out = Vec::new();
+
+        // Feed in small irregular chunks to verify seamless boundary continuity.
+        for chunk in src.chunks(513) {
+            resampler.process(chunk, &mut out);
+        }
+
+        let out_frames = out.len() / 2;
+        let expected_frames = (dst_rate as f32 * duration_secs) as usize;
+        let diff = (out_frames as isize - expected_frames as isize).abs();
+        assert!(
+            diff <= 4,
+            "Expected ~{} output frames, got {} (diff {})",
+            expected_frames,
+            out_frames,
+            diff
+        );
+
+        // Verify left == right and signal matches expected 440Hz sine wave closely.
+        let mut max_err = 0.0_f32;
+        for f in 10..(out_frames - 10) {
+            let l = out[f * 2];
+            let r = out[f * 2 + 1];
+            assert!((l - r).abs() < 1e-6);
+            let expected = (2.0 * PI * freq * f as f32 / dst_rate as f32).sin();
+            max_err = max_err.max((l - expected).abs());
+        }
+        assert!(
+            max_err < 0.01,
+            "Linear resampler sine error too high: {}",
+            max_err
+        );
+    }
+
+    #[test]
+    fn resampler_downsample_96k_to_48k() {
+        let mut resampler = Resampler::new(96_000, 2, 48_000, 2);
+        let src_frames = 9600;
+        let mut src = Vec::with_capacity(src_frames * 2);
+        for i in 0..src_frames {
+            let v = (2.0 * PI * 1000.0 * i as f32 / 96_000.0).sin();
+            src.push(v);
+            src.push(-v);
+        }
+
+        let mut out = Vec::new();
+        for chunk in src.chunks(1024) {
+            resampler.process(chunk, &mut out);
+        }
+
+        let out_frames = out.len() / 2;
+        assert!(
+            (out_frames as isize - 4800).abs() <= 2,
+            "Expected ~4800 frames, got {}",
+            out_frames
+        );
+    }
+}

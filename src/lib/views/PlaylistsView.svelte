@@ -1,0 +1,569 @@
+<script lang="ts">
+    import { ListMusic, Play, Plus, Trash2, X } from 'lucide-svelte';
+    import { formatDuration, formatTrackArtist } from '../api';
+    import CoverArt from '../components/CoverArt.svelte';
+    import { appStore } from '../stores/app.svelte';
+    import type { CustomPlaylist, Track } from '../types';
+
+    let newPlaylistName = $state('');
+    let trackPickerQuery = $state('');
+    let showTrackPicker = $state(false);
+
+    let selectedCustom = $derived<CustomPlaylist | null>(
+        appStore.selectedPlaylistId
+            ? appStore.customPlaylists.find((p) => p.id === appStore.selectedPlaylistId) ?? null
+            : appStore.customPlaylists[0] ?? null,
+    );
+
+    let trackMap = $derived.by(() => {
+        const m = new Map<number, Track>();
+        for (const t of appStore.tracks) m.set(t.id, t);
+        return m;
+    });
+
+    let selectedTracks = $derived<Track[]>(
+        selectedCustom
+            ? selectedCustom.trackIds
+                  .map((id) => trackMap.get(id))
+                  .filter((t): t is Track => t !== undefined)
+            : [],
+    );
+
+    let pickerTracks = $derived.by(() => {
+        const q = trackPickerQuery.trim().toLowerCase();
+        const existing = new Set(selectedCustom?.trackIds ?? []);
+        const filtered = appStore.tracks.filter((t) => {
+            if (existing.has(t.id)) return false;
+            if (!q) return true;
+            return (
+                t.title.toLowerCase().includes(q) ||
+                formatTrackArtist(t).toLowerCase().includes(q) ||
+                t.albumTitle.toLowerCase().includes(q)
+            );
+        });
+        return filtered.slice(0, 60);
+    });
+
+    function handleCreate(e: Event) {
+        e.preventDefault();
+        if (!newPlaylistName.trim()) return;
+        appStore.createCustomPlaylist(newPlaylistName);
+        newPlaylistName = '';
+    }
+</script>
+
+<section class="playlists-view">
+    <div class="sidebar-col">
+        <div class="col-header">
+            <h1>Playlists</h1>
+        </div>
+
+        <form class="create-form" onsubmit={handleCreate}>
+            <input
+                type="text"
+                class="name-input"
+                placeholder="New playlist name…"
+                bind:value={newPlaylistName}
+            />
+            <button
+                type="submit"
+                class="create-btn accent-transition"
+                title="Create playlist"
+                disabled={!newPlaylistName.trim()}
+            >
+                <Plus size={15} />
+            </button>
+        </form>
+
+        <div class="pl-list">
+            {#each appStore.customPlaylists as pl (pl.id)}
+                <div
+                    class="pl-item"
+                    class:active={selectedCustom?.id === pl.id}
+                    role="button"
+                    tabindex="0"
+                    onclick={() => {
+                        appStore.selectedPlaylistId = pl.id;
+                        showTrackPicker = false;
+                    }}
+                    ondblclick={() => {
+                        const list = pl.trackIds
+                            .map((id) => trackMap.get(id))
+                            .filter((t): t is Track => t !== undefined);
+                        if (list.length > 0) void appStore.playTracks(list, 0);
+                    }}
+                    onkeydown={(e) => {
+                        if (e.key === 'Enter') appStore.selectedPlaylistId = pl.id;
+                    }}
+                >
+                    <ListMusic size={16} />
+                    <div class="pl-meta">
+                        <div class="pl-name truncate">{pl.name}</div>
+                        <div class="pl-count">{pl.trackIds.length} tracks</div>
+                    </div>
+                    <button
+                        class="del-btn"
+                        title="Delete playlist"
+                        aria-label={`Delete ${pl.name}`}
+                        onclick={(e) => {
+                            e.stopPropagation();
+                            appStore.deleteCustomPlaylist(pl.id);
+                        }}
+                    >
+                        <Trash2 size={13} />
+                    </button>
+                </div>
+            {/each}
+
+            {#if appStore.backendPlaylists.length > 0}
+                <div class="section-divider">Library Playlists</div>
+                {#each appStore.backendPlaylists as bpl (bpl.path)}
+                    <div class="pl-item readonly">
+                        <ListMusic size={16} />
+                        <div class="pl-meta">
+                            <div class="pl-name truncate">{bpl.name}</div>
+                            <div class="pl-count">{bpl.trackCount} tracks · {bpl.folderName}</div>
+                        </div>
+                    </div>
+                {/each}
+            {/if}
+        </div>
+    </div>
+
+    <div class="detail-col">
+        {#if selectedCustom}
+            <div class="detail-header">
+                <div>
+                    <h2>{selectedCustom.name}</h2>
+                    <p class="sub">{selectedTracks.length} track{selectedTracks.length === 1 ? '' : 's'}</p>
+                </div>
+                <div class="detail-actions">
+                    <button
+                        class="secondary-btn"
+                        onclick={() => {
+                            showTrackPicker = !showTrackPicker;
+                        }}
+                    >
+                        <Plus size={14} />
+                        <span>{showTrackPicker ? 'Done Adding' : 'Add Tracks'}</span>
+                    </button>
+                    {#if selectedTracks.length > 0}
+                        <button
+                            class="play-btn accent-transition"
+                            onclick={() => void appStore.playTracks(selectedTracks, 0)}
+                        >
+                            <Play size={14} fill="currentColor" />
+                            <span>Play All</span>
+                        </button>
+                    {/if}
+                </div>
+            </div>
+
+            {#if showTrackPicker}
+                <div class="picker-panel">
+                    <input
+                        type="text"
+                        class="picker-search"
+                        placeholder="Filter library tracks to add…"
+                        bind:value={trackPickerQuery}
+                    />
+                    <div class="picker-list">
+                        {#if pickerTracks.length === 0}
+                            <div class="picker-empty">No matching tracks available to add.</div>
+                        {:else}
+                            {#each pickerTracks as track (track.id)}
+                                <div class="picker-row">
+                                    <CoverArt artworkId={track.artworkId} size={30} rounded="sm" />
+                                    <div class="picker-meta">
+                                        <div class="truncate">{track.title || track.fileName}</div>
+                                        <div class="picker-sub truncate">
+                                            {formatTrackArtist(track)} · {track.albumTitle}
+                                        </div>
+                                    </div>
+                                    <button
+                                        class="add-track-btn"
+                                        onclick={() =>
+                                            appStore.addTrackToCustomPlaylist(
+                                                selectedCustom.id,
+                                                track.id,
+                                            )}
+                                    >
+                                        <Plus size={13} />
+                                        <span>Add</span>
+                                    </button>
+                                </div>
+                            {/each}
+                        {/if}
+                    </div>
+                </div>
+            {/if}
+
+            {#if selectedTracks.length === 0}
+                <div class="empty">
+                    This playlist is empty. Click "Add Tracks" above or use the + icon in the Tracks view.
+                </div>
+            {:else}
+                <div class="track-list">
+                    {#each selectedTracks as track, i (`${track.id}-${i}`)}
+                        <div
+                            class="track-row"
+                            role="button"
+                            tabindex="0"
+                            onclick={() => void appStore.playTracks(selectedTracks, i)}
+                            onkeydown={(e) => {
+                                if (e.key === 'Enter') void appStore.playTracks(selectedTracks, i);
+                            }}
+                        >
+                            <span class="num">{i + 1}</span>
+                            <CoverArt artworkId={track.artworkId} size={34} rounded="sm" />
+                            <div class="t-meta">
+                                <div class="t-title truncate">{track.title || track.fileName}</div>
+                                <div class="t-artist truncate">{formatTrackArtist(track)}</div>
+                            </div>
+                            <span class="t-dur">{formatDuration(track.durationMs)}</span>
+                            <button
+                                class="rm-btn"
+                                title="Remove from playlist"
+                                aria-label="Remove from playlist"
+                                onclick={(e) => {
+                                    e.stopPropagation();
+                                    appStore.removeTrackFromCustomPlaylist(
+                                        selectedCustom.id,
+                                        track.id,
+                                    );
+                                }}
+                            >
+                                <X size={14} />
+                            </button>
+                        </div>
+                    {/each}
+                </div>
+            {/if}
+        {:else}
+            <div class="empty">Create a playlist on the left to organize your favorite tracks.</div>
+        {/if}
+    </div>
+</section>
+
+<style>
+    .playlists-view {
+        display: grid;
+        grid-template-columns: 260px 1fr;
+        height: 100%;
+        overflow: hidden;
+    }
+
+    .sidebar-col {
+        border-right: 1px solid var(--border-subtle);
+        padding: 18px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        overflow: hidden;
+    }
+
+    h1 {
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+    }
+
+    h2 {
+        font-size: 18px;
+        font-weight: 700;
+    }
+
+    .sub {
+        font-size: 12px;
+        color: var(--text-muted);
+    }
+
+    .create-form {
+        display: flex;
+        gap: 6px;
+    }
+
+    .name-input {
+        flex: 1;
+        height: 34px;
+        padding: 0 10px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-secondary);
+        outline: none;
+        min-width: 0;
+    }
+
+    .name-input:focus {
+        border-color: var(--accent-color);
+    }
+
+    .create-btn {
+        width: 34px;
+        height: 34px;
+        border-radius: var(--radius-sm);
+        background: var(--accent-color);
+        color: #ffffff;
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+    }
+
+    .pl-list {
+        flex: 1;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .section-divider {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--text-muted);
+        padding: 10px 6px 4px;
+    }
+
+    .pl-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 10px;
+        border-radius: var(--radius-sm);
+        color: var(--text-secondary);
+        cursor: pointer;
+    }
+
+    .pl-item:hover {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+    }
+
+    .pl-item.active {
+        background: var(--accent-color-muted);
+        color: var(--accent-color);
+    }
+
+    .pl-meta {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .pl-name {
+        font-size: 13px;
+        font-weight: 500;
+    }
+
+    .pl-count {
+        font-size: 11px;
+        color: var(--text-muted);
+    }
+
+    .del-btn {
+        width: 24px;
+        height: 24px;
+        border-radius: var(--radius-sm);
+        display: grid;
+        place-items: center;
+        color: var(--text-muted);
+        opacity: 0;
+    }
+
+    .pl-item:hover .del-btn {
+        opacity: 1;
+    }
+
+    .del-btn:hover {
+        color: #ef4444;
+    }
+
+    .detail-col {
+        padding: 18px 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        overflow: hidden;
+    }
+
+    .detail-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+    }
+
+    .detail-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .secondary-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 7px 12px;
+        border-radius: 999px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-subtle);
+        font-size: 12.5px;
+        font-weight: 500;
+    }
+
+    .secondary-btn:hover {
+        border-color: var(--accent-color);
+    }
+
+    .play-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: var(--accent-color);
+        color: #ffffff;
+        font-size: 12.5px;
+        font-weight: 600;
+    }
+
+    .picker-panel {
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-secondary);
+        border-radius: var(--radius-md);
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-height: 240px;
+    }
+
+    .picker-search {
+        height: 32px;
+        padding: 0 10px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-primary);
+        outline: none;
+    }
+
+    .picker-list {
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .picker-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 5px 6px;
+        border-radius: var(--radius-sm);
+    }
+
+    .picker-row:hover {
+        background: var(--bg-hover);
+    }
+
+    .picker-meta {
+        flex: 1;
+        min-width: 0;
+        font-size: 12.5px;
+    }
+
+    .picker-sub {
+        font-size: 11px;
+        color: var(--text-muted);
+    }
+
+    .add-track-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 10px;
+        border-radius: var(--radius-sm);
+        background: var(--accent-color-muted);
+        color: var(--accent-color);
+        font-size: 12px;
+        font-weight: 500;
+    }
+
+    .picker-empty {
+        padding: 16px;
+        text-align: center;
+        color: var(--text-muted);
+        font-size: 12px;
+    }
+
+    .track-list {
+        flex: 1;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .track-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 7px 10px;
+        border-radius: var(--radius-sm);
+        cursor: pointer;
+    }
+
+    .track-row:hover {
+        background: var(--bg-hover);
+    }
+
+    .num {
+        width: 24px;
+        text-align: right;
+        font-size: 12px;
+        color: var(--text-muted);
+    }
+
+    .t-meta {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .t-title {
+        font-weight: 500;
+    }
+
+    .t-artist {
+        font-size: 12px;
+        color: var(--text-secondary);
+    }
+
+    .t-dur {
+        font-size: 12px;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .rm-btn {
+        width: 26px;
+        height: 26px;
+        border-radius: var(--radius-sm);
+        display: grid;
+        place-items: center;
+        color: var(--text-muted);
+    }
+
+    .rm-btn:hover {
+        background: var(--bg-active);
+        color: #ef4444;
+    }
+
+    .empty {
+        flex: 1;
+        display: grid;
+        place-items: center;
+        color: var(--text-muted);
+        text-align: center;
+        padding: 24px;
+    }
+</style>

@@ -2,6 +2,18 @@ export type LoopMode = 'none' | 'all' | 'one';
 
 export type LyricsSource = 'embedded' | 'lrc' | 'lrclib' | 'none';
 
+export type NavSection =
+    | 'albums'
+    | 'artists'
+    | 'tracks'
+    | 'genres'
+    | 'folders'
+    | 'playlists'
+    | 'now-playing'
+    | 'settings';
+
+export type NowPlayingTab = 'cover' | 'lyrics' | 'artist' | 'visualizer';
+
 export interface Track {
     id: number;
     path: string;
@@ -74,6 +86,13 @@ export interface Playlist {
     folderName: string;
     trackCount: number;
     imagePath: string | null;
+}
+
+export interface CustomPlaylist {
+    id: string;
+    name: string;
+    trackIds: number[];
+    createdAt: number;
 }
 
 export interface PlaybackState {

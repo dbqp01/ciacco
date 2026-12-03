@@ -1,0 +1,245 @@
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import type {
+    Album,
+    AppSettings,
+    Artist,
+    ArtistInfo,
+    Folder,
+    Genre,
+    LyricsResult,
+    PlaybackState,
+    Playlist,
+    Track,
+    VisualizerData,
+} from './types';
+
+export function isTauriRuntime(): boolean {
+    return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function resolveArtworkUrl(artworkId: string | null | undefined): string | null {
+    if (!artworkId) return null;
+    const trimmed = artworkId.trim();
+    if (!trimmed) return null;
+    if (
+        trimmed.startsWith('http://') ||
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('data:') ||
+        trimmed.startsWith('asset:')
+    ) {
+        return trimmed;
+    }
+    if (isTauriRuntime()) {
+        return convertFileSrc(trimmed);
+    }
+    return null;
+}
+
+export function formatDuration(ms: number): string {
+    if (!Number.isFinite(ms) || ms <= 0) return '0:00';
+    const totalSeconds = Math.floor(ms / 1000);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    const secStr = seconds < 10 ? `0${seconds}` : `${seconds}`;
+    if (hours > 0) {
+        const minStr = minutes < 10 ? `0${minutes}` : `${minutes}`;
+        return `${hours}:${minStr}:${secStr}`;
+    }
+    return `${minutes}:${secStr}`;
+}
+
+export function formatTrackArtist(track: Pick<Track, 'artists' | 'albumArtists'>): string {
+    if (track.artists.length > 0) return track.artists.join(', ');
+    if (track.albumArtists.length > 0) return track.albumArtists.join(', ');
+    return 'Unknown Artist';
+}
+
+export function formatAlbumArtist(album: Pick<Album, 'albumArtists' | 'artists'>): string {
+    if (album.albumArtists.length > 0) return album.albumArtists.join(', ');
+    if (album.artists.length > 0) return album.artists.join(', ');
+    return 'Unknown Artist';
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+    if (!url) return;
+    if (isTauriRuntime()) {
+        await openUrl(url);
+    } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+    }
+}
+
+// --- Window controls ---
+
+export async function minimizeWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+        await getCurrentWindow().minimize();
+    } catch {
+        await invoke('window_minimize');
+    }
+}
+
+export async function toggleMaximizeWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+        await getCurrentWindow().toggleMaximize();
+    } catch {
+        await invoke('window_toggle_maximize');
+    }
+}
+
+export async function closeWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+        await getCurrentWindow().close();
+    } catch {
+        await invoke('window_close');
+    }
+}
+
+// --- Library / Database IPC ---
+
+export async function getFolders(): Promise<Folder[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Folder[]>('get_folders');
+}
+
+export async function addFolder(path: string): Promise<Folder> {
+    return invoke<Folder>('add_folder', { path });
+}
+
+export async function removeFolder(folderId: number): Promise<void> {
+    return invoke<void>('remove_folder', { folderId });
+}
+
+export async function indexLibrary(): Promise<number> {
+    if (!isTauriRuntime()) return 0;
+    return invoke<number>('index_library');
+}
+
+export async function getTracks(search?: string): Promise<Track[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Track[]>('get_tracks', { search: search ?? null });
+}
+
+export async function getAlbums(search?: string): Promise<Album[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Album[]>('get_albums', { search: search ?? null });
+}
+
+export async function getArtists(search?: string): Promise<Artist[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Artist[]>('get_artists', { search: search ?? null });
+}
+
+export async function getGenres(): Promise<Genre[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Genre[]>('get_genres');
+}
+
+export async function getPlaylists(): Promise<Playlist[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Playlist[]>('get_playlists');
+}
+
+export async function setTrackRating(trackId: number, rating: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('set_track_rating', { trackId, rating });
+}
+
+export async function setTrackLove(trackId: number, love: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('set_track_love', { trackId, love });
+}
+
+// --- Audio Engine IPC ---
+
+export async function playTrackCmd(track: Track): Promise<PlaybackState> {
+    return invoke<PlaybackState>('play_track', { track });
+}
+
+export async function pausePlaybackCmd(): Promise<PlaybackState> {
+    return invoke<PlaybackState>('pause_playback');
+}
+
+export async function resumePlaybackCmd(): Promise<PlaybackState> {
+    return invoke<PlaybackState>('resume_playback');
+}
+
+export async function stopPlaybackCmd(): Promise<PlaybackState> {
+    return invoke<PlaybackState>('stop_playback');
+}
+
+export async function seekPlaybackCmd(positionMs: number): Promise<PlaybackState> {
+    return invoke<PlaybackState>('seek_playback', { positionMs: Math.max(0, Math.round(positionMs)) });
+}
+
+export async function setVolumeCmd(volume: number): Promise<PlaybackState> {
+    return invoke<PlaybackState>('set_volume', { volume: Math.max(0, Math.min(1, volume)) });
+}
+
+export async function preloadNextTrackCmd(path: string | null): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('preload_next_track', { path });
+}
+
+export async function getPlaybackStateCmd(): Promise<PlaybackState> {
+    return invoke<PlaybackState>('get_playback_state');
+}
+
+export async function getVisualizerDataCmd(binCount = 48): Promise<VisualizerData> {
+    if (!isTauriRuntime()) return { bins: new Array(binCount).fill(0), rms: 0 };
+    return invoke<VisualizerData>('get_visualizer_data', { binCount });
+}
+
+// --- Integrations IPC ---
+
+export async function getLyricsCmd(
+    track: Track,
+    allowOnline: boolean,
+    saveLrc: boolean,
+): Promise<LyricsResult> {
+    return invoke<LyricsResult>('get_lyrics', { track, allowOnline, saveLrc });
+}
+
+export async function getArtistInfoCmd(artistName: string): Promise<ArtistInfo> {
+    return invoke<ArtistInfo>('get_artist_info', { artistName });
+}
+
+export async function extractAccentColorCmd(artworkPath: string): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>('extract_accent_color', { artworkPath });
+}
+
+export async function updateDiscordPresenceCmd(
+    track: Track,
+    isPlaying: boolean,
+    positionMs: number,
+): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('update_discord_presence', {
+        track,
+        isPlaying,
+        positionMs: Math.max(0, Math.round(positionMs)),
+    });
+}
+
+export async function clearDiscordPresenceCmd(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('clear_discord_presence');
+}
+
+// --- Settings IPC ---
+
+export async function getSettingsCmd(): Promise<AppSettings> {
+    return invoke<AppSettings>('get_settings');
+}
+
+export async function updateSettingsCmd(settings: AppSettings): Promise<AppSettings> {
+    if (!isTauriRuntime()) return settings;
+    return invoke<AppSettings>('update_settings', { settings });
+}

@@ -1,0 +1,1050 @@
+import {
+    addFolder,
+    clearDiscordPresenceCmd,
+    extractAccentColorCmd,
+    getAlbums,
+    getArtistInfoCmd,
+    getArtists,
+    getFolders,
+    getGenres,
+    getLyricsCmd,
+    getPlaybackStateCmd,
+    getPlaylists,
+    getSettingsCmd,
+    getTracks,
+    indexLibrary,
+    isTauriRuntime,
+    pausePlaybackCmd,
+    playTrackCmd,
+    preloadNextTrackCmd,
+    removeFolder,
+    resumePlaybackCmd,
+    seekPlaybackCmd,
+    setTrackLove,
+    setTrackRating,
+    setVolumeCmd,
+    stopPlaybackCmd,
+    updateDiscordPresenceCmd,
+    updateSettingsCmd,
+} from '../api';
+import type {
+    Album,
+    AppSettings,
+    Artist,
+    ArtistInfo,
+    CustomPlaylist,
+    Folder,
+    Genre,
+    LoopMode,
+    LyricsResult,
+    NavSection,
+    NowPlayingTab,
+    PlaybackState,
+    Playlist,
+    Track,
+} from '../types';
+
+const CUSTOM_PLAYLISTS_KEY = 'dopamine.customPlaylists.v1';
+const SETTINGS_STORAGE_KEY = 'dopamine.settings.v1';
+
+const DEFAULT_SETTINGS: AppSettings = {
+    theme: 'dark',
+    accentColor: '#1d7dd4',
+    followAlbumCoverColor: true,
+    volume: 0.75,
+    enableDiscordRichPresence: true,
+    downloadLyricsOnline: true,
+    saveLyricsToLrc: true,
+    downloadArtistInformation: true,
+    showVisualizer: true,
+    minimizeToTray: false,
+    closeToTray: false,
+    gaplessPlayback: true,
+    replayGainMode: 'off',
+};
+
+const DEFAULT_PLAYBACK: PlaybackState = {
+    isPlaying: false,
+    isPaused: false,
+    currentTrack: null,
+    positionMs: 0,
+    durationMs: 0,
+    volume: 0.75,
+    isMuted: false,
+    isShuffled: false,
+    loopMode: 'none',
+    queue: [],
+    queueIndex: null,
+};
+
+function loadStoredJson<T>(key: string, fallback: T): T {
+    if (typeof localStorage === 'undefined') return fallback;
+    try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        return JSON.parse(raw) as T;
+    } catch {
+        return fallback;
+    }
+}
+
+function saveStoredJson(key: string, value: unknown): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+        localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+        // Ignore storage quota errors
+    }
+}
+
+class AppStore {
+    // Navigation & UI
+    activeSection = $state<NavSection>('albums');
+    nowPlayingTab = $state<NowPlayingTab>('cover');
+    searchQuery = $state('');
+    queueDrawerOpen = $state(false);
+    selectedAlbumKey = $state<string | null>(null);
+    selectedArtistName = $state<string | null>(null);
+    selectedGenreName = $state<string | null>(null);
+    selectedFolderPath = $state<string | null>(null);
+    selectedPlaylistId = $state<string | null>(null);
+
+    // Library
+    tracks = $state<Track[]>([]);
+    albums = $state<Album[]>([]);
+    artists = $state<Artist[]>([]);
+    genres = $state<Genre[]>([]);
+    folders = $state<Folder[]>([]);
+    backendPlaylists = $state<Playlist[]>([]);
+    customPlaylists = $state<CustomPlaylist[]>(loadStoredJson<CustomPlaylist[]>(CUSTOM_PLAYLISTS_KEY, []));
+    isLoadingLibrary = $state(false);
+    isIndexing = $state(false);
+    statusMessage = $state<string | null>(null);
+    errorMessage = $state<string | null>(null);
+
+    // Playback
+    playback = $state<PlaybackState>({ ...DEFAULT_PLAYBACK });
+    private preMuteVolume = 0.75;
+    private originalQueue: Track[] = [];
+    private pollTimer: ReturnType<typeof setInterval> | null = null;
+    private lastTickMs = 0;
+    private lastDiscordSyncMs = 0;
+    private advancingTrack = false;
+
+    // Settings & Theme
+    settings = $state<AppSettings>({ ...DEFAULT_SETTINGS });
+    dynamicAccentColor = $state<string | null>(null);
+    systemPrefersDark = $state(
+        typeof window !== 'undefined' && window.matchMedia
+            ? window.matchMedia('(prefers-color-scheme: dark)').matches
+            : true,
+    );
+
+    // Now Playing Data
+    lyrics = $state<LyricsResult | null>(null);
+    lyricsLoading = $state(false);
+    artistInfo = $state<ArtistInfo | null>(null);
+    artistInfoLoading = $state(false);
+    private lyricsCache = new Map<string, LyricsResult>();
+    private artistInfoCache = new Map<string, ArtistInfo>();
+    private accentCache = new Map<string, string | null>();
+    private lastLyricsTrackPath: string | null = null;
+    private lastArtistInfoName: string | null = null;
+    private lastAccentArtwork: string | null = null;
+
+    // Derived values
+    effectiveTheme = $derived<'dark' | 'light'>(
+        this.settings.theme === 'system'
+            ? this.systemPrefersDark
+                ? 'dark'
+                : 'light'
+            : this.settings.theme,
+    );
+
+    activeAccentColor = $derived<string>(
+        this.settings.followAlbumCoverColor && this.dynamicAccentColor
+            ? this.dynamicAccentColor
+            : this.settings.accentColor,
+    );
+
+    filteredAlbums = $derived.by(() => {
+        const q = this.searchQuery.trim().toLowerCase();
+        if (!q) return this.albums;
+        return this.albums.filter(
+            (a) =>
+                a.title.toLowerCase().includes(q) ||
+                a.albumArtists.some((ar) => ar.toLowerCase().includes(q)) ||
+                a.artists.some((ar) => ar.toLowerCase().includes(q)) ||
+                a.genres.some((g) => g.toLowerCase().includes(q)),
+        );
+    });
+
+    filteredArtists = $derived.by(() => {
+        const q = this.searchQuery.trim().toLowerCase();
+        if (!q) return this.artists;
+        return this.artists.filter((a) => a.name.toLowerCase().includes(q));
+    });
+
+    filteredTracks = $derived.by(() => {
+        const q = this.searchQuery.trim().toLowerCase();
+        if (!q) return this.tracks;
+        return this.tracks.filter(
+            (t) =>
+                t.title.toLowerCase().includes(q) ||
+                t.albumTitle.toLowerCase().includes(q) ||
+                t.artists.some((ar) => ar.toLowerCase().includes(q)) ||
+                t.genres.some((g) => g.toLowerCase().includes(q)) ||
+                t.fileName.toLowerCase().includes(q),
+        );
+    });
+
+    filteredGenres = $derived.by(() => {
+        const q = this.searchQuery.trim().toLowerCase();
+        if (!q) return this.genres;
+        return this.genres.filter((g) => g.name.toLowerCase().includes(q));
+    });
+
+    filteredFolders = $derived.by(() => {
+        const q = this.searchQuery.trim().toLowerCase();
+        if (!q) return this.folders;
+        return this.folders.filter((f) => f.path.toLowerCase().includes(q));
+    });
+
+    async init(): Promise<void> {
+        // Watch OS color scheme changes
+        if (typeof window !== 'undefined' && window.matchMedia) {
+            const mq = window.matchMedia('(prefers-color-scheme: dark)');
+            mq.addEventListener('change', (e) => {
+                this.systemPrefersDark = e.matches;
+                this.applyThemeToDom();
+            });
+        }
+
+        // Load persisted settings
+        const storedSettings = loadStoredJson<Partial<AppSettings> | null>(SETTINGS_STORAGE_KEY, null);
+        if (isTauriRuntime()) {
+            try {
+                const backendSettings = await getSettingsCmd();
+                this.settings = {
+                    ...DEFAULT_SETTINGS,
+                    ...backendSettings,
+                    ...(storedSettings ?? {}),
+                };
+                if (storedSettings) {
+                    await updateSettingsCmd(this.settings);
+                }
+            } catch {
+                this.settings = { ...DEFAULT_SETTINGS, ...(storedSettings ?? {}) };
+            }
+        } else if (storedSettings) {
+            this.settings = { ...DEFAULT_SETTINGS, ...storedSettings };
+        }
+
+        this.playback.volume = this.settings.volume;
+        this.preMuteVolume = this.settings.volume > 0 ? this.settings.volume : 0.75;
+        this.applyThemeToDom();
+
+        await this.loadLibrary();
+    }
+
+    applyThemeToDom(): void {
+        if (typeof document === 'undefined') return;
+        const root = document.documentElement;
+        root.dataset.theme = this.effectiveTheme;
+        root.style.setProperty('--accent-color', this.activeAccentColor);
+    }
+
+    async loadLibrary(): Promise<void> {
+        this.isLoadingLibrary = true;
+        this.errorMessage = null;
+        try {
+            const [folders, tracks, albums, artists, genres, playlists] = await Promise.all([
+                getFolders(),
+                getTracks(),
+                getAlbums(),
+                getArtists(),
+                getGenres(),
+                getPlaylists(),
+            ]);
+            this.folders = folders;
+            this.tracks = tracks;
+            this.albums = albums;
+            this.artists = artists;
+            this.genres = genres;
+            this.backendPlaylists = playlists;
+        } catch (err) {
+            this.errorMessage = err instanceof Error ? err.message : String(err);
+        } finally {
+            this.isLoadingLibrary = false;
+        }
+    }
+
+    async addMusicFolder(path: string): Promise<void> {
+        const trimmed = path.trim();
+        if (!trimmed) return;
+        this.errorMessage = null;
+        try {
+            const created = await addFolder(trimmed);
+            this.folders = [...this.folders, created];
+            this.statusMessage = `Added folder: ${created.path}`;
+            await this.reindexLibrary();
+        } catch (err) {
+            this.errorMessage = err instanceof Error ? err.message : String(err);
+        }
+    }
+
+    async removeMusicFolder(folderId: number): Promise<void> {
+        this.errorMessage = null;
+        try {
+            await removeFolder(folderId);
+            this.folders = this.folders.filter((f) => f.id !== folderId);
+            await this.loadLibrary();
+        } catch (err) {
+            this.errorMessage = err instanceof Error ? err.message : String(err);
+        }
+    }
+
+    async reindexLibrary(): Promise<void> {
+        if (this.isIndexing) return;
+        this.isIndexing = true;
+        this.errorMessage = null;
+        this.statusMessage = 'Indexing music library…';
+        try {
+            const count = await indexLibrary();
+            await this.loadLibrary();
+            this.statusMessage = `Indexed ${count} track${count === 1 ? '' : 's'}.`;
+        } catch (err) {
+            this.errorMessage = err instanceof Error ? err.message : String(err);
+            this.statusMessage = null;
+        } finally {
+            this.isIndexing = false;
+        }
+    }
+
+    // --- Navigation helpers ---
+
+    setSection(section: NavSection): void {
+        this.activeSection = section;
+    }
+
+    openNowPlaying(tab?: NowPlayingTab): void {
+        if (tab) this.nowPlayingTab = tab;
+        this.activeSection = 'now-playing';
+    }
+
+    // --- Playback & Queue ---
+
+    async playTracks(list: Track[], startIndex = 0): Promise<void> {
+        if (list.length === 0) return;
+        const clamped = Math.max(0, Math.min(startIndex, list.length - 1));
+        this.originalQueue = [...list];
+
+        let queue = [...list];
+        let queueIndex = clamped;
+
+        if (this.playback.isShuffled) {
+            const selected = queue[clamped];
+            const rest = queue.filter((_, i) => i !== clamped);
+            for (let i = rest.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [rest[i], rest[j]] = [rest[j], rest[i]];
+            }
+            queue = [selected, ...rest];
+            queueIndex = 0;
+        }
+
+        this.playback.queue = queue;
+        this.playback.queueIndex = queueIndex;
+        await this.startTrackInternal(queue[queueIndex]);
+    }
+
+    async playTrack(track: Track, contextList?: Track[]): Promise<void> {
+        const source = contextList && contextList.length > 0 ? contextList : this.tracks.length > 0 ? this.tracks : [track];
+        const idx = source.findIndex((t) => t.id === track.id && t.path === track.path);
+        if (idx >= 0) {
+            await this.playTracks(source, idx);
+        } else {
+            await this.playTracks([track], 0);
+        }
+    }
+
+    async playFromQueue(index: number): Promise<void> {
+        if (index < 0 || index >= this.playback.queue.length) return;
+        this.playback.queueIndex = index;
+        await this.startTrackInternal(this.playback.queue[index]);
+    }
+
+    removeFromQueue(index: number): void {
+        if (index < 0 || index >= this.playback.queue.length) return;
+        const nextQueue = this.playback.queue.filter((_, i) => i !== index);
+        let nextIdx = this.playback.queueIndex;
+        if (nextIdx !== null) {
+            if (index < nextIdx) nextIdx -= 1;
+            else if (index === nextIdx) nextIdx = nextQueue.length > 0 ? Math.min(nextIdx, nextQueue.length - 1) : null;
+        }
+        this.playback.queue = nextQueue;
+        this.playback.queueIndex = nextIdx;
+        this.preloadNextIfNeeded();
+    }
+
+    clearQueue(): void {
+        const current = this.playback.currentTrack;
+        if (current) {
+            this.playback.queue = [current];
+            this.playback.queueIndex = 0;
+        } else {
+            this.playback.queue = [];
+            this.playback.queueIndex = null;
+        }
+        this.originalQueue = [...this.playback.queue];
+        this.preloadNextIfNeeded();
+    }
+
+    private async startTrackInternal(track: Track): Promise<void> {
+        this.playback.currentTrack = track;
+        this.playback.durationMs = track.durationMs;
+        this.playback.positionMs = 0;
+        this.playback.isPlaying = true;
+        this.playback.isPaused = false;
+
+        if (isTauriRuntime()) {
+            try {
+                const state = await playTrackCmd(track);
+                this.mergeBackendPlaybackState(state);
+            } catch (err) {
+                this.errorMessage = err instanceof Error ? err.message : String(err);
+                this.playback.isPlaying = false;
+            }
+        }
+
+        this.ensurePolling();
+        this.preloadNextIfNeeded();
+        void this.refreshTrackSideEffects(track);
+        void this.syncDiscordPresence(true);
+    }
+
+    private normalizeTrackPath(path: string): string {
+        return path.replace(/\\/g, '/').toLowerCase();
+    }
+
+    private mergeBackendPlaybackState(state: PlaybackState): void {
+        const prevTrack = this.playback.currentTrack;
+        const prevPosMs = this.playback.positionMs;
+        const prevDurationMs = this.playback.durationMs;
+
+        this.playback.isPlaying = state.isPlaying;
+        this.playback.isPaused = state.isPaused;
+        this.playback.positionMs = state.positionMs;
+        if (state.durationMs > 0) {
+            this.playback.durationMs = state.durationMs;
+        }
+
+        const incoming = state.currentTrack;
+        if (!incoming) return;
+
+        const incomingNorm = this.normalizeTrackPath(incoming.path);
+        const prevNorm = prevTrack ? this.normalizeTrackPath(prevTrack.path) : null;
+
+        if (prevNorm && prevNorm === incomingNorm) {
+            // Same track: keep rich library metadata rather than overwriting with synthetic Track.
+            if (prevTrack && prevTrack.id === 0 && incoming.id > 0) {
+                this.playback.currentTrack = incoming;
+            }
+            // If loopMode === 'one' wrapped gaplessly back to the start, re-arm gapless preload.
+            if (
+                this.playback.loopMode === 'one' &&
+                prevDurationMs > 5000 &&
+                prevPosMs > prevDurationMs - 2000 &&
+                state.positionMs < 1500
+            ) {
+                this.preloadNextIfNeeded();
+                void this.syncDiscordPresence(true);
+            }
+            return;
+        }
+
+        // Backend advanced gaplessly (or changed track externally) to a different path.
+        const queue = this.playback.queue;
+        const curIdx = this.playback.queueIndex;
+        let matchedIndex = -1;
+
+        if (curIdx !== null) {
+            const candidateIndices: number[] = [];
+            if (curIdx + 1 < queue.length) candidateIndices.push(curIdx + 1);
+            if (this.playback.loopMode === 'all' && queue.length > 0) candidateIndices.push(0);
+            for (const idx of candidateIndices) {
+                if (this.normalizeTrackPath(queue[idx].path) === incomingNorm) {
+                    matchedIndex = idx;
+                    break;
+                }
+            }
+        }
+        if (matchedIndex === -1) {
+            matchedIndex = queue.findIndex(
+                (t) => this.normalizeTrackPath(t.path) === incomingNorm,
+            );
+        }
+
+        let resolvedTrack: Track = incoming;
+        if (matchedIndex >= 0) {
+            this.playback.queueIndex = matchedIndex;
+            resolvedTrack = queue[matchedIndex];
+        } else {
+            const libMatch = this.tracks.find(
+                (t) => this.normalizeTrackPath(t.path) === incomingNorm,
+            );
+            if (libMatch) {
+                resolvedTrack = libMatch;
+            }
+        }
+
+        this.playback.currentTrack = resolvedTrack;
+        if (state.durationMs > 0) {
+            this.playback.durationMs = state.durationMs;
+        } else if (resolvedTrack.durationMs > 0) {
+            this.playback.durationMs = resolvedTrack.durationMs;
+        }
+
+        this.preloadNextIfNeeded();
+        void this.refreshTrackSideEffects(resolvedTrack);
+        void this.syncDiscordPresence(true);
+    }
+
+    async togglePlayPause(): Promise<void> {
+        if (!this.playback.currentTrack) {
+            if (this.tracks.length > 0) {
+                await this.playTracks(this.tracks, 0);
+            }
+            return;
+        }
+
+        if (this.playback.isPlaying && !this.playback.isPaused) {
+            this.playback.isPlaying = false;
+            this.playback.isPaused = true;
+            if (isTauriRuntime()) {
+                try {
+                    const state = await pausePlaybackCmd();
+                    this.mergeBackendPlaybackState(state);
+                } catch {
+                    // ignore
+                }
+            }
+            this.stopPolling();
+            void this.syncDiscordPresence(true);
+        } else {
+            this.playback.isPlaying = true;
+            this.playback.isPaused = false;
+            if (isTauriRuntime()) {
+                try {
+                    const state = await resumePlaybackCmd();
+                    this.mergeBackendPlaybackState(state);
+                } catch {
+                    // fallback to replaying track if backend was stopped
+                    if (this.playback.currentTrack) {
+                        await this.startTrackInternal(this.playback.currentTrack);
+                        return;
+                    }
+                }
+            }
+            this.ensurePolling();
+            void this.syncDiscordPresence(true);
+        }
+    }
+
+    async stop(): Promise<void> {
+        this.playback.isPlaying = false;
+        this.playback.isPaused = false;
+        this.playback.positionMs = 0;
+        this.stopPolling();
+        if (isTauriRuntime()) {
+            try {
+                await stopPlaybackCmd();
+            } catch {
+                // ignore
+            }
+            try {
+                await clearDiscordPresenceCmd();
+            } catch {
+                // ignore
+            }
+        }
+    }
+
+    async nextTrack(): Promise<void> {
+        const { queue, queueIndex, loopMode } = this.playback;
+        if (queue.length === 0 || queueIndex === null) return;
+
+        if (loopMode === 'one') {
+            await this.startTrackInternal(queue[queueIndex]);
+            return;
+        }
+
+        const nextIdx = queueIndex + 1;
+        if (nextIdx < queue.length) {
+            this.playback.queueIndex = nextIdx;
+            await this.startTrackInternal(queue[nextIdx]);
+        } else if (loopMode === 'all') {
+            this.playback.queueIndex = 0;
+            await this.startTrackInternal(queue[0]);
+        } else {
+            await this.stop();
+        }
+    }
+
+    async prevTrack(): Promise<void> {
+        const { queue, queueIndex, positionMs, loopMode } = this.playback;
+        if (queue.length === 0 || queueIndex === null) return;
+
+        if (positionMs > 3000) {
+            await this.seek(0);
+            return;
+        }
+
+        const prevIdx = queueIndex - 1;
+        if (prevIdx >= 0) {
+            this.playback.queueIndex = prevIdx;
+            await this.startTrackInternal(queue[prevIdx]);
+        } else if (loopMode === 'all') {
+            const last = queue.length - 1;
+            this.playback.queueIndex = last;
+            await this.startTrackInternal(queue[last]);
+        } else {
+            await this.seek(0);
+        }
+    }
+
+    async seek(positionMs: number): Promise<void> {
+        const clamped = Math.max(0, Math.min(positionMs, this.playback.durationMs || positionMs));
+        this.playback.positionMs = clamped;
+        this.lastTickMs = performance.now();
+        if (isTauriRuntime()) {
+            try {
+                const state = await seekPlaybackCmd(clamped);
+                this.mergeBackendPlaybackState(state);
+            } catch {
+                // ignore
+            }
+        }
+        void this.syncDiscordPresence(true);
+    }
+
+    async setVolume(volume: number): Promise<void> {
+        const clamped = Math.max(0, Math.min(1, volume));
+        this.playback.volume = clamped;
+        this.playback.isMuted = clamped === 0;
+        if (clamped > 0) this.preMuteVolume = clamped;
+        this.settings.volume = clamped;
+        saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
+        if (isTauriRuntime()) {
+            try {
+                await setVolumeCmd(clamped);
+            } catch {
+                // ignore
+            }
+        }
+    }
+
+    async toggleMute(): Promise<void> {
+        if (this.playback.isMuted || this.playback.volume === 0) {
+            await this.setVolume(this.preMuteVolume > 0 ? this.preMuteVolume : 0.75);
+        } else {
+            this.preMuteVolume = this.playback.volume;
+            await this.setVolume(0);
+        }
+    }
+
+    toggleShuffle(): void {
+        const nextShuffle = !this.playback.isShuffled;
+        this.playback.isShuffled = nextShuffle;
+        const current = this.playback.currentTrack;
+
+        if (this.playback.queue.length <= 1) return;
+
+        if (nextShuffle) {
+            this.originalQueue = [...this.playback.queue];
+            const rest = current
+                ? this.playback.queue.filter((t) => t.id !== current.id || t.path !== current.path)
+                : [...this.playback.queue];
+            for (let i = rest.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [rest[i], rest[j]] = [rest[j], rest[i]];
+            }
+            this.playback.queue = current ? [current, ...rest] : rest;
+            this.playback.queueIndex = current ? 0 : this.playback.queueIndex;
+        } else if (this.originalQueue.length > 0) {
+            this.playback.queue = [...this.originalQueue];
+            this.playback.queueIndex = current
+                ? Math.max(
+                      0,
+                      this.playback.queue.findIndex((t) => t.id === current.id && t.path === current.path),
+                  )
+                : 0;
+        }
+        this.preloadNextIfNeeded();
+    }
+
+    cycleLoopMode(): void {
+        const order: LoopMode[] = ['none', 'all', 'one'];
+        const nextIdx = (order.indexOf(this.playback.loopMode) + 1) % order.length;
+        this.playback.loopMode = order[nextIdx];
+        this.preloadNextIfNeeded();
+    }
+
+    private preloadNextIfNeeded(): void {
+        if (!this.settings.gaplessPlayback || !isTauriRuntime()) return;
+        const { queue, queueIndex, loopMode } = this.playback;
+        if (queue.length === 0 || queueIndex === null) {
+            void preloadNextTrackCmd(null);
+            return;
+        }
+        let nextPath: string | null = null;
+        if (loopMode === 'one') {
+            nextPath = queue[queueIndex]?.path ?? null;
+        } else if (queueIndex + 1 < queue.length) {
+            nextPath = queue[queueIndex + 1]?.path ?? null;
+        } else if (loopMode === 'all') {
+            nextPath = queue[0]?.path ?? null;
+        }
+        void preloadNextTrackCmd(nextPath).catch(() => {});
+    }
+
+    private ensurePolling(): void {
+        if (this.pollTimer !== null) return;
+        this.lastTickMs = performance.now();
+        this.pollTimer = setInterval(() => {
+            void this.pollPlaybackTick();
+        }, 250);
+    }
+
+    private stopPolling(): void {
+        if (this.pollTimer !== null) {
+            clearInterval(this.pollTimer);
+            this.pollTimer = null;
+        }
+    }
+
+    private async pollPlaybackTick(): Promise<void> {
+        if (!this.playback.isPlaying || this.playback.isPaused) {
+            this.stopPolling();
+            return;
+        }
+
+        if (isTauriRuntime()) {
+            try {
+                const state = await getPlaybackStateCmd();
+                const wasPlaying = this.playback.isPlaying;
+                this.mergeBackendPlaybackState(state);
+
+                // Detect natural end-of-track
+                if (
+                    wasPlaying &&
+                    !state.isPlaying &&
+                    !state.isPaused &&
+                    !this.advancingTrack &&
+                    this.playback.currentTrack
+                ) {
+                    this.advancingTrack = true;
+                    try {
+                        await this.nextTrack();
+                    } finally {
+                        this.advancingTrack = false;
+                    }
+                    return;
+                }
+            } catch {
+                // ignore transient poll errors
+            }
+        } else {
+            const now = performance.now();
+            const delta = now - this.lastTickMs;
+            this.lastTickMs = now;
+            this.playback.positionMs = Math.min(
+                this.playback.durationMs,
+                this.playback.positionMs + delta,
+            );
+            if (
+                this.playback.durationMs > 0 &&
+                this.playback.positionMs >= this.playback.durationMs &&
+                !this.advancingTrack
+            ) {
+                this.advancingTrack = true;
+                try {
+                    await this.nextTrack();
+                } finally {
+                    this.advancingTrack = false;
+                }
+            }
+        }
+
+        void this.syncDiscordPresence(false);
+    }
+
+    private async syncDiscordPresence(force: boolean): Promise<void> {
+        if (!isTauriRuntime()) return;
+        const now = Date.now();
+        if (!force && now - this.lastDiscordSyncMs < 10_000) return;
+        this.lastDiscordSyncMs = now;
+
+        if (!this.settings.enableDiscordRichPresence || !this.playback.currentTrack) {
+            try {
+                await clearDiscordPresenceCmd();
+            } catch {
+                // ignore
+            }
+            return;
+        }
+
+        try {
+            await updateDiscordPresenceCmd(
+                this.playback.currentTrack,
+                this.playback.isPlaying && !this.playback.isPaused,
+                this.playback.positionMs,
+            );
+        } catch {
+            // Discord not running is non-fatal
+        }
+    }
+
+    private async refreshTrackSideEffects(track: Track): Promise<void> {
+        // 1. Dynamic accent color from album art
+        await this.refreshAccentColor(track.artworkId);
+
+        // 2. Lyrics
+        void this.fetchLyricsForTrack(track);
+
+        // 3. Artist Info
+        const primaryArtist = track.artists[0] ?? track.albumArtists[0] ?? '';
+        if (primaryArtist) {
+            void this.fetchArtistInfo(primaryArtist);
+        } else {
+            this.artistInfo = null;
+            this.lastArtistInfoName = null;
+        }
+    }
+
+    async refreshAccentColor(artworkId: string | null): Promise<void> {
+        if (!this.settings.followAlbumCoverColor) {
+            this.dynamicAccentColor = null;
+            this.applyThemeToDom();
+            return;
+        }
+        if (!artworkId) {
+            this.dynamicAccentColor = null;
+            this.lastAccentArtwork = null;
+            this.applyThemeToDom();
+            return;
+        }
+        if (this.lastAccentArtwork === artworkId && this.accentCache.has(artworkId)) {
+            this.dynamicAccentColor = this.accentCache.get(artworkId) ?? null;
+            this.applyThemeToDom();
+            return;
+        }
+        this.lastAccentArtwork = artworkId;
+        if (this.accentCache.has(artworkId)) {
+            this.dynamicAccentColor = this.accentCache.get(artworkId) ?? null;
+            this.applyThemeToDom();
+            return;
+        }
+        try {
+            const color = await extractAccentColorCmd(artworkId);
+            this.accentCache.set(artworkId, color);
+            if (this.lastAccentArtwork === artworkId) {
+                this.dynamicAccentColor = color;
+                this.applyThemeToDom();
+            }
+        } catch {
+            this.accentCache.set(artworkId, null);
+            if (this.lastAccentArtwork === artworkId) {
+                this.dynamicAccentColor = null;
+                this.applyThemeToDom();
+            }
+        }
+    }
+
+    async fetchLyricsForTrack(track: Track, force = false): Promise<void> {
+        if (!force && this.lastLyricsTrackPath === track.path && this.lyricsCache.has(track.path)) {
+            this.lyrics = this.lyricsCache.get(track.path) ?? null;
+            return;
+        }
+        this.lastLyricsTrackPath = track.path;
+        if (!force && this.lyricsCache.has(track.path)) {
+            this.lyrics = this.lyricsCache.get(track.path) ?? null;
+            return;
+        }
+        if (!isTauriRuntime()) {
+            this.lyrics = null;
+            return;
+        }
+        this.lyricsLoading = true;
+        try {
+            const result = await getLyricsCmd(
+                track,
+                this.settings.downloadLyricsOnline,
+                this.settings.saveLyricsToLrc,
+            );
+            this.lyricsCache.set(track.path, result);
+            if (this.lastLyricsTrackPath === track.path) {
+                this.lyrics = result;
+            }
+        } catch {
+            if (this.lastLyricsTrackPath === track.path) {
+                this.lyrics = null;
+            }
+        } finally {
+            if (this.lastLyricsTrackPath === track.path) {
+                this.lyricsLoading = false;
+            }
+        }
+    }
+
+    async fetchArtistInfo(artistName: string, force = false): Promise<void> {
+        const normalized = artistName.trim();
+        if (!normalized || !this.settings.downloadArtistInformation) {
+            this.artistInfo = null;
+            return;
+        }
+        const key = normalized.toLowerCase();
+        if (!force && this.lastArtistInfoName === key && this.artistInfoCache.has(key)) {
+            this.artistInfo = this.artistInfoCache.get(key) ?? null;
+            return;
+        }
+        this.lastArtistInfoName = key;
+        if (!force && this.artistInfoCache.has(key)) {
+            this.artistInfo = this.artistInfoCache.get(key) ?? null;
+            return;
+        }
+        if (!isTauriRuntime()) {
+            this.artistInfo = null;
+            return;
+        }
+        this.artistInfoLoading = true;
+        try {
+            const info = await getArtistInfoCmd(normalized);
+            this.artistInfoCache.set(key, info);
+            if (this.lastArtistInfoName === key) {
+                this.artistInfo = info;
+            }
+        } catch {
+            if (this.lastArtistInfoName === key) {
+                this.artistInfo = null;
+            }
+        } finally {
+            if (this.lastArtistInfoName === key) {
+                this.artistInfoLoading = false;
+            }
+        }
+    }
+
+    // --- Track metadata actions ---
+
+    async toggleTrackLove(track: Track): Promise<void> {
+        const nextLove = track.love === 1 ? 0 : 1;
+        this.tracks = this.tracks.map((t) => (t.id === track.id ? { ...t, love: nextLove } : t));
+        if (this.playback.currentTrack?.id === track.id) {
+            this.playback.currentTrack = { ...this.playback.currentTrack, love: nextLove };
+        }
+        this.playback.queue = this.playback.queue.map((t) =>
+            t.id === track.id ? { ...t, love: nextLove } : t,
+        );
+        try {
+            await setTrackLove(track.id, nextLove);
+        } catch {
+            // ignore
+        }
+    }
+
+    async setTrackRatingValue(track: Track, rating: number): Promise<void> {
+        const clamped = Math.max(0, Math.min(10, rating));
+        this.tracks = this.tracks.map((t) => (t.id === track.id ? { ...t, rating: clamped } : t));
+        if (this.playback.currentTrack?.id === track.id) {
+            this.playback.currentTrack = { ...this.playback.currentTrack, rating: clamped };
+        }
+        try {
+            await setTrackRating(track.id, clamped);
+        } catch {
+            // ignore
+        }
+    }
+
+    // --- Custom Playlists ---
+
+    createCustomPlaylist(name: string): CustomPlaylist | null {
+        const trimmed = name.trim();
+        if (!trimmed) return null;
+        const created: CustomPlaylist = {
+            id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            name: trimmed,
+            trackIds: [],
+            createdAt: Date.now(),
+        };
+        this.customPlaylists = [created, ...this.customPlaylists];
+        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+        this.selectedPlaylistId = created.id;
+        return created;
+    }
+
+    deleteCustomPlaylist(id: string): void {
+        this.customPlaylists = this.customPlaylists.filter((p) => p.id !== id);
+        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+        if (this.selectedPlaylistId === id) {
+            this.selectedPlaylistId = this.customPlaylists[0]?.id ?? null;
+        }
+    }
+
+    addTrackToCustomPlaylist(playlistId: string, trackId: number): void {
+        this.customPlaylists = this.customPlaylists.map((p) => {
+            if (p.id !== playlistId) return p;
+            if (p.trackIds.includes(trackId)) return p;
+            return { ...p, trackIds: [...p.trackIds, trackId] };
+        });
+        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+    }
+
+    removeTrackFromCustomPlaylist(playlistId: string, trackId: number): void {
+        this.customPlaylists = this.customPlaylists.map((p) => {
+            if (p.id !== playlistId) return p;
+            return { ...p, trackIds: p.trackIds.filter((id) => id !== trackId) };
+        });
+        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+    }
+
+    // --- Settings ---
+
+    async updateSettings(patch: Partial<AppSettings>): Promise<void> {
+        const prevDiscord = this.settings.enableDiscordRichPresence;
+        const prevFollowCover = this.settings.followAlbumCoverColor;
+        this.settings = { ...this.settings, ...patch };
+        saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
+        this.applyThemeToDom();
+
+        if (prevFollowCover !== this.settings.followAlbumCoverColor) {
+            if (this.settings.followAlbumCoverColor) {
+                void this.refreshAccentColor(this.playback.currentTrack?.artworkId ?? null);
+            } else {
+                this.dynamicAccentColor = null;
+                this.applyThemeToDom();
+            }
+        }
+
+        if (prevDiscord !== this.settings.enableDiscordRichPresence) {
+            void this.syncDiscordPresence(true);
+        }
+
+        try {
+            await updateSettingsCmd(this.settings);
+        } catch {
+            // ignore
+        }
+    }
+
+    toggleTheme(): void {
+        const next = this.effectiveTheme === 'dark' ? 'light' : 'dark';
+        void this.updateSettings({ theme: next });
+    }
+
+    destroy(): void {
+        this.stopPolling();
+    }
+}
+
+export const appStore = new AppStore();
