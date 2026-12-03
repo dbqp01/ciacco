@@ -190,8 +190,8 @@
         width: 100%;
         text-align: left;
         font-size: 26px;
-        font-weight: 700;
-        line-height: 1.32;
+        font-weight: 500;
+        line-height: 1.34;
         letter-spacing: -0.02em;
         color: var(--text-primary);
         padding: 4px 0;
@@ -214,9 +214,10 @@
 
     .lyric-line.active {
         opacity: 1;
-        transform: scale(1.03);
+        font-weight: 600;
+        transform: scale(1.025);
         color: var(--text-primary);
-        text-shadow: 0 2px 24px var(--accent-color-muted);
+        text-shadow: 0 2px 26px var(--accent-color-muted);
     }
 
     .unsynced-viewport {

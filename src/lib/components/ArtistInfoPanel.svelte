@@ -142,7 +142,7 @@
     .np-artist-info {
         height: 100%;
         width: 100%;
-        padding: 40px 64px 28px;
+        padding: clamp(28px, 5vw, 72px) clamp(32px, 6vw, 96px) 28px;
         overflow: hidden;
         display: flex;
     }
@@ -173,7 +173,7 @@
         border-radius: 12px;
         overflow: hidden;
         box-shadow: var(--picture-shadow-lg);
-        background: var(--bg-elevated);
+        background: var(--bg-cover);
     }
 
     .artist-picture img {
@@ -189,14 +189,14 @@
         display: grid;
         place-items: center;
         color: var(--text-muted);
-        background: linear-gradient(135deg, var(--accent-color-subtle), var(--bg-elevated));
+        background: linear-gradient(135deg, var(--accent-soft), var(--bg-cover));
     }
 
     .artist-name {
-        font-size: 24px;
-        font-weight: 700;
+        font-size: 28px;
+        font-weight: 300;
         letter-spacing: -0.02em;
-        line-height: 1.25;
+        line-height: 1.22;
         margin-top: 6px;
     }
 
@@ -216,10 +216,10 @@
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 6px 12px;
+        padding: 6px 13px;
         border-radius: var(--radius-sm);
         background: var(--accent-color);
-        color: #ffffff;
+        color: var(--color-on-accent);
         font-size: 12.5px;
         font-weight: 500;
     }
@@ -278,8 +278,7 @@
         color: var(--text-secondary);
         padding: 14px 16px;
         border-radius: var(--radius-md);
-        background: color-mix(in srgb, var(--bg-side-pane) 75%, transparent);
-        border: 1px solid var(--border-subtle);
+        background: color-mix(in oklab, var(--bg-side-pane) 70%, transparent);
     }
 
     .similar-grid {
@@ -295,13 +294,11 @@
         gap: 8px;
         padding: 10px 8px;
         border-radius: var(--radius-md);
-        background: color-mix(in srgb, var(--bg-side-pane) 68%, transparent);
-        border: 1px solid var(--border-subtle);
+        background: color-mix(in oklab, var(--bg-side-pane) 60%, transparent);
     }
 
     .similar-card:hover {
         background: var(--bg-hover);
-        border-color: var(--accent-color);
         transform: translateY(-2px);
     }
 

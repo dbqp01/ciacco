@@ -295,8 +295,8 @@
     }
 
     .count-accent {
-        font-size: 13px;
-        font-weight: 700;
+        font-size: 14px;
+        font-weight: 500;
         color: var(--accent-color);
     }
 
@@ -313,8 +313,9 @@
     }
 
     h1 {
-        font-size: 15px;
-        font-weight: 500;
+        font-size: 16px;
+        font-weight: 300;
+        letter-spacing: -0.005em;
         color: var(--text-secondary);
     }
 

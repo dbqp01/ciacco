@@ -14,12 +14,17 @@
     let reducedMotion = $state(false);
     let smoothed = new Float32Array(BIN_COUNT);
 
-    function getAccent(): string {
-        if (typeof window === 'undefined') return '#1d7dd4';
-        return (
-            getComputedStyle(document.documentElement).getPropertyValue('--accent-color').trim() ||
-            '#1d7dd4'
-        );
+    function getThemeColors(): { accent: string; accentSoft: string } {
+        if (typeof window === 'undefined') {
+            return { accent: '#4883e0', accentSoft: 'rgba(72, 131, 224, 0.14)' };
+        }
+        const styles = getComputedStyle(document.documentElement);
+        return {
+            accent: styles.getPropertyValue('--accent-color').trim() || '#4883e0',
+            accentSoft:
+                styles.getPropertyValue('--accent-color-muted').trim() ||
+                'rgba(72, 131, 224, 0.19)',
+        };
     }
 
     function drawSpectrum(bins: Float32Array) {
@@ -40,7 +45,7 @@
         if (!ctx) return;
         ctx.clearRect(0, 0, w, h);
 
-        const accent = getAccent();
+        const { accent, accentSoft } = getThemeColors();
         const padX = 20 * dpr;
         const padBottom = 18 * dpr;
         const usableW = Math.max(1, w - padX * 2);
@@ -51,7 +56,7 @@
         // Bars
         const grad = ctx.createLinearGradient(0, h - padBottom - maxBarH, 0, h - padBottom);
         grad.addColorStop(0, accent);
-        grad.addColorStop(1, 'rgba(255, 255, 255, 0.14)');
+        grad.addColorStop(1, accentSoft);
 
         ctx.fillStyle = grad;
         for (let i = 0; i < BIN_COUNT; i++) {

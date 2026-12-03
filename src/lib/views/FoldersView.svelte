@@ -376,7 +376,6 @@
 
     .folder-pane {
         background: var(--bg-side-pane);
-        border-right: 1px solid var(--border-subtle);
         display: flex;
         flex-direction: column;
         height: 100%;
@@ -398,14 +397,15 @@
     }
 
     .pane-count {
-        font-size: 13px;
-        font-weight: 700;
+        font-size: 14px;
+        font-weight: 500;
         color: var(--accent-color);
     }
 
     .pane-title {
-        font-size: 14px;
-        font-weight: 500;
+        font-size: 15px;
+        font-weight: 300;
+        letter-spacing: -0.005em;
         color: var(--text-secondary);
     }
 

@@ -276,7 +276,6 @@
 
     .sidebar-col {
         background: var(--bg-side-pane);
-        border-right: 1px solid var(--border-subtle);
         padding: 14px 10px;
         display: flex;
         flex-direction: column;
@@ -292,20 +291,22 @@
     }
 
     .pane-count {
-        font-size: 13px;
-        font-weight: 700;
+        font-size: 14px;
+        font-weight: 500;
         color: var(--accent-color);
     }
 
     .pane-title {
-        font-size: 14px;
-        font-weight: 500;
+        font-size: 15px;
+        font-weight: 300;
+        letter-spacing: -0.005em;
         color: var(--text-secondary);
     }
 
     h2 {
-        font-size: 17px;
-        font-weight: 700;
+        font-size: 20px;
+        font-weight: 300;
+        letter-spacing: -0.015em;
     }
 
     .sub {
@@ -340,7 +341,7 @@
         height: 32px;
         border-radius: var(--radius-sm);
         background: var(--accent-color);
-        color: #ffffff;
+        color: var(--color-on-accent);
         display: grid;
         place-items: center;
         flex-shrink: 0;
@@ -412,7 +413,7 @@
     }
 
     .del-btn:hover {
-        color: #ef4444;
+        color: var(--color-danger);
     }
 
     .detail-col {
@@ -462,9 +463,9 @@
         padding: 5px 14px;
         border-radius: 999px;
         background: var(--accent-color);
-        color: #ffffff;
+        color: var(--color-on-accent);
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
     }
 
     .shuffle-icon {
@@ -627,7 +628,7 @@
 
     .rm-btn:hover {
         background: var(--bg-active);
-        color: #ef4444;
+        color: var(--color-danger);
     }
 
     .empty {

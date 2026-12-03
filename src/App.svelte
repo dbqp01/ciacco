@@ -35,6 +35,7 @@
 
     $effect(() => {
         void appStore.effectiveTheme;
+        void appStore.themePresetId;
         void appStore.activeAccentColor;
         appStore.applyThemeToDom();
     });

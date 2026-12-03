@@ -175,13 +175,12 @@
         display: flex;
         align-items: stretch;
         background: var(--bg-header);
-        border-bottom: 1px solid var(--border-subtle);
         flex-shrink: 0;
         z-index: 40;
     }
 
     .brand {
-        width: 44px;
+        width: 46px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -192,17 +191,18 @@
     .nav-tabs {
         display: flex;
         align-items: stretch;
-        gap: 2px;
+        gap: 0;
     }
 
     .nav-tab {
         position: relative;
         display: flex;
         align-items: center;
-        padding: 0 18px;
+        padding: 0 20px;
         font-size: 13.5px;
         font-weight: 400;
-        color: var(--text-secondary);
+        letter-spacing: 0.005em;
+        color: var(--text-muted);
         border-bottom: 2px solid transparent;
     }
 
@@ -213,7 +213,7 @@
 
     .nav-tab.active {
         color: var(--text-primary);
-        font-weight: 600;
+        font-weight: 500;
         border-bottom-color: var(--accent-color);
     }
 
@@ -233,13 +233,13 @@
         position: relative;
         display: flex;
         align-items: center;
-        width: 210px;
-        margin-right: 6px;
+        width: 212px;
+        margin-right: 8px;
     }
 
     .search-box :global(.search-icon) {
         position: absolute;
-        left: 9px;
+        left: 10px;
         color: var(--text-muted);
         pointer-events: none;
     }
@@ -247,10 +247,10 @@
     .search-input {
         width: 100%;
         height: 28px;
-        padding: 0 24px 0 28px;
+        padding: 0 24px 0 30px;
         border-radius: 999px;
-        border: 1px solid var(--border-subtle);
-        background: var(--bg-primary);
+        border: 1px solid transparent;
+        background: var(--bg-input);
         font-size: 12px;
         color: var(--text-primary);
         outline: none;
@@ -259,8 +259,13 @@
             background-color 150ms var(--ease-out-quart);
     }
 
+    .search-input:hover {
+        background: var(--bg-elevated);
+    }
+
     .search-input:focus {
-        border-color: var(--accent-color);
+        background: var(--bg-elevated);
+        border-color: var(--accent-ring);
     }
 
     .search-input::placeholder {
@@ -321,7 +326,7 @@
 
     .win-btn.close:hover {
         background: var(--color-danger);
-        color: var(--color-on-accent);
+        color: var(--color-on-danger);
     }
 
     @media (max-width: 980px) {

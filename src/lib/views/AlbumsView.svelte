@@ -287,14 +287,15 @@
     }
 
     .pane-count {
-        font-size: 13px;
-        font-weight: 700;
+        font-size: 14px;
+        font-weight: 500;
         color: var(--accent-color);
     }
 
     .pane-title {
-        font-size: 14px;
-        font-weight: 500;
+        font-size: 15px;
+        font-weight: 300;
+        letter-spacing: -0.005em;
         color: var(--text-secondary);
     }
 
@@ -330,8 +331,8 @@
     }
 
     .album-card.selected {
-        background: var(--accent-color-subtle);
-        border-color: var(--accent-color);
+        background: var(--accent-soft);
+        border-color: var(--accent-ring);
     }
 
     .cover-wrap {
@@ -370,7 +371,7 @@
 
     .album-title {
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 500;
         color: var(--text-primary);
         line-height: 1.3;
     }
@@ -387,15 +388,13 @@
         min-width: 0;
         overflow: hidden;
         background: var(--bg-side-pane);
-        border-left: 1px solid var(--border-subtle);
     }
 
     .album-hero {
         display: flex;
         align-items: center;
         gap: 16px;
-        padding: 18px 18px 16px;
-        border-bottom: 1px solid var(--border-subtle);
+        padding: 20px 18px 16px;
         flex-shrink: 0;
     }
 
@@ -408,9 +407,9 @@
     }
 
     h2 {
-        font-size: 17px;
-        font-weight: 700;
-        letter-spacing: -0.01em;
+        font-size: 19px;
+        font-weight: 300;
+        letter-spacing: -0.015em;
         overflow-wrap: break-word;
         min-width: 0;
     }

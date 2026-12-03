@@ -357,12 +357,10 @@
 
     .pane-side {
         background: var(--bg-side-pane);
-        border-right: 1px solid var(--border-subtle);
     }
 
     .pane-right {
-        border-right: none;
-        border-left: 1px solid var(--border-subtle);
+        background: var(--bg-side-pane);
     }
 
     .pane-center {
@@ -378,14 +376,15 @@
     }
 
     .pane-count {
-        font-size: 13px;
-        font-weight: 700;
+        font-size: 14px;
+        font-weight: 500;
         color: var(--accent-color);
     }
 
     .pane-title {
-        font-size: 14px;
-        font-weight: 500;
+        font-size: 15px;
+        font-weight: 300;
+        letter-spacing: -0.005em;
         color: var(--text-secondary);
     }
 
@@ -469,10 +468,10 @@
     }
 
     .letter-header {
-        font-size: 15px;
-        font-weight: 700;
+        font-size: 16px;
+        font-weight: 300;
         color: var(--accent-color);
-        padding: 10px 8px 4px;
+        padding: 12px 8px 4px;
     }
 
     .list-row {
@@ -534,8 +533,8 @@
     }
 
     .album-tile.selected {
-        background: var(--accent-color-subtle);
-        border-color: var(--accent-color);
+        background: var(--accent-soft);
+        border-color: var(--accent-ring);
     }
 
     .cover-box {
@@ -544,7 +543,7 @@
 
     .album-title {
         font-size: 12.5px;
-        font-weight: 600;
+        font-weight: 500;
         color: var(--text-primary);
         line-height: 1.3;
     }

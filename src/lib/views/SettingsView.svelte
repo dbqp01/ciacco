@@ -1,6 +1,7 @@
 <script lang="ts">
     import { Select, Switch } from 'bits-ui';
     import { ArrowLeft, Check, ChevronDown, FolderPlus, RefreshCw, Trash2 } from 'lucide-svelte';
+    import { THEME_PRESETS } from '../color';
     import { appStore } from '../stores/app.svelte';
 
     interface Props {
@@ -12,14 +13,14 @@
     let newFolderPath = $state('');
 
     const accentSwatches = [
-        '#1d7dd4',
-        '#7c3aed',
-        '#ec4899',
-        '#e11d48',
-        '#f97316',
-        '#eab308',
+        '#4883e0',
+        '#6260e3',
+        '#f0266f',
+        '#f5004a',
+        '#f78f1e',
         '#10b981',
-        '#06b6d4',
+        '#3fdcdd',
+        '#88c0d0',
     ];
 
     const themeItems = [
@@ -118,9 +119,35 @@
         <div class="card">
             <h2>Appearance</h2>
 
+            <div class="preset-block">
+                <div class="label">Theme preset</div>
+                <div class="desc">Authentic Dopamine color palettes with calibrated surface depth.</div>
+                <div class="preset-grid" role="radiogroup" aria-label="Theme preset">
+                    {#each THEME_PRESETS as preset (preset.id)}
+                        {@const isActive = appStore.themePresetId === preset.id}
+                        <button
+                            class="preset-chip"
+                            class:active={isActive}
+                            role="radio"
+                            aria-checked={isActive}
+                            onclick={() => appStore.setThemePreset(preset.id)}
+                        >
+                            <span
+                                class="preset-orb"
+                                style="background: linear-gradient(135deg, {preset.primaryColor}, {preset.secondaryColor})"
+                            ></span>
+                            <span class="preset-meta">
+                                <span class="preset-name">{preset.name}</span>
+                                <span class="preset-desc truncate">{preset.description}</span>
+                            </span>
+                        </button>
+                    {/each}
+                </div>
+            </div>
+
             <div class="setting-row">
                 <div>
-                    <div class="label">Theme</div>
+                    <div class="label">Color mode</div>
                     <div class="desc">Choose dark, light, or follow your OS theme.</div>
                 </div>
                 <Select.Root
@@ -367,44 +394,104 @@
         padding: 5px 10px;
         border-radius: var(--radius-sm);
         background: var(--bg-side-pane);
-        border: 1px solid var(--border-subtle);
         color: var(--text-secondary);
         font-size: 12.5px;
     }
 
     .back-btn:hover {
         color: var(--text-primary);
-        border-color: var(--accent-color);
+        background: var(--bg-elevated);
     }
 
     .status-pill {
         margin-left: auto;
         font-size: 12px;
         color: var(--accent-color);
-        background: var(--accent-color-subtle);
+        background: var(--accent-soft);
         padding: 3px 10px;
         border-radius: 999px;
     }
 
     h1 {
-        font-size: 20px;
-        font-weight: 700;
+        font-size: 24px;
+        font-weight: 300;
         letter-spacing: -0.02em;
     }
 
     h2 {
-        font-size: 14.5px;
-        font-weight: 600;
+        font-size: 15.5px;
+        font-weight: 400;
+        letter-spacing: -0.01em;
     }
 
     .card {
         background: var(--bg-side-pane);
-        border: 1px solid var(--border-subtle);
         border-radius: var(--radius-md);
-        padding: 16px 18px;
+        padding: 18px 20px;
         display: flex;
         flex-direction: column;
-        gap: 12px;
+        gap: 14px;
+    }
+
+    .preset-block {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-top: 10px;
+        border-top: 1px solid var(--border-subtle);
+    }
+
+    .preset-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+        gap: 8px;
+        margin-top: 8px;
+    }
+
+    .preset-chip {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 11px;
+        border-radius: var(--radius-md);
+        background: var(--bg-primary);
+        border: 1px solid transparent;
+        text-align: left;
+    }
+
+    .preset-chip:hover {
+        background: var(--bg-elevated);
+    }
+
+    .preset-chip.active {
+        background: var(--accent-soft);
+        border-color: var(--accent-ring);
+    }
+
+    .preset-orb {
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        box-shadow: var(--shadow-sm);
+    }
+
+    .preset-meta {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        gap: 1px;
+    }
+
+    .preset-name {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--text-primary);
+    }
+
+    .preset-desc {
+        font-size: 11px;
+        color: var(--text-muted);
     }
 
     .card-head {
@@ -555,13 +642,16 @@
         width: 16px;
         height: 16px;
         border-radius: 50%;
-        background: var(--color-on-accent);
+        background: var(--text-secondary);
         transform: translateX(0);
-        transition: transform 180ms var(--ease-out-quart);
+        transition:
+            transform 180ms var(--ease-out-quart),
+            background-color 180ms var(--ease-out-quart);
     }
 
     .setting-row :global(.dp-switch[data-state='checked'] .dp-switch-thumb) {
         transform: translateX(16px);
+        background: var(--color-on-accent);
     }
 
     .swatches {

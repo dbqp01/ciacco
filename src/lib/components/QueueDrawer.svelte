@@ -73,8 +73,8 @@
     .queue-drawer {
         width: 310px;
         flex-shrink: 0;
-        background: color-mix(in srgb, var(--bg-side-pane) 92%, transparent);
-        backdrop-filter: blur(18px);
+        background: color-mix(in oklab, var(--bg-side-pane) 92%, transparent);
+        backdrop-filter: blur(20px);
         border-left: 1px solid var(--border-subtle);
         display: flex;
         flex-direction: column;
@@ -87,13 +87,13 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 14px 14px 12px;
-        border-bottom: 1px solid var(--border-subtle);
+        padding: 16px 14px 12px;
     }
 
     h3 {
-        font-size: 14px;
-        font-weight: 600;
+        font-size: 16px;
+        font-weight: 400;
+        letter-spacing: -0.01em;
     }
 
     .sub {

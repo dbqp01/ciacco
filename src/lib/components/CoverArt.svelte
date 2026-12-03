@@ -53,7 +53,7 @@
     .cover-art {
         position: relative;
         overflow: hidden;
-        background: var(--bg-elevated);
+        background: var(--bg-cover);
         flex-shrink: 0;
         aspect-ratio: 1 / 1;
         contain: strict;
@@ -102,8 +102,8 @@
         color: var(--text-muted);
         background: linear-gradient(
             135deg,
-            var(--accent-color-subtle),
-            var(--bg-elevated) 75%
+            var(--accent-soft) 0%,
+            var(--bg-cover) 72%
         );
     }
 </style>

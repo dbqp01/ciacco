@@ -23,8 +23,8 @@
     let cachedW = 0;
     let cachedH = 0;
     let cachedDpr = 1;
-    let cachedAccent = '#1d7dd4';
-    let cachedTrackColor = 'rgba(255,255,255,0.14)';
+    let cachedAccent = '#4883e0';
+    let cachedTrackColor = 'rgba(255,255,255,0.13)';
 
     let displayPositionMs = $derived(
         isDragging ? dragRatio * Math.max(durationMs, 1) : positionMs,
@@ -39,9 +39,9 @@
     function refreshCachedColors() {
         if (typeof window === 'undefined') return;
         const styles = getComputedStyle(document.documentElement);
-        cachedAccent = styles.getPropertyValue('--accent-color').trim() || '#1d7dd4';
+        cachedAccent = styles.getPropertyValue('--accent-color').trim() || '#4883e0';
         cachedTrackColor =
-            styles.getPropertyValue('--border-strong').trim() || 'rgba(255,255,255,0.14)';
+            styles.getPropertyValue('--border-strong').trim() || 'rgba(255,255,255,0.13)';
     }
 
     function syncCanvasSize() {
@@ -147,9 +147,10 @@
         };
     });
 
-    // Refresh cached CSS vars ONLY when theme or accent color changes
+    // Refresh cached CSS vars ONLY when theme, preset, or accent color changes
     $effect(() => {
         void appStore.effectiveTheme;
+        void appStore.themePresetId;
         void appStore.activeAccentColor;
         refreshCachedColors();
         untrack(() => {

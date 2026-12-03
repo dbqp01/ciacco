@@ -27,6 +27,11 @@ import {
     updateDiscordPresenceCmd,
     updateSettingsCmd,
 } from '../api';
+import {
+    calibrateAccentTokens,
+    getThemePreset,
+    type ThemePresetId,
+} from '../color';
 import type {
     Album,
     AppSettings,
@@ -46,10 +51,11 @@ import type {
 
 const CUSTOM_PLAYLISTS_KEY = 'dopamine.customPlaylists.v1';
 const SETTINGS_STORAGE_KEY = 'dopamine.settings.v1';
+const THEME_PRESET_STORAGE_KEY = 'dopamine.themePreset.v1';
 
 const DEFAULT_SETTINGS: AppSettings = {
     theme: 'dark',
-    accentColor: '#1d7dd4',
+    accentColor: '#4883e0',
     followAlbumCoverColor: true,
     volume: 0.75,
     enableDiscordRichPresence: true,
@@ -133,6 +139,9 @@ class AppStore {
 
     // Settings & Theme
     settings = $state<AppSettings>({ ...DEFAULT_SETTINGS });
+    themePresetId = $state<ThemePresetId>(
+        loadStoredJson<ThemePresetId>(THEME_PRESET_STORAGE_KEY, 'dopamine'),
+    );
     dynamicAccentColor = $state<string | null>(null);
     systemPrefersDark = $state(
         typeof window !== 'undefined' && window.matchMedia
@@ -269,8 +278,55 @@ class AppStore {
     applyThemeToDom(): void {
         if (typeof document === 'undefined') return;
         const root = document.documentElement;
-        root.dataset.theme = this.effectiveTheme;
-        root.style.setProperty('--accent-color', this.activeAccentColor);
+        const mode = this.effectiveTheme;
+        const preset = getThemePreset(this.themePresetId);
+        const surfaces = mode === 'dark' ? preset.dark : preset.light;
+        const isDynamic = Boolean(this.settings.followAlbumCoverColor && this.dynamicAccentColor);
+
+        root.dataset.theme = mode;
+        root.dataset.preset = preset.id;
+
+        // Apply preset neutral surface & ink hierarchy
+        root.style.setProperty('--bg-primary', surfaces.bgPrimary);
+        root.style.setProperty('--bg-side-pane', surfaces.bgSidePane);
+        root.style.setProperty('--bg-header', surfaces.bgHeader);
+        root.style.setProperty('--bg-footer', surfaces.bgFooter);
+        root.style.setProperty('--bg-elevated', surfaces.bgElevated);
+        root.style.setProperty('--bg-input', surfaces.bgInput);
+        root.style.setProperty('--bg-cover', surfaces.bgCover);
+        root.style.setProperty('--bg-hover', surfaces.bgHover);
+        root.style.setProperty('--bg-active', surfaces.bgActive);
+        root.style.setProperty('--text-primary', surfaces.textPrimary);
+        root.style.setProperty('--text-secondary', surfaces.textSecondary);
+        root.style.setProperty('--text-muted', surfaces.textMuted);
+        root.style.setProperty('--border-subtle', surfaces.borderSubtle);
+        root.style.setProperty('--border-strong', surfaces.borderStrong);
+
+        // Perceptually calibrate accent & derived interactive tokens in OKLCH
+        const tokens = calibrateAccentTokens(this.activeAccentColor, mode, {
+            isDynamicCover: isDynamic,
+            presetGradient:
+                this.settings.accentColor.toLowerCase() === preset.accentColor.toLowerCase()
+                    ? [preset.primaryColor, preset.secondaryColor]
+                    : undefined,
+        });
+
+        root.style.setProperty('--accent-color', tokens.accent);
+        root.style.setProperty('--accent-color-hover', tokens.accentHover);
+        root.style.setProperty('--accent-soft', tokens.accentSoft);
+        root.style.setProperty('--accent-color-subtle', tokens.accentSoft);
+        root.style.setProperty('--accent-color-muted', tokens.accentMuted);
+        root.style.setProperty('--accent-ring', tokens.accentRing);
+        root.style.setProperty('--color-on-accent', tokens.onAccent);
+        root.style.setProperty('--accent-gradient-start', tokens.gradientStart);
+        root.style.setProperty('--accent-gradient-end', tokens.gradientEnd);
+    }
+
+    setThemePreset(id: ThemePresetId): void {
+        const preset = getThemePreset(id);
+        this.themePresetId = preset.id;
+        saveStoredJson(THEME_PRESET_STORAGE_KEY, preset.id);
+        void this.updateSettings({ accentColor: preset.accentColor });
     }
 
     async loadLibrary(): Promise<void> {

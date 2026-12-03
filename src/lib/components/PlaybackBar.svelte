@@ -290,8 +290,8 @@
     }
 
     .playback-pane.translucent {
-        background: color-mix(in srgb, var(--bg-footer) 74%, transparent);
-        backdrop-filter: blur(18px);
+        background: color-mix(in oklab, var(--bg-footer) 62%, transparent);
+        backdrop-filter: blur(22px) saturate(1.2);
     }
 
     .controls-row {
@@ -368,13 +368,13 @@
 
     .track-title {
         font-size: 13.5px;
-        font-weight: 600;
+        font-weight: 500;
         color: var(--text-primary);
     }
 
     .track-title.muted {
         color: var(--text-secondary);
-        font-weight: 500;
+        font-weight: 400;
     }
 
     .track-artist {

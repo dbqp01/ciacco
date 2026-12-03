@@ -275,20 +275,20 @@
 
     .backdrop-img {
         position: absolute;
-        inset: -48px;
+        inset: -64px;
         background-position: center;
         background-size: cover;
         background-repeat: no-repeat;
-        filter: blur(48px) brightness(0.32) saturate(1.18);
-        transform: scale(1.08);
+        filter: blur(56px) brightness(0.54) saturate(1.32);
+        transform: scale(1.1);
         transition:
-            background-image 480ms ease,
-            filter 240ms ease;
+            background-image 520ms ease,
+            filter 260ms ease;
     }
 
     .backdrop-img.light {
-        filter: blur(48px) brightness(1.05) saturate(1.1);
-        opacity: 0.32;
+        filter: blur(56px) brightness(1.06) saturate(1.22);
+        opacity: 0.24;
     }
 
     .backdrop-fallback {
@@ -297,19 +297,25 @@
         background: radial-gradient(
             circle at 30% 30%,
             var(--accent-color-muted),
-            var(--bg-primary) 70%
+            var(--bg-primary) 72%
         );
     }
 
     .backdrop-scrim {
         position: absolute;
         inset: 0;
-        background: linear-gradient(
-            180deg,
-            var(--scrim-top) 0%,
-            var(--scrim-mid) 50%,
-            var(--scrim-bot) 100%
-        );
+        background:
+            radial-gradient(
+                ellipse 75% 65% at 50% 44%,
+                var(--scrim-radial-center) 0%,
+                var(--scrim-radial-edge) 100%
+            ),
+            linear-gradient(
+                180deg,
+                var(--scrim-top) 0%,
+                var(--scrim-mid) 46%,
+                var(--scrim-bot) 100%
+            );
     }
 
     /* Floating top bar */
@@ -348,7 +354,7 @@
 
     .square-btn.close:hover {
         background: var(--color-danger);
-        color: var(--color-on-accent);
+        color: var(--color-on-danger);
     }
 
     .np-workspace {
@@ -383,8 +389,9 @@
     }
 
     .nothing-playing h2 {
-        font-size: 22px;
-        font-weight: 700;
+        font-size: 24px;
+        font-weight: 300;
+        letter-spacing: -0.015em;
         color: var(--text-primary);
     }
 
@@ -393,9 +400,9 @@
         padding: 8px 18px;
         border-radius: 999px;
         background: var(--accent-color);
-        color: #ffffff;
+        color: var(--color-on-accent);
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 500;
     }
 
     .return-btn:hover {
@@ -408,20 +415,20 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 32px 72px;
+        padding: clamp(32px, 6vw, 96px);
         overflow: hidden;
     }
 
     .showcase-inner {
         display: flex;
         align-items: flex-end;
-        gap: 44px;
-        max-width: 980px;
+        gap: clamp(28px, 4vw, 52px);
+        max-width: 1020px;
         width: 100%;
     }
 
     .showcase-cover {
-        --cover-size: clamp(220px, min(32vw, 52vh), 360px);
+        --cover-size: clamp(220px, min(32vw, 52vh), 372px);
         width: var(--cover-size);
         height: var(--cover-size);
         flex-shrink: 0;
@@ -438,25 +445,26 @@
         display: flex;
         flex-direction: column;
         gap: 8px;
-        padding-bottom: 6px;
+        padding-bottom: 8px;
     }
 
     .sc-title {
-        font-size: clamp(26px, 3.2vw, 40px);
-        font-weight: 700;
+        font-size: clamp(28px, 3.6vw, 44px);
+        font-weight: 300;
         letter-spacing: -0.025em;
-        line-height: 1.15;
+        line-height: 1.14;
         color: var(--text-primary);
     }
 
     .sc-artist {
-        font-size: clamp(16px, 1.8vw, 22px);
+        font-size: clamp(17px, 1.9vw, 23px);
         font-weight: 400;
         color: var(--text-secondary);
     }
 
     .sc-album {
         font-size: 14px;
+        font-weight: 400;
         color: var(--text-muted);
     }
 
@@ -497,15 +505,15 @@
         min-height: 0;
         display: flex;
         flex-direction: row;
-        gap: 48px;
-        padding: 36px 64px 20px;
-        max-width: 1180px;
+        gap: clamp(32px, 4.5vw, 56px);
+        padding: clamp(28px, 5vw, 72px) clamp(32px, 6vw, 96px) 24px;
+        max-width: 1220px;
         width: 100%;
         margin: 0 auto;
     }
 
     .lyrics-left {
-        --lcover-size: clamp(180px, min(24vw, 38vh), 280px);
+        --lcover-size: clamp(180px, min(24vw, 38vh), 288px);
         flex: 0 0 var(--lcover-size);
         width: var(--lcover-size);
         display: flex;
@@ -522,20 +530,21 @@
     .source-badge {
         display: inline-flex;
         align-self: flex-start;
-        font-size: 11.5px;
-        font-weight: 600;
+        font-size: 11px;
+        font-weight: 500;
+        letter-spacing: 0.01em;
         color: var(--accent-color);
-        background: var(--accent-color-subtle);
-        padding: 3px 9px;
+        background: var(--accent-soft);
+        padding: 3px 10px;
         border-radius: 999px;
         margin-top: 4px;
     }
 
     .lyrics-title {
-        font-size: 20px;
-        font-weight: 700;
+        font-size: 22px;
+        font-weight: 300;
         letter-spacing: -0.02em;
-        line-height: 1.25;
+        line-height: 1.24;
     }
 
     .lyrics-artist {
@@ -556,7 +565,7 @@
         min-height: 0;
         display: flex;
         flex-direction: column;
-        padding: 24px 48px 16px;
+        padding: 24px clamp(32px, 6vw, 72px) 16px;
     }
 
     .viz-caption {
@@ -565,8 +574,8 @@
     }
 
     .viz-title {
-        font-size: 22px;
-        font-weight: 700;
+        font-size: 24px;
+        font-weight: 300;
         letter-spacing: -0.02em;
     }
 
@@ -585,7 +594,7 @@
         position: fixed;
         inset: 0;
         z-index: 100;
-        background: rgba(0, 0, 0, 0.86);
+        background: var(--lightbox-bg);
         display: grid;
         place-items: center;
         cursor: zoom-out;
