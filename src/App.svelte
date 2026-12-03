@@ -223,36 +223,47 @@
 <style>
     .app-shell {
         width: 100%;
+        max-width: 100%;
+        min-width: 0;
         height: 100%;
         display: flex;
         flex-direction: column;
         overflow: hidden;
+        overflow-x: clip;
         background: var(--bg-primary);
     }
 
     .workspace {
         flex: 1;
         min-height: 0;
+        min-width: 0;
+        max-width: 100%;
         display: flex;
         overflow: hidden;
+        overflow-x: clip;
     }
 
     .main-stage {
         flex: 1;
         min-width: 0;
+        max-width: 100%;
         height: 100%;
         display: flex;
         flex-direction: column;
         overflow: hidden;
+        overflow-x: clip;
         background: var(--bg-primary);
     }
 
     .stage-view {
         flex: 1;
         min-height: 0;
+        min-width: 0;
         height: 100%;
         width: 100%;
+        max-width: 100%;
         overflow: hidden;
+        overflow-x: clip;
     }
 
     .error-banner {

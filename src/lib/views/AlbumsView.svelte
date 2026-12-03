@@ -653,6 +653,9 @@
         .albums-split {
             display: flex;
             flex-direction: column;
+            overflow-x: clip;
+            max-width: 100%;
+            min-width: 0;
         }
 
         .albums-split:not(.mobile-detail) .detail-pane {
@@ -664,22 +667,23 @@
         }
 
         .pane-head {
-            padding: 10px 14px 8px;
+            padding: 12px 16px 8px;
         }
 
         .grid-scroll {
-            padding: 4px 12px 20px;
+            padding: 4px 16px 24px;
+            overflow-x: clip;
         }
 
         .album-grid {
-            grid-template-columns: repeat(2, 1fr);
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 12px 10px;
         }
 
         .skeleton-grid {
-            grid-template-columns: repeat(2, 1fr);
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 12px 10px;
-            padding: 4px 12px 20px;
+            padding: 4px 16px 24px;
         }
 
         .mobile-back-bar {

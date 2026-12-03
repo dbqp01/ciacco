@@ -13,6 +13,7 @@
     "dependencies": {
         "@tanstack/svelte-virtual": "^3.13.57",
         "@tauri-apps/api": "^2.13.0",
+        "@tauri-apps/plugin-dialog": "^2.9.0",
         "@tauri-apps/plugin-opener": "^2.7.3",
         "bits-ui": "^2.22.0",
         "lucide-svelte": "^1.0.1"

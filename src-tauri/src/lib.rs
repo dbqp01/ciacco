@@ -3,9 +3,7 @@ pub mod db;
 pub mod integrations;
 pub mod models;
 
-#[cfg(not(target_os = "android"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "android"))]
 use std::process::Command;
 use std::sync::Mutex;
@@ -21,8 +19,8 @@ use crate::audio::AudioEngine;
 use crate::db::{Database, Indexer};
 use crate::integrations::Integrations;
 use crate::models::{
-    Album, AppSettings, Artist, ArtistInfo, EqSettings, Folder, Genre, LyricsResult, PlaybackState,
-    Playlist, Track, VisualizerData,
+    Album, AppSettings, Artist, ArtistInfo, DirectoryEntry, DirectoryListing, EqSettings, Folder,
+    Genre, LyricsResult, PlaybackState, Playlist, Track, VisualizerData,
 };
 
 pub struct AppState {
@@ -358,6 +356,155 @@ fn is_mobile() -> bool {
     cfg!(target_os = "android") || cfg!(target_os = "ios")
 }
 
+fn build_quick_paths() -> Vec<DirectoryEntry> {
+    let mut quick = Vec::new();
+
+    #[cfg(target_os = "android")]
+    {
+        let candidates = [
+            ("Storage", "/storage/emulated/0"),
+            ("Music", "/storage/emulated/0/Music"),
+            ("Download", "/storage/emulated/0/Download"),
+            ("Syncthing", "/storage/emulated/0/Syncthing"),
+        ];
+        for (name, raw) in candidates {
+            let p = Path::new(raw);
+            if p.is_dir() {
+                quick.push(DirectoryEntry {
+                    name: name.to_string(),
+                    path: raw.to_string(),
+                });
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let candidates: [(&str, Option<PathBuf>); 3] = [
+            ("Music", dirs::audio_dir()),
+            ("Home", dirs::home_dir()),
+            ("Downloads", dirs::download_dir()),
+        ];
+        for (name, maybe_path) in candidates {
+            if let Some(p) = maybe_path {
+                if p.is_dir() {
+                    quick.push(DirectoryEntry {
+                        name: name.to_string(),
+                        path: p.to_string_lossy().into_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    quick
+}
+
+fn default_browse_root() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        PathBuf::from("/storage/emulated/0")
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        dirs::home_dir().unwrap_or_else(|| {
+            if cfg!(windows) {
+                PathBuf::from("C:\\")
+            } else {
+                PathBuf::from("/")
+            }
+        })
+    }
+}
+
+fn list_directory_entries_impl(path: Option<String>) -> Result<DirectoryListing, String> {
+    let requested = path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_browse_root);
+
+    if !requested.exists() {
+        return Err(format!("Directory does not exist: {}", requested.display()));
+    }
+    if !requested.is_dir() {
+        return Err(format!("Path is not a directory: {}", requested.display()));
+    }
+
+    let read_dir = std::fs::read_dir(&requested)
+        .map_err(|e| format!("Cannot read directory {}: {e}", requested.display()))?;
+
+    let mut entries = Vec::new();
+    for item in read_dir {
+        let Ok(entry) = item else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let entry_path = entry.path();
+        let is_dir = entry
+            .file_type()
+            .map(|ft| ft.is_dir() || (ft.is_symlink() && entry_path.is_dir()))
+            .unwrap_or_else(|_| entry_path.is_dir());
+        if !is_dir {
+            continue;
+        }
+        entries.push(DirectoryEntry {
+            name,
+            path: entry_path.to_string_lossy().into_owned(),
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let current_path = requested.to_string_lossy().into_owned();
+
+    #[cfg(target_os = "android")]
+    let parent_path = {
+        const ANDROID_ROOT: &str = "/storage/emulated/0";
+        let trimmed = current_path.trim_end_matches('/');
+        if trimmed == ANDROID_ROOT || trimmed.is_empty() {
+            None
+        } else {
+            requested.parent().and_then(|p| {
+                let p_str = p.to_string_lossy().into_owned();
+                if p_str == ANDROID_ROOT || p_str.starts_with(&format!("{ANDROID_ROOT}/")) {
+                    Some(p_str)
+                } else {
+                    None
+                }
+            })
+        }
+    };
+
+    #[cfg(not(target_os = "android"))]
+    let parent_path = requested
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned());
+
+    Ok(DirectoryListing {
+        current_path,
+        parent_path,
+        entries,
+        quick_paths: build_quick_paths(),
+    })
+}
+
+#[tauri::command]
+fn list_directory_entries(path: Option<String>) -> Result<DirectoryListing, String> {
+    list_directory_entries_impl(path)
+}
+
 #[tauri::command]
 fn reveal_in_folder(path: String) -> Result<(), String> {
     #[cfg(target_os = "android")]
@@ -534,6 +681,7 @@ pub fn run() {
     env_logger::init();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let app_data_dir = resolve_app_data_dir(app);
@@ -588,6 +736,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             is_mobile,
+            list_directory_entries,
             get_folders,
             add_folder,
             remove_folder,
@@ -630,4 +779,43 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Dopamine");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_directory_entries_sorts_subdirs_skips_hidden_and_files() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine-folder-picker-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Syncthing").join("Lossless")).unwrap();
+        std::fs::create_dir_all(base.join("ambient")).unwrap();
+        std::fs::create_dir_all(base.join(".hidden")).unwrap();
+        std::fs::write(base.join("track.flac"), b"dummy").unwrap();
+
+        let listing = list_directory_entries_impl(Some(base.to_string_lossy().into_owned()))
+            .expect("should list temp directory");
+
+        assert_eq!(listing.current_path, base.to_string_lossy());
+        assert!(listing.parent_path.is_some());
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["ambient", "Syncthing"]);
+
+        let nested = list_directory_entries_impl(Some(
+            base.join("Syncthing").to_string_lossy().into_owned(),
+        ))
+        .expect("should list nested directory");
+        assert_eq!(nested.entries.len(), 1);
+        assert_eq!(nested.entries[0].name, "Lossless");
+        assert_eq!(
+            nested.parent_path.as_deref(),
+            Some(base.to_string_lossy().as_ref())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

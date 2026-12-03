@@ -536,6 +536,8 @@
         flex-direction: column;
         gap: 6px;
         padding: 7px;
+        min-width: 0;
+        overflow: hidden;
         border-radius: var(--radius-md);
         cursor: pointer;
         border: 1px solid transparent;
@@ -716,11 +718,15 @@
 
     @media (max-width: 768px) {
         .home-view {
-            padding: 14px 14px 24px;
+            padding: 16px 16px 28px;
+            overflow-x: clip;
+            max-width: 100%;
         }
 
         .home-inner {
             gap: 20px;
+            min-width: 0;
+            max-width: 100%;
         }
 
         .hero-strip {

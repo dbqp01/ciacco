@@ -750,6 +750,9 @@
         .split-3 {
             display: flex;
             flex-direction: column;
+            overflow-x: clip;
+            max-width: 100%;
+            min-width: 0;
         }
 
         .split-3:not(.mobile-detail) .mobile-back-bar,

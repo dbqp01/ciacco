@@ -12,14 +12,17 @@
         Shuffle,
         Trash2,
     } from 'lucide-svelte';
-    import { formatDuration, formatTrackArtist } from '../api';
+    import { formatDuration, formatTrackArtist, pickNativeFolder } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
+    import FolderPickerModal from '../components/FolderPickerModal.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
+    import { isMobile } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { Folder, Track } from '../types';
 
     let newFolderPath = $state('');
     let showAddForm = $state(false);
+    let pickerOpen = $state(false);
     let currentSubPath = $state('');
     let includeSubfolders = $state(true);
     let mobileTracksOpen = $state(false);
@@ -140,17 +143,34 @@
         currentSubPath = idx >= 0 ? currentSubPath.slice(0, idx) : '';
     }
 
+    async function addAndSelectFolder(path: string) {
+        const created = await appStore.addMusicFolder(path);
+        if (created) {
+            appStore.selectedFolderPath = created.path;
+            currentSubPath = '';
+        }
+    }
+
     async function handleAddFolder(e: Event) {
         e.preventDefault();
         if (!newFolderPath.trim()) return;
         const path = newFolderPath.trim();
         newFolderPath = '';
         showAddForm = false;
-        const created = await appStore.addMusicFolder(path);
-        if (created) {
-            appStore.selectedFolderPath = created.path;
-            currentSubPath = '';
+        await addAndSelectFolder(path);
+    }
+
+    async function handleBrowseFolder() {
+        if (!isMobile()) {
+            const selected = await pickNativeFolder();
+            if (selected !== undefined) {
+                if (selected) {
+                    await addAndSelectFolder(selected);
+                }
+                return;
+            }
         }
+        pickerOpen = true;
     }
 
     function playShuffled() {
@@ -170,23 +190,23 @@
                 <span class="pane-title">Folders</span>
             </div>
             <button
-                class="add-toggle-btn"
-                title="Add music folder"
-                aria-label="Add music folder"
-                onclick={() => {
-                    showAddForm = !showAddForm;
-                }}
+                type="button"
+                class="browse-pill-btn accent-transition"
+                title="Browse music folder"
+                aria-label="Browse music folder"
+                onclick={() => void handleBrowseFolder()}
             >
-                <FolderPlus size={15} />
+                <FolderPlus size={14} />
+                <span>Browse</span>
             </button>
         </div>
 
-        {#if showAddForm || folders.length === 0}
+        {#if showAddForm}
             <form class="add-form" onsubmit={handleAddFolder}>
                 <input
                     type="text"
                     class="path-input"
-                    placeholder="C:\Users\You\Music"
+                    placeholder="/storage/emulated/0/Syncthing/Music"
                     bind:value={newFolderPath}
                 />
                 <button
@@ -200,8 +220,25 @@
         {/if}
 
         {#if folders.length === 0}
-            <div class="empty-pane">
-                No music folders added yet. Enter a folder path above to scan your collection.
+            <div class="empty-pane empty-folders">
+                <p>No music folders added yet.</p>
+                <button
+                    type="button"
+                    class="empty-browse-btn accent-transition"
+                    onclick={() => void handleBrowseFolder()}
+                >
+                    <FolderOpen size={15} />
+                    <span>Browse Folder</span>
+                </button>
+                <button
+                    type="button"
+                    class="manual-link-btn"
+                    onclick={() => {
+                        showAddForm = !showAddForm;
+                    }}
+                >
+                    {showAddForm ? 'Hide manual path' : 'Or enter path manually'}
+                </button>
             </div>
         {:else}
             <!-- Root folders selector strip -->
@@ -424,13 +461,26 @@
     </div>
 </section>
 
+<FolderPickerModal
+    open={pickerOpen}
+    onSelect={(path) => {
+        void addAndSelectFolder(path);
+    }}
+    onClose={() => {
+        pickerOpen = false;
+    }}
+/>
+
 <style>
     .folders-split {
         display: grid;
         grid-template-columns: 290px 1fr;
         height: 100%;
         width: 100%;
+        max-width: 100%;
+        min-width: 0;
         overflow: hidden;
+        overflow-x: clip;
     }
 
     .folder-pane {
@@ -438,7 +488,10 @@
         display: flex;
         flex-direction: column;
         height: 100%;
+        min-width: 0;
+        max-width: 100%;
         overflow: hidden;
+        overflow-x: clip;
     }
 
     .pane-head {
@@ -468,18 +521,57 @@
         color: var(--text-secondary);
     }
 
-    .add-toggle-btn {
-        width: 28px;
+    .browse-pill-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
         height: 28px;
+        padding: 0 10px;
         border-radius: var(--radius-sm);
-        display: grid;
-        place-items: center;
-        color: var(--text-secondary);
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+        font-size: 12px;
+        font-weight: 600;
+        flex-shrink: 0;
     }
 
-    .add-toggle-btn:hover {
-        background: var(--bg-hover);
-        color: var(--accent-color);
+    .browse-pill-btn:hover {
+        background: var(--accent-color-hover);
+    }
+
+    .empty-folders {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+    }
+
+    .empty-browse-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 16px;
+        border-radius: var(--radius-sm);
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+    .empty-browse-btn:hover {
+        background: var(--accent-color-hover);
+    }
+
+    .manual-link-btn {
+        font-size: 12px;
+        color: var(--text-muted);
+        text-decoration: underline;
+        text-underline-offset: 2px;
+    }
+
+    .manual-link-btn:hover {
+        color: var(--text-primary);
     }
 
     .add-form {
@@ -859,9 +951,16 @@
             font-size: 14px;
         }
 
-        .add-toggle-btn {
-            width: 40px;
-            height: 40px;
+        .browse-pill-btn {
+            height: 36px;
+            padding: 0 12px;
+            font-size: 13px;
+        }
+
+        .empty-browse-btn {
+            min-height: 42px;
+            padding: 0 18px;
+            font-size: 14px;
         }
 
         .root-row,

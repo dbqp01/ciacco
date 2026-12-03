@@ -1,11 +1,13 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type {
     Album,
     AppSettings,
     Artist,
     ArtistInfo,
+    DirectoryListing,
     EqSettings,
     Folder,
     Genre,
@@ -115,6 +117,45 @@ export async function addFolder(path: string): Promise<Folder> {
 
 export async function removeFolder(folderId: number): Promise<void> {
     return invoke<void>('remove_folder', { folderId });
+}
+
+export async function listDirectoryEntries(path?: string): Promise<DirectoryListing> {
+    if (!isTauriRuntime()) {
+        return {
+            currentPath: path || '/storage/emulated/0',
+            parentPath: null,
+            entries: [],
+            quickPaths: [],
+        };
+    }
+    return invoke<DirectoryListing>('list_directory_entries', { path: path ?? null });
+}
+
+/**
+ * Opens the native OS folder picker dialog on desktop via @tauri-apps/plugin-dialog.
+ * Returns:
+ * - string: selected folder path
+ * - null: user cancelled the dialog
+ * - undefined: native dialog is unavailable (caller should fall back to FolderPickerModal)
+ */
+export async function pickNativeFolder(): Promise<string | null | undefined> {
+    if (!isTauriRuntime()) return undefined;
+    try {
+        const selected = await openDialog({
+            directory: true,
+            multiple: false,
+            title: 'Select Music Folder',
+        });
+        if (typeof selected === 'string') {
+            return selected;
+        }
+        if (Array.isArray(selected)) {
+            return selected[0] ?? null;
+        }
+        return null;
+    } catch {
+        return undefined;
+    }
 }
 
 export async function indexLibrary(): Promise<number> {

@@ -9,3 +9,7 @@ export function isMobileViewport(): boolean {
     if (typeof window === 'undefined') return isAndroidUA;
     return window.matchMedia('(max-width: 768px)').matches;
 }
+
+export function isMobile(): boolean {
+    return isAndroidUA || isMobileViewport();
+}

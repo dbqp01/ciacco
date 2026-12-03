@@ -93,6 +93,18 @@ export interface Folder {
     showInCollection: boolean;
 }
 
+export interface DirectoryEntry {
+    name: string;
+    path: string;
+}
+
+export interface DirectoryListing {
+    currentPath: string;
+    parentPath: string | null;
+    entries: DirectoryEntry[];
+    quickPaths: DirectoryEntry[];
+}
+
 export interface Playlist {
     name: string;
     path: string;

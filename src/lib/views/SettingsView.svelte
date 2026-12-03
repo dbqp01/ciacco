@@ -1,7 +1,19 @@
 <script lang="ts">
     import { Select, Switch } from 'bits-ui';
-    import { ArrowLeft, Check, ChevronDown, FolderPlus, RefreshCw, Trash2 } from 'lucide-svelte';
+    import {
+        ArrowLeft,
+        Check,
+        ChevronDown,
+        FolderOpen,
+        FolderPlus,
+        Keyboard,
+        RefreshCw,
+        Trash2,
+    } from 'lucide-svelte';
+    import { pickNativeFolder } from '../api';
     import { THEME_PRESETS } from '../color';
+    import FolderPickerModal from '../components/FolderPickerModal.svelte';
+    import { isMobile } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { CoverStyle, NowPlayingBackdropMode } from '../types';
 
@@ -12,6 +24,8 @@
     let { onClose }: Props = $props();
 
     let newFolderPath = $state('');
+    let pickerOpen = $state(false);
+    let showManualPath = $state(false);
 
     const accentSwatches = [
         '#4883e0',
@@ -68,7 +82,21 @@
         if (!newFolderPath.trim()) return;
         const p = newFolderPath.trim();
         newFolderPath = '';
+        showManualPath = false;
         await appStore.addMusicFolder(p);
+    }
+
+    async function handleBrowseFolder() {
+        if (!isMobile()) {
+            const selected = await pickNativeFolder();
+            if (selected !== undefined) {
+                if (selected) {
+                    await appStore.addMusicFolder(selected);
+                }
+                return;
+            }
+        }
+        pickerOpen = true;
     }
 </script>
 
@@ -82,39 +110,66 @@
                 </button>
             {/if}
             <h1>Settings</h1>
-            {#if appStore.statusMessage}
-                <span class="status-pill">{appStore.statusMessage}</span>
-            {/if}
         </div>
 
         <div class="card">
             <div class="card-head">
-                <div>
-                    <h2>Music folders &amp; indexing</h2>
+                <div class="card-head-title">
+                    <div class="card-title-row">
+                        <h2>Music folders &amp; indexing</h2>
+                        {#if appStore.statusMessage}
+                            <span class="status-pill">{appStore.statusMessage}</span>
+                        {/if}
+                    </div>
                     <p>Manage directories scanned into your Dopamine library.</p>
                 </div>
-                <button
-                    class="primary-btn accent-transition"
-                    disabled={appStore.isIndexing}
-                    onclick={() => void appStore.reindexLibrary()}
-                >
-                    <RefreshCw size={14} class={appStore.isIndexing ? 'spin' : ''} />
-                    <span>{appStore.isIndexing ? 'Indexing…' : 'Re-index Library'}</span>
-                </button>
+                <div class="folder-cta-row">
+                    <button
+                        type="button"
+                        class="primary-btn accent-transition"
+                        onclick={() => void handleBrowseFolder()}
+                    >
+                        <FolderOpen size={14} />
+                        <span>Browse Folder</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary-btn"
+                        disabled={appStore.isIndexing}
+                        onclick={() => void appStore.reindexLibrary()}
+                    >
+                        <RefreshCw size={14} class={appStore.isIndexing ? 'spin' : ''} />
+                        <span>{appStore.isIndexing ? 'Indexing…' : 'Re-index'}</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="icon-btn manual-toggle-btn"
+                        class:active={showManualPath}
+                        title="Enter folder path manually"
+                        aria-label="Enter folder path manually"
+                        onclick={() => {
+                            showManualPath = !showManualPath;
+                        }}
+                    >
+                        <Keyboard size={14} />
+                    </button>
+                </div>
             </div>
 
-            <form class="folder-form" onsubmit={handleAddFolder}>
-                <input
-                    type="text"
-                    class="text-input"
-                    placeholder="Add folder path (e.g. C:\Users\You\Music)"
-                    bind:value={newFolderPath}
-                />
-                <button type="submit" class="secondary-btn" disabled={!newFolderPath.trim()}>
-                    <FolderPlus size={14} />
-                    <span>Add</span>
-                </button>
-            </form>
+            {#if showManualPath}
+                <form class="folder-form" onsubmit={handleAddFolder}>
+                    <input
+                        type="text"
+                        class="text-input"
+                        placeholder="Add folder path (e.g. /storage/emulated/0/Syncthing/Music)"
+                        bind:value={newFolderPath}
+                    />
+                    <button type="submit" class="secondary-btn" disabled={!newFolderPath.trim()}>
+                        <FolderPlus size={14} />
+                        <span>Add</span>
+                    </button>
+                </form>
+            {/if}
 
             {#if appStore.folders.length > 0}
                 <div class="folder-list">
@@ -461,16 +516,32 @@
     </div>
 </section>
 
+<FolderPickerModal
+    open={pickerOpen}
+    onSelect={(path) => {
+        void appStore.addMusicFolder(path);
+    }}
+    onClose={() => {
+        pickerOpen = false;
+    }}
+/>
+
 <style>
     .settings-view {
         height: 100%;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
         overflow-y: auto;
+        overflow-x: clip;
         padding: 20px 26px 36px;
         background: var(--bg-primary);
     }
 
     .settings-inner {
         max-width: 740px;
+        width: 100%;
+        min-width: 0;
         margin: 0 auto;
         display: flex;
         flex-direction: column;
@@ -500,12 +571,13 @@
     }
 
     .status-pill {
-        margin-left: auto;
-        font-size: 12px;
+        font-size: 11.5px;
         color: var(--accent-color);
         background: var(--accent-soft);
-        padding: 3px 10px;
+        padding: 2px 9px;
         border-radius: 999px;
+        white-space: nowrap;
+        flex-shrink: 0;
     }
 
     h1 {
@@ -527,6 +599,39 @@
         display: flex;
         flex-direction: column;
         gap: 14px;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+    }
+
+    .card-head-title {
+        min-width: 0;
+        flex: 1;
+    }
+
+    .card-title-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .folder-cta-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+    }
+
+    .manual-toggle-btn {
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-primary);
+    }
+
+    .manual-toggle-btn:hover,
+    .manual-toggle-btn.active {
+        border-color: var(--accent-color);
+        color: var(--accent-color);
     }
 
     .preset-block {
@@ -535,6 +640,7 @@
         gap: 4px;
         padding-top: 10px;
         border-top: 1px solid var(--border-subtle);
+        min-width: 0;
     }
 
     .preset-grid {
@@ -542,6 +648,7 @@
         grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
         gap: 8px;
         margin-top: 8px;
+        min-width: 0;
     }
 
     .preset-chip {
@@ -553,6 +660,8 @@
         background: var(--bg-primary);
         border: 1px solid transparent;
         text-align: left;
+        min-width: 0;
+        overflow: hidden;
     }
 
     .preset-chip:hover {
@@ -780,16 +889,30 @@
 
     @media (max-width: 768px) {
         .settings-view {
-            padding: 14px 14px 28px;
+            padding: 16px 16px 28px;
+        }
+
+        .settings-head {
+            display: none;
         }
 
         .card {
-            padding: 14px;
+            padding: 16px;
         }
 
         .card-head {
             flex-direction: column;
-            align-items: flex-start;
+            align-items: stretch;
+        }
+
+        .folder-cta-row {
+            width: 100%;
+            flex-wrap: wrap;
+        }
+
+        .folder-cta-row .primary-btn {
+            flex: 1;
+            justify-content: center;
         }
 
         .primary-btn,
@@ -798,13 +921,19 @@
             min-height: 40px;
         }
 
+        .manual-toggle-btn {
+            width: 40px;
+            height: 40px;
+        }
+
         .text-input {
             height: 40px;
             font-size: 14px;
+            min-width: 0;
         }
 
         .preset-grid {
-            grid-template-columns: repeat(2, 1fr);
+            grid-template-columns: repeat(2, minmax(0, 1fr));
         }
 
         .setting-row {
@@ -820,6 +949,12 @@
         .swatch {
             width: 28px;
             height: 28px;
+        }
+    }
+
+    @media (max-width: 560px) {
+        .preset-grid {
+            grid-template-columns: 1fr;
         }
     }
 </style>

@@ -417,6 +417,8 @@ a {
     body,
     #app {
         font-size: 14px;
+        overflow-x: clip;
+        max-width: 100%;
     }
 
     nav,

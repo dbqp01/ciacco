@@ -686,6 +686,9 @@
         .playlists-split {
             display: flex;
             flex-direction: column;
+            overflow-x: clip;
+            max-width: 100%;
+            min-width: 0;
         }
 
         .playlists-split:not(.mobile-detail) .detail-col {
@@ -699,7 +702,9 @@
         .sidebar-col {
             flex: 1;
             background: var(--bg-primary);
-            padding: 12px 12px 20px;
+            padding: 14px 16px 24px;
+            min-width: 0;
+            overflow-x: clip;
         }
 
         .name-input,

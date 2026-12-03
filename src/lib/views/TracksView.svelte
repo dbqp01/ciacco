@@ -601,7 +601,10 @@
 
     @media (max-width: 768px) {
         .tracks-view {
-            padding: 10px 10px 0;
+            padding: 12px 16px 0;
+            overflow-x: clip;
+            max-width: 100%;
+            min-width: 0;
         }
 
         .view-header {
