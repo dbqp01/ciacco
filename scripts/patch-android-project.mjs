@@ -223,12 +223,19 @@ import android.os.Bundle
 class MainActivity : TauriActivity() {
     companion object {
         private const val AUDIO_PERMISSION_REQUEST_CODE = 1001
+
+        init {
+            try {
+                System.loadLibrary("c++_shared")
+            } catch (_: Throwable) {
+                // Ignore if already loaded or unavailable in test environments.
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestAudioPermissions()
-        startPlaybackService()
     }
 
     override fun onDestroy() {
@@ -258,6 +265,7 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    @Suppress("unused")
     private fun startPlaybackService() {
         try {
             val intent = Intent(this, PlaybackForegroundService::class.java)

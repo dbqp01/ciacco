@@ -621,17 +621,23 @@ class AppStore {
         }
     }
 
-    async addMusicFolder(path: string): Promise<void> {
+    async addMusicFolder(path: string): Promise<Folder | null> {
         const trimmed = path.trim();
-        if (!trimmed) return;
+        if (!trimmed) return null;
         this.errorMessage = null;
         try {
             const created = await addFolder(trimmed);
-            this.folders = [...this.folders, created];
+            if (this.folders.some((f) => f.id === created.id)) {
+                this.folders = this.folders.map((f) => (f.id === created.id ? created : f));
+            } else {
+                this.folders = [...this.folders, created];
+            }
             this.statusMessage = `Added folder: ${created.path}`;
             await this.reindexLibrary();
+            return created;
         } catch (err) {
             this.errorMessage = err instanceof Error ? err.message : String(err);
+            return null;
         }
     }
 

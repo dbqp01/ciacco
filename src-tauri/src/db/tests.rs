@@ -7,7 +7,8 @@ use rusqlite::params;
 
 use crate::db::indexer::extract_and_save_cover_art;
 use crate::db::schema::{
-    compute_album_key, format_delimited, parse_delimited, LEGACY_SCHEMA_VERSION,
+    compute_album_key, format_delimited, is_path_under_folder, parse_delimited, safe_path,
+    LEGACY_SCHEMA_VERSION,
 };
 use crate::db::{Database, Indexer, QueuedTrackEntry};
 
@@ -629,6 +630,133 @@ fn loads_legacy_v2_settings_json_without_equalizer_or_crossfade() {
     assert!(!loaded.equalizer.enabled);
     assert_eq!(loaded.equalizer.preset, "flat");
     assert_eq!(loaded.equalizer.bands, [0.0; 10]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn parent_and_child_folder_indexing_and_removal_preserves_covered_tracks() {
+    let tmp = unique_temp_dir("parent_child_folders");
+    let music_dir = tmp.join("Music");
+    let child_dir = music_dir.join("idk");
+    let other_dir = music_dir.join("other");
+    fs::create_dir_all(&child_dir).expect("create child dir");
+    fs::create_dir_all(&other_dir).expect("create other dir");
+
+    let child_wav = child_dir.join("child_track.wav");
+    let other_wav = other_dir.join("other_track.wav");
+    write_minimal_wav(&child_wav);
+    write_minimal_wav(&other_wav);
+
+    let db = Database::open_at(tmp.clone()).expect("open db");
+    let indexer = Indexer::new();
+
+    // 1. Add child folder `Music/idk` with a trailing slash and index.
+    let child_with_slash = format!("{}{}", child_dir.to_string_lossy(), std::path::MAIN_SEPARATOR);
+    let child_folder = db.add_folder(&child_with_slash).expect("add child folder");
+    assert_eq!(child_folder.path, child_dir.to_string_lossy());
+    // Re-adding without trailing slash returns the same folder ID.
+    let child_dup = db
+        .add_folder(&child_dir.to_string_lossy())
+        .expect("re-add child folder");
+    assert_eq!(child_dup.id, child_folder.id);
+
+    assert_eq!(indexer.index_all_sync(&db).expect("index child"), 1);
+    assert_eq!(db.get_tracks(None).expect("tracks after child").len(), 1);
+
+    // 2. Add parent folder `Music` and reindex.
+    let parent_folder = db
+        .add_folder(&music_dir.to_string_lossy())
+        .expect("add parent folder");
+    assert_eq!(indexer.index_all_sync(&db).expect("index parent"), 1);
+
+    let tracks = db.get_tracks(None).expect("tracks after parent");
+    assert_eq!(tracks.len(), 2);
+
+    // Both tracks must now be linked to `parent_folder` in FolderTrack.
+    {
+        let conn = db.lock_conn().expect("lock");
+        let linked_to_parent: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT TrackID) FROM FolderTrack WHERE FolderID = ?1",
+                params![parent_folder.id],
+                |row| row.get(0),
+            )
+            .expect("count parent links");
+        assert_eq!(linked_to_parent, 2);
+    }
+
+    // 3. Remove child folder `Music/idk`: tracks under `Music/idk` must remain intact!
+    db.remove_folder(child_folder.id)
+        .expect("remove child folder");
+    let remaining_tracks = db.get_tracks(None).expect("tracks after removing child");
+    assert_eq!(remaining_tracks.len(), 2);
+    assert!(remaining_tracks.iter().any(|t| t.title == "child_track"));
+    assert!(remaining_tracks.iter().any(|t| t.title == "other_track"));
+
+    // 4. Remove parent folder `Music`: now all tracks should be deleted.
+    db.remove_folder(parent_folder.id)
+        .expect("remove parent folder");
+    assert!(db.get_tracks(None).expect("tracks after removing parent").is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn sibling_folders_are_strictly_isolated_by_path_boundary() {
+    assert_eq!(safe_path("C:\\Users\\You\\Music\\"), "c:\\users\\you\\music");
+    assert_eq!(safe_path("C:\\"), "c:\\");
+    assert_eq!(safe_path("/"), "/");
+    assert!(is_path_under_folder(
+        "c:\\users\\you\\music\\idk\\song.flac",
+        "c:\\users\\you\\music"
+    ));
+    assert!(!is_path_under_folder(
+        "c:\\users\\you\\music2\\song.flac",
+        "c:\\users\\you\\music"
+    ));
+    assert!(is_path_under_folder("/music/a.flac", "/"));
+    assert!(is_path_under_folder("c:\\a.flac", "c:\\"));
+
+    let tmp = unique_temp_dir("sibling_folders");
+    let music_dir = tmp.join("Music");
+    let music2_dir = tmp.join("Music2");
+    fs::create_dir_all(&music_dir).expect("create Music");
+    fs::create_dir_all(&music2_dir).expect("create Music2");
+
+    let track1 = music_dir.join("in_music.wav");
+    let track2 = music2_dir.join("in_music2.wav");
+    write_minimal_wav(&track1);
+    write_minimal_wav(&track2);
+
+    let db = Database::open_at(tmp.clone()).expect("open db");
+    let indexer = Indexer::new();
+
+    let f_music = db
+        .add_folder(&music_dir.to_string_lossy())
+        .expect("add Music");
+    let f_music2 = db
+        .add_folder(&music2_dir.to_string_lossy())
+        .expect("add Music2");
+
+    assert_eq!(indexer.index_all_sync(&db).expect("index both"), 2);
+    assert_eq!(db.get_tracks(None).expect("2 tracks").len(), 2);
+
+    // Hide Music2 (ShowInCollection = 0): scanning Music must NOT prune Music2's track!
+    db.set_folder_visibility(f_music2.id, false)
+        .expect("hide Music2");
+    assert_eq!(indexer.index_all_sync(&db).expect("reindex Music only"), 0);
+    assert_eq!(db.get_tracks(None).expect("still 2 tracks").len(), 2);
+
+    // Removing Music2 deletes only Music2's track, leaving Music's track intact.
+    db.remove_folder(f_music2.id).expect("remove Music2");
+    let remaining = db.get_tracks(None).expect("1 track remaining");
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].title, "in_music");
+
+    // Removing Music deletes Music's track.
+    db.remove_folder(f_music.id).expect("remove Music");
+    assert!(db.get_tracks(None).expect("0 tracks").is_empty());
 
     let _ = fs::remove_dir_all(&tmp);
 }

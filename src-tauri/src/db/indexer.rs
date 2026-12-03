@@ -13,7 +13,7 @@ use lofty::prelude::*;
 use walkdir::WalkDir;
 
 use crate::db::schema::{
-    compute_album_key, deterministic_artwork_id, format_delimited, safe_path,
+    compute_album_key, deterministic_artwork_id, format_delimited, is_path_under_folder, safe_path,
 };
 use crate::db::{Database, DbError, DbResult};
 
@@ -155,6 +155,15 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
                 if existing_entry.date_file_modified == date_modified
                     && existing_entry.file_size == file_size
                 {
+                    if let Err(err) =
+                        db.ensure_folder_track_link(folder.id, existing_entry.track_id)
+                    {
+                        log::warn!(
+                            "[Indexer] Failed to link folder {} to track {}: {err}",
+                            folder.id,
+                            existing_entry.track_id
+                        );
+                    }
                     // Unchanged file: ensure artwork exists if missing, otherwise skip.
                     if !existing_entry.album_key.is_empty()
                         && !existing_artwork.contains(&existing_entry.album_key)
@@ -213,7 +222,7 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
         }
         let in_active_folder = active_folder_prefixes
             .iter()
-            .any(|prefix| sp.starts_with(prefix));
+            .any(|prefix| is_path_under_folder(sp, prefix));
         if in_active_folder || !Path::new(&entry.path).exists() {
             to_remove.push((entry.track_id, entry.path.clone(), sp.clone()));
         }

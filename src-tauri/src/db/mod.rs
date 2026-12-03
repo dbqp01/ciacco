@@ -20,7 +20,10 @@ use thiserror::Error;
 
 use crate::db::indexer::IndexedTrackData;
 use crate::db::playlists::default_playlists_dir;
-use crate::db::schema::{initialize_database, parse_delimited, safe_path};
+use crate::db::schema::{
+    initialize_database, is_path_under_folder, parse_delimited, safe_path,
+    trim_trailing_path_separators,
+};
 use crate::models::{Album, AppSettings, Artist, Folder, Genre, Playlist, Track};
 
 pub use crate::db::indexer::Indexer;
@@ -211,7 +214,7 @@ impl Database {
     }
 
     pub fn add_folder(&self, path: &str) -> DbResult<Folder> {
-        let trimmed = path.trim();
+        let trimmed = trim_trailing_path_separators(path);
         if trimmed.is_empty() {
             return Err(DbError::Message("Folder path cannot be empty".into()));
         }
@@ -253,18 +256,57 @@ impl Database {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
 
-        // Delete tracks that are only associated with this folder.
-        tx.execute(
-            "DELETE FROM Track WHERE TrackID IN (
-                SELECT TrackID FROM FolderTrack WHERE FolderID = ?1
-            )",
-            params![folder_id],
-        )?;
+        // Capture candidate tracks associated with this folder before removing its links.
+        let candidate_tracks: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT t.TrackID, COALESCE(t.SafePath, '')
+                 FROM Track t
+                 INNER JOIN FolderTrack ft ON ft.TrackID = t.TrackID
+                 WHERE ft.FolderID = ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![folder_id], |row| {
+                    Ok((col_i64(row, 0)?, col_string(row, 1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+
         tx.execute(
             "DELETE FROM FolderTrack WHERE FolderID = ?1",
             params![folder_id],
         )?;
         tx.execute("DELETE FROM Folder WHERE FolderID = ?1", params![folder_id])?;
+
+        let remaining_folders: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT COALESCE(SafePath, '') FROM Folder")?;
+            let rows = stmt
+                .query_map([], |row| col_string(row, 0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+
+        // Delete ONLY tracks that have no remaining FolderTrack rows AND are not under any remaining Folder.
+        for (track_id, track_safe_path) in candidate_tracks {
+            let has_other_link: bool = tx
+                .query_row(
+                    "SELECT 1 FROM FolderTrack WHERE TrackID = ?1 LIMIT 1",
+                    params![track_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if has_other_link {
+                continue;
+            }
+            let under_remaining_folder = remaining_folders
+                .iter()
+                .any(|folder_sp| is_path_under_folder(&track_safe_path, folder_sp));
+            if !under_remaining_folder {
+                tx.execute("DELETE FROM Track WHERE TrackID = ?1", params![track_id])?;
+            }
+        }
+
         tx.commit()?;
         Ok(())
     }
@@ -1220,6 +1262,26 @@ impl Database {
 
         tx.commit()?;
         Ok(track_id)
+    }
+
+    pub(crate) fn ensure_folder_track_link(&self, folder_id: i64, track_id: i64) -> DbResult<()> {
+        let conn = self.lock_conn()?;
+        let link_exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM FolderTrack WHERE FolderID = ?1 AND TrackID = ?2 LIMIT 1",
+                params![folder_id, track_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+
+        if !link_exists {
+            conn.execute(
+                "INSERT INTO FolderTrack (FolderID, TrackID) VALUES (?1, ?2)",
+                params![folder_id, track_id],
+            )?;
+        }
+        Ok(())
     }
 
     pub(crate) fn upsert_album_artwork(&self, album_key: &str, artwork_id: &str) -> DbResult<()> {

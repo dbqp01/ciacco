@@ -146,9 +146,11 @@
         const path = newFolderPath.trim();
         newFolderPath = '';
         showAddForm = false;
-        await appStore.addMusicFolder(path);
-        appStore.selectedFolderPath = path;
-        currentSubPath = '';
+        const created = await appStore.addMusicFolder(path);
+        if (created) {
+            appStore.selectedFolderPath = created.path;
+            currentSubPath = '';
+        }
     }
 
     function playShuffled() {

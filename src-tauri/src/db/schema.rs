@@ -229,9 +229,49 @@ CREATE TABLE IF NOT EXISTS PlaylistSessionTrack (
 CREATE INDEX IF NOT EXISTS PlaylistSessionTrackPlaylistPathIndex ON PlaylistSessionTrack (PlaylistPath);
 "#;
 
-/// Normalizes a filesystem path into legacy Dopamine's `SafePath` (lowercased).
+/// Trims whitespace and trailing path separators (`/` and `\`) while preserving
+/// filesystem roots (`/` or Windows drive roots like `C:\` / `C:/`).
+pub fn trim_trailing_path_separators(path: &str) -> &str {
+    let mut trimmed = path.trim();
+    while trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        if trimmed.len() == 1 {
+            break;
+        }
+        let bytes = trimmed.as_bytes();
+        if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        trimmed = &trimmed[..trimmed.len() - 1];
+    }
+    trimmed
+}
+
+/// Normalizes a filesystem path into legacy Dopamine's `SafePath` (lowercased,
+/// with trailing path separators trimmed while preserving filesystem roots).
 pub fn safe_path(path: &str) -> String {
-    path.to_lowercase()
+    trim_trailing_path_separators(path).to_lowercase()
+}
+
+/// Returns `true` if `file_safe_path` is equal to or located inside `folder_safe_path`,
+/// enforcing a path separator boundary so sibling folders like `music` and `music2`
+/// never falsely match.
+pub fn is_path_under_folder(file_safe_path: &str, folder_safe_path: &str) -> bool {
+    let file = safe_path(file_safe_path);
+    let folder = safe_path(folder_safe_path);
+    if file.is_empty() || folder.is_empty() {
+        return false;
+    }
+    if file == folder {
+        return true;
+    }
+    if folder.ends_with('/') || folder.ends_with('\\') {
+        return file.starts_with(&folder);
+    }
+    if let Some(rest) = file.strip_prefix(&folder) {
+        rest.starts_with('/') || rest.starts_with('\\')
+    } else {
+        false
+    }
 }
 
 /// Parses a legacy `;`-delimited column (e.g., `;Artist A;;Artist B;` or `Artist A;Artist B`)
