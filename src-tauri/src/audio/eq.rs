@@ -16,6 +16,24 @@ pub const EQ_MAX_GAIN_DB: f32 = 12.0;
 
 /// Maximum number of interleaved output channels supported with zero heap allocation.
 const MAX_CHANNELS: usize = 8;
+/// Soft-limiter knee threshold; linear pass-through below this level, smooth tanh ceiling up to 1.0.
+const SOFT_CLIP_KNEE: f64 = 0.85;
+
+/// Smooth C1 soft-limiter that guarantees output stays finite and within `[-1.0, 1.0]`.
+/// Bit-exact linear pass-through for `|x| <= 0.85`; smooth tanh saturation above `0.85`.
+#[inline]
+pub fn soft_clip(x: f64) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let abs_x = x.abs();
+    if abs_x <= SOFT_CLIP_KNEE {
+        return x as f32;
+    }
+    let headroom = 1.0 - SOFT_CLIP_KNEE;
+    let shaped = SOFT_CLIP_KNEE + headroom * ((abs_x - SOFT_CLIP_KNEE) / headroom).tanh();
+    (shaped.copysign(x) as f32).clamp(-1.0, 1.0)
+}
 
 /// Clamps an EQ band gain to `[-12.0, 12.0]` dB, sanitizing NaN/Inf to `0.0`.
 #[inline]
@@ -214,7 +232,7 @@ impl TenBandEq {
                         x = self.states[c][band].process(x, coeff);
                     }
                 }
-                samples[base + c] = x as f32;
+                samples[base + c] = soft_clip(x);
             }
         }
     }
@@ -327,5 +345,23 @@ mod tests {
             eq.bands(),
             [-12.0, 12.0, 0.0, 0.0, 0.0, -12.0, 12.0, 3.5, -4.25, 0.0]
         );
+    }
+
+    #[test]
+    fn max_boost_eq_output_is_soft_clamped_within_unit_bounds() {
+        let mut eq = TenBandEq::new(48_000);
+        eq.set_enabled(true);
+        eq.set_bands(&[12.0; 10]);
+
+        let mut buf = generate_stereo_sine(1000.0, 48_000, 4096, 1.0);
+        eq.process_interleaved(&mut buf, 2);
+
+        for &s in &buf {
+            assert!(s.is_finite(), "EQ produced non-finite sample: {s}");
+            assert!(
+                (-1.0..=1.0).contains(&s),
+                "EQ output exceeded [-1.0, 1.0]: {s}"
+            );
+        }
     }
 }

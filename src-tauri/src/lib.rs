@@ -175,7 +175,21 @@ fn seek_playback(state: State<'_, AppState>, position_ms: u64) -> Result<Playbac
 
 #[tauri::command]
 fn set_volume(state: State<'_, AppState>, volume: f32) -> Result<PlaybackState, String> {
-    state.audio.set_volume(volume).map_err(|e| e.to_string())
+    let clamped = crate::audio::sanitize_volume(volume);
+    let playback = state.audio.set_volume(clamped).map_err(|e| e.to_string())?;
+
+    let mut guard = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    if (guard.volume - clamped).abs() > f32::EPSILON {
+        guard.volume = clamped;
+        if let Err(err) = state.db.save_settings(&guard) {
+            log::warn!("Failed to persist volume setting: {err}");
+        }
+    }
+
+    Ok(playback)
 }
 
 #[tauri::command]
@@ -306,10 +320,22 @@ fn update_settings(
     state: State<'_, AppState>,
     mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    settings.volume = crate::audio::sanitize_volume(settings.volume);
     settings.crossfade_seconds = settings.crossfade_seconds.min(10);
     state.audio.set_equalizer(settings.equalizer.clone());
     settings.equalizer = state.audio.get_equalizer();
     state.audio.set_crossfade(settings.crossfade_seconds);
+
+    let volume_changed = {
+        let guard = state
+            .settings
+            .lock()
+            .map_err(|_| "Settings lock poisoned".to_string())?;
+        (guard.volume - settings.volume).abs() > f32::EPSILON
+    };
+    if volume_changed {
+        let _ = state.audio.set_volume(settings.volume);
+    }
 
     state
         .db
@@ -447,9 +473,11 @@ pub fn run() {
         log::warn!("Failed to load v2 settings, using defaults: {err}");
         AppSettings::default()
     });
+    loaded_settings.volume = crate::audio::sanitize_volume(loaded_settings.volume);
     loaded_settings.crossfade_seconds = loaded_settings.crossfade_seconds.min(10);
 
     let audio = AudioEngine::new();
+    let _ = audio.set_volume(loaded_settings.volume);
     audio.set_equalizer(loaded_settings.equalizer.clone());
     loaded_settings.equalizer = audio.get_equalizer();
     audio.set_crossfade(loaded_settings.crossfade_seconds);

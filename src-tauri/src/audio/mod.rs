@@ -26,7 +26,7 @@ use thiserror::Error;
 use crate::models::{EqSettings, PlaybackState, Track, VisualizerData};
 
 use decoder::SymphoniaDecoder;
-use eq::{clamp_bands, TenBandEq, EQ_BAND_COUNT};
+use eq::{clamp_bands, soft_clip, TenBandEq, EQ_BAND_COUNT};
 use fft::{SpectrumAnalyzer, FFT_SIZE};
 use media_controls::{MediaEvent, OsMediaControls};
 use resampler::Resampler;
@@ -36,6 +36,17 @@ const PCM_RING_CAPACITY: usize = 65_536;
 const FFT_RING_CAPACITY: usize = 2_048;
 const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 const DEFAULT_CHANNELS: usize = 2;
+const DEFAULT_VOLUME: f32 = 0.75;
+
+/// Sanitizes and clamps master volume to `[0.0, 1.0]`, replacing `NaN` with the safe default (`0.75`).
+#[inline]
+pub fn sanitize_volume(volume: f32) -> f32 {
+    if volume.is_nan() {
+        DEFAULT_VOLUME
+    } else {
+        volume.clamp(0.0, 1.0)
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum AudioError {
@@ -62,6 +73,7 @@ struct SharedAudio {
     eq_enabled: AtomicBool,
     eq_bands_bits: [AtomicU32; EQ_BAND_COUNT],
     eq_generation: AtomicU64,
+    eq_reset_generation: AtomicU64,
     crossfade_seconds: AtomicU32,
 }
 
@@ -72,7 +84,7 @@ impl SharedAudio {
             fft_ring: FftRingBuffer::new(FFT_RING_CAPACITY),
             is_playing: AtomicBool::new(false),
             is_muted: AtomicBool::new(false),
-            volume_bits: AtomicU32::new(0.75_f32.to_bits()),
+            volume_bits: AtomicU32::new(DEFAULT_VOLUME.to_bits()),
             output_sample_rate: AtomicU32::new(DEFAULT_SAMPLE_RATE),
             output_channels: AtomicUsize::new(DEFAULT_CHANNELS),
             stream_active: AtomicBool::new(false),
@@ -83,13 +95,15 @@ impl SharedAudio {
             eq_enabled: AtomicBool::new(false),
             eq_bands_bits: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
             eq_generation: AtomicU64::new(0),
+            eq_reset_generation: AtomicU64::new(0),
             crossfade_seconds: AtomicU32::new(0),
         }
     }
 
     fn set_volume(&self, volume: f32) {
+        let clamped = sanitize_volume(volume);
         self.volume_bits
-            .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+            .store(clamped.to_bits(), Ordering::Release);
     }
 
     fn apply_equalizer(&self, enabled: bool, bands: &[f32; EQ_BAND_COUNT]) {
@@ -279,7 +293,7 @@ impl AudioEngine {
     pub fn set_volume(&self, volume: f32) -> AudioResult<PlaybackState> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.send_command(EngineCommand::SetVolume {
-            volume: volume.clamp(0.0, 1.0),
+            volume: sanitize_volume(volume),
             reply: reply_tx,
         })?;
         reply_rx
@@ -436,11 +450,19 @@ where
     let sample_rate = config.sample_rate.0.max(1);
     let mut eq = TenBandEq::new(sample_rate);
     let mut eq_gen: u64 = 0;
+    let mut eq_reset_gen: u64 = 0;
 
     device.build_output_stream(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            fill_audio_callback(data, &shared, channels, &mut eq, &mut eq_gen);
+            fill_audio_callback(
+                data,
+                &shared,
+                channels,
+                &mut eq,
+                &mut eq_gen,
+                &mut eq_reset_gen,
+            );
         },
         err_fn,
         None,
@@ -454,9 +476,16 @@ fn fill_audio_callback<T>(
     channels: usize,
     eq: &mut TenBandEq,
     eq_gen: &mut u64,
+    eq_reset_gen: &mut u64,
 ) where
     T: SizedSample + FromSample<f32>,
 {
+    let latest_reset_gen = shared.eq_reset_generation.load(Ordering::Acquire);
+    if latest_reset_gen != *eq_reset_gen {
+        eq.reset();
+        *eq_reset_gen = latest_reset_gen;
+    }
+
     if !shared.is_playing.load(Ordering::Acquire) {
         for sample in data.iter_mut() {
             *sample = T::EQUILIBRIUM;
@@ -480,7 +509,12 @@ fn fill_audio_callback<T>(
     let gain = if shared.is_muted.load(Ordering::Acquire) {
         0.0_f32
     } else {
-        f32::from_bits(shared.volume_bits.load(Ordering::Acquire))
+        let raw = f32::from_bits(shared.volume_bits.load(Ordering::Acquire));
+        if raw.is_finite() {
+            raw.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     };
 
     let ch = channels.max(1);
@@ -502,7 +536,13 @@ fn fill_audio_callback<T>(
             let base = f * ch;
             let mut mono_sum = 0.0_f32;
             for c in 0..ch {
-                let s = (scratch[base + c] * gain).clamp(-1.0, 1.0);
+                let raw = scratch[base + c];
+                let bounded = if raw.is_finite() {
+                    raw.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let s = (bounded * gain).clamp(-1.0, 1.0);
                 out_chunk[base + c] = T::from_sample(s);
                 mono_sum += s;
             }
@@ -623,12 +663,18 @@ impl ActiveCrossfade {
 
             let has_next = self.next_offset + ch <= self.next_resampled_buf.len();
             for c in 0..ch {
-                let next_s = if has_next {
-                    self.next_resampled_buf[self.next_offset + c]
+                let out_s = if buf[base + c].is_finite() {
+                    buf[base + c].clamp(-1.0, 1.0)
                 } else {
                     0.0
                 };
-                buf[base + c] = (buf[base + c] * out_gain + next_s * in_gain).clamp(-1.0, 1.0);
+                let next_s = if has_next {
+                    let s = self.next_resampled_buf[self.next_offset + c];
+                    if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 }
+                } else {
+                    0.0
+                };
+                buf[base + c] = soft_clip((out_s * out_gain + next_s * in_gain) as f64);
             }
             if has_next {
                 self.next_offset += ch;
@@ -685,6 +731,9 @@ impl WorkerContext {
     fn flush_buffers(&mut self) {
         let active = self.shared.stream_active.load(Ordering::Acquire);
         self.shared.pcm_ring.request_flush(active);
+        self.shared
+            .eq_reset_generation
+            .fetch_add(1, Ordering::AcqRel);
         self.pending_samples.clear();
         self.pending_offset = 0;
         self.raw_buf.clear();
@@ -884,13 +933,16 @@ impl WorkerContext {
     }
 
     fn handle_set_volume(&mut self, volume: f32) -> AudioResult<PlaybackState> {
-        let clamped = volume.clamp(0.0, 1.0);
+        let clamped = sanitize_volume(volume);
+        let muted = clamped == 0.0;
         self.shared.set_volume(clamped);
+        self.shared.is_muted.store(muted, Ordering::Release);
         let mut guard = self
             .state
             .lock()
             .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
         guard.volume = clamped;
+        guard.is_muted = muted;
         Ok(guard.clone())
     }
 
@@ -1616,6 +1668,194 @@ mod tests {
         assert!(
             transitioned,
             "Expected crossfade playback to transition from Track A to preloaded Track B"
+        );
+    }
+
+    #[test]
+    fn volume_preserved_across_gapless_crossfade_and_transport_transitions() {
+        let wav_a = write_test_wav("vol_gapless_a", 48_000, 2, 0.08, 440.0);
+        let wav_b = write_test_wav("vol_gapless_b", 48_000, 2, 0.4, 660.0);
+        let wav_c = write_test_wav("vol_cf_a", 48_000, 2, 0.16, 520.0);
+        let wav_d = write_test_wav("vol_cf_b", 48_000, 2, 0.4, 780.0);
+
+        let engine = AudioEngine::new();
+        let target_vol = 0.32_f32;
+        let st = engine.set_volume(target_vol).expect("set volume");
+        assert!((st.volume - target_vol).abs() < 1e-6);
+
+        // 1. Gapless transition preserves volume
+        engine.set_crossfade(0);
+        engine
+            .preload_next(Some(wav_b.to_string_lossy().into_owned()))
+            .expect("preload B");
+        let play_st = engine
+            .play(Track {
+                id: 30,
+                path: wav_a.to_string_lossy().into_owned(),
+                file_name: "vol_gapless_a.wav".into(),
+                title: "Vol A".into(),
+                ..Default::default()
+            })
+            .expect("play A");
+        assert!((play_st.volume - target_vol).abs() < 1e-6);
+
+        let mut gapless_ok = false;
+        for _ in 0..75 {
+            let cur = engine.get_state().expect("get state");
+            assert!(
+                (cur.volume - target_vol).abs() < 1e-6,
+                "Volume drifted during gapless playback: {}",
+                cur.volume
+            );
+            if cur
+                .current_track
+                .as_ref()
+                .is_some_and(|t| t.path == wav_b.to_string_lossy())
+                && cur.is_playing
+            {
+                gapless_ok = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gapless_ok, "Expected gapless transition to Track B");
+
+        // Transport controls (pause / seek / resume / stop) must preserve volume
+        let paused = engine.pause().expect("pause");
+        assert!((paused.volume - target_vol).abs() < 1e-6);
+        let seeked = engine.seek(100).expect("seek");
+        assert!((seeked.volume - target_vol).abs() < 1e-6);
+        let resumed = engine.resume().expect("resume");
+        assert!((resumed.volume - target_vol).abs() < 1e-6);
+        let stopped = engine.stop().expect("stop");
+        assert!((stopped.volume - target_vol).abs() < 1e-6);
+
+        // 2. Crossfade transition preserves volume
+        engine.set_crossfade(1);
+        engine
+            .preload_next(Some(wav_d.to_string_lossy().into_owned()))
+            .expect("preload D");
+        let cf_play = engine
+            .play(Track {
+                id: 31,
+                path: wav_c.to_string_lossy().into_owned(),
+                file_name: "vol_cf_a.wav".into(),
+                title: "Vol C".into(),
+                ..Default::default()
+            })
+            .expect("play C");
+        assert!((cf_play.volume - target_vol).abs() < 1e-6);
+
+        let mut cf_ok = false;
+        for _ in 0..75 {
+            let cur = engine.get_state().expect("get state");
+            assert!(
+                (cur.volume - target_vol).abs() < 1e-6,
+                "Volume drifted during crossfade: {}",
+                cur.volume
+            );
+            if cur
+                .current_track
+                .as_ref()
+                .is_some_and(|t| t.path == wav_d.to_string_lossy())
+                && cur.is_playing
+            {
+                cf_ok = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(cf_ok, "Expected crossfade transition to Track D");
+
+        let _ = engine.stop();
+        let _ = fs::remove_file(wav_a);
+        let _ = fs::remove_file(wav_b);
+        let _ = fs::remove_file(wav_c);
+        let _ = fs::remove_file(wav_d);
+    }
+
+    #[test]
+    fn callback_amplitude_respects_volume_during_normal_crossfade_and_max_eq() {
+        let shared = SharedAudio::new();
+        let mut eq = TenBandEq::new(48_000);
+        let mut eq_gen = 0u64;
+        let mut eq_reset_gen = 0u64;
+
+        let volume = 0.25_f32;
+        shared.set_volume(volume);
+        shared.is_playing.store(true, Ordering::Release);
+
+        // 1. Full-scale normal PCM with master volume = 0.25
+        let full_scale: Vec<f32> = (0..1024)
+            .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        shared.pcm_ring.push_slice(&full_scale);
+        let mut out = vec![0.0_f32; 1024];
+        fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
+        for &s in &out {
+            assert!(
+                s.abs() <= volume + 1e-6,
+                "Normal playback sample {s} exceeded master volume {volume}"
+            );
+        }
+
+        // 2. Crossfade of two full-scale streams at master volume = 0.25
+        let wav_next = write_test_wav("cf_amp_next", 48_000, 2, 0.1, 1000.0);
+        let next_dec = SymphoniaDecoder::open(&wav_next.to_string_lossy()).expect("open next");
+        let mut cf = ActiveCrossfade::new(next_dec, Track::default(), 48_000, 2, 512);
+        let mut mixed = vec![1.0_f32; 1024]; // 512 stereo frames at full scale
+        cf.mix_in_place(&mut mixed, 2);
+        for &m in &mixed {
+            assert!(
+                m.is_finite() && (-1.0..=1.0).contains(&m),
+                "Crossfade mix sample out of [-1.0, 1.0]: {m}"
+            );
+        }
+        shared.pcm_ring.push_slice(&mixed);
+        out.fill(0.0);
+        fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
+        for &s in &out {
+            assert!(
+                s.abs() <= volume + 1e-6,
+                "Crossfade output sample {s} exceeded master volume {volume}"
+            );
+        }
+        let _ = fs::remove_file(wav_next);
+
+        // 3. Max +12 dB EQ across all 10 bands + master volume = 0.25 and 1.0
+        shared.apply_equalizer(true, &[12.0; EQ_BAND_COUNT]);
+        let sine: Vec<f32> = (0..1024)
+            .map(|i| (2.0 * PI * 1000.0 * (i / 2) as f32 / 48_000.0).sin())
+            .collect();
+        shared.pcm_ring.push_slice(&sine);
+        out.fill(0.0);
+        fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
+        for &s in &out {
+            assert!(
+                s.is_finite() && s.abs() <= volume + 1e-6,
+                "EQ + volume=0.25 sample {s} exceeded master volume {volume}"
+            );
+        }
+
+        shared.set_volume(1.0);
+        shared.pcm_ring.push_slice(&sine);
+        out.fill(0.0);
+        fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
+        for &s in &out {
+            assert!(
+                s.is_finite() && (-1.0..=1.0).contains(&s),
+                "EQ + volume=1.0 sample {s} exceeded [-1.0, 1.0]"
+            );
+        }
+
+        // 4. Paused state produces exact silence
+        shared.is_playing.store(false, Ordering::Release);
+        shared.pcm_ring.push_slice(&full_scale);
+        out.fill(0.5);
+        fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
+        assert!(
+            out.iter().all(|&s| s == 0.0),
+            "Paused callback must output exact silence"
         );
     }
 }

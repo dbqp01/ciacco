@@ -125,6 +125,11 @@ function saveStoredJson(key: string, value: unknown): void {
     }
 }
 
+function clampVolume(value: unknown, fallback = DEFAULT_SETTINGS.volume): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+    return Math.max(0, Math.min(1, value));
+}
+
 class AppStore {
     // Navigation & UI
     activeSection = $state<NavSection>('home');
@@ -323,28 +328,54 @@ class AppStore {
             });
         }
 
-        // Load persisted settings
+        // Load persisted settings (in Tauri, backend DB is authoritative for volume)
         const storedSettings = loadStoredJson<Partial<AppSettings> | null>(SETTINGS_STORAGE_KEY, null);
         if (isTauriRuntime()) {
             try {
                 const backendSettings = await getSettingsCmd();
-                this.settings = {
+                const backendVolume = clampVolume(backendSettings.volume, DEFAULT_SETTINGS.volume);
+                const merged: AppSettings = {
                     ...DEFAULT_SETTINGS,
                     ...backendSettings,
                     ...(storedSettings ?? {}),
+                    volume: backendVolume,
                 };
+                this.settings = merged;
+                saveStoredJson(SETTINGS_STORAGE_KEY, merged);
                 if (storedSettings) {
-                    await updateSettingsCmd(this.settings);
+                    await updateSettingsCmd(merged);
                 }
             } catch {
-                this.settings = { ...DEFAULT_SETTINGS, ...(storedSettings ?? {}) };
+                const fallbackVolume = clampVolume(storedSettings?.volume, DEFAULT_SETTINGS.volume);
+                this.settings = {
+                    ...DEFAULT_SETTINGS,
+                    ...(storedSettings ?? {}),
+                    volume: fallbackVolume,
+                };
             }
-        } else if (storedSettings) {
-            this.settings = { ...DEFAULT_SETTINGS, ...storedSettings };
+            try {
+                const livePlayback = await getPlaybackStateCmd();
+                const liveVolume = clampVolume(livePlayback.volume, this.settings.volume);
+                this.settings = { ...this.settings, volume: liveVolume };
+                this.playback.volume = liveVolume;
+                this.playback.isMuted = livePlayback.isMuted || liveVolume === 0;
+            } catch {
+                const v = clampVolume(this.settings.volume, DEFAULT_SETTINGS.volume);
+                this.playback.volume = v;
+                this.playback.isMuted = v === 0;
+            }
+        } else {
+            const localVolume = clampVolume(storedSettings?.volume, DEFAULT_SETTINGS.volume);
+            this.settings = {
+                ...DEFAULT_SETTINGS,
+                ...(storedSettings ?? {}),
+                volume: localVolume,
+            };
+            this.playback.volume = localVolume;
+            this.playback.isMuted = localVolume === 0;
         }
 
-        this.playback.volume = this.settings.volume;
-        this.preMuteVolume = this.settings.volume > 0 ? this.settings.volume : 0.75;
+        this.preMuteVolume = this.playback.volume > 0 ? this.playback.volume : DEFAULT_SETTINGS.volume;
 
         // Sync EQ & crossfade with backend if running in Tauri
         if (isTauriRuntime()) {
@@ -502,11 +533,13 @@ class AppStore {
         this.sleepTimerMode = mode;
         if (mode === 'off') {
             this.sleepTimerRemainingSec = 0;
+            this.preloadNextIfNeeded();
             this.showToast('Sleep timer turned off');
             return;
         }
         if (mode === 'track') {
             this.sleepTimerRemainingSec = 0;
+            this.preloadNextIfNeeded();
             this.showToast('Playback will pause after current track');
             return;
         }
@@ -1081,6 +1114,7 @@ class AppStore {
     }
 
     async setVolume(volume: number): Promise<void> {
+        if (!Number.isFinite(volume)) return;
         const clamped = Math.max(0, Math.min(1, volume));
         this.playback.volume = clamped;
         this.playback.isMuted = clamped === 0;
@@ -1144,6 +1178,10 @@ class AppStore {
 
     private preloadNextIfNeeded(): void {
         if (!this.settings.gaplessPlayback || !isTauriRuntime()) return;
+        if (this.sleepTimerMode === 'track') {
+            void preloadNextTrackCmd(null).catch(() => {});
+            return;
+        }
         const { queue, queueIndex, loopMode } = this.playback;
         if (queue.length === 0 || queueIndex === null) {
             void preloadNextTrackCmd(null);
