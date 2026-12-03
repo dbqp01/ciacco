@@ -35,6 +35,18 @@ pub enum MediaEvent {
 }
 
 #[cfg(not(target_os = "android"))]
+fn media_cover_url(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.contains("://") || raw.starts_with("data:") {
+        return Some(raw.to_string());
+    }
+    tauri::Url::from_file_path(raw).ok().map(|url| url.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
 /// Safe wrapper around `souvlaki::MediaControls`.
 pub struct OsMediaControls {
     controls: Option<MediaControls>,
@@ -158,11 +170,13 @@ impl OsMediaControls {
             track.title.as_str()
         };
 
+        // `artwork_id` is a resolved filesystem path here; souvlaki requires a URL.
+        let cover = media_cover_url(track.artwork_id.as_deref());
         let metadata = MediaMetadata {
             title: Some(title),
             album,
             artist: artist.as_deref(),
-            cover_url: track.artwork_id.as_deref(),
+            cover_url: cover.as_deref(),
             duration,
         };
 
