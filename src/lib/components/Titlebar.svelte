@@ -32,16 +32,18 @@
 
     const navTabs: { id: NavSection; label: string }[] = [
         { id: 'home', label: 'Home' },
-        { id: 'artists', label: 'Artists' },
-        { id: 'genres', label: 'Genres' },
+        { id: 'highlights', label: 'Highlights' },
         { id: 'albums', label: 'Albums' },
+        { id: 'artists', label: 'Artists' },
         { id: 'tracks', label: 'Tracks' },
+        { id: 'genres', label: 'Genres' },
         { id: 'folders', label: 'Folders' },
         { id: 'playlists', label: 'Playlists' },
     ];
 
     const sectionTitles: Record<NavSection, string> = {
         home: 'Home',
+        highlights: 'Highlights',
         artists: 'Artists',
         genres: 'Genres',
         albums: 'Albums',
@@ -297,12 +299,20 @@
         display: flex;
         align-items: stretch;
         gap: 0;
+        min-width: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+
+    .nav-tabs::-webkit-scrollbar {
+        display: none;
     }
 
     .nav-tab {
         position: relative;
         display: flex;
         align-items: center;
+        flex-shrink: 0;
         margin: 9px 2px;
         padding: 0 14px;
         border-radius: var(--radius-md);

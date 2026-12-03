@@ -4,6 +4,7 @@ export type LyricsSource = 'embedded' | 'lrc' | 'lrclib' | 'none';
 
 export type NavSection =
     | 'home'
+    | 'highlights'
     | 'albums'
     | 'artists'
     | 'tracks'

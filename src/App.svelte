@@ -15,6 +15,7 @@
     import ArtistsView from './lib/views/ArtistsView.svelte';
     import FoldersView from './lib/views/FoldersView.svelte';
     import GenresView from './lib/views/GenresView.svelte';
+    import HighlightsView from './lib/views/HighlightsView.svelte';
     import HomeView from './lib/views/HomeView.svelte';
     import NowPlayingView from './lib/views/NowPlayingView.svelte';
     import PlaylistsView from './lib/views/PlaylistsView.svelte';
@@ -180,6 +181,8 @@
                         <div class="stage-view dp-view-enter">
                             {#if appStore.activeSection === 'home'}
                                 <HomeView />
+                            {:else if appStore.activeSection === 'highlights'}
+                                <HighlightsView />
                             {:else if appStore.activeSection === 'artists'}
                                 <ArtistsView />
                             {:else if appStore.activeSection === 'genres'}
