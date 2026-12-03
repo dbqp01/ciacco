@@ -25,9 +25,26 @@
 
     let lastCollectionSection = $state<NavSection>('home');
 
+    // Android back: close the top-most thing, then step back to Inicio. Returns false at the
+    // root so MainActivity sends the app to the background instead of finishing it.
+    function handleBack(): boolean {
+        if (appStore.contextMenuTrack) appStore.closeTrackContextMenu();
+        else if (appStore.searchOpen) appStore.searchOpen = false;
+        else if (appStore.shortcutsModalOpen) appStore.shortcutsModalOpen = false;
+        else if (appStore.eqModalOpen) appStore.eqModalOpen = false;
+        else if (appStore.queueDrawerOpen) appStore.queueDrawerOpen = false;
+        else if (appStore.miniPlayerMode) appStore.miniPlayerMode = false;
+        else if (appStore.activeSection === 'now-playing') exitNowPlaying();
+        else if (appStore.activeSection === 'settings') appStore.setSection(lastCollectionSection);
+        else if (appStore.activeSection !== 'home') appStore.setSection('home');
+        else return false;
+        return true;
+    }
+
     onMount(() => {
         appStore.setSection('home');
         void appStore.init();
+        (window as unknown as { __dpBack?: () => boolean }).__dpBack = handleBack;
     });
 
     onDestroy(() => {
@@ -46,7 +63,6 @@
         void appStore.themePresetId;
         void appStore.activeAccentColor;
         void appStore.coverStyle;
-        void appStore.amoled;
         appStore.applyThemeToDom();
     });
 
@@ -171,7 +187,7 @@
                             appStore.errorMessage = null;
                         }}
                     >
-                        Dismiss
+                        Cerrar
                     </button>
                 </div>
             {/if}

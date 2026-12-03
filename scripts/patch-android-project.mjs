@@ -707,8 +707,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 
 class MainActivity : TauriActivity() {
+    private var webView: WebView? = null
+
     companion object {
         private const val AUDIO_PERMISSION_REQUEST_CODE = 1001
 
@@ -724,14 +728,28 @@ class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestAudioPermissions()
+        // Back first closes whatever the app has open (JS answers "true"); at the root the
+        // task goes to the background like Spotify instead of finishing and killing playback.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val wv = webView
+                if (wv == null) {
+                    moveTaskToBack(true)
+                    return
+                }
+                wv.evaluateJavascript("(window.__dpBack && window.__dpBack()) === true") { result ->
+                    if (result != "true") moveTaskToBack(true)
+                }
+            }
+        })
     }
 
-    override fun onDestroy() {
-        if (isFinishing) {
-            stopPlaybackService()
-        }
-        super.onDestroy()
+    override fun onWebViewCreate(webView: WebView) {
+        this.webView = webView
     }
+
+    // No stop on destroy: the foreground service owns playback, so closing or swiping the UI
+    // away keeps the music going. The service stops itself when playback stops.
 
     private fun requestAudioPermissions() {
         val needed = mutableListOf<String>()
@@ -764,17 +782,6 @@ class MainActivity : TauriActivity() {
             }
         } catch (_: Throwable) {
             // Gracefully ignore if OS restricts foreground service startup.
-        }
-    }
-
-    private fun stopPlaybackService() {
-        try {
-            val intent = Intent(this, PlaybackForegroundService::class.java).apply {
-                action = PlaybackForegroundService.ACTION_STOP
-            }
-            startService(intent)
-        } catch (_: Throwable) {
-            // Ignore shutdown errors.
         }
     }
 }
