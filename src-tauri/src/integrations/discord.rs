@@ -7,7 +7,9 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use discord_rich_presence::activity::{Activity, ActivityType, Assets, Timestamps};
+use discord_rich_presence::activity::{
+    Activity, ActivityType, Assets, StatusDisplayType, Timestamps,
+};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use serde::Deserialize;
 
@@ -20,6 +22,8 @@ const COVER_MISS_TTL: Duration = Duration::from_secs(10 * 60);
 const DEEZER_TIMEOUT: Duration = Duration::from_secs(3);
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(15);
 const FALLBACK_ICON: &str = "icon";
+const SMALL_IMAGE_PLAY: &str = "play";
+const SMALL_IMAGE_PAUSE: &str = "pause";
 
 enum DiscordCommand {
     Update {
@@ -30,6 +34,7 @@ enum DiscordCommand {
         is_playing: bool,
         position_ms: u64,
         duration_ms: u64,
+        captured_at: SystemTime,
     },
     Clear,
 }
@@ -152,6 +157,8 @@ impl DiscordPresence {
         is_playing: bool,
         position_ms: u64,
     ) {
+        // Capture wall-clock time before Deezer cover lookup so HTTP latency does not skew timestamps.
+        let captured_at = SystemTime::now();
         let title = if track.title.trim().is_empty() {
             track.file_name.trim().to_string()
         } else {
@@ -177,6 +184,7 @@ impl DiscordPresence {
                 is_playing,
                 position_ms,
                 duration_ms: track.duration_ms,
+                captured_at,
             });
         }
     }
@@ -300,6 +308,7 @@ fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
                 is_playing,
                 position_ms,
                 duration_ms,
+                captured_at,
             } => {
                 if !connected {
                     let should_try = last_connect_attempt
@@ -310,17 +319,13 @@ fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
                     }
                     last_connect_attempt = Some(Instant::now());
 
-                    match DiscordIpcClient::new(DISCORD_CLIENT_ID) {
-                        Ok(mut c) => {
-                            if c.connect().is_ok() {
-                                client = Some(c);
-                                connected = true;
-                            } else {
-                                log::debug!("Discord IPC not available; will retry later.");
-                                continue;
-                            }
-                        }
-                        Err(_) => continue,
+                    let mut c = DiscordIpcClient::new(DISCORD_CLIENT_ID);
+                    if c.connect().is_ok() {
+                        client = Some(c);
+                        connected = true;
+                    } else {
+                        log::debug!("Discord IPC not available; will retry later.");
+                        continue;
                     }
                 }
 
@@ -329,49 +334,32 @@ fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
                     continue;
                 };
 
-                let details = clamp_discord_field(&title, "Unknown Title");
-                let state_text = if is_playing {
-                    clamp_discord_field(&artist, "Dopamine")
-                } else if artist.trim().is_empty() {
-                    "Paused".to_string()
-                } else {
-                    clamp_discord_field(&format!("{} (Paused)", artist.trim()), "Paused")
-                };
-                let large_text = clamp_discord_field(&album, "Dopamine");
-                let large_image = if cover_url.trim().is_empty() {
-                    FALLBACK_ICON
-                } else {
-                    cover_url.as_str()
-                };
-
-                let mut activity = Activity::new()
-                    .activity_type(ActivityType::Listening)
-                    .details(&details)
-                    .state(&state_text)
-                    .assets(
-                        Assets::new()
-                            .large_image(large_image)
-                            .large_text(&large_text),
-                    );
-
-                if is_playing && duration_ms >= 1000 {
-                    if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
-                        let now_secs = now.as_secs() as i64;
-                        let pos_secs = (position_ms / 1000) as i64;
-                        let dur_secs = (duration_ms / 1000) as i64;
-                        let start = now_secs - pos_secs;
-                        let end = start + dur_secs;
-                        activity = activity.timestamps(Timestamps::new().start(start).end(end));
-                    }
-                }
+                let prepared = PreparedActivity::from_update(
+                    &title,
+                    &artist,
+                    &album,
+                    &cover_url,
+                    is_playing,
+                    position_ms,
+                    duration_ms,
+                    captured_at,
+                );
+                let activity = prepared.to_activity();
 
                 if c.set_activity(activity.clone()).is_err() {
-                    // Attempt one safe reconnect in case Discord restarted.
+                    // Attempt reconnect in case Discord restarted on a new IPC pipe.
                     last_connect_attempt = Some(Instant::now());
-                    if c.reconnect().is_ok() && c.set_activity(activity).is_ok() {
+                    if c.reconnect().is_ok() && c.set_activity(activity.clone()).is_ok() {
                         connected = true;
                     } else {
-                        connected = false;
+                        let mut fresh = DiscordIpcClient::new(DISCORD_CLIENT_ID);
+                        if fresh.connect().is_ok() && fresh.set_activity(activity).is_ok() {
+                            client = Some(fresh);
+                            connected = true;
+                        } else {
+                            client = None;
+                            connected = false;
+                        }
                     }
                 }
             }
@@ -385,6 +373,114 @@ fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
     }
 }
 
+struct PreparedActivity {
+    details: String,
+    state: String,
+    large_image: String,
+    large_text: String,
+    small_image: &'static str,
+    small_text: &'static str,
+    timestamps: Option<(i64, i64)>,
+}
+
+impl PreparedActivity {
+    #[allow(clippy::too_many_arguments)]
+    fn from_update(
+        title: &str,
+        artist: &str,
+        album: &str,
+        cover_url: &str,
+        is_playing: bool,
+        position_ms: u64,
+        duration_ms: u64,
+        captured_at: SystemTime,
+    ) -> Self {
+        let details = clamp_discord_field(title, "Unknown Title");
+        let state = if is_playing {
+            clamp_discord_field(artist, "Dopamine")
+        } else if artist.trim().is_empty() {
+            "Paused".to_string()
+        } else {
+            clamp_discord_field(&format!("{} (Paused)", artist.trim()), "Paused")
+        };
+        let large_text = clamp_discord_field(album, "Dopamine");
+        let large_image = if cover_url.trim().is_empty() {
+            FALLBACK_ICON.to_string()
+        } else {
+            cover_url.trim().to_string()
+        };
+        let (small_image, small_text) = if is_playing {
+            (SMALL_IMAGE_PLAY, "Playing")
+        } else {
+            (SMALL_IMAGE_PAUSE, "Paused")
+        };
+        let timestamps = compute_timestamps(is_playing, position_ms, duration_ms, captured_at);
+
+        Self {
+            details,
+            state,
+            large_image,
+            large_text,
+            small_image,
+            small_text,
+            timestamps,
+        }
+    }
+
+    fn to_activity(&self) -> Activity<'_> {
+        let mut activity = Activity::new()
+            .activity_type(ActivityType::Listening)
+            .status_display_type(StatusDisplayType::Details)
+            .details(&self.details)
+            .state(&self.state)
+            .assets(
+                Assets::new()
+                    .large_image(&self.large_image)
+                    .large_text(&self.large_text)
+                    .small_image(self.small_image)
+                    .small_text(self.small_text),
+            );
+
+        if let Some((start, end)) = self.timestamps {
+            activity = activity.timestamps(Timestamps::new().start(start).end(end));
+        }
+
+        activity
+    }
+}
+
+/// Computes Unix `(start, end)` timestamps in seconds for Discord `SET_ACTIVITY`.
+fn compute_timestamps(
+    is_playing: bool,
+    position_ms: u64,
+    duration_ms: u64,
+    captured_at: SystemTime,
+) -> Option<(i64, i64)> {
+    if !is_playing || duration_ms < 1000 {
+        return None;
+    }
+
+    let now_ms = captured_at
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_millis()
+        .min(i64::MAX as u128) as i64;
+    let clamped_pos_ms = position_ms.min(duration_ms).min(i64::MAX as u64) as i64;
+    let dur_ms = duration_ms.min(i64::MAX as u64) as i64;
+
+    let start_ms = now_ms.saturating_sub(clamped_pos_ms);
+    let end_ms = start_ms.saturating_add(dur_ms);
+
+    let start_secs = start_ms / 1000;
+    let end_secs = end_ms / 1000;
+
+    if end_secs > start_secs {
+        Some((start_secs, end_secs))
+    } else {
+        None
+    }
+}
+
 /// Discord requires presence strings to be 2..=128 characters.
 fn clamp_discord_field(value: &str, fallback: &str) -> String {
     let trimmed = value.trim();
@@ -395,5 +491,98 @@ fn clamp_discord_field(value: &str, fallback: &str) -> String {
         s.chars().take(128).collect()
     } else {
         s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playing_activity_serializes_listening_status_display_type_assets_and_timestamps() {
+        let now_secs = 1_796_266_500u64;
+        let captured_at = UNIX_EPOCH + Duration::from_secs(now_secs);
+        let cover_url = "https://cdn-images.dzcdn.net/images/cover/abc/500x500.jpg";
+
+        let prepared = PreparedActivity::from_update(
+            "Never Gonna Give You Up",
+            "Rick Astley",
+            "Whenever You Need Somebody",
+            cover_url,
+            true,
+            30_000,
+            213_000,
+            captured_at,
+        );
+        let value = serde_json::to_value(prepared.to_activity()).expect("serialize Activity");
+
+        assert_eq!(value["type"], 2);
+        assert_eq!(value["status_display_type"], 2);
+        assert_eq!(value["details"], "Never Gonna Give You Up");
+        assert_eq!(value["state"], "Rick Astley");
+        assert_eq!(value["assets"]["large_image"], cover_url);
+        assert_eq!(value["assets"]["large_text"], "Whenever You Need Somebody");
+        assert_eq!(value["assets"]["small_image"], "play");
+        assert_eq!(value["assets"]["small_text"], "Playing");
+
+        let start = value["timestamps"]["start"]
+            .as_i64()
+            .expect("timestamps.start");
+        let end = value["timestamps"]["end"]
+            .as_i64()
+            .expect("timestamps.end");
+        assert_eq!(start, (now_secs - 30) as i64);
+        assert_eq!(end, (now_secs - 30 + 213) as i64);
+        assert!(end > start);
+    }
+
+    #[test]
+    fn paused_activity_omits_timestamps_and_falls_back_to_icon() {
+        let captured_at = UNIX_EPOCH + Duration::from_secs(1_796_266_500);
+        let prepared = PreparedActivity::from_update(
+            "Midnight City",
+            "M83",
+            "",
+            "",
+            false,
+            45_000,
+            243_000,
+            captured_at,
+        );
+        let value = serde_json::to_value(prepared.to_activity()).expect("serialize Activity");
+
+        assert_eq!(value["type"], 2);
+        assert_eq!(value["status_display_type"], 2);
+        assert_eq!(value["details"], "Midnight City");
+        assert_eq!(value["state"], "M83 (Paused)");
+        assert!(value.get("timestamps").is_none());
+        assert_eq!(value["assets"]["large_image"], "icon");
+        assert_eq!(value["assets"]["large_text"], "Dopamine");
+        assert_eq!(value["assets"]["small_image"], "pause");
+        assert_eq!(value["assets"]["small_text"], "Paused");
+    }
+
+    #[test]
+    fn timestamps_clamp_excess_position_and_skip_subsecond_tracks() {
+        let now_secs = 1_796_266_500u64;
+        let captured_at = UNIX_EPOCH + Duration::from_secs(now_secs);
+
+        // position_ms exceeding duration_ms must clamp to duration_ms rather than producing end < now.
+        let clamped = compute_timestamps(true, 200_000, 153_000, captured_at).unwrap();
+        assert_eq!(clamped.0, (now_secs - 153) as i64);
+        assert_eq!(clamped.1, now_secs as i64);
+        assert!(clamped.1 > clamped.0);
+
+        // Tracks shorter than 1 second omit timestamps.
+        assert!(compute_timestamps(true, 0, 500, captured_at).is_none());
+        assert!(compute_timestamps(false, 10_000, 153_000, captured_at).is_none());
+    }
+
+    #[test]
+    fn clamp_discord_field_enforces_2_to_128_chars() {
+        assert_eq!(clamp_discord_field("", "Dopamine"), "Dopamine");
+        assert_eq!(clamp_discord_field("X", "Dopamine"), "X ");
+        let long = "a".repeat(150);
+        assert_eq!(clamp_discord_field(&long, "Dopamine").chars().count(), 128);
     }
 }
