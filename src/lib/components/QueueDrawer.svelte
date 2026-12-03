@@ -25,40 +25,40 @@
             appStore.queueDrawerOpen = false;
         }}
     ></div>
-    <aside class="queue-drawer" aria-label="Playback Queue">
+    <aside class="queue-drawer" aria-label="Cola de reproducción">
         <div class="drawer-header">
             <div>
-                <h3>Play Queue</h3>
+                <h3>Cola</h3>
                 <span class="sub tabular-num">
-                    {appStore.playback.queue.length} track{appStore.playback.queue.length === 1 ? '' : 's'}
+                    {appStore.playback.queue.length} {appStore.playback.queue.length === 1 ? 'canción' : 'canciones'}
                 </span>
             </div>
             <div class="header-actions">
                 {#if appStore.playback.queue.length > 0}
                     <button
                         class="text-btn"
-                        title="Save queue as playlist"
+                        title="Guardar cola como lista"
                         onclick={() => {
                             savingPlaylist = !savingPlaylist;
                         }}
                     >
                         <ListPlus size={13} />
-                        <span>Save</span>
+                        <span>Guardar</span>
                     </button>
                 {/if}
                 {#if appStore.playback.queue.length > 1}
                     <button
                         class="text-btn"
-                        title="Clear upcoming queue"
+                        title="Vaciar lo que sigue en la cola"
                         onclick={() => appStore.clearQueue()}
                     >
                         <Trash2 size={13} />
-                        <span>Clear</span>
+                        <span>Vaciar</span>
                     </button>
                 {/if}
                 <button
                     class="icon-btn"
-                    aria-label="Close queue"
+                    aria-label="Cerrar cola"
                     onclick={() => {
                         appStore.queueDrawerOpen = false;
                     }}
@@ -73,16 +73,16 @@
                 <input
                     type="text"
                     class="save-input"
-                    placeholder="Playlist name (optional)…"
+                    placeholder="Nombre de la lista (opcional)…"
                     bind:value={playlistName}
                 />
-                <button type="submit" class="save-submit accent-transition">Save</button>
+                <button type="submit" class="save-submit accent-transition">Guardar</button>
             </form>
         {/if}
 
         <div class="queue-list" role="list">
             {#if appStore.playback.queue.length === 0}
-                <div class="empty">Queue is empty. Play any track or album to populate it.</div>
+                <div class="empty">La cola está vacía. Reproduce cualquier canción o álbum para llenarla.</div>
             {:else}
                 {#each appStore.playback.queue as track, i (`${track.id}-${i}`)}
                     {@const isCurrent = appStore.playback.queueIndex === i}
@@ -115,8 +115,8 @@
                             <button
                                 class="row-btn"
                                 disabled={i === 0}
-                                title="Move up"
-                                aria-label="Move track up"
+                                title="Subir"
+                                aria-label="Subir canción"
                                 onclick={() => appStore.moveQueueItem(i, i - 1)}
                             >
                                 <ChevronUp size={13} />
@@ -124,16 +124,16 @@
                             <button
                                 class="row-btn"
                                 disabled={i === appStore.playback.queue.length - 1}
-                                title="Move down"
-                                aria-label="Move track down"
+                                title="Bajar"
+                                aria-label="Bajar canción"
                                 onclick={() => appStore.moveQueueItem(i, i + 1)}
                             >
                                 <ChevronDown size={13} />
                             </button>
                             <button
                                 class="row-btn danger"
-                                title="Remove from queue"
-                                aria-label="Remove from queue"
+                                title="Quitar de la cola"
+                                aria-label="Quitar de la cola"
                                 onclick={() => appStore.removeFromQueue(i)}
                             >
                                 <X size={13} />

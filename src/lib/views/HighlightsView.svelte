@@ -73,15 +73,15 @@
     <header class="hl-hero">
         <div class="hl-heading">
             <Sparkles size={17} />
-            <h1>Highlights</h1>
+            <h1>Destacados</h1>
         </div>
         <p class="hl-sub">
             {#if totalPlays > 0}
-                Your twelve most-played albums — <span class="tabular-num"
+                Tus doce álbumes más escuchados: <span class="tabular-num"
                     >{totalPlays.toLocaleString()}</span
-                > plays and counting.
+                > {totalPlays === 1 ? 'reproducción' : 'reproducciones'} y contando.
             {:else}
-                Your twelve albums, ready for their first play.
+                Tus doce álbumes, listos para su primera reproducción.
             {/if}
         </p>
     </header>
@@ -89,19 +89,19 @@
     {#if entries.length === 0}
         <div class="hl-empty">
             <Sparkles size={40} strokeWidth={1.2} />
-            <h2>Nothing here yet</h2>
-            <p>Play an album and it will rise into this cloud.</p>
+            <h2>Todavía no hay nada aquí</h2>
+            <p>Reproduce un álbum y aparecerá en esta nube.</p>
         </div>
     {:else}
         <div class="hl-stage-wrap">
-            <div class="hl-stage" aria-label="Most played albums">
+            <div class="hl-stage" aria-label="Álbumes más escuchados">
                 <div class="hl-half hl-left">
                     {#each leftTiles as { entry, i, slot } (entry.album.albumKey)}
                         <button
                             class="hl-tile"
                             class:on={entry.album.albumKey === currentAlbumKey}
                             style="--w:{slot.w};--t:{slot.t};--d:{i * 45}ms;{slot.off}:calc(var(--u) * {slot.o});"
-                            aria-label={`Play ${entry.album.title} by ${artistLine(entry.album)}`}
+                            aria-label={`Reproducir ${entry.album.title} de ${artistLine(entry.album)}`}
                             onclick={() => playAlbum(entry)}
                         >
                             <span class="hl-art">
@@ -126,7 +126,7 @@
                             class="hl-tile"
                             class:on={entry.album.albumKey === currentAlbumKey}
                             style="--w:{slot.w};--t:{slot.t};--d:{i * 45}ms;{slot.off}:calc(var(--u) * {slot.o});"
-                            aria-label={`Play ${entry.album.title} by ${artistLine(entry.album)}`}
+                            aria-label={`Reproducir ${entry.album.title} de ${artistLine(entry.album)}`}
                             onclick={() => playAlbum(entry)}
                         >
                             <span class="hl-art">

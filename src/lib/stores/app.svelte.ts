@@ -69,7 +69,6 @@ const CUSTOM_PLAYLISTS_KEY = 'dopamine.customPlaylists.v1';
 const SETTINGS_STORAGE_KEY = 'dopamine.settings.v1';
 const THEME_PRESET_STORAGE_KEY = 'dopamine.themePreset.v1';
 const BACKDROP_MODE_KEY = 'dopamine.backdropMode.v1';
-const AMOLED_KEY = 'dopamine.amoled';
 const COVER_STYLE_KEY = 'dopamine.coverStyle.v1';
 // Musicolet-style playback session: queue, order, shuffle state and position survive
 // app death (Android WebView may be killed without a beforeunload), always restored paused.
@@ -94,7 +93,7 @@ export const DEFAULT_EQ: EqSettings = {
 
 const DEFAULT_SETTINGS: AppSettings = {
     theme: 'dark',
-    accentColor: '#4883e0',
+    accentColor: '#ededed',
     followAlbumCoverColor: true,
     volume: 0.75,
     enableDiscordRichPresence: true,
@@ -220,7 +219,6 @@ class AppStore {
     );
     coverStyle = $state<CoverStyle>(loadStoredJson<CoverStyle>(COVER_STYLE_KEY, 'rounded'));
     searchOpen = $state(false);
-    amoled = $state<boolean>(loadStoredJson<boolean>(AMOLED_KEY, false));
     dynamicAccentColor = $state<string | null>(null);
     systemPrefersDark = $state(
         typeof window !== 'undefined' && window.matchMedia
@@ -399,6 +397,12 @@ class AppStore {
             this.playback.isMuted = localVolume === 0;
         }
 
+        // The old default cobalt was saved into settings; move those installs to the neutral default.
+        if (this.settings.accentColor.toLowerCase() === '#4883e0') {
+            this.settings = { ...this.settings, accentColor: DEFAULT_SETTINGS.accentColor };
+            saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
+        }
+
         this.preMuteVolume = this.playback.volume > 0 ? this.playback.volume : DEFAULT_SETTINGS.volume;
 
         // Sync EQ & crossfade with backend if running in Tauri
@@ -561,14 +565,13 @@ class AppStore {
         const root = document.documentElement;
         const mode = this.effectiveTheme;
         const preset = getThemePreset(this.themePresetId);
-        const amoled = mode === 'dark' && this.amoled;
-        const surfaces = amoled ? AMOLED_SURFACES : mode === 'dark' ? preset.dark : preset.light;
+        // Dark is always pure black: grey-on-grey grounds read muddy even on IPS phones.
+        const surfaces = mode === 'dark' ? AMOLED_SURFACES : preset.light;
         const isDynamic = Boolean(this.settings.followAlbumCoverColor && this.dynamicAccentColor);
 
         root.dataset.theme = mode;
         root.dataset.preset = preset.id;
         root.dataset.coverStyle = this.coverStyle;
-        root.dataset.amoled = String(amoled);
 
         // Apply preset neutral surface & ink hierarchy
         root.style.setProperty('--bg-primary', surfaces.bgPrimary);
@@ -607,17 +610,12 @@ class AppStore {
         root.style.setProperty('--accent-gradient-start', tokens.gradientStart);
         root.style.setProperty('--accent-gradient-end', tokens.gradientEnd);
 
-        const amb = ambientTokens(this.activeAccentColor, mode, amoled);
+        const amb = ambientTokens(this.activeAccentColor, mode);
         root.style.setProperty('--ambient', amb.ambient);
         root.style.setProperty('--ambient-2', amb.ambient2);
         root.style.setProperty('--ambient-soft', amb.ambientSoft);
     }
 
-    setAmoled(on: boolean): void {
-        this.amoled = on;
-        saveStoredJson(AMOLED_KEY, on);
-        this.applyThemeToDom();
-    }
 
     setThemePreset(id: ThemePresetId): void {
         const preset = getThemePreset(id);
@@ -706,25 +704,25 @@ class AppStore {
         if (mode === 'off') {
             this.sleepTimerRemainingSec = 0;
             this.preloadNextIfNeeded();
-            this.showToast('Sleep timer turned off');
+            this.showToast('Temporizador apagado');
             return;
         }
         if (mode === 'track') {
             this.sleepTimerRemainingSec = 0;
             this.preloadNextIfNeeded();
-            this.showToast('Playback will pause after current track');
+            this.showToast('Se pausará al terminar esta canción');
             return;
         }
         const minutes = Number(mode);
         this.sleepTimerRemainingSec = minutes * 60;
-        this.showToast(`Sleep timer set for ${minutes} min`);
+        this.showToast(`Temporizador: ${minutes} min`);
         this.sleepTimerInterval = setInterval(() => {
             if (this.sleepTimerRemainingSec <= 1) {
                 this.clearSleepTimerSilent();
                 if (this.playback.isPlaying && !this.playback.isPaused) {
                     void this.togglePlayPause();
                 }
-                this.showToast('Sleep timer ended — playback paused');
+                this.showToast('Temporizador terminado, música en pausa');
             } else {
                 this.sleepTimerRemainingSec -= 1;
             }
@@ -804,7 +802,7 @@ class AppStore {
             } else {
                 this.folders = [...this.folders, created];
             }
-            this.statusMessage = `Added folder: ${created.path}`;
+            this.statusMessage = `Carpeta agregada: ${created.path}`;
             await this.reindexLibrary();
             return created;
         } catch (err) {
@@ -828,11 +826,11 @@ class AppStore {
         if (this.isIndexing) return;
         this.isIndexing = true;
         this.errorMessage = null;
-        this.statusMessage = 'Indexing music library…';
+        this.statusMessage = 'Escaneando la biblioteca…';
         try {
             const count = await indexLibrary();
             await this.loadLibrary();
-            this.statusMessage = `Indexed ${count} track${count === 1 ? '' : 's'}.`;
+            this.statusMessage = `${count} ${count === 1 ? 'canción escaneada' : 'canciones escaneadas'}`;
         } catch (err) {
             this.errorMessage = err instanceof Error ? err.message : String(err);
             this.statusMessage = null;
@@ -935,7 +933,7 @@ class AppStore {
         ];
         this.playback.queue = nextQueue;
         this.preloadNextIfNeeded();
-        this.showToast(`Playing next: ${track.title || track.fileName}`);
+        this.showToast(`Sonará después: ${track.title || track.fileName}`);
     }
 
     addToQueue(track: Track): void {
@@ -945,7 +943,7 @@ class AppStore {
         }
         this.playback.queue = [...this.playback.queue, track];
         this.preloadNextIfNeeded();
-        this.showToast(`Added to queue: ${track.title || track.fileName}`);
+        this.showToast(`Agregada a la cola: ${track.title || track.fileName}`);
     }
 
     moveQueueItem(fromIndex: number, toIndex: number): void {
@@ -994,7 +992,7 @@ class AppStore {
         this.customPlaylists = [created, ...this.customPlaylists];
         saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
         this.selectedPlaylistId = created.id;
-        this.showToast(`Saved "${label}" (${uniqueIds.length} tracks)`);
+        this.showToast(`Guardada "${label}" (${uniqueIds.length} canciones)`);
         return created;
     }
 
@@ -1096,7 +1094,7 @@ class AppStore {
                 void pausePlaybackCmd().catch(() => {});
             }
             this.stopPolling();
-            this.showToast('Sleep timer ended — paused after track');
+            this.showToast('Temporizador terminado, pausa al final de la canción');
             return;
         }
 
@@ -1246,7 +1244,7 @@ class AppStore {
             if (this.sleepTimerMode === 'track') {
                 this.clearSleepTimerSilent();
                 await this.stop();
-                this.showToast('Sleep timer ended — paused after track');
+                this.showToast('Temporizador terminado, pausa al final de la canción');
                 return;
             }
         }

@@ -57,13 +57,13 @@ export function formatDuration(ms: number): string {
 export function formatTrackArtist(track: Pick<Track, 'artists' | 'albumArtists'>): string {
     if (track.artists.length > 0) return track.artists.join(', ');
     if (track.albumArtists.length > 0) return track.albumArtists.join(', ');
-    return 'Unknown Artist';
+    return 'Artista desconocido';
 }
 
 export function formatAlbumArtist(album: Pick<Album, 'albumArtists' | 'artists'>): string {
     if (album.albumArtists.length > 0) return album.albumArtists.join(', ');
     if (album.artists.length > 0) return album.artists.join(', ');
-    return 'Unknown Artist';
+    return 'Artista desconocido';
 }
 
 export async function openExternalUrl(url: string): Promise<void> {

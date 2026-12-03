@@ -25,7 +25,7 @@
     let stats = $derived(appStore.libraryStats);
 
     const hour = new Date().getHours();
-    const greeting = hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+    const greeting = hour < 5 ? 'Buenas noches' : hour < 12 ? 'Buenos días' : hour < 18 ? 'Buenas tardes' : 'Buenas noches';
 
     // Fallback to recently added tracks if no listening history exists yet
     let recentTracks = $derived.by<Track[]>(() => {
@@ -99,10 +99,10 @@
         <div class="section-head">
             <h2>{title}</h2>
             <div class="rail-nav">
-                <button class="rail-btn" aria-label="Scroll left" onclick={(e) => scrollRail(e, -1)}>
+                <button class="rail-btn" aria-label="Desplazar a la izquierda" onclick={(e) => scrollRail(e, -1)}>
                     <ChevronLeft size={16} />
                 </button>
-                <button class="rail-btn" aria-label="Scroll right" onclick={(e) => scrollRail(e, 1)}>
+                <button class="rail-btn" aria-label="Desplazar a la derecha" onclick={(e) => scrollRail(e, 1)}>
                     <ChevronRight size={16} />
                 </button>
             </div>
@@ -129,7 +129,7 @@
                         {/if}
                         <button
                             class="card-play accent-transition"
-                            aria-label={`Play ${track.title || track.fileName}`}
+                            aria-label={`Reproducir ${track.title || track.fileName}`}
                             onclick={(e) => {
                                 e.stopPropagation();
                                 void appStore.playTracks(list, i);
@@ -157,49 +157,57 @@
                 <h1>{greeting}</h1>
                 {#if appStore.tracks.length > 0}
                     <p class="library-summary tabular-num">
-                        <span>{stats.trackCount.toLocaleString()} tracks</span>
-                        <span>{stats.albumCount.toLocaleString()} albums</span>
-                        <span>{stats.artistCount.toLocaleString()} artists</span>
-                        <span>{stats.totalHours} hrs</span>
+                        <span>{stats.trackCount.toLocaleString()} {stats.trackCount === 1 ? 'canción' : 'canciones'}</span>
+                        <span>{stats.albumCount.toLocaleString()} {stats.albumCount === 1 ? 'álbum' : 'álbumes'}</span>
+                        <span>{stats.artistCount.toLocaleString()} {stats.artistCount === 1 ? 'artista' : 'artistas'}</span>
+                        <span>{stats.totalHours} h</span>
                     </p>
                 {/if}
             </div>
             <div class="head-tools">
-                <button class="tool-btn" aria-label="Search" onclick={() => (appStore.searchOpen = true)}>
+                <button class="tool-btn" aria-label="Buscar" onclick={() => (appStore.searchOpen = true)}>
                     <Search size={20} />
                 </button>
-                <button class="tool-btn" aria-label="Settings" onclick={() => appStore.setSection('settings')}>
+                <button class="tool-btn" aria-label="Ajustes" onclick={() => appStore.setSection('settings')}>
                     <Settings size={20} />
                 </button>
             </div>
         </header>
 
+        <!-- Mobile only: the sections the bottom nav no longer carries -->
+        <nav class="more-links" aria-label="Más secciones">
+            <button onclick={() => appStore.setSection('tracks')}>Canciones</button>
+            <button onclick={() => appStore.setSection('playlists')}>Listas</button>
+            <button onclick={() => appStore.setSection('highlights')}>Destacados</button>
+            <button onclick={() => appStore.setSection('folders')}>Carpetas</button>
+        </nav>
+
         {#if appStore.tracks.length === 0 && !appStore.isLoadingLibrary}
             <div class="empty-home">
                 <div class="empty-copy">
-                    <h2 class="empty-title">Your music, your library</h2>
+                    <h2 class="empty-title">Tu música, tu biblioteca</h2>
                     <p class="empty-lede">
-                        Point Dopamine at the folders where your music lives. It reads the tags you
-                        already have, builds the covers, and keeps the queue where you left it.
+                        Indícale a Dopamine las carpetas donde vive tu música. Lee las etiquetas que
+                        ya tienes, arma las portadas y guarda la cola donde la dejaste.
                     </p>
                     <button class="btn-primary accent-transition" onclick={() => appStore.setSection('folders')}>
                         <FolderPlus size={16} />
-                        <span>Add music folder</span>
+                        <span>Agregar carpeta de música</span>
                     </button>
                 </div>
 
                 <ul class="empty-notes">
                     <li>
                         <Clock size={16} />
-                        <span>Recently played and heavy rotation, built from your listening</span>
+                        <span>Escuchado recientemente y lo más escuchado, según lo que escuchas</span>
                     </li>
                     <li>
                         <Disc3 size={16} />
-                        <span>Cover art read from the files, not a placeholder</span>
+                        <span>Portadas leídas de los archivos, no una imagen genérica</span>
                     </li>
                     <li>
                         <AudioLines size={16} />
-                        <span>Synced lyrics and a 10-band equalizer</span>
+                        <span>Letra sincronizada y ecualizador de 10 bandas</span>
                     </li>
                 </ul>
             </div>
@@ -210,7 +218,7 @@
                 {#if leadTrack}
                     <button
                         class="lead-cover"
-                        aria-label={currentTrack ? 'Open now playing' : `Play ${leadTrack.title || leadTrack.fileName}`}
+                        aria-label={currentTrack ? 'Abrir reproducción actual' : `Reproducir ${leadTrack.title || leadTrack.fileName}`}
                         onclick={() => (currentTrack ? appStore.openNowPlaying() : playLead())}
                     >
                         <CoverArt
@@ -237,20 +245,20 @@
                             <button class="btn-primary accent-transition" onclick={playLead}>
                                 {#if currentTrack && !isPaused}
                                     <Pause size={16} fill="currentColor" />
-                                    <span>Pause</span>
+                                    <span>Pausar</span>
                                 {:else}
                                     <Play size={16} fill="currentColor" />
-                                    <span>{currentTrack ? 'Resume' : 'Play'}</span>
+                                    <span>{currentTrack ? 'Continuar' : 'Reproducir'}</span>
                                 {/if}
                             </button>
                         {/if}
                         <button class="btn-ghost" disabled={appStore.tracks.length === 0} onclick={shuffleAll}>
                             <Shuffle size={16} />
-                            <span>Shuffle all</span>
+                            <span>Todo aleatorio</span>
                         </button>
                         <button class="btn-ghost" disabled={lovedTracks.length === 0} onclick={playFavorites}>
                             <Heart size={15} fill={lovedTracks.length > 0 ? 'currentColor' : 'none'} />
-                            <span>Favorites ({lovedTracks.length})</span>
+                            <span>Me gusta ({lovedTracks.length})</span>
                         </button>
                     </div>
                 </div>
@@ -258,7 +266,7 @@
 
             <!-- Quick picks: one-tap album play -->
             {#if quickAlbums.length > 1}
-                <section class="quick-grid" aria-label="Quick picks">
+                <section class="quick-grid" aria-label="Selección rápida">
                     {#each quickAlbums as album (album.albumKey)}
                         {@const isCurrent = currentTrack?.albumKey === album.albumKey}
                         <button class="quick-tile" class:current={isCurrent} onclick={() => playAlbum(album)}>
@@ -273,27 +281,27 @@
             {/if}
 
             {#if recentTracks.length > 0}
-                {@render shelf(hasRecentHistory ? 'Recently played' : 'Recently added', recentTracks, 'recent', false)}
+                {@render shelf(hasRecentHistory ? 'Escuchado recientemente' : 'Agregado recientemente', recentTracks, 'recent', false)}
             {/if}
 
             {#if heavyRotation.length > 0}
-                {@render shelf('Heavy rotation', heavyRotation, 'heavy', true)}
+                {@render shelf('Lo más escuchado', heavyRotation, 'heavy', true)}
             {/if}
 
             <!-- Favorites compact quick-play list -->
             <section class="home-section">
                 <div class="section-head">
-                    <h2>Favorites</h2>
+                    <h2>Me gusta</h2>
                     {#if lovedTracks.length > 0}
                         <button class="section-action" onclick={playFavorites}>
                             <Play size={12} fill="currentColor" />
-                            <span>Play all</span>
+                            <span>Reproducir todo</span>
                         </button>
                     {/if}
                 </div>
 
                 {#if lovedTracks.length === 0}
-                    <p class="loved-empty">Click the heart icon on any track to build your Favorites list.</p>
+                    <p class="loved-empty">Toca el corazón en cualquier canción para armar tu lista de Me gusta.</p>
                 {:else}
                     <div class="loved-list">
                         {#each lovedTracks.slice(0, 12) as track, i (`loved-${track.id}-${i}`)}
@@ -328,7 +336,7 @@
                                 </div>
                                 <button
                                     class="loved-heart"
-                                    aria-label="Remove from favorites"
+                                    aria-label="Quitar de Me gusta"
                                     onclick={(e) => {
                                         e.stopPropagation();
                                         void appStore.toggleTrackLove(track);
@@ -339,7 +347,7 @@
                                 <span class="loved-dur tabular-num">{formatDuration(track.durationMs)}</span>
                                 <button
                                     class="mobile-more-btn"
-                                    aria-label="Track options"
+                                    aria-label="Opciones de la canción"
                                     onclick={(e) => appStore.openTrackContextMenu(e, track, lovedTracks)}
                                 >
                                     <MoreVertical size={18} />
@@ -434,6 +442,36 @@
 
     .tool-btn:active {
         transform: scale(0.92);
+    }
+
+    .more-links {
+        display: none;
+    }
+
+    @media (max-width: 768px) {
+        .more-links {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            scrollbar-width: none;
+            margin: -4px 0 4px;
+        }
+
+        .more-links button {
+            flex: none;
+            height: 36px;
+            padding: 0 16px;
+            border-radius: 999px;
+            font-size: 13.5px;
+            font-weight: 500;
+            color: var(--text-primary);
+            background: var(--bg-elevated);
+            border: 1px solid var(--border-subtle);
+        }
+
+        .more-links button:active {
+            transform: scale(0.96);
+        }
     }
 
     /* Lead block */

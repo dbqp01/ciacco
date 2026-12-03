@@ -3,10 +3,8 @@
         ArrowLeft,
         Disc3,
         Heart,
-        ListMusic,
         Minimize2,
         Minus,
-        SlidersVertical,
         Square,
         Star,
         X,
@@ -30,24 +28,20 @@
     import SyncedLyrics from '../components/SyncedLyrics.svelte';
     import { isAndroidUA } from '../mobile';
     import { appStore } from '../stores/app.svelte';
-    import type { NowPlayingTab } from '../types';
+    import type { NowPlayingTab, Track } from '../types';
 
     type Section = 'cover' | 'lyrics' | 'artist';
     type PaneTab = 'lyrics' | 'artist' | 'queue';
 
-    // Narrow: one scrolling column (cover, transport, lyrics, artist). Wide: player left, tabbed pane right.
-    const mobileTabs: { id: Section; label: string }[] = [
-        { id: 'cover', label: 'Player' },
-        { id: 'lyrics', label: 'Lyrics' },
-        { id: 'artist', label: 'Artist' },
-    ];
+    // Narrow: one scrolling column (cover, transport, up next, lyrics, artist). Wide: player left, tabbed pane right.
     const paneTabs: { id: PaneTab; label: string }[] = [
-        { id: 'lyrics', label: 'Lyrics' },
-        { id: 'artist', label: 'Artist' },
-        { id: 'queue', label: 'Up next' },
+        { id: 'lyrics', label: 'Letra' },
+        { id: 'queue', label: 'A continuación' },
+        { id: 'artist', label: 'Artista' },
     ];
     // shortcut: Up next renders at most 50 rows unvirtualized, the full list lives in QueueDrawer.
     const UP_NEXT_LIMIT = 50;
+    const UP_NEXT_NARROW = 5;
 
     interface Props {
         onBack: () => void;
@@ -118,10 +112,8 @@
         upNext = false;
     });
 
-    // Narrow layout: tabs scroll to sections; the indicator follows what is on screen.
-    let stageEl = $state<HTMLElement | null>(null);
+    // Narrow layout: openNowPlaying('lyrics' | 'artist') scrolls to that section.
     let sectionEls = $state<Partial<Record<Section, HTMLElement>>>({});
-    let seen = $state<Section>('cover');
 
     function scrollToSection(id: Section, smooth = true) {
         sectionEls[id]?.scrollIntoView({
@@ -136,17 +128,6 @@
         scrollToSection(currentTab, !firstScroll);
         firstScroll = false;
     });
-
-    function onStageScroll() {
-        if (wide.current || !stageEl) return;
-        const line = stageEl.scrollTop + stageEl.clientHeight * 0.35;
-        let next: Section = 'cover';
-        for (const id of ['lyrics', 'artist'] as const) {
-            const el = sectionEls[id];
-            if (el && el.offsetTop <= line) next = id;
-        }
-        seen = next;
-    }
 
     function selectSection(id: NowPlayingTab) {
         appStore.nowPlayingTab = id;
@@ -204,9 +185,9 @@
 
     let lyricsSourceLabel = $derived.by(() => {
         const lyr = appStore.lyrics;
-        if (!lyr || lyr.source === 'none') return 'No lyrics';
-        if (lyr.source === 'embedded') return 'Embedded lyrics';
-        if (lyr.source === 'lrc') return 'Local .lrc';
+        if (!lyr || lyr.source === 'none') return 'Sin letra';
+        if (lyr.source === 'embedded') return 'Letra incrustada';
+        if (lyr.source === 'lrc') return 'Archivo .lrc local';
         return 'LRCLIB';
     });
 
@@ -241,6 +222,21 @@
         {/each}
         <span class="tab-indicator" aria-hidden="true"></span>
     </div>
+{/snippet}
+
+{#snippet upRow(t: Track, index: number)}
+    <button
+        class="up-row"
+        onclick={() => void appStore.playFromQueue(index)}
+        oncontextmenu={(e) => appStore.openTrackContextMenu(e, t, appStore.playback.queue)}
+    >
+        <CoverArt artworkId={t.artworkId} size={40} rounded="sm" />
+        <span class="up-meta">
+            <span class="up-title truncate">{t.title || t.fileName}</span>
+            <span class="up-artist truncate">{formatTrackArtist(t)}</span>
+        </span>
+        <span class="up-dur tabular-num">{formatDuration(t.durationMs)}</span>
+    </button>
 {/snippet}
 
 {#snippet lyricsBlock()}
@@ -292,41 +288,19 @@
     <header class="np-topbar" class:android-ua={isAndroidUA}>
         <button
             class="square-btn back-btn"
-            title="Back to Collection (Esc)"
-            aria-label="Back to Collection"
+            title="Volver (Esc)"
+            aria-label="Volver"
             onclick={onBack}
         >
             <ArrowLeft size={18} />
         </button>
 
         {#if !wide.current && track}
-            <div class="mobile-tabs">
-                {@render tabBar(mobileTabs, seen, (id) => selectSection(id as Section), 'Now Playing sections')}
+            <div class="np-context">
+                <span class="np-context-label">Reproduciendo</span>
+                <span class="np-context-name truncate">{track.albumTitle || 'Álbum desconocido'}</span>
             </div>
         {/if}
-
-        <div class="mobile-np-actions">
-            <button
-                class="mobile-np-icon"
-                class:active={appStore.equalizer.enabled || appStore.eqModalOpen}
-                aria-label="Equalizer"
-                onclick={() => {
-                    appStore.eqModalOpen = !appStore.eqModalOpen;
-                }}
-            >
-                <SlidersVertical size={18} />
-            </button>
-            <button
-                class="mobile-np-icon"
-                class:active={appStore.queueDrawerOpen}
-                aria-label="Playback Queue"
-                onclick={() => {
-                    appStore.queueDrawerOpen = !appStore.queueDrawerOpen;
-                }}
-            >
-                <ListMusic size={19} />
-            </button>
-        </div>
 
         <div class="drag-region" data-tauri-drag-region></div>
 
@@ -334,8 +308,8 @@
             <div class="win-controls">
                 <button
                     class="square-btn"
-                    title="Compact Mini-Player"
-                    aria-label="Switch to Mini-Player"
+                    title="Minirreproductor"
+                    aria-label="Cambiar al minirreproductor"
                     onclick={() => {
                         appStore.miniPlayerMode = true;
                     }}
@@ -344,24 +318,24 @@
                 </button>
                 <button
                     class="square-btn"
-                    title="Minimize"
-                    aria-label="Minimize window"
+                    title="Minimizar"
+                    aria-label="Minimizar ventana"
                     onclick={() => void minimizeWindow()}
                 >
                     <Minus size={14} />
                 </button>
                 <button
                     class="square-btn"
-                    title="Maximize / Restore"
-                    aria-label="Maximize window"
+                    title="Maximizar o restaurar"
+                    aria-label="Maximizar ventana"
                     onclick={() => void toggleMaximizeWindow()}
                 >
                     <Square size={11} />
                 </button>
                 <button
                     class="square-btn close"
-                    title="Close"
-                    aria-label="Close window"
+                    title="Cerrar"
+                    aria-label="Cerrar ventana"
                     onclick={() => void closeWindow()}
                 >
                     <X size={14} />
@@ -373,18 +347,16 @@
     <div class="np-workspace">
         <main
             class="np-stage"
-            bind:this={stageEl}
-            onscroll={onStageScroll}
             ontouchstart={onNpTouchStart}
             ontouchend={onNpTouchEnd}
         >
             {#if !track}
                 <div class="nothing-playing">
                     <Disc3 size={64} strokeWidth={1.2} />
-                    <h2>Nothing playing</h2>
-                    <p>Choose any track from your collection to enjoy the full Now Playing view.</p>
+                    <h2>No se está reproduciendo nada</h2>
+                    <p>Elige una canción de tu colección para verla aquí.</p>
                     <button class="return-btn accent-transition" onclick={onBack}>
-                        Browse Collection
+                        Ir a la colección
                     </button>
                 </div>
             {:else}
@@ -394,7 +366,7 @@
                             <div class="cover-glow" aria-hidden="true"></div>
                             <button
                                 class="hero-cover"
-                                title="View full cover art"
+                                title="Ver portada completa" aria-label="Ver portada completa"
                                 onclick={() => {
                                     if (backdropUrl) coverLightboxOpen = true;
                                 }}
@@ -419,7 +391,7 @@
                                 <span class="sc-artist">{formatTrackArtist(track)}</span>
                             </div>
                             <div class="sc-album">
-                                <span>{track.albumTitle || 'Unknown Album'}</span>
+                                <span>{track.albumTitle || 'Álbum desconocido'}</span>
                                 {#if track.year > 0}
                                     <span class="tabular-num">{track.year}</span>
                                 {/if}
@@ -427,37 +399,38 @@
                         </div>
 
                         <div class="sc-actions">
-                            <div class="sc-rating" role="group" aria-label="Track rating">
+                            <div class="sc-rating" role="group" aria-label="Calificación">
                                 {#each [1, 2, 3, 4, 5] as star (star)}
                                     <button
                                         class="star-btn"
-                                        aria-label={`Rate ${star} of 5 stars`}
+                                        aria-label={`Calificar con ${star} de 5 estrellas`}
                                         onclick={(e) => rateTrack(e, star)}
                                     >
                                         <span class="star-glyph">
-                                            <Star size={19} />
+                                            <Star size={16} />
                                             <span
                                                 class="star-full"
                                                 style="width:{starFill(star)}%"
                                                 aria-hidden="true"
                                             >
-                                                <Star size={19} fill="currentColor" />
+                                                <Star size={16} fill="currentColor" />
                                             </span>
                                         </span>
                                     </button>
                                 {/each}
                             </div>
                             <button
-                                class="love-pill"
+                                class="love-btn"
                                 class:loved={track.love === 1}
+                                aria-label="Me gusta"
+                                title="Me gusta"
                                 aria-pressed={track.love === 1}
                                 onclick={() => void appStore.toggleTrackLove(track)}
                             >
                                 <Heart
-                                    size={15}
+                                    size={20}
                                     fill={track.love === 1 ? 'currentColor' : 'none'}
                                 />
-                                <span>{track.love === 1 ? 'Loved' : 'Love'}</span>
                             </button>
                         </div>
 
@@ -470,7 +443,7 @@
                 {#if wide.current}
                     <aside class="np-pane">
                         <div class="pane-head">
-                            {@render tabBar(paneTabs, paneTab, (id) => selectPane(id as PaneTab), 'Now Playing panels')}
+                            {@render tabBar(paneTabs, paneTab, (id) => selectPane(id as PaneTab), 'Paneles de reproducción')}
                             {#if paneTab === 'lyrics'}
                                 <span class="pane-note">{lyricsSourceLabel}</span>
                             {/if}
@@ -483,38 +456,11 @@
                                     {:else if paneTab === 'artist'}
                                         {@render artistBlock()}
                                     {:else if upNextTracks.length === 0}
-                                        <p class="up-next-empty">Nothing queued after this track.</p>
+                                        <p class="up-next-empty">No hay nada en cola después de esta canción.</p>
                                     {:else}
                                         <div class="up-next">
                                             {#each upNextTracks as t, j (`${t.id}-${upNextStart + j}`)}
-                                                <button
-                                                    class="up-row"
-                                                    onclick={() =>
-                                                        void appStore.playFromQueue(upNextStart + j)}
-                                                    oncontextmenu={(e) =>
-                                                        appStore.openTrackContextMenu(
-                                                            e,
-                                                            t,
-                                                            appStore.playback.queue,
-                                                        )}
-                                                >
-                                                    <CoverArt
-                                                        artworkId={t.artworkId}
-                                                        size={40}
-                                                        rounded="sm"
-                                                    />
-                                                    <span class="up-meta">
-                                                        <span class="up-title truncate">
-                                                            {t.title || t.fileName}
-                                                        </span>
-                                                        <span class="up-artist truncate">
-                                                            {formatTrackArtist(t)}
-                                                        </span>
-                                                    </span>
-                                                    <span class="up-dur tabular-num">
-                                                        {formatDuration(t.durationMs)}
-                                                    </span>
-                                                </button>
+                                                {@render upRow(t, upNextStart + j)}
                                             {/each}
                                         </div>
                                     {/if}
@@ -523,16 +469,38 @@
                         </div>
                     </aside>
                 {:else}
+                    <section class="np-section">
+                        <div class="section-head">
+                            <h2>A continuación</h2>
+                            <button
+                                class="text-btn"
+                                onclick={() => {
+                                    appStore.queueDrawerOpen = true;
+                                }}
+                            >
+                                Ver cola
+                            </button>
+                        </div>
+                        {#if upNextTracks.length === 0}
+                            <p class="up-next-empty">No hay nada en cola después de esta canción.</p>
+                        {:else}
+                            <div class="up-next">
+                                {#each upNextTracks.slice(0, UP_NEXT_NARROW) as t, j (`${t.id}-${upNextStart + j}`)}
+                                    {@render upRow(t, upNextStart + j)}
+                                {/each}
+                            </div>
+                        {/if}
+                    </section>
                     <section class="np-section" bind:this={sectionEls.lyrics}>
                         <div class="section-head">
-                            <h2>Lyrics</h2>
+                            <h2>Letra</h2>
                             <span class="pane-note">{lyricsSourceLabel}</span>
                         </div>
                         <div class="lyrics-box">{@render lyricsBlock()}</div>
                     </section>
                     <section class="np-section" bind:this={sectionEls.artist}>
                         <div class="section-head">
-                            <h2>Artist</h2>
+                            <h2>Artista</h2>
                         </div>
                         {@render artistBlock()}
                     </section>
@@ -548,7 +516,7 @@
             class="lightbox"
             role="dialog"
             aria-modal="true"
-            aria-label="Cover art preview"
+            aria-label="Vista previa de la portada"
             tabindex="-1"
             onclick={() => {
                 coverLightboxOpen = false;
@@ -557,7 +525,7 @@
                 if (e.key === 'Escape') coverLightboxOpen = false;
             }}
         >
-            <img src={backdropUrl} alt={track?.albumTitle || 'Cover art'} draggable="false" />
+            <img src={backdropUrl} alt={track?.albumTitle || 'Portada'} draggable="false" />
         </div>
     {/if}
 </div>
@@ -676,14 +644,28 @@
         color: var(--color-on-danger);
     }
 
-    .mobile-np-actions {
-        display: none;
+    /* Narrow top bar: centred context line, balanced against the back button. */
+    .np-context {
+        flex: 1;
+        min-width: 0;
+        margin-right: 44px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        line-height: 1.3;
     }
 
-    .mobile-tabs {
-        flex: 0 1 360px;
-        min-width: 0;
-        align-self: center;
+    .np-context-label {
+        font-size: 12px;
+        color: var(--text-secondary);
+    }
+
+    .np-context-name {
+        max-width: 100%;
+        font-size: 13.5px;
+        font-weight: 500;
+        color: var(--text-primary);
     }
 
     /* Tabs: text labels over a sliding accent underline */
@@ -946,7 +928,7 @@
     }
 
     .star-btn {
-        width: 32px;
+        width: 28px;
         height: 32px;
         display: grid;
         place-items: center;
@@ -965,8 +947,8 @@
     .star-glyph {
         position: relative;
         display: block;
-        width: 19px;
-        height: 19px;
+        width: 16px;
+        height: 16px;
         pointer-events: none;
     }
 
@@ -983,32 +965,28 @@
         color: var(--accent-text);
     }
 
-    .love-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        min-height: 36px;
-        padding: 0 16px;
-        border-radius: 999px;
-        background: color-mix(in oklab, var(--bg-elevated) 60%, transparent);
-        border: 1px solid var(--border-subtle);
-        color: var(--text-primary);
-        font-size: 13.5px;
-        font-weight: 500;
+    .love-btn {
+        width: 40px;
+        height: 40px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        color: var(--text-secondary);
         transition:
-            background-color var(--dur-fast) var(--ease-out-quart),
-            border-color var(--dur-fast) var(--ease-out-quart),
-            color var(--dur-fast) var(--ease-out-quart);
+            color var(--dur-fast) var(--ease-out-quart),
+            transform 260ms var(--spring);
     }
 
-    .love-pill:hover {
-        border-color: var(--border-strong);
+    .love-btn:hover {
+        color: var(--text-primary);
     }
 
-    .love-pill.loved {
+    .love-btn:active {
+        transform: scale(0.86);
+    }
+
+    .love-btn.loved {
         color: var(--color-love);
-        border-color: var(--color-love-border);
-        background: var(--color-love-bg);
     }
 
     /* PlaybackBar rendered inline as the transport block */
@@ -1178,6 +1156,33 @@
         border-bottom: 1px solid var(--border-subtle);
     }
 
+    .text-btn {
+        min-height: 44px;
+        padding: 0 4px;
+        font-size: 13.5px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        transition: color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .text-btn:hover {
+        color: var(--text-primary);
+    }
+
+    .np-section .up-next {
+        height: auto;
+        overflow: visible;
+        padding-right: 0;
+    }
+
+    .np-section .up-row {
+        min-height: 56px;
+    }
+
+    .np-section .up-next-empty {
+        padding-top: 8px;
+    }
+
     .section-head h2 {
         font-size: 20px;
         font-weight: 600;
@@ -1185,13 +1190,9 @@
         color: var(--text-primary);
     }
 
-    /* In-page lyrics: short window so the spacer that centres the active line stays small. */
+    /* In-page lyrics: short window; the first line starts at the top, later ones settle in the centre. */
     .lyrics-box {
         height: min(44vh, 360px);
-    }
-
-    .lyrics-box :global(.lyrics-spacer) {
-        height: 30%;
     }
 
     /* Lightbox */
@@ -1235,49 +1236,20 @@
             display: none;
         }
 
-        .mobile-tabs {
-            flex: 1;
-        }
-
-        .mobile-tabs .tab {
-            padding: 0 6px;
-        }
-
-        .mobile-np-actions {
-            display: flex;
-            align-items: center;
-            flex-shrink: 0;
-            margin-left: auto;
-        }
-
-        .mobile-np-icon {
-            width: 44px;
-            height: 44px;
-            border-radius: 50%;
-            display: grid;
-            place-items: center;
-            color: var(--text-primary);
-            opacity: 0.88;
-        }
-
-        .mobile-np-icon.active {
-            color: var(--accent-text);
-            opacity: 1;
-        }
-
         .star-btn {
-            width: 44px;
+            width: 40px;
             height: 44px;
         }
 
-        .love-pill {
-            min-height: 44px;
+        .love-btn {
+            width: 44px;
+            height: 44px;
         }
     }
 
     @media (max-width: 380px) {
         .star-btn {
-            width: 38px;
+            width: 36px;
         }
     }
 </style>

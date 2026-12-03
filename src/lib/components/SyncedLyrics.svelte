@@ -71,6 +71,7 @@
         if (!el) return;
 
         lastAutoScrolledIndex = idx;
+        // No top spacer: early lines clamp at 0 and sit at the top; later ones settle in the centre.
         const targetTop = el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
         container.scrollTo({
             top: Math.max(0, targetTop),
@@ -88,19 +89,18 @@
     {#if loading}
         <div class="state-box">
             <div class="spinner"></div>
-            <p>Searching for lyrics…</p>
+            <p>Buscando la letra…</p>
         </div>
     {:else if lyrics && lyrics.isSynced && lyrics.lines.length > 0}
         <div
             bind:this={scrollContainer}
             class="synced-viewport"
             role="region"
-            aria-label="Synced lyrics"
+            aria-label="Letra sincronizada"
             onwheel={pauseAutoScrollFor3s}
             ontouchstart={pauseAutoScrollFor3s}
             onpointerdown={pauseAutoScrollFor3s}
         >
-            <div class="lyrics-spacer"></div>
             {#each lyrics.lines as line, i (`${line.timeMs}-${i}`)}
                 {@const isActive = i === activeLineIndex}
                 {@const isPast = activeLineIndex >= 0 && i < activeLineIndex}
@@ -121,7 +121,7 @@
             <div class="lyrics-spacer"></div>
         </div>
         {#if manualScrollPaused}
-            <div class="pause-pill">Auto-scroll paused</div>
+            <div class="pause-pill">Desplazamiento automático en pausa</div>
         {/if}
     {:else if lyrics && lyrics.text.trim().length > 0}
         <div class="unsynced-viewport">
@@ -129,10 +129,10 @@
         </div>
     {:else}
         <div class="state-box">
-            <p>No lyrics found for this track.</p>
+            <p>No encontramos la letra de esta canción.</p>
             <button class="retry-btn" onclick={onRefresh}>
                 <RefreshCw size={14} />
-                <span>Retry lookup</span>
+                <span>Buscar de nuevo</span>
             </button>
         </div>
     {/if}
@@ -150,8 +150,9 @@
 
     .synced-viewport {
         flex: 1;
+        position: relative;
         overflow-y: auto;
-        padding: 0 24px;
+        padding: 24px 24px 0;
         display: flex;
         flex-direction: column;
         align-items: flex-start;
@@ -159,18 +160,16 @@
         scrollbar-width: none;
         -webkit-mask-image: linear-gradient(
             to bottom,
-            transparent 0%,
-            rgba(0, 0, 0, 0.9) 14%,
-            #000000 30%,
+            transparent 0,
+            #000000 24px,
             #000000 70%,
             rgba(0, 0, 0, 0.9) 86%,
             transparent 100%
         );
         mask-image: linear-gradient(
             to bottom,
-            transparent 0%,
-            rgba(0, 0, 0, 0.9) 14%,
-            #000000 30%,
+            transparent 0,
+            #000000 24px,
             #000000 70%,
             rgba(0, 0, 0, 0.9) 86%,
             transparent 100%
@@ -181,8 +180,9 @@
         display: none;
     }
 
+    /* Bottom only: lets the last lines rise to the centre. */
     .lyrics-spacer {
-        height: 40%;
+        height: 50%;
         flex-shrink: 0;
     }
 
@@ -289,7 +289,7 @@
 
     @media (max-width: 768px) {
         .synced-viewport {
-            padding: 0 18px;
+            padding: 24px 18px 0;
             gap: 14px;
         }
 

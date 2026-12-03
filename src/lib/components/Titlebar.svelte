@@ -37,14 +37,14 @@
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
     const navTabs = [
-        { id: 'home', label: 'Home', icon: House },
-        { id: 'highlights', label: 'Highlights', icon: Sparkles },
-        { id: 'albums', label: 'Albums', icon: Disc3 },
-        { id: 'artists', label: 'Artists', icon: UserRound },
-        { id: 'tracks', label: 'Tracks', icon: Music },
-        { id: 'genres', label: 'Genres', icon: Tag },
-        { id: 'folders', label: 'Folders', icon: Folder },
-        { id: 'playlists', label: 'Playlists', icon: ListMusic },
+        { id: 'home', label: 'Inicio', icon: House },
+        { id: 'highlights', label: 'Destacados', icon: Sparkles },
+        { id: 'albums', label: 'Álbumes', icon: Disc3 },
+        { id: 'artists', label: 'Artistas', icon: UserRound },
+        { id: 'tracks', label: 'Canciones', icon: Music },
+        { id: 'genres', label: 'Géneros', icon: Tag },
+        { id: 'folders', label: 'Carpetas', icon: Folder },
+        { id: 'playlists', label: 'Listas', icon: ListMusic },
     ] satisfies { id: NavSection; label: string; icon: unknown }[];
 
     $effect(() => {
@@ -86,7 +86,7 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <!-- Desktop: a quiet left rail. Mobile: hidden; nav lives at the bottom, search is an overlay. -->
-<aside class="rail" aria-label="Library">
+<aside class="rail" aria-label="Biblioteca">
     <div class="brand" data-tauri-drag-region>
         <Headphones size={18} strokeWidth={2} />
         <span class="brand-name" data-tauri-drag-region>Dopamine</span>
@@ -98,19 +98,19 @@
             bind:this={searchInput}
             type="text"
             class="search-input"
-            placeholder="Search"
-            aria-label="Search library (Ctrl+K)"
+            placeholder="Buscar"
+            aria-label="Buscar en la biblioteca (Ctrl+K)"
             value={localQuery}
             oninput={(e) => handleSearchInput(e.currentTarget.value)}
         />
         {#if localQuery}
-            <button class="clear-btn" aria-label="Clear search" onclick={clearSearch}>
+            <button class="clear-btn" aria-label="Borrar búsqueda" onclick={clearSearch}>
                 <X size={12} />
             </button>
         {/if}
     </label>
 
-    <nav class="nav-list" aria-label="Collection sections">
+    <nav class="nav-list" aria-label="Secciones">
         {#each navTabs as tab (tab.id)}
             {@const active = appStore.activeSection === tab.id}
             {@const Icon = tab.icon}
@@ -131,8 +131,8 @@
         {#if !isAndroidUA}
             <button
                 class="tool-btn"
-                aria-label="Mini player"
-                title="Mini player"
+                aria-label="Minirreproductor"
+                title="Minirreproductor"
                 onclick={() => {
                     appStore.miniPlayerMode = true;
                 }}
@@ -141,8 +141,8 @@
             </button>
             <button
                 class="tool-btn"
-                aria-label="Keyboard shortcuts"
-                title="Keyboard shortcuts (?)"
+                aria-label="Atajos de teclado"
+                title="Atajos de teclado (?)"
                 onclick={() => {
                     appStore.shortcutsModalOpen = true;
                 }}
@@ -152,8 +152,8 @@
         {/if}
         <button
             class="tool-btn"
-            aria-label={appStore.effectiveTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            title="Theme"
+            aria-label={appStore.effectiveTheme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
+            title="Tema"
             onclick={() => appStore.toggleTheme()}
         >
             {#if appStore.effectiveTheme === 'dark'}
@@ -165,8 +165,8 @@
         <button
             class="tool-btn"
             class:active={appStore.activeSection === 'settings'}
-            aria-label="Settings"
-            title="Settings"
+            aria-label="Ajustes"
+            title="Ajustes"
             onclick={onToggleSettings}
         >
             <Settings size={15} />
@@ -178,13 +178,13 @@
     <!-- Frameless window: a transparent drag strip and controls, no visible bar -->
     <div class="drag-strip" data-tauri-drag-region></div>
     <div class="win-controls">
-        <button class="win-btn" aria-label="Minimize window" onclick={() => void minimizeWindow()}>
+        <button class="win-btn" aria-label="Minimizar" onclick={() => void minimizeWindow()}>
             <Minus size={14} />
         </button>
-        <button class="win-btn" aria-label="Maximize window" onclick={() => void toggleMaximizeWindow()}>
+        <button class="win-btn" aria-label="Maximizar" onclick={() => void toggleMaximizeWindow()}>
             <Square size={11} />
         </button>
-        <button class="win-btn close" aria-label="Close window" onclick={() => void closeWindow()}>
+        <button class="win-btn close" aria-label="Cerrar" onclick={() => void closeWindow()}>
             <X size={14} />
         </button>
     </div>
@@ -197,12 +197,12 @@
             bind:this={mobileSearchInput}
             type="text"
             class="mobile-search-input"
-            placeholder="Search library"
-            aria-label="Search library"
+            placeholder="Buscar en la biblioteca"
+            aria-label="Buscar en la biblioteca"
             value={localQuery}
             oninput={(e) => handleSearchInput(e.currentTarget.value)}
         />
-        <button class="m-search-close" aria-label="Close search" onclick={closeMobileSearch}>
+        <button class="m-search-close" aria-label="Cerrar búsqueda" onclick={closeMobileSearch}>
             <X size={18} />
         </button>
     </div>

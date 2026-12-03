@@ -4,25 +4,25 @@
 
     const shortcutGroups = [
         {
-            title: 'Playback',
+            title: 'Reproducción',
             items: [
-                { keys: ['Space'], desc: 'Play / Pause' },
-                { keys: ['Ctrl', '→'], desc: 'Next track' },
-                { keys: ['Ctrl', '←'], desc: 'Previous track' },
-                { keys: ['Shift', '→'], desc: 'Seek forward 10 seconds' },
-                { keys: ['Shift', '←'], desc: 'Seek backward 10 seconds' },
-                { keys: ['M'], desc: 'Mute / Unmute' },
+                { keys: ['Espacio'], desc: 'Reproducir / Pausar' },
+                { keys: ['Ctrl', '→'], desc: 'Siguiente canción' },
+                { keys: ['Ctrl', '←'], desc: 'Canción anterior' },
+                { keys: ['Shift', '→'], desc: 'Adelantar 10 segundos' },
+                { keys: ['Shift', '←'], desc: 'Retroceder 10 segundos' },
+                { keys: ['M'], desc: 'Silenciar / Activar sonido' },
             ],
         },
         {
-            title: 'Views & Tools',
+            title: 'Vistas y herramientas',
             items: [
-                { keys: ['F'], desc: 'Toggle Now Playing' },
-                { keys: ['L'], desc: 'Open Now Playing Lyrics' },
-                { keys: ['E'], desc: 'Toggle 10-Band Equalizer' },
-                { keys: ['Ctrl', 'K'], desc: 'Focus library search' },
-                { keys: ['?'], desc: 'Show keyboard shortcuts' },
-                { keys: ['Esc'], desc: 'Close modal, drawer, or Now Playing' },
+                { keys: ['F'], desc: 'Mostrar u ocultar reproducción actual' },
+                { keys: ['L'], desc: 'Abrir letra' },
+                { keys: ['E'], desc: 'Mostrar u ocultar ecualizador' },
+                { keys: ['Ctrl', 'K'], desc: 'Buscar en la biblioteca' },
+                { keys: ['?'], desc: 'Mostrar atajos de teclado' },
+                { keys: ['Esc'], desc: 'Cerrar ventana, panel o reproducción actual' },
             ],
         },
     ];
@@ -40,7 +40,7 @@
             class="sc-modal"
             role="dialog"
             aria-modal="true"
-            aria-label="Keyboard shortcuts"
+            aria-label="Atajos de teclado"
             tabindex="-1"
             onclick={(e) => e.stopPropagation()}
             onkeydown={(e) => {
@@ -50,11 +50,11 @@
             <header class="sc-header">
                 <div class="sc-title">
                     <Keyboard size={17} class="sc-glyph" />
-                    <h2>Keyboard Shortcuts</h2>
+                    <h2>Atajos de teclado</h2>
                 </div>
                 <button
                     class="close-btn"
-                    aria-label="Close shortcuts"
+                    aria-label="Cerrar atajos"
                     onclick={() => {
                         appStore.shortcutsModalOpen = false;
                     }}

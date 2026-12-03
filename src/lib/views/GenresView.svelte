@@ -122,7 +122,7 @@
     <!-- Pane 1: Genres -->
     <div class="pane pane-side pane-genres">
         <div class="pane-head">
-            <h1 class="pane-title">Genres</h1>
+            <h1 class="pane-title">Géneros</h1>
             <span class="pane-count tabular-num">{genres.length}</span>
         </div>
 
@@ -132,7 +132,7 @@
                 class:selected={selectedGenre === null}
                 onclick={() => selectGenre(null)}
             >
-                <span class="truncate">All Genres</span>
+                <span class="truncate">Todos los géneros</span>
                 <span class="row-right">
                     <span class="row-count tabular-num">{appStore.genres.length}</span>
                     <ChevronRight size={15} class="mobile-chevron" />
@@ -140,7 +140,7 @@
             </button>
 
             {#if genres.length === 0}
-                <div class="empty-inline">No genres found.</div>
+                <div class="empty-inline">No se encontraron géneros.</div>
             {:else}
                 {#each genres as genre (genre.name)}
                     <button
@@ -177,16 +177,16 @@
             }}
         >
             <ArrowLeft size={18} />
-            <span>Genres</span>
+            <span>Géneros</span>
         </button>
-        <span class="mobile-detail-title truncate">{selectedGenre ?? 'All Genres'}</span>
+        <span class="mobile-detail-title truncate">{selectedGenre ?? 'Todos los géneros'}</span>
     </div>
 
     <!-- Pane 2: Albums -->
     <div class="pane pane-center pane-albums">
         <div class="pane-head">
             <span class="pane-count tabular-num">{genreAlbums.length}</span>
-            <span class="pane-title">Albums</span>
+            <span class="pane-title">Álbumes</span>
             {#if selectedAlbumKey}
                 <button
                     class="clear-filter"
@@ -194,14 +194,14 @@
                         selectedAlbumKey = null;
                     }}
                 >
-                    Show all
+                    Mostrar todo
                 </button>
             {/if}
         </div>
 
         <div class="pane-scroll album-grid-wrap">
             {#if genreAlbums.length === 0}
-                <div class="empty-inline">No albums in this genre.</div>
+                <div class="empty-inline">No hay álbumes en este género.</div>
             {:else}
                 <div class="album-grid">
                     {#each genreAlbums as album (album.albumKey)}
@@ -231,7 +231,7 @@
                                 rounded="sm"
                             />
                             <div class="album-title truncate" title={album.title}>
-                                {album.title || 'Unknown Album'}
+                                {album.title || 'Álbum desconocido'}
                             </div>
                             <div class="album-sub truncate">{formatAlbumArtist(album)}</div>
                         </div>
@@ -245,7 +245,7 @@
     <div class="pane pane-side pane-right">
         <div class="pane-head">
             <span class="pane-count tabular-num">{visibleTracks.length}</span>
-            <span class="pane-title">Tracks</span>
+            <span class="pane-title">Canciones</span>
             {#if visibleTracks.length > 0}
                 <div class="head-actions">
                     <button
@@ -253,12 +253,12 @@
                         onclick={() => void appStore.playTracks(visibleTracks, 0)}
                     >
                         <Play size={12} fill="currentColor" />
-                        <span>Play</span>
+                        <span>Reproducir</span>
                     </button>
                     <button
                         class="mini-icon"
-                        title="Shuffle"
-                        aria-label="Shuffle tracks"
+                        title="Aleatorio"
+                        aria-label="Reproducir canciones en aleatorio"
                         onclick={() => playShuffled(visibleTracks)}
                     >
                         <Shuffle size={13} />
@@ -268,7 +268,7 @@
         </div>
 
         {#if visibleTracks.length === 0}
-            <div class="empty-inline">No tracks found.</div>
+            <div class="empty-inline">No se encontraron canciones.</div>
         {:else}
             <div bind:this={trackScrollEl} class="virtual-track-scroll">
                 <div
@@ -309,7 +309,7 @@
                             <button
                                 class="love-btn"
                                 class:loved={track.love === 1}
-                                aria-label={track.love === 1 ? 'Unlove track' : 'Love track'}
+                                aria-label={track.love === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}
                                 onclick={(e) => {
                                     e.stopPropagation();
                                     void appStore.toggleTrackLove(track);
@@ -323,7 +323,7 @@
                             <span class="t-dur tabular-num">{formatDuration(track.durationMs)}</span>
                             <button
                                 class="mobile-more-btn"
-                                aria-label="Track options"
+                                aria-label="Opciones de la canción"
                                 onclick={(e) =>
                                     appStore.openTrackContextMenu(e, track, visibleTracks)}
                             >

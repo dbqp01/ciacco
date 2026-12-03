@@ -85,7 +85,7 @@
         try {
             await revealInFolderCmd(path);
         } catch {
-            appStore.showToast('Could not open file location');
+            appStore.showToast('No se pudo abrir la ubicación del archivo');
         }
     }
 
@@ -97,9 +97,9 @@
         close();
         try {
             await navigator.clipboard.writeText(info);
-            appStore.showToast('Copied track info');
+            appStore.showToast('Información de la canción copiada');
         } catch {
-            appStore.showToast('Clipboard unavailable');
+            appStore.showToast('Portapapeles no disponible');
         }
     }
 
@@ -107,7 +107,7 @@
         if (!track) return;
         appStore.addTrackToCustomPlaylist(playlistId, track.id);
         close();
-        appStore.showToast(`Added to "${playlistName}"`);
+        appStore.showToast(`Agregada a "${playlistName}"`);
     }
 </script>
 
@@ -139,13 +139,13 @@
             <div class="ctx-sep"></div>
 
             <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handlePlayNow}>
-                <span class="item-left"><Play size={13} /><span>Play Now</span></span>
+                <span class="item-left"><Play size={13} /><span>Reproducir ahora</span></span>
             </button>
             <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handlePlayNext}>
-                <span class="item-left"><ListStart size={13} /><span>Play Next</span></span>
+                <span class="item-left"><ListStart size={13} /><span>Reproducir a continuación</span></span>
             </button>
             <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleAddToQueue}>
-                <span class="item-left"><ListEnd size={13} /><span>Add to Queue</span></span>
+                <span class="item-left"><ListEnd size={13} /><span>Agregar a la cola</span></span>
             </button>
 
             <div class="ctx-sep"></div>
@@ -157,14 +157,14 @@
                     playlistSubOpen = !playlistSubOpen;
                 }}
             >
-                <span class="item-left"><ListPlus size={13} /><span>Add to Playlist</span></span>
+                <span class="item-left"><ListPlus size={13} /><span>Agregar a una lista</span></span>
                 <span class="ctx-hint">{appStore.customPlaylists.length}</span>
             </button>
 
             {#if playlistSubOpen}
                 <div class="pl-sublist">
                     {#if appStore.customPlaylists.length === 0}
-                        <div class="pl-empty">No playlists yet</div>
+                        <div class="pl-empty">Todavía no hay listas</div>
                     {:else}
                         {#each appStore.customPlaylists as pl (pl.id)}
                             <button
@@ -182,17 +182,17 @@
             <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleToggleLove}>
                 <span class="item-left">
                     <Heart size={13} fill={track.love === 1 ? 'currentColor' : 'none'} />
-                    <span>{track.love === 1 ? 'Remove from Favorites' : 'Add to Favorites'}</span>
+                    <span>{track.love === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}</span>
                 </span>
             </button>
 
             <div class="ctx-sep"></div>
 
             <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleGoToArtist}>
-                <span class="item-left"><UserRound size={13} /><span>Go to Artist</span></span>
+                <span class="item-left"><UserRound size={13} /><span>Ir al artista</span></span>
             </button>
             <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleGoToAlbum}>
-                <span class="item-left"><Disc3 size={13} /><span>Go to Album</span></span>
+                <span class="item-left"><Disc3 size={13} /><span>Ir al álbum</span></span>
             </button>
 
             <div class="ctx-sep"></div>
@@ -202,14 +202,14 @@
                 role="menuitem"
                 onclick={() => void handleShowInExplorer()}
             >
-                <span class="item-left"><FolderOpen size={13} /><span>Show in Explorer</span></span>
+                <span class="item-left"><FolderOpen size={13} /><span>Mostrar en el Explorador</span></span>
             </button>
             <button
                 class="dopamine-menu-item ctx-item"
                 role="menuitem"
                 onclick={() => void handleCopyInfo()}
             >
-                <span class="item-left"><Copy size={13} /><span>Copy Track Info</span></span>
+                <span class="item-left"><Copy size={13} /><span>Copiar información de la canción</span></span>
             </button>
         </div>
     </div>

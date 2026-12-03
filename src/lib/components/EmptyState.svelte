@@ -23,7 +23,7 @@
     {/if}
     <button class="empty-cta accent-transition" onclick={onaction}>
         <FolderPlus size={15} />
-        <span>Add Music Folder</span>
+        <span>Agregar carpeta de música</span>
     </button>
 </div>
 

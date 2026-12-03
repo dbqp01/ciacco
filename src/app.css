@@ -10,8 +10,8 @@
     color-scheme: dark;
 
     /* Dopamine 3 signature cobalt accent & 2-stop gradient */
-    --accent-color: #4883e0;
-    --accent-color-hover: #6499eb;
+    --accent-color: #ededed;
+    --accent-color-hover: #ffffff;
     --accent-soft: rgba(72, 131, 224, 0.11);
     --accent-color-subtle: var(--accent-soft);
     --accent-color-muted: rgba(72, 131, 224, 0.19);
@@ -26,15 +26,15 @@
 
     /* Authentic Dopamine 3 velvety charcoal hierarchy:
        Darker #121212 chrome framing #171717 side rails & #1b1b1b primary canvas */
-    --bg-primary: #1b1b1b;
-    --bg-secondary: #222222;
-    --bg-side-pane: #171717;
-    --bg-elevated: #252525;
-    --bg-input: #212121;
-    --bg-cover: #222222;
-    --bg-card: #1f1f1f;
-    --bg-header: #121212;
-    --bg-footer: #121212;
+    --bg-primary: #000000;
+    --bg-secondary: #0a0a0a;
+    --bg-side-pane: #050505;
+    --bg-elevated: #141414;
+    --bg-input: #101010;
+    --bg-cover: #121212;
+    --bg-card: #0a0a0a;
+    --bg-header: #000000;
+    --bg-footer: #000000;
     --bg-hover: rgba(255, 255, 255, 0.048);
     --bg-active: rgba(255, 255, 255, 0.095);
 
@@ -49,8 +49,8 @@
     --field-edge: rgba(255, 255, 255, 0.4);
 
     /* Semantic signal tokens */
-    --color-on-accent: #fbfcff;
-    --accent-text: #8fb4f9;
+    --color-on-accent: #111114;
+    --accent-text: #f2f2f2;
     --color-love: #f43f5e;
     --color-love-bg: rgba(244, 63, 94, 0.12);
     --color-love-border: rgba(244, 63, 94, 0.32);

@@ -95,7 +95,7 @@
             class="fp-panel"
             role="dialog"
             aria-modal="true"
-            aria-label="Choose music folder"
+            aria-label="Elegir carpeta de música"
             tabindex="-1"
             onclick={(e) => e.stopPropagation()}
             onkeydown={(e) => {
@@ -108,14 +108,14 @@
                 <div class="fp-title-wrap">
                     <FolderOpen size={18} class="fp-glyph" />
                     <div>
-                        <h2>Choose Music Folder</h2>
-                        <p class="fp-sub">Browse into any folder, then select it below.</p>
+                        <h2>Elegir carpeta de música</h2>
+                        <p class="fp-sub">Entra en cualquier carpeta y luego selecciónala abajo.</p>
                     </div>
                 </div>
                 <button
                     type="button"
                     class="fp-close-btn"
-                    aria-label="Close folder picker"
+                    aria-label="Cerrar selector de carpetas"
                     onclick={onClose}
                 >
                     <X size={16} />
@@ -123,7 +123,7 @@
             </header>
 
             {#if listing && listing.quickPaths.length > 0}
-                <div class="fp-quick-bar" aria-label="Quick locations">
+                <div class="fp-quick-bar" aria-label="Ubicaciones rápidas">
                     {#each listing.quickPaths as qp (qp.path)}
                         <button
                             type="button"
@@ -141,8 +141,8 @@
                 <button
                     type="button"
                     class="fp-up-btn"
-                    title="Go up one folder"
-                    aria-label="Go up one folder"
+                    title="Subir una carpeta"
+                    aria-label="Subir una carpeta"
                     disabled={loading || !listing?.parentPath}
                     onclick={() => {
                         if (listing?.parentPath) {
@@ -151,19 +151,19 @@
                     }}
                 >
                     <CornerLeftUp size={15} />
-                    <span>Up</span>
+                    <span>Subir</span>
                 </button>
 
                 <div class="fp-current-path" title={listing?.currentPath ?? ''}>
-                    <span class="truncate">{listing?.currentPath ?? 'Loading…'}</span>
+                    <span class="truncate">{listing?.currentPath ?? 'Cargando…'}</span>
                 </div>
 
                 <button
                     type="button"
                     class="fp-manual-toggle"
                     class:active={showManualInput}
-                    title="Enter folder path manually"
-                    aria-label="Enter folder path manually"
+                    title="Escribir la ruta manualmente"
+                    aria-label="Escribir la ruta manualmente"
                     onclick={() => {
                         showManualInput = !showManualInput;
                     }}
@@ -185,7 +185,7 @@
                         class="fp-manual-btn"
                         disabled={!manualPath.trim() || loading}
                     >
-                        Go
+                        Ir
                     </button>
                     <button
                         type="button"
@@ -193,7 +193,7 @@
                         disabled={!manualPath.trim()}
                         onclick={handleSelectManual}
                     >
-                        Use
+                        Usar
                     </button>
                 </form>
             {/if}
@@ -202,7 +202,7 @@
                 {#if loading && !listing}
                     <div class="fp-state">
                         <LoaderCircle size={20} class="fp-spin" />
-                        <span>Loading folders…</span>
+                        <span>Cargando carpetas…</span>
                     </div>
                 {:else if errorMsg}
                     <div class="fp-error">
@@ -212,13 +212,13 @@
                             class="fp-retry-btn"
                             onclick={() => void loadPath()}
                         >
-                            Back to default storage
+                            Volver al almacenamiento predeterminado
                         </button>
                     </div>
                 {:else if listing && listing.entries.length === 0}
                     <div class="fp-state">
                         <Folder size={22} />
-                        <span>No subfolders here — tap "Select this folder" below to use it.</span>
+                        <span>No hay subcarpetas aquí. Toca "Seleccionar esta carpeta" abajo para usarla.</span>
                     </div>
                 {:else if listing}
                     <div class="fp-list">
@@ -240,7 +240,7 @@
 
             <footer class="fp-footer">
                 <button type="button" class="fp-cancel-btn" onclick={onClose}>
-                    Cancel
+                    Cancelar
                 </button>
                 <button
                     type="button"
@@ -249,7 +249,7 @@
                     onclick={handleSelectCurrent}
                 >
                     <Check size={15} />
-                    <span>Select this folder</span>
+                    <span>Seleccionar esta carpeta</span>
                 </button>
             </footer>
         </div>

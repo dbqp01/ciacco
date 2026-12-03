@@ -28,14 +28,14 @@
     <header class="mini-topbar">
         <button
             class="mini-tool-btn"
-            title="Exit Mini-Player"
-            aria-label="Exit Mini-Player"
+            title="Salir del minirreproductor"
+            aria-label="Salir del minirreproductor"
             onclick={() => {
                 appStore.miniPlayerMode = false;
             }}
         >
             <Maximize2 size={14} />
-            <span>Expand</span>
+            <span>Ampliar</span>
         </button>
 
         <div class="drag-fill" data-tauri-drag-region></div>
@@ -43,14 +43,14 @@
         <div class="win-controls">
             <button
                 class="win-btn"
-                aria-label="Minimize window"
+                aria-label="Minimizar ventana"
                 onclick={() => void minimizeWindow()}
             >
                 <Minus size={13} />
             </button>
             <button
                 class="win-btn close"
-                aria-label="Close window"
+                aria-label="Cerrar ventana"
                 onclick={() => void closeWindow()}
             >
                 <X size={13} />
@@ -78,7 +78,7 @@
         {:else}
             <div class="mini-empty">
                 <Disc3 size={52} strokeWidth={1.25} />
-                <p>Nothing playing</p>
+                <p>Nada en reproducción</p>
             </div>
         {/if}
 
@@ -100,7 +100,7 @@
                 class="ctrl-btn"
                 class:loved={track?.love === 1}
                 disabled={!track}
-                aria-label="Toggle favorite"
+                aria-label="Alternar Me gusta"
                 onclick={() => {
                     if (track) void appStore.toggleTrackLove(track);
                 }}
@@ -110,7 +110,7 @@
 
             <button
                 class="ctrl-btn"
-                aria-label="Previous track"
+                aria-label="Canción anterior"
                 onclick={() => void appStore.prevTrack()}
             >
                 <SkipBack size={19} />
@@ -118,7 +118,7 @@
 
             <button
                 class="play-btn accent-transition"
-                aria-label={isPlaying ? 'Pause' : 'Play'}
+                aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
                 onclick={() => void appStore.togglePlayPause()}
             >
                 {#if isPlaying}
@@ -130,7 +130,7 @@
 
             <button
                 class="ctrl-btn"
-                aria-label="Next track"
+                aria-label="Siguiente canción"
                 onclick={() => void appStore.nextTrack(true)}
             >
                 <SkipForward size={19} />
@@ -138,8 +138,8 @@
 
             <button
                 class="ctrl-btn"
-                title="Open full Now Playing"
-                aria-label="Open full Now Playing"
+                title="Abrir reproducción actual"
+                aria-label="Abrir reproducción actual"
                 onclick={() => appStore.openNowPlaying('cover')}
             >
                 <Disc3 size={16} />

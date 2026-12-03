@@ -82,10 +82,10 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
     {
         id: 'dopamine',
         name: 'Dopamine',
-        description: 'Classic cobalt & aqua with velvety charcoal',
-        primaryColor: '#6260e3',
-        secondaryColor: '#3fdcdd',
-        accentColor: '#4883e0',
+        description: 'Blanco neutro sobre negro puro',
+        primaryColor: '#f2f2f2',
+        secondaryColor: '#8a8a8a',
+        accentColor: '#ededed',
         dark: CLASSIC_DARK_SURFACES,
         light: CLASSIC_LIGHT_SURFACES,
     },
@@ -483,13 +483,13 @@ export function calibrateAccentTokens(
 
     const isDynamic = options?.isDynamicCover ?? false;
 
-    if (isDynamic) {
-        // Near-achromatic covers (B&W photography, monochrome sleeves) -> tasteful cool slate
-        if (c < 0.032) {
-            c = 0.055;
-            h = 250;
-        }
-
+    // Achromatic source (B&W covers, the default theme): a neutral near-white/near-black accent.
+    // Inventing a hue here produced the blue that clashed with monochrome artwork.
+    const neutral = c < 0.035;
+    if (neutral) {
+        l = mode === 'dark' ? 0.94 : 0.24;
+        c = 0;
+    } else if (isDynamic) {
         if (mode === 'dark') {
             // Keep vivid & legible on #1b1b1b/#121212 without neon glare
             const isYellowZone = h >= 72 && h <= 128;
@@ -511,7 +511,7 @@ export function calibrateAccentTokens(
             l = Math.max(minL, Math.min(maxL, l));
             c = Math.max(minC, Math.min(maxC, c));
         }
-    } else {
+    } else if (!neutral) {
         // Curated static preset / user swatch: gentle guardrail so contrast never breaks
         if (mode === 'dark') {
             l = Math.max(0.58, Math.min(0.8, l));
@@ -599,10 +599,11 @@ export function inkFloor(ink: string, minAlpha: number): string {
  * Ambient wash derived from the accent hue: the colour the screen breathes when a cover plays.
  * Two stops (hue spread) for gradients, kept dark/light enough that text on top stays AA.
  */
-export function ambientTokens(rawHex: string, mode: 'dark' | 'light', amoled: boolean) {
+export function ambientTokens(rawHex: string, mode: 'dark' | 'light') {
     const { c, h } = rgbToOklch(parseHex(rawHex) ?? parseHex('#4883e0')!);
-    const chroma = Math.max(0.05, Math.min(0.12, c));
-    const L = mode === 'dark' ? (amoled ? 0.22 : 0.27) : 0.9;
+    // Kept low: the wash should tint the black, not paint it.
+    const chroma = c < 0.035 ? 0 : Math.max(0.03, Math.min(0.075, c * 0.6));
+    const L = mode === 'dark' ? 0.2 : 0.92;
     const a = oklchToSrgbGamutMapped({ l: L, c: chroma, h });
     const b = oklchToSrgbGamutMapped({ l: L - (mode === 'dark' ? 0.06 : -0.03), c: chroma * 0.8, h: (h + 40) % 360 });
     return {

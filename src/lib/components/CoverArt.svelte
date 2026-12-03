@@ -13,7 +13,7 @@
 
     let {
         artworkId,
-        alt = 'Cover art',
+        alt = 'Portada',
         size,
         rounded = 'sm',
         shadow = 'none',

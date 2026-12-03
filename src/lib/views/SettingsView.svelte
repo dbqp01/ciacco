@@ -1,15 +1,6 @@
 <script lang="ts">
-    import { Select, Switch } from 'bits-ui';
-    import {
-        ArrowLeft,
-        Check,
-        ChevronDown,
-        FolderOpen,
-        FolderPlus,
-        Keyboard,
-        RefreshCw,
-        Trash2,
-    } from 'lucide-svelte';
+    import { Select, Slider, Switch } from 'bits-ui';
+    import { ArrowLeft, Check, ChevronDown, ChevronRight, FolderPlus, Trash2 } from 'lucide-svelte';
     import { pickNativeFolder } from '../api';
     import { THEME_PRESETS } from '../color';
     import FolderPickerModal from '../components/FolderPickerModal.svelte';
@@ -27,8 +18,9 @@
     let pickerOpen = $state(false);
     let showManualPath = $state(false);
 
+    // User-pickable accent values (data, not styling).
     const accentSwatches = [
-        '#4883e0',
+        '#ededed',
         '#6260e3',
         '#f0266f',
         '#f5004a',
@@ -38,44 +30,39 @@
         '#88c0d0',
     ];
 
-    const themeItems = [
-        { value: 'dark', label: 'Dark' },
-        { value: 'light', label: 'Light' },
-        { value: 'system', label: 'System' },
+    const themeItems: { value: 'dark' | 'light' | 'system'; label: string }[] = [
+        { value: 'dark', label: 'Oscuro' },
+        { value: 'light', label: 'Claro' },
+        { value: 'system', label: 'Sistema' },
     ];
 
     const replayGainItems = [
-        { value: 'off', label: 'Off' },
-        { value: 'track', label: 'Track' },
-        { value: 'album', label: 'Album' },
+        { value: 'off', label: 'Desactivado' },
+        { value: 'track', label: 'Por canción' },
+        { value: 'album', label: 'Por álbum' },
     ];
 
     const backdropItems: { value: NowPlayingBackdropMode; label: string }[] = [
-        { value: 'blurred', label: 'Blurred Cover' },
-        { value: 'gradient', label: 'Ambient Gradient' },
-        { value: 'solid', label: 'Minimal Solid' },
+        { value: 'blurred', label: 'Portada difuminada' },
+        { value: 'gradient', label: 'Color ambiente' },
+        { value: 'solid', label: 'Sólido' },
     ];
 
     const coverStyleItems: { value: CoverStyle; label: string }[] = [
-        { value: 'rounded', label: 'Rounded' },
-        { value: 'square', label: 'Square' },
+        { value: 'rounded', label: 'Redondeadas' },
+        { value: 'square', label: 'Cuadradas' },
     ];
 
-    let themeLabel = $derived(
-        themeItems.find((i) => i.value === appStore.settings.theme)?.label ?? 'Dark',
-    );
-
     let replayGainLabel = $derived(
-        replayGainItems.find((i) => i.value === appStore.settings.replayGainMode)?.label ?? 'Off',
+        replayGainItems.find((i) => i.value === appStore.settings.replayGainMode)?.label ?? 'Desactivado',
     );
-
     let backdropLabel = $derived(
-        backdropItems.find((i) => i.value === appStore.nowPlayingBackdrop)?.label ?? 'Blurred Cover',
+        backdropItems.find((i) => i.value === appStore.nowPlayingBackdrop)?.label ?? 'Portada difuminada',
     );
-
     let coverStyleLabel = $derived(
-        coverStyleItems.find((i) => i.value === appStore.coverStyle)?.label ?? 'Rounded',
+        coverStyleItems.find((i) => i.value === appStore.coverStyle)?.label ?? 'Redondeadas',
     );
+    let presetName = $derived(THEME_PRESETS.find((p) => p.id === appStore.themePresetId)?.name ?? '');
 
     async function handleAddFolder(e: Event) {
         e.preventDefault();
@@ -100,434 +87,318 @@
     }
 </script>
 
+{#snippet toggle(checked: boolean, label: string, onChange: (v: boolean) => void)}
+    <Switch.Root class="st-switch" {checked} aria-label={label} onCheckedChange={onChange}>
+        <Switch.Thumb class="st-switch-thumb" />
+    </Switch.Root>
+{/snippet}
+
+{#snippet picker(
+    value: string,
+    items: { value: string; label: string }[],
+    current: string,
+    label: string,
+    onChange: (v: string) => void,
+)}
+    <Select.Root type="single" {value} {items} onValueChange={onChange}>
+        <Select.Trigger class="st-select" aria-label={label}>
+            <span>{current}</span>
+            <ChevronDown size={14} />
+        </Select.Trigger>
+        <Select.Portal>
+            <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
+                {#each items as item (item.value)}
+                    <Select.Item value={item.value} label={item.label} class="dopamine-menu-item">
+                        {#snippet children({ selected })}
+                            <span>{item.label}</span>
+                            {#if selected}
+                                <Check size={13} />
+                            {/if}
+                        {/snippet}
+                    </Select.Item>
+                {/each}
+            </Select.Content>
+        </Select.Portal>
+    </Select.Root>
+{/snippet}
+
 <section class="settings-view">
     <div class="settings-inner">
-        <div class="settings-head">
+        <header class="settings-head">
             {#if onClose}
-                <button class="back-btn" onclick={onClose} title="Back to Collection">
-                    <ArrowLeft size={15} />
-                    <span>Back</span>
+                <button class="back-btn" onclick={onClose} aria-label="Volver a la biblioteca">
+                    <ArrowLeft size={16} />
                 </button>
             {/if}
-            <h1>Settings</h1>
-        </div>
+            <h1>Ajustes</h1>
+        </header>
 
-        <div class="card">
-            <div class="card-head">
-                <div class="card-head-title">
-                    <div class="card-title-row">
-                        <h2>Music folders &amp; indexing</h2>
+        <section class="group" aria-labelledby="g-apariencia">
+            <h2 id="g-apariencia" class="group-title">Apariencia</h2>
+            <div class="group-surface">
+                <div class="row">
+                    <span class="row-label">Tema</span>
+                    <div class="segmented" role="radiogroup" aria-label="Tema">
+                        {#each themeItems as item (item.value)}
+                            {@const on = appStore.settings.theme === item.value}
+                            <button
+                                role="radio"
+                                aria-checked={on}
+                                class:on
+                                onclick={() => void appStore.updateSettings({ theme: item.value })}
+                            >
+                                {item.label}
+                            </button>
+                        {/each}
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="row-text">
+                        <span class="row-label">Paleta</span>
+                        <span class="row-hint">{presetName}</span>
+                    </div>
+                    <div class="dots" role="radiogroup" aria-label="Paleta">
+                        {#each THEME_PRESETS as preset (preset.id)}
+                            {@const on = appStore.themePresetId === preset.id}
+                            <button
+                                class="dot"
+                                class:on
+                                role="radio"
+                                aria-checked={on}
+                                aria-label={preset.name}
+                                title={preset.name}
+                                onclick={() => appStore.setThemePreset(preset.id)}
+                            >
+                                <span style="background:{preset.primaryColor}"></span>
+                            </button>
+                        {/each}
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="row-text">
+                        <span class="row-label">Color del álbum</span>
+                        <span class="row-hint">El acento sigue la portada que suena</span>
+                    </div>
+                    {@render toggle(appStore.settings.followAlbumCoverColor, 'Color del álbum', (v) =>
+                        void appStore.updateSettings({ followAlbumCoverColor: v }),
+                    )}
+                </div>
+
+                <div class="row">
+                    <span class="row-label">Color de respaldo</span>
+                    <div class="dots" role="radiogroup" aria-label="Color de respaldo">
+                        {#each accentSwatches as hex (hex)}
+                            {@const on = appStore.settings.accentColor.toLowerCase() === hex}
+                            <button
+                                class="dot"
+                                class:on
+                                role="radio"
+                                aria-checked={on}
+                                aria-label={`Color ${hex}`}
+                                onclick={() => void appStore.updateSettings({ accentColor: hex })}
+                            >
+                                <span style="background:{hex}"></span>
+                            </button>
+                        {/each}
+                    </div>
+                </div>
+
+                <div class="row">
+                    <span class="row-label">Fondo de reproducción</span>
+                    {@render picker(
+                        appStore.nowPlayingBackdrop,
+                        backdropItems,
+                        backdropLabel,
+                        'Fondo de reproducción',
+                        (v) => appStore.setNowPlayingBackdrop(v as NowPlayingBackdropMode),
+                    )}
+                </div>
+
+                <div class="row">
+                    <span class="row-label">Estilo de portadas</span>
+                    {@render picker(
+                        appStore.coverStyle,
+                        coverStyleItems,
+                        coverStyleLabel,
+                        'Estilo de portadas',
+                        (v) => appStore.setCoverStyle(v as CoverStyle),
+                    )}
+                </div>
+            </div>
+        </section>
+
+        <section class="group" aria-labelledby="g-sonido">
+            <h2 id="g-sonido" class="group-title">Sonido</h2>
+            <div class="group-surface">
+                <button class="row row-link" onclick={() => (appStore.eqModalOpen = true)}>
+                    <span class="row-label">Ecualizador</span>
+                    <span class="row-value">
+                        {appStore.equalizer.enabled ? 'Activado' : 'Desactivado'}
+                        <ChevronRight size={16} />
+                    </span>
+                </button>
+
+                <div class="row row-stack">
+                    <div class="row-line">
+                        <span class="row-label">Fundido entre canciones</span>
+                        <span class="row-value tabular-num">
+                            {appStore.crossfadeSeconds === 0 ? 'Desactivado' : `${appStore.crossfadeSeconds} s`}
+                        </span>
+                    </div>
+                    <Slider.Root
+                        type="single"
+                        class="st-slider"
+                        min={0}
+                        max={10}
+                        step={1}
+                        value={appStore.crossfadeSeconds}
+                        onValueChange={(v) => void appStore.setCrossfade(v)}
+                    >
+                        {#snippet children()}
+                            <span class="st-track"><Slider.Range class="st-range" /></span>
+                            <Slider.Thumb index={0} class="st-thumb" aria-label="Duración del fundido" />
+                        {/snippet}
+                    </Slider.Root>
+                </div>
+
+                <div class="row">
+                    <div class="row-text">
+                        <span class="row-label">Reproducción sin pausas</span>
+                        <span class="row-hint">Precarga la siguiente canción de la cola</span>
+                    </div>
+                    {@render toggle(appStore.settings.gaplessPlayback, 'Reproducción sin pausas', (v) =>
+                        void appStore.updateSettings({ gaplessPlayback: v }),
+                    )}
+                </div>
+
+                <div class="row">
+                    <div class="row-text">
+                        <span class="row-label">Normalizar volumen</span>
+                        <span class="row-hint">ReplayGain</span>
+                    </div>
+                    {@render picker(
+                        appStore.settings.replayGainMode,
+                        replayGainItems,
+                        replayGainLabel,
+                        'Normalizar volumen',
+                        (v) => void appStore.updateSettings({ replayGainMode: v as 'off' | 'track' | 'album' }),
+                    )}
+                </div>
+
+                <div class="row">
+                    <span class="row-label">Visualizador</span>
+                    {@render toggle(appStore.settings.showVisualizer, 'Visualizador', (v) =>
+                        void appStore.updateSettings({ showVisualizer: v }),
+                    )}
+                </div>
+            </div>
+        </section>
+
+        <section class="group" aria-labelledby="g-biblioteca">
+            <h2 id="g-biblioteca" class="group-title">Biblioteca</h2>
+            <div class="group-surface">
+                {#each appStore.folders as folder (folder.id)}
+                    <div class="row">
+                        <span class="row-label folder-path truncate" title={folder.path}>{folder.path}</span>
+                        <button
+                            class="icon-btn danger"
+                            aria-label={`Quitar ${folder.path}`}
+                            title="Quitar carpeta"
+                            onclick={() => void appStore.removeMusicFolder(folder.id)}
+                        >
+                            <Trash2 size={16} />
+                        </button>
+                    </div>
+                {:else}
+                    <div class="row">
+                        <span class="row-hint">Aún no agregaste carpetas de música</span>
+                    </div>
+                {/each}
+
+                <button class="row row-link action" onclick={() => void handleBrowseFolder()}>
+                    <span class="row-label">Agregar carpeta</span>
+                    <FolderPlus size={16} />
+                </button>
+
+                {#if showManualPath}
+                    <form class="row folder-form" onsubmit={handleAddFolder}>
+                        <input
+                            type="text"
+                            class="text-input"
+                            placeholder="Ruta, p. ej. /storage/emulated/0/Music"
+                            aria-label="Ruta de la carpeta"
+                            bind:value={newFolderPath}
+                        />
+                        <button type="submit" class="text-btn" disabled={!newFolderPath.trim()}>Agregar</button>
+                    </form>
+                {:else}
+                    <button class="row row-link" onclick={() => (showManualPath = true)}>
+                        <span class="row-label muted">Escribir una ruta</span>
+                    </button>
+                {/if}
+
+                <button
+                    class="row row-link"
+                    disabled={appStore.isIndexing}
+                    onclick={() => void appStore.reindexLibrary()}
+                >
+                    <div class="row-text">
+                        <span class="row-label">Volver a escanear</span>
                         {#if appStore.statusMessage}
-                            <span class="status-pill">{appStore.statusMessage}</span>
+                            <span class="row-hint" aria-live="polite">{appStore.statusMessage}</span>
                         {/if}
                     </div>
-                    <p>Manage directories scanned into your Dopamine library.</p>
+                    <span class="row-value">{appStore.isIndexing ? 'Escaneando…' : ''}</span>
+                </button>
+            </div>
+        </section>
+
+        <section class="group" aria-labelledby="g-integraciones">
+            <h2 id="g-integraciones" class="group-title">Integraciones</h2>
+            <div class="group-surface">
+                <div class="row">
+                    <div class="row-text">
+                        <span class="row-label">Discord</span>
+                        <span class="row-hint">Muestra lo que estás escuchando</span>
+                    </div>
+                    {@render toggle(appStore.settings.enableDiscordRichPresence, 'Discord', (v) =>
+                        void appStore.updateSettings({ enableDiscordRichPresence: v }),
+                    )}
                 </div>
-                <div class="folder-cta-row">
-                    <button
-                        type="button"
-                        class="primary-btn accent-transition"
-                        onclick={() => void handleBrowseFolder()}
-                    >
-                        <FolderOpen size={14} />
-                        <span>Browse Folder</span>
-                    </button>
-                    <button
-                        type="button"
-                        class="secondary-btn"
-                        disabled={appStore.isIndexing}
-                        onclick={() => void appStore.reindexLibrary()}
-                    >
-                        <RefreshCw size={14} class={appStore.isIndexing ? 'spin' : ''} />
-                        <span>{appStore.isIndexing ? 'Indexing…' : 'Re-index'}</span>
-                    </button>
-                    <button
-                        type="button"
-                        class="icon-btn manual-toggle-btn"
-                        class:active={showManualPath}
-                        title="Enter folder path manually"
-                        aria-label="Enter folder path manually"
-                        onclick={() => {
-                            showManualPath = !showManualPath;
-                        }}
-                    >
-                        <Keyboard size={14} />
-                    </button>
+
+                <div class="row">
+                    <div class="row-text">
+                        <span class="row-label">Descargar letras</span>
+                        <span class="row-hint">Desde LRCLIB, si no hay letra local</span>
+                    </div>
+                    {@render toggle(appStore.settings.downloadLyricsOnline, 'Descargar letras', (v) =>
+                        void appStore.updateSettings({ downloadLyricsOnline: v }),
+                    )}
+                </div>
+
+                <div class="row">
+                    <div class="row-text">
+                        <span class="row-label">Guardar letras como .lrc</span>
+                        <span class="row-hint">Junto al archivo de audio</span>
+                    </div>
+                    {@render toggle(appStore.settings.saveLyricsToLrc, 'Guardar letras como .lrc', (v) =>
+                        void appStore.updateSettings({ saveLyricsToLrc: v }),
+                    )}
+                </div>
+
+                <div class="row">
+                    <div class="row-text">
+                        <span class="row-label">Información de artistas</span>
+                        <span class="row-hint">Fotos, biografía y artistas similares</span>
+                    </div>
+                    {@render toggle(appStore.settings.downloadArtistInformation, 'Información de artistas', (v) =>
+                        void appStore.updateSettings({ downloadArtistInformation: v }),
+                    )}
                 </div>
             </div>
-
-            {#if showManualPath}
-                <form class="folder-form" onsubmit={handleAddFolder}>
-                    <input
-                        type="text"
-                        class="text-input"
-                        placeholder="Add folder path (e.g. /storage/emulated/0/Syncthing/Music)"
-                        bind:value={newFolderPath}
-                    />
-                    <button type="submit" class="secondary-btn" disabled={!newFolderPath.trim()}>
-                        <FolderPlus size={14} />
-                        <span>Add</span>
-                    </button>
-                </form>
-            {/if}
-
-            {#if appStore.folders.length > 0}
-                <div class="folder-list">
-                    {#each appStore.folders as folder (folder.id)}
-                        <div class="folder-item">
-                            <span class="truncate">{folder.path}</span>
-                            <button
-                                class="icon-btn danger"
-                                aria-label="Remove folder"
-                                onclick={() => void appStore.removeMusicFolder(folder.id)}
-                            >
-                                <Trash2 size={14} />
-                            </button>
-                        </div>
-                    {/each}
-                </div>
-            {:else}
-                <p class="muted-note">No music folders configured yet.</p>
-            {/if}
-        </div>
-
-        <div class="card">
-            <h2>Appearance</h2>
-
-            <div class="preset-block">
-                <div class="label">Theme preset</div>
-                <div class="desc">Authentic Dopamine color palettes with calibrated surface depth.</div>
-                <div class="preset-grid" role="radiogroup" aria-label="Theme preset">
-                    {#each THEME_PRESETS as preset (preset.id)}
-                        {@const isActive = appStore.themePresetId === preset.id}
-                        <button
-                            class="preset-chip"
-                            class:active={isActive}
-                            role="radio"
-                            aria-checked={isActive}
-                            onclick={() => appStore.setThemePreset(preset.id)}
-                        >
-                            <span
-                                class="preset-orb"
-                                style="background: linear-gradient(135deg, {preset.primaryColor}, {preset.secondaryColor})"
-                            ></span>
-                            <span class="preset-meta">
-                                <span class="preset-name">{preset.name}</span>
-                                <span class="preset-desc truncate">{preset.description}</span>
-                            </span>
-                        </button>
-                    {/each}
-                </div>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Color mode</div>
-                    <div class="desc">Choose dark, light, or follow your OS theme.</div>
-                </div>
-                <Select.Root
-                    type="single"
-                    value={appStore.settings.theme}
-                    items={themeItems}
-                    onValueChange={(val) => {
-                        void appStore.updateSettings({ theme: val as 'dark' | 'light' | 'system' });
-                    }}
-                >
-                    <Select.Trigger class="dopamine-select-trigger" aria-label="Theme">
-                        <span>{themeLabel}</span>
-                        <ChevronDown size={13} />
-                    </Select.Trigger>
-                    <Select.Portal>
-                        <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
-                            {#each themeItems as item (item.value)}
-                                <Select.Item
-                                    value={item.value}
-                                    label={item.label}
-                                    class="dopamine-menu-item"
-                                >
-                                    {#snippet children({ selected })}
-                                        <span>{item.label}</span>
-                                        {#if selected}
-                                            <Check size={13} />
-                                        {/if}
-                                    {/snippet}
-                                </Select.Item>
-                            {/each}
-                        </Select.Content>
-                    </Select.Portal>
-                </Select.Root>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">AMOLED black</div>
-                    <div class="desc">Pure black surfaces in dark mode. Saves battery on OLED screens.</div>
-                </div>
-                <Switch.Root
-                    class="dp-switch"
-                    checked={appStore.amoled}
-                    aria-label="AMOLED black"
-                    onCheckedChange={(checked) => appStore.setAmoled(checked)}
-                >
-                    <Switch.Thumb class="dp-switch-thumb" />
-                </Switch.Root>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Dynamic album cover accent</div>
-                    <div class="desc">Automatically adapt accent color to the current album art.</div>
-                </div>
-                <Switch.Root
-                    class="dp-switch"
-                    checked={appStore.settings.followAlbumCoverColor}
-                    aria-label="Dynamic album cover accent"
-                    onCheckedChange={(checked) =>
-                        void appStore.updateSettings({ followAlbumCoverColor: checked })}
-                >
-                    <Switch.Thumb class="dp-switch-thumb" />
-                </Switch.Root>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Fallback accent color</div>
-                    <div class="desc">Used when no cover art is active or dynamic accent is off.</div>
-                </div>
-                <div class="swatches">
-                    {#each accentSwatches as hex (hex)}
-                        <button
-                            class="swatch"
-                            class:selected={appStore.settings.accentColor.toLowerCase() ===
-                                hex.toLowerCase()}
-                            style="background:{hex}"
-                            aria-label={`Accent color ${hex}`}
-                            onclick={() => void appStore.updateSettings({ accentColor: hex })}
-                        ></button>
-                    {/each}
-                </div>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Now Playing backdrop</div>
-                    <div class="desc">Choose blurred album art, ambient accent gradient, or minimal solid.</div>
-                </div>
-                <Select.Root
-                    type="single"
-                    value={appStore.nowPlayingBackdrop}
-                    items={backdropItems}
-                    onValueChange={(val) => {
-                        appStore.setNowPlayingBackdrop(val as NowPlayingBackdropMode);
-                    }}
-                >
-                    <Select.Trigger class="dopamine-select-trigger" aria-label="Now Playing backdrop">
-                        <span>{backdropLabel}</span>
-                        <ChevronDown size={13} />
-                    </Select.Trigger>
-                    <Select.Portal>
-                        <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
-                            {#each backdropItems as item (item.value)}
-                                <Select.Item
-                                    value={item.value}
-                                    label={item.label}
-                                    class="dopamine-menu-item"
-                                >
-                                    {#snippet children({ selected })}
-                                        <span>{item.label}</span>
-                                        {#if selected}
-                                            <Check size={13} />
-                                        {/if}
-                                    {/snippet}
-                                </Select.Item>
-                            {/each}
-                        </Select.Content>
-                    </Select.Portal>
-                </Select.Root>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Cover art style</div>
-                    <div class="desc">Switch between softly rounded corners or sharp square sleeves.</div>
-                </div>
-                <Select.Root
-                    type="single"
-                    value={appStore.coverStyle}
-                    items={coverStyleItems}
-                    onValueChange={(val) => {
-                        appStore.setCoverStyle(val as CoverStyle);
-                    }}
-                >
-                    <Select.Trigger class="dopamine-select-trigger" aria-label="Cover art style">
-                        <span>{coverStyleLabel}</span>
-                        <ChevronDown size={13} />
-                    </Select.Trigger>
-                    <Select.Portal>
-                        <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
-                            {#each coverStyleItems as item (item.value)}
-                                <Select.Item
-                                    value={item.value}
-                                    label={item.label}
-                                    class="dopamine-menu-item"
-                                >
-                                    {#snippet children({ selected })}
-                                        <span>{item.label}</span>
-                                        {#if selected}
-                                            <Check size={13} />
-                                        {/if}
-                                    {/snippet}
-                                </Select.Item>
-                            {/each}
-                        </Select.Content>
-                    </Select.Portal>
-                </Select.Root>
-            </div>
-        </div>
-
-        <div class="card">
-            <h2>Integrations &amp; online metadata</h2>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Discord Rich Presence</div>
-                    <div class="desc">Show your currently playing track and album cover on Discord.</div>
-                </div>
-                <Switch.Root
-                    class="dp-switch"
-                    checked={appStore.settings.enableDiscordRichPresence}
-                    aria-label="Discord Rich Presence"
-                    onCheckedChange={(checked) =>
-                        void appStore.updateSettings({ enableDiscordRichPresence: checked })}
-                >
-                    <Switch.Thumb class="dp-switch-thumb" />
-                </Switch.Root>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Download lyrics online (LRCLIB)</div>
-                    <div class="desc">Fetch synced lyrics when not embedded or in a local .lrc file.</div>
-                </div>
-                <Switch.Root
-                    class="dp-switch"
-                    checked={appStore.settings.downloadLyricsOnline}
-                    aria-label="Download lyrics online"
-                    onCheckedChange={(checked) =>
-                        void appStore.updateSettings({ downloadLyricsOnline: checked })}
-                >
-                    <Switch.Thumb class="dp-switch-thumb" />
-                </Switch.Root>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Auto-save downloaded lyrics to .lrc</div>
-                    <div class="desc">Save fetched synced lyrics next to the audio file for offline use.</div>
-                </div>
-                <Switch.Root
-                    class="dp-switch"
-                    checked={appStore.settings.saveLyricsToLrc}
-                    aria-label="Auto-save downloaded lyrics"
-                    onCheckedChange={(checked) =>
-                        void appStore.updateSettings({ saveLyricsToLrc: checked })}
-                >
-                    <Switch.Thumb class="dp-switch-thumb" />
-                </Switch.Root>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Artist info &amp; similar artists</div>
-                    <div class="desc">Fetch artist portraits, biographies, and similar artists.</div>
-                </div>
-                <Switch.Root
-                    class="dp-switch"
-                    checked={appStore.settings.downloadArtistInformation}
-                    aria-label="Artist info and similar artists"
-                    onCheckedChange={(checked) =>
-                        void appStore.updateSettings({ downloadArtistInformation: checked })}
-                >
-                    <Switch.Thumb class="dp-switch-thumb" />
-                </Switch.Root>
-            </div>
-        </div>
-
-        <div class="card">
-            <h2>Playback &amp; experience</h2>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Real-time FFT visualizer</div>
-                    <div class="desc">Enable the spectrum visualizer tab in Now Playing.</div>
-                </div>
-                <Switch.Root
-                    class="dp-switch"
-                    checked={appStore.settings.showVisualizer}
-                    aria-label="Real-time FFT visualizer"
-                    onCheckedChange={(checked) =>
-                        void appStore.updateSettings({ showVisualizer: checked })}
-                >
-                    <Switch.Thumb class="dp-switch-thumb" />
-                </Switch.Root>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">Gapless playback</div>
-                    <div class="desc">Preload the next track in the queue for seamless transitions.</div>
-                </div>
-                <Switch.Root
-                    class="dp-switch"
-                    checked={appStore.settings.gaplessPlayback}
-                    aria-label="Gapless playback"
-                    onCheckedChange={(checked) =>
-                        void appStore.updateSettings({ gaplessPlayback: checked })}
-                >
-                    <Switch.Thumb class="dp-switch-thumb" />
-                </Switch.Root>
-            </div>
-
-            <div class="setting-row">
-                <div>
-                    <div class="label">ReplayGain</div>
-                    <div class="desc">Normalize perceived loudness across tracks or albums.</div>
-                </div>
-                <Select.Root
-                    type="single"
-                    value={appStore.settings.replayGainMode}
-                    items={replayGainItems}
-                    onValueChange={(val) => {
-                        void appStore.updateSettings({
-                            replayGainMode: val as 'off' | 'track' | 'album',
-                        });
-                    }}
-                >
-                    <Select.Trigger class="dopamine-select-trigger" aria-label="ReplayGain">
-                        <span>{replayGainLabel}</span>
-                        <ChevronDown size={13} />
-                    </Select.Trigger>
-                    <Select.Portal>
-                        <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
-                            {#each replayGainItems as item (item.value)}
-                                <Select.Item
-                                    value={item.value}
-                                    label={item.label}
-                                    class="dopamine-menu-item"
-                                >
-                                    {#snippet children({ selected })}
-                                        <span>{item.label}</span>
-                                        {#if selected}
-                                            <Check size={13} />
-                                        {/if}
-                                    {/snippet}
-                                </Select.Item>
-                            {/each}
-                        </Select.Content>
-                    </Select.Portal>
-                </Select.Root>
-            </div>
-        </div>
+        </section>
     </div>
 </section>
 
@@ -545,217 +416,321 @@
     .settings-view {
         height: 100%;
         width: 100%;
-        max-width: 100%;
         min-width: 0;
         overflow-y: auto;
         overflow-x: clip;
-        padding: 20px 26px 36px;
+        padding: 24px 28px 48px;
         background: transparent;
     }
 
     .settings-inner {
-        max-width: 740px;
-        width: 100%;
-        min-width: 0;
+        max-width: 640px;
         margin: 0 auto;
         display: flex;
         flex-direction: column;
-        gap: 16px;
+        gap: 28px;
     }
 
     .settings-head {
         display: flex;
         align-items: center;
-        gap: 12px;
-    }
-
-    .back-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 5px 10px;
-        border-radius: var(--radius-sm);
-        background: var(--bg-side-pane);
-        color: var(--text-secondary);
-        font-size: 12.5px;
-    }
-
-    .back-btn:hover {
-        color: var(--text-primary);
-        background: var(--bg-elevated);
-    }
-
-    .status-pill {
-        font-size: 11.5px;
-        color: var(--accent-text);
-        background: var(--accent-soft);
-        padding: 2px 9px;
-        border-radius: 999px;
-        white-space: nowrap;
-        flex-shrink: 0;
+        gap: 8px;
     }
 
     h1 {
         font-size: 24px;
-        font-weight: 300;
-        letter-spacing: -0.02em;
-    }
-
-    h2 {
-        font-size: 15.5px;
-        font-weight: 400;
+        font-weight: 600;
         letter-spacing: -0.01em;
     }
 
-    .card {
-        background: var(--bg-side-pane);
-        border-radius: var(--radius-md);
-        padding: 18px 20px;
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-        min-width: 0;
-        max-width: 100%;
-        overflow: hidden;
-    }
-
-    .card-head-title {
-        min-width: 0;
-        flex: 1;
-    }
-
-    .card-title-row {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-    }
-
-    .folder-cta-row {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-shrink: 0;
-    }
-
-    .manual-toggle-btn {
-        border: 1px solid var(--border-subtle);
-        background: var(--bg-primary);
-    }
-
-    .manual-toggle-btn:hover,
-    .manual-toggle-btn.active {
-        border-color: var(--accent-text);
-        color: var(--accent-text);
-    }
-
-    .preset-block {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        padding-top: 10px;
-        border-top: 1px solid var(--border-subtle);
-        min-width: 0;
-    }
-
-    .preset-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
-        gap: 8px;
-        margin-top: 8px;
-        min-width: 0;
-    }
-
-    .preset-chip {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 9px 11px;
-        border-radius: var(--radius-md);
-        background: var(--bg-primary);
-        border: 1px solid transparent;
-        text-align: left;
-        min-width: 0;
-        overflow: hidden;
-    }
-
-    .preset-chip:hover {
-        background: var(--bg-elevated);
-    }
-
-    .preset-chip.active {
-        background: var(--accent-soft);
-        border-color: var(--accent-ring);
-    }
-
-    .preset-orb {
-        width: 22px;
-        height: 22px;
+    .back-btn {
+        width: 32px;
+        height: 32px;
+        margin-left: -6px;
         border-radius: 50%;
-        flex-shrink: 0;
-        box-shadow: var(--shadow-sm);
+        display: grid;
+        place-items: center;
+        color: var(--text-secondary);
     }
 
-    .preset-meta {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        gap: 1px;
-    }
-
-    .preset-name {
-        font-size: 13px;
-        font-weight: 500;
+    .back-btn:hover {
+        background: var(--bg-hover);
         color: var(--text-primary);
     }
 
-    .preset-desc {
-        font-size: 11px;
-        color: var(--text-muted);
+    .group {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
     }
 
-    .card-head {
+    .group-title {
+        font-size: 13.5px;
+        font-weight: 400;
+        color: var(--text-muted);
+        padding-left: 16px;
+    }
+
+    .group-surface {
+        background: var(--bg-elevated);
+        border-radius: var(--radius-lg);
+        overflow: hidden;
+    }
+
+    .row {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 12px;
+        gap: 16px;
+        width: 100%;
+        min-height: 48px;
+        padding: 8px 16px;
+        text-align: left;
+        color: var(--text-primary);
+        box-shadow: inset 0 -1px 0 var(--border-subtle);
     }
 
-    .card-head p {
+    .row:last-child {
+        box-shadow: none;
+    }
+
+    .row-link {
+        transition: background-color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .row-link:hover:not(:disabled) {
+        background: var(--bg-hover);
+    }
+
+    .row-link:disabled {
+        cursor: default;
+    }
+
+    .row-link.action {
+        color: var(--accent-text);
+    }
+
+    .row-link.action .row-label {
+        color: inherit;
+    }
+
+    .row-text {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .row-label {
+        font-size: 15px;
+        min-width: 0;
+    }
+
+    .row-label.muted {
+        color: var(--text-secondary);
+    }
+
+    .row-hint {
         font-size: 12px;
         color: var(--text-muted);
-        margin-top: 2px;
     }
 
-    .primary-btn {
+    .row-value {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 6px 14px;
-        border-radius: var(--radius-sm);
-        background: var(--accent-color);
-        color: var(--color-on-accent);
-        font-size: 12.5px;
-        font-weight: 500;
+        gap: 4px;
+        font-size: 13.5px;
+        color: var(--text-muted);
         flex-shrink: 0;
     }
 
-    .primary-btn:hover:not(:disabled) {
-        background: var(--accent-color-hover);
+    .row-stack {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+        padding-top: 12px;
+        padding-bottom: 10px;
+    }
+
+    .row-line {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+    }
+
+    .folder-path {
+        font-size: 13.5px;
+        color: var(--text-secondary);
+    }
+
+    /* Theme segmented control */
+    .segmented {
+        display: inline-flex;
+        padding: 2px;
+        border-radius: var(--radius-sm);
+        background: var(--bg-input);
+        flex-shrink: 0;
+    }
+
+    .segmented button {
+        height: 28px;
+        padding: 0 12px;
+        border-radius: calc(var(--radius-sm) - 2px);
+        font-size: 13.5px;
+        color: var(--text-secondary);
+        transition:
+            background-color var(--dur-fast) var(--ease-out-quart),
+            color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .segmented button.on {
+        background: var(--bg-active);
+        color: var(--text-primary);
+    }
+
+    /* Circle swatches */
+    .dots {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 2px;
+    }
+
+    .dot {
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        border: 2px solid transparent;
+        transition: border-color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .dot span {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+    }
+
+    .dot.on {
+        border-color: var(--text-primary);
+    }
+
+    /* Select trigger as quiet inline value */
+    .row :global(.st-select) {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 32px;
+        padding: 0 4px 0 8px;
+        margin-right: -4px;
+        border-radius: var(--radius-sm);
+        font-size: 13.5px;
+        color: var(--text-secondary);
+        flex-shrink: 0;
+    }
+
+    .row :global(.st-select:hover) {
+        color: var(--text-primary);
+        background: var(--bg-hover);
+    }
+
+    /* Switch */
+    .row :global(.st-switch) {
+        width: 44px;
+        height: 26px;
+        padding: 2px;
+        border-radius: 999px;
+        background: var(--bg-active);
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        transition: background-color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .row :global(.st-switch[data-state='checked']) {
+        background: var(--accent-color);
+    }
+
+    .row :global(.st-switch-thumb) {
+        display: block;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        background: var(--text-primary);
+        transition: transform var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .row :global(.st-switch[data-state='checked'] .st-switch-thumb) {
+        transform: translateX(18px);
+        background: var(--color-on-accent);
+    }
+
+    /* Slider */
+    .row :global(.st-slider) {
+        position: relative;
+        display: flex;
+        align-items: center;
+        width: 100%;
+        height: 28px;
+        touch-action: none;
+        cursor: pointer;
+    }
+
+    .st-track {
+        position: relative;
+        flex: 1;
+        height: 4px;
+        border-radius: 999px;
+        background: var(--bg-active);
+        overflow: hidden;
+    }
+
+    .row :global(.st-range) {
+        position: absolute;
+        height: 100%;
+        background: var(--accent-color);
+    }
+
+    .row :global(.st-thumb) {
+        display: block;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: var(--text-primary);
+        box-shadow: var(--shadow-sm);
+    }
+
+    .icon-btn {
+        width: 32px;
+        height: 32px;
+        margin-right: -6px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        color: var(--text-muted);
+        flex-shrink: 0;
+    }
+
+    .icon-btn.danger:hover {
+        background: var(--bg-hover);
+        color: var(--color-danger-text);
     }
 
     .folder-form {
-        display: flex;
         gap: 8px;
     }
 
     .text-input {
         flex: 1;
+        min-width: 0;
         height: 34px;
-        padding: 0 11px;
+        padding: 0 10px;
         border-radius: var(--radius-sm);
         border: 1px solid var(--border-subtle);
-        background: var(--bg-primary);
+        background: var(--bg-input);
+        font-size: 13.5px;
         outline: none;
     }
 
@@ -763,213 +738,77 @@
         border-color: var(--accent-text);
     }
 
-    .secondary-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        padding: 0 12px;
-        border-radius: var(--radius-sm);
-        background: var(--bg-elevated);
-        border: 1px solid var(--border-subtle);
-        font-size: 12.5px;
-        font-weight: 500;
-    }
-
-    .secondary-btn:hover:not(:disabled) {
-        border-color: var(--accent-text);
-    }
-
-    .folder-list {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-    }
-
-    .folder-item {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 7px 10px;
-        border-radius: var(--radius-sm);
-        background: var(--bg-primary);
-        border: 1px solid var(--border-subtle);
-        font-size: 12.5px;
-    }
-
-    .icon-btn {
-        width: 28px;
-        height: 28px;
-        border-radius: var(--radius-sm);
-        display: grid;
-        place-items: center;
-        color: var(--text-muted);
-    }
-
-    .icon-btn.danger:hover {
-        background: var(--bg-hover);
-        color: var(--color-danger);
-    }
-
-    .muted-note {
-        font-size: 12.5px;
-        color: var(--text-muted);
-    }
-
-    .setting-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        padding-top: 10px;
-        border-top: 1px solid var(--border-subtle);
-    }
-
-    .label {
-        font-size: 13px;
-        font-weight: 500;
-    }
-
-    .desc {
-        font-size: 12px;
-        color: var(--text-muted);
-    }
-
-    /* bits-ui Switch */
-    .setting-row :global(.dp-switch) {
-        position: relative;
-        width: 38px;
-        height: 22px;
-        border-radius: 999px;
-        background: var(--bg-elevated);
-        border: 1px solid var(--border-strong);
+    .text-btn {
+        height: 34px;
+        padding: 0 8px;
+        font-size: 15px;
+        color: var(--accent-text);
         flex-shrink: 0;
-        padding: 2px;
-        display: inline-flex;
-        align-items: center;
-        transition:
-            background-color 180ms var(--ease-out-quart),
-            border-color 180ms var(--ease-out-quart);
     }
 
-    .setting-row :global(.dp-switch[data-state='checked']) {
-        background: var(--accent-color);
-        border-color: var(--accent-text);
-    }
-
-    .setting-row :global(.dp-switch-thumb) {
-        display: block;
-        width: 16px;
-        height: 16px;
-        border-radius: 50%;
-        background: var(--text-secondary);
-        transform: translateX(0);
-        transition:
-            transform 180ms var(--ease-out-quart),
-            background-color 180ms var(--ease-out-quart);
-    }
-
-    .setting-row :global(.dp-switch[data-state='checked'] .dp-switch-thumb) {
-        transform: translateX(16px);
-        background: var(--color-on-accent);
-    }
-
-    .swatches {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .swatch {
-        width: 21px;
-        height: 21px;
-        border-radius: 50%;
-        border: 2px solid transparent;
-    }
-
-    .swatch.selected {
-        border-color: var(--text-primary);
-        transform: scale(1.12);
-    }
-
-    :global(.spin) {
-        animation: spin 1s linear infinite;
-    }
-
-    @keyframes spin {
-        to {
-            transform: rotate(360deg);
-        }
+    .text-btn:disabled {
+        color: var(--text-muted);
     }
 
     @media (max-width: 768px) {
         .settings-view {
-            padding: 16px 16px 28px;
+            padding: 12px 16px 32px;
         }
 
-        .settings-head {
+        .settings-inner {
+            gap: 24px;
+        }
+
+        h1 {
+            font-size: 32px;
+        }
+
+        .back-btn {
             display: none;
         }
 
-        .card {
-            padding: 16px;
+        .row {
+            min-height: 52px;
         }
 
-        .card-head {
-            flex-direction: column;
-            align-items: stretch;
+        .segmented button,
+        .row :global(.st-select),
+        .icon-btn,
+        .text-input,
+        .text-btn {
+            min-height: 44px;
         }
 
-        .folder-cta-row {
-            width: 100%;
+        .icon-btn {
+            width: 44px;
+        }
+
+        .row :global(.st-slider) {
+            height: 44px;
+        }
+
+        .row :global(.st-thumb) {
+            width: 24px;
+            height: 24px;
+        }
+
+        .dot {
+            width: 44px;
+            height: 44px;
+        }
+
+        .dot span {
+            width: 26px;
+            height: 26px;
+        }
+
+        .row:has(.dots) {
             flex-wrap: wrap;
         }
 
-        .folder-cta-row .primary-btn {
-            flex: 1;
-            justify-content: center;
-        }
-
-        .primary-btn,
-        .secondary-btn,
-        .back-btn {
-            min-height: 40px;
-        }
-
-        .manual-toggle-btn {
-            width: 40px;
-            height: 40px;
-        }
-
-        .text-input {
-            height: 40px;
-            font-size: 14px;
-            min-width: 0;
-        }
-
-        .preset-grid {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-
-        .setting-row {
-            flex-wrap: wrap;
-            gap: 10px;
-        }
-
-        .swatches {
-            flex-wrap: wrap;
-            gap: 10px;
-        }
-
-        .swatch {
-            width: 28px;
-            height: 28px;
-        }
-    }
-
-    @media (max-width: 560px) {
-        .preset-grid {
-            grid-template-columns: 1fr;
+        .dots {
+            justify-content: flex-start;
+            margin-left: -7px;
         }
     }
 </style>

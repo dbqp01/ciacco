@@ -19,7 +19,7 @@
         | { kind: 'track'; track: Track; list: Track[]; index: number };
 
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
     const lc = (s: string) => s.toLowerCase();
 
     let selectedAlbumKey = $state<string | null>(null);
@@ -42,7 +42,7 @@
 
     let artists = $derived(appStore.filteredArtists);
 
-    // Flat row model: "All artists", then a letter row before each group. Virtualized.
+    // Flat row model: "Todos los artistas", then a letter row before each group. Virtualized.
     let artistIndex = $derived.by(() => {
         const groups = new Map<string, Artist[]>();
         for (const artist of artists) {
@@ -146,11 +146,11 @@
         const { main, feat } = trackSplit;
         const rows: TrackRow[] = [];
         if (main.length > 0) {
-            rows.push({ kind: 'head', label: 'Songs', list: main });
+            rows.push({ kind: 'head', label: 'Canciones', list: main });
             main.forEach((track, index) => rows.push({ kind: 'track', track, list: main, index }));
         }
         if (feat.length > 0) {
-            rows.push({ kind: 'head', label: 'Featuring', list: feat });
+            rows.push({ kind: 'head', label: 'Colaboraciones', list: feat });
             feat.forEach((track, index) => rows.push({ kind: 'track', track, list: feat, index }));
         }
         return rows;
@@ -272,7 +272,7 @@
                 >
                     <CoverArt artworkId={album.artworkId} alt={album.title} rounded="md" shadow="sm" />
                     <div class="album-title truncate" title={album.title}>
-                        {album.title || 'Unknown Album'}
+                        {album.title || 'Álbum desconocido'}
                     </div>
                     <div class="album-sub truncate">
                         {showArtist ? formatAlbumArtist(album) : album.year > 0 ? album.year : ''}
@@ -287,17 +287,17 @@
     <!-- Browse: virtualized, letter-grouped list of round portraits -->
     <aside class="browse">
         <header class="browse-head">
-            <h1 class="browse-title">Artists</h1>
-            <span class="browse-count tabular-num">{plural(artists.length, 'artist')}</span>
+            <h1 class="browse-title">Artistas</h1>
+            <span class="browse-count tabular-num">{plural(artists.length, 'artista', 'artistas')}</span>
         </header>
 
         {#if artistIndex.letters.length > 4}
-            <nav class="jump-strip" aria-label="Jump to letter">
+            <nav class="jump-strip" aria-label="Saltar a una letra">
                 {#each artistIndex.letters as letter (letter)}
                     <button
                         class="jump-pill"
                         class:active={currentLetter === letter}
-                        aria-label="Jump to {letter}"
+                        aria-label="Ir a la {letter}"
                         onclick={() => jumpToLetter(letter)}
                     >
                         {letter}
@@ -308,8 +308,8 @@
 
         {#if artists.length === 0}
             <EmptyState
-                title="No artists yet"
-                description="Add a music folder to browse your artists."
+                title="Todavía no hay artistas"
+                description="Agrega una carpeta de música para explorar tus artistas."
                 onaction={() => appStore.setSection('folders')}
             >
                 {#snippet icon()}
@@ -335,9 +335,9 @@
                                 >
                                     <span class="portrait portrait-all"><UserRound size={20} /></span>
                                     <span class="artist-text">
-                                        <span class="artist-name truncate">All artists</span>
+                                        <span class="artist-name truncate">Todos los artistas</span>
                                         <span class="artist-meta tabular-num">
-                                            {plural(appStore.artists.length, 'artist')}
+                                            {plural(appStore.artists.length, 'artista', 'artistas')}
                                         </span>
                                     </span>
                                 </button>
@@ -364,8 +364,8 @@
                                     <span class="artist-text">
                                         <span class="artist-name truncate">{artist.name}</span>
                                         <span class="artist-meta tabular-num">
-                                            <span>{plural(artist.albumCount, 'album')}</span>
-                                            <span>{plural(artist.trackCount, 'track')}</span>
+                                            <span>{plural(artist.albumCount, 'álbum', 'álbumes')}</span>
+                                            <span>{plural(artist.trackCount, 'canción', 'canciones')}</span>
                                         </span>
                                     </span>
                                 </button>
@@ -383,7 +383,7 @@
             <header class="hero">
                 <button
                     class="back-btn"
-                    aria-label="Back to artists"
+                    aria-label="Volver a artistas"
                     onclick={() => {
                         mobileDetailOpen = false;
                         selectedAlbumKey = null;
@@ -396,7 +396,7 @@
                     {#if selectedArtistObj?.artworkId ?? albumSplit.main[0]?.artworkId}
                         <CoverArt
                             artworkId={selectedArtistObj?.artworkId ?? albumSplit.main[0]?.artworkId}
-                            alt={selectedArtist ?? 'All artists'}
+                            alt={selectedArtist ?? 'Todos los artistas'}
                             rounded="full"
                             shadow="lg"
                         />
@@ -412,17 +412,17 @@
                 </div>
 
                 <div class="hero-text">
-                    <h2 class="hero-name">{selectedArtist ?? 'All artists'}</h2>
+                    <h2 class="hero-name">{selectedArtist ?? 'Todos los artistas'}</h2>
                     <div class="hero-meta tabular-num">
                         {#if selectedArtist}
-                            <span>{plural(albumSplit.main.length, 'album')}</span>
-                            <span>{plural(trackSplit.main.length, 'song')}</span>
+                            <span>{plural(albumSplit.main.length, 'álbum', 'álbumes')}</span>
+                            <span>{plural(trackSplit.main.length, 'canción', 'canciones')}</span>
                             {#if trackSplit.feat.length > 0}
-                                <span>Featured on {trackSplit.feat.length}</span>
+                                <span>Colabora en {trackSplit.feat.length}</span>
                             {/if}
                         {:else}
-                            <span>{plural(albumSplit.main.length, 'album')}</span>
-                            <span>{plural(visibleTracks.length, 'track')}</span>
+                            <span>{plural(albumSplit.main.length, 'álbum', 'álbumes')}</span>
+                            <span>{plural(visibleTracks.length, 'canción', 'canciones')}</span>
                         {/if}
                     </div>
                     {#if primaryList.length > 0}
@@ -432,11 +432,11 @@
                                 onclick={() => void appStore.playTracks(primaryList, 0)}
                             >
                                 <Play size={18} fill="currentColor" />
-                                <span>Play</span>
+                                <span>Reproducir</span>
                             </button>
                             <button class="btn-shuffle" onclick={() => playShuffled(primaryList)}>
                                 <Shuffle size={17} />
-                                <span>Shuffle</span>
+                                <span>Aleatorio</span>
                             </button>
                         </div>
                     {/if}
@@ -444,26 +444,26 @@
             </header>
 
             {#if albumSplit.main.length > 0}
-                {@render albumShelf('Albums', '', albumSplit.main, !selectedArtist)}
+                {@render albumShelf('Álbumes', '', albumSplit.main, !selectedArtist)}
             {/if}
             {#if albumSplit.appears.length > 0}
-                {@render albumShelf('Appears on', 'Other artists’ albums', albumSplit.appears, true)}
+                {@render albumShelf('Aparece en', 'Álbumes de otros artistas', albumSplit.appears, true)}
             {/if}
 
             {#if selectedAlbumKey}
                 <div class="filter-note">
                     <span class="truncate">
-                        Showing tracks from
+                        Mostrando canciones de
                         {albumSplit.main.find((a) => a.albumKey === selectedAlbumKey)?.title ??
                             albumSplit.appears.find((a) => a.albumKey === selectedAlbumKey)?.title ??
-                            'this album'}
+                            'este álbum'}
                     </span>
-                    <button class="clear-filter" onclick={() => (selectedAlbumKey = null)}>Show all</button>
+                    <button class="clear-filter" onclick={() => (selectedAlbumKey = null)}>Mostrar todo</button>
                 </div>
             {/if}
 
             {#if trackRows.length === 0}
-                <div class="empty-inline">No tracks found.</div>
+                <div class="empty-inline">No se encontraron canciones.</div>
             {/if}
         </div>
 
@@ -473,18 +473,18 @@
                 {#if row.kind === 'head'}
                     <div
                         class="vrow section-head track-head"
-                        class:feat-head={row.label === 'Featuring'}
+                        class:feat-head={row.label === 'Colaboraciones'}
                         style="height: {vrow.size}px; transform: translate3d(0, {vrow.start - detailTopHeight}px, 0);"
                     >
                         <h2 class="section-title">{row.label}</h2>
                         <span class="section-count tabular-num">{row.list.length}</span>
-                        {#if row.label === 'Featuring' && selectedArtist}
-                            <span class="section-note truncate">Guest credits on other artists’ songs</span>
+                        {#if row.label === 'Colaboraciones' && selectedArtist}
+                            <span class="section-note truncate">Participaciones en canciones de otros artistas</span>
                         {/if}
                         {#if row.list !== primaryList}
                             <button
                                 class="mini-play"
-                                aria-label="Play {row.label.toLowerCase()}"
+                                aria-label="Reproducir {row.label.toLowerCase()}"
                                 onclick={() => void appStore.playTracks(row.list, 0)}
                             >
                                 <Play size={14} fill="currentColor" />
@@ -526,7 +526,7 @@
                         <button
                             class="love-btn"
                             class:loved={track.love === 1}
-                            aria-label={track.love === 1 ? 'Unlove track' : 'Love track'}
+                            aria-label={track.love === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}
                             onclick={(e) => {
                                 e.stopPropagation();
                                 void appStore.toggleTrackLove(track);
@@ -537,7 +537,7 @@
                         <span class="t-dur tabular-num">{formatDuration(track.durationMs)}</span>
                         <button
                             class="mobile-more-btn"
-                            aria-label="Track options"
+                            aria-label="Opciones de la canción"
                             onclick={(e) => {
                                 e.stopPropagation();
                                 appStore.openTrackContextMenu(e, track, row.list);

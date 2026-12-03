@@ -30,7 +30,7 @@
 
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
-    let { tracks, title = 'Tracks', subtitle, onBack }: Props = $props();
+    let { tracks, title = 'Canciones', subtitle, onBack }: Props = $props();
 
     type SortKey = 'title' | 'artist' | 'album' | 'year' | 'duration';
     let sortKey = $state<SortKey>('title');
@@ -140,7 +140,7 @@
         class="col-sort"
         class:col-right={right}
         class:active={sortKey === key}
-        aria-label="Sort by {label.toLowerCase()}"
+        aria-label="Ordenar por {label.toLowerCase()}"
         onclick={() => toggleSort(key)}
     >
         <span>{label}</span>
@@ -155,7 +155,7 @@
         {#if onBack}
             <button class="back-btn" onclick={onBack}>
                 <ArrowLeft size={16} />
-                <span>Back</span>
+                <span>Volver</span>
             </button>
         {/if}
         <h1>{title}</h1>
@@ -166,18 +166,18 @@
             {#if sortedTracks.length > 0}
                 <button
                     class="play-btn accent-transition"
-                    aria-label="Play all"
+                    aria-label="Reproducir todo"
                     onclick={() => void appStore.playTracks(sortedTracks, 0)}
                 >
                     <Play size={20} fill="currentColor" />
                 </button>
-                <button class="shuffle-btn" title="Shuffle all" onclick={playShuffled}>
+                <button class="shuffle-btn" title="Todo aleatorio" onclick={playShuffled}>
                     <Shuffle size={16} />
-                    <span>Shuffle</span>
+                    <span>Aleatorio</span>
                 </button>
             {/if}
             <p class="meta tabular-num">
-                <span>{sortedTracks.length.toLocaleString()} {sortedTracks.length === 1 ? 'track' : 'tracks'}</span>
+                <span>{sortedTracks.length.toLocaleString()} {sortedTracks.length === 1 ? 'canción' : 'canciones'}</span>
                 {#if sortedTracks.length > 0}<span>{totalLabel}</span>{/if}
             </p>
         </div>
@@ -186,12 +186,12 @@
     <div class="table-head">
         <span class="col-num">#</span>
         <div class="col-title head-pair">
-            {@render sortBtn('title', 'Title')}
-            {@render sortBtn('artist', 'Artist')}
+            {@render sortBtn('title', 'Título')}
+            {@render sortBtn('artist', 'Artista')}
         </div>
-        {@render sortBtn('album', 'Album')}
-        {@render sortBtn('year', 'Year', true)}
-        {@render sortBtn('duration', 'Time', true)}
+        {@render sortBtn('album', 'Álbum')}
+        {@render sortBtn('year', 'Año', true)}
+        {@render sortBtn('duration', 'Duración', true)}
         <span class="col-actions"></span>
     </div>
 
@@ -204,8 +204,8 @@
     {:else if sortedTracks.length === 0}
         <div class="empty">
             <EmptyState
-                title="No tracks in your library"
-                description="Add a music folder to scan and index your audio collection."
+                title="No hay canciones en tu biblioteca"
+                description="Agrega una carpeta de música para escanear e indexar tu colección."
                 onaction={() => appStore.setSection('folders')}
             >
                 {#snippet icon()}
@@ -258,7 +258,7 @@
                                 <span class="artist-text truncate">{formatTrackArtist(track)}</span>
                             </div>
                         </div>
-                        <span class="col-album truncate">{track.albumTitle || 'Unknown Album'}</span>
+                        <span class="col-album truncate">{track.albumTitle || 'Álbum desconocido'}</span>
                         <span class="col-right col-year tabular-num">
                             {track.year > 0 ? track.year : '—'}
                         </span>
@@ -273,7 +273,7 @@
                             <button
                                 class="row-icon desktop-action love-btn"
                                 class:loved={track.love === 1}
-                                aria-label={track.love === 1 ? 'Unlove track' : 'Love track'}
+                                aria-label={track.love === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}
                                 onclick={() => void appStore.toggleTrackLove(track)}
                             >
                                 <Heart
@@ -285,7 +285,7 @@
                                 <DropdownMenu.Root>
                                     <DropdownMenu.Trigger
                                         class="row-icon desktop-action hover-action"
-                                        aria-label="Add to playlist"
+                                        aria-label="Agregar a una lista"
                                     >
                                         <Plus size={16} />
                                     </DropdownMenu.Trigger>
@@ -314,7 +314,7 @@
                             {/if}
                             <button
                                 class="row-icon more-btn hover-action"
-                                aria-label="Track options"
+                                aria-label="Opciones de la canción"
                                 onclick={(e) =>
                                     appStore.openTrackContextMenu(e, track, sortedTracks)}
                             >

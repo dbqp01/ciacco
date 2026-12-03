@@ -191,19 +191,19 @@
     <aside class="folder-pane">
         <div class="pane-head">
             <div class="head-left">
-                <h1 class="pane-title">Folders</h1>
+                <h1 class="pane-title">Carpetas</h1>
                 <span class="pane-count">{folders.length}</span>
             </div>
             {#if folders.length > 0}
                 <button
                     type="button"
                     class="browse-pill-btn accent-transition"
-                    title="Browse music folder"
-                    aria-label="Browse music folder"
+                    title="Explorar carpetas de música"
+                    aria-label="Explorar carpetas de música"
                     onclick={() => void handleBrowseFolder()}
                 >
                     <FolderPlus size={14} />
-                    <span>Browse</span>
+                    <span>Explorar</span>
                 </button>
             {/if}
         </div>
@@ -221,7 +221,7 @@
                     class="add-submit accent-transition"
                     disabled={!newFolderPath.trim()}
                 >
-                    Add
+                    Agregar
                 </button>
             </form>
         {/if}
@@ -229,8 +229,8 @@
         {#if folders.length === 0}
             <div class="empty-pane empty-folders">
                 <EmptyState
-                    title="No music folders yet"
-                    description="Add a folder to start building your library."
+                    title="Todavía no hay carpetas de música"
+                    description="Agrega una carpeta para empezar a armar tu biblioteca."
                     onaction={() => void handleBrowseFolder()}
                 >
                     {#snippet icon()}
@@ -244,13 +244,13 @@
                         showAddForm = !showAddForm;
                     }}
                 >
-                    {showAddForm ? 'Hide manual path' : 'Or enter path manually'}
+                    {showAddForm ? 'Ocultar ruta manual' : 'O escribe la ruta manualmente'}
                 </button>
             </div>
         {:else}
             <!-- Root folders selector strip -->
             <div class="roots-section">
-                <div class="section-label">Monitored Roots</div>
+                <div class="section-label">Carpetas vigiladas</div>
                 {#each folders as folder (folder.id)}
                     {@const isActive = activeRoot?.id === folder.id}
                     <div
@@ -268,8 +268,8 @@
                         <span class="truncate root-name">{folderDisplayName(folder.path)}</span>
                         <button
                             class="rm-root-btn"
-                            title="Remove root folder"
-                            aria-label={`Remove ${folder.path}`}
+                            title="Quitar carpeta raíz"
+                            aria-label={`Quitar ${folder.path}`}
                             onclick={(e) => {
                                 e.stopPropagation();
                                 void appStore.removeMusicFolder(folder.id);
@@ -287,7 +287,7 @@
 
             <!-- Nested subfolders inside the selected root -->
             <div class="subfolders-section">
-                <div class="section-label">Subfolders</div>
+                <div class="section-label">Subcarpetas</div>
                 <div class="subfolder-list">
                     {#if currentSubPath}
                         <button class="sub-row up-row" onclick={navigateUp}>
@@ -297,7 +297,7 @@
                     {/if}
 
                     {#if childSubfolders.length === 0}
-                        <div class="no-subs">No nested subfolders here.</div>
+                        <div class="no-subs">No hay subcarpetas aquí.</div>
                     {:else}
                         {#each childSubfolders as sub (sub.relPath)}
                             <button
@@ -333,12 +333,12 @@
                     }}
                 >
                     <ArrowLeft size={18} />
-                    <span>{currentSubPath ? 'Up' : 'Folders'}</span>
+                    <span>{currentSubPath ? 'Subir' : 'Carpetas'}</span>
                 </button>
             </div>
 
             <div class="tracks-header">
-                <nav class="breadcrumbs" aria-label="Folder breadcrumbs">
+                <nav class="breadcrumbs" aria-label="Ruta de la carpeta">
                     {#each breadcrumbs as crumb, idx (crumb.relPath)}
                         {#if idx > 0}
                             <ChevronRight size={13} class="crumb-sep" />
@@ -358,7 +358,7 @@
                 <div class="tracks-actions">
                     <label class="nested-toggle">
                         <input type="checkbox" bind:checked={includeSubfolders} />
-                        <span>Subfolders</span>
+                        <span>Subcarpetas</span>
                     </label>
 
                     {#if activeTracks.length > 0}
@@ -367,12 +367,12 @@
                             onclick={() => void appStore.playTracks(activeTracks, 0)}
                         >
                             <Play size={12} fill="currentColor" />
-                            <span>Play ({activeTracks.length})</span>
+                            <span>Reproducir ({activeTracks.length})</span>
                         </button>
                         <button
                             class="shuffle-icon"
-                            title="Shuffle folder"
-                            aria-label="Shuffle folder"
+                            title="Reproducir carpeta en aleatorio"
+                            aria-label="Reproducir carpeta en aleatorio"
                             onclick={playShuffled}
                         >
                             <Shuffle size={14} />
@@ -400,7 +400,7 @@
 
             {#if activeTracks.length === 0}
                 <div class="empty-pane">
-                    No audio tracks in this folder{includeSubfolders ? '' : ' (try enabling Subfolders)'}.
+                    No hay canciones en esta carpeta{includeSubfolders ? '' : ' (prueba activar Subcarpetas)'}.
                 </div>
             {:else}
                 <div class="track-list">
@@ -440,8 +440,8 @@
                             <button
                                 class="love-btn"
                                 class:loved={track.love === 1}
-                                title={track.love === 1 ? 'Unlove' : 'Love'}
-                                aria-label="Toggle love"
+                                title={track.love === 1 ? 'Quitar de Me gusta' : 'Me gusta'}
+                                aria-label="Alternar Me gusta"
                                 onclick={(e) => {
                                     e.stopPropagation();
                                     void appStore.toggleTrackLove(track);
@@ -452,7 +452,7 @@
                             <span class="t-dur">{formatDuration(track.durationMs)}</span>
                             <button
                                 class="mobile-more-btn"
-                                aria-label="Track options"
+                                aria-label="Opciones de la canción"
                                 onclick={(e) =>
                                     appStore.openTrackContextMenu(e, track, activeTracks)}
                             >

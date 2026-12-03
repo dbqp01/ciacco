@@ -33,7 +33,7 @@
     {#if loading}
         <div class="state-box">
             <div class="spinner"></div>
-            <p>Loading artist information for {artistName}…</p>
+            <p>Cargando información de {artistName}…</p>
         </div>
     {:else if artistInfo}
         <div class="artist-layout">
@@ -57,10 +57,10 @@
                 </div>
 
                 <div class="artist-meta">
-                <h2 class="artist-name">{artistInfo.name || artistName || 'Unknown Artist'}</h2>
+                <h2 class="artist-name">{artistInfo.name || artistName || 'Artista desconocido'}</h2>
                 <p class="local-stats tabular-num">
-                    <span>{localAlbumCount} album{localAlbumCount === 1 ? '' : 's'}</span>
-                    <span>{localTrackCount} track{localTrackCount === 1 ? '' : 's'} in library</span>
+                    <span>{localAlbumCount} {localAlbumCount === 1 ? 'álbum' : 'álbumes'}</span>
+                    <span>{localTrackCount} {localTrackCount === 1 ? 'canción' : 'canciones'} en tu biblioteca</span>
                 </p>
 
                 <div class="left-actions">
@@ -69,11 +69,11 @@
                             class="ext-btn accent-transition"
                             onclick={() => void openExternalUrl(artistInfo.url)}
                         >
-                            <span>Artist profile</span>
+                            <span>Perfil del artista</span>
                             <ExternalLink size={13} />
                         </button>
                     {/if}
-                    <button class="subtle-btn" onclick={onRefresh} title="Refresh artist info">
+                    <button class="subtle-btn" onclick={onRefresh} title="Actualizar información del artista" aria-label="Actualizar información del artista">
                         <RefreshCw size={13} />
                     </button>
                 </div>
@@ -83,21 +83,21 @@
             <!-- Right column: Biography (or fallback) + Similar Artists ALWAYS shown -->
             <div class="artist-right">
                 <section class="bio-section">
-                    <h3>Biography</h3>
+                    <h3>Biografía</h3>
                     {#if artistInfo.biography.trim().length > 0}
                         <p class="bio-text">{artistInfo.biography}</p>
                     {:else}
                         <p class="bio-fallback">
-                            No biography available for <strong>{artistInfo.name || artistName}</strong>.
-                            You have {localTrackCount} track{localTrackCount === 1 ? '' : 's'} across
-                            {localAlbumCount} album{localAlbumCount === 1 ? '' : 's'} in your collection.
+                            No hay biografía de <strong>{artistInfo.name || artistName}</strong>.
+                            Tienes {localTrackCount} {localTrackCount === 1 ? 'canción' : 'canciones'} en
+                            {localAlbumCount} {localAlbumCount === 1 ? 'álbum' : 'álbumes'} de tu colección.
                         </p>
                     {/if}
                 </section>
 
                 {#if artistInfo.similarArtists.length > 0}
                     <section class="similar-section">
-                        <h3>Similar artists</h3>
+                        <h3>Artistas similares</h3>
                         <div class="similar-grid">
                             {#each artistInfo.similarArtists as sim (sim.name)}
                                 <button
@@ -129,14 +129,14 @@
     {:else}
         <div class="state-box">
             <UserRound size={42} strokeWidth={1.3} />
-            <h2>{artistName || 'Unknown Artist'}</h2>
+            <h2>{artistName || 'Artista desconocido'}</h2>
             <p class="local-stats tabular-num">
-                <span>{localAlbumCount} album{localAlbumCount === 1 ? '' : 's'}</span>
-                <span>{localTrackCount} track{localTrackCount === 1 ? '' : 's'} in your library</span>
+                <span>{localAlbumCount} {localAlbumCount === 1 ? 'álbum' : 'álbumes'}</span>
+                <span>{localTrackCount} {localTrackCount === 1 ? 'canción' : 'canciones'} en tu biblioteca</span>
             </p>
             <button class="subtle-btn text-btn" onclick={onRefresh}>
                 <RefreshCw size={13} />
-                <span>Fetch artist info</span>
+                <span>Buscar información del artista</span>
             </button>
         </div>
     {/if}

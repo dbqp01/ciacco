@@ -64,7 +64,7 @@
 <section class="playlists-split" class:mobile-detail={mobileDetailOpen && Boolean(selectedCustom)}>
     <aside class="sidebar-col">
         <div class="pane-head">
-            <h1 class="pane-title">Playlists</h1>
+            <h1 class="pane-title">Listas</h1>
             <span class="pane-count">{appStore.customPlaylists.length}</span>
         </div>
 
@@ -72,13 +72,13 @@
             <input
                 type="text"
                 class="name-input"
-                placeholder="New playlist name…"
+                placeholder="Nombre de la nueva lista…"
                 bind:value={newPlaylistName}
             />
             <button
                 type="submit"
                 class="create-btn accent-transition"
-                title="Create playlist"
+                title="Crear lista"
                 disabled={!newPlaylistName.trim()}
             >
                 <Plus size={15} />
@@ -113,12 +113,12 @@
                     <ListMusic size={15} />
                     <div class="pl-meta">
                         <div class="pl-name truncate">{pl.name}</div>
-                        <div class="pl-count">{pl.trackIds.length} tracks</div>
+                        <div class="pl-count">{pl.trackIds.length} {pl.trackIds.length === 1 ? 'canción' : 'canciones'}</div>
                     </div>
                     <button
                         class="del-btn"
-                        title="Delete playlist"
-                        aria-label={`Delete ${pl.name}`}
+                        title="Eliminar lista"
+                        aria-label={`Eliminar ${pl.name}`}
                         onclick={(e) => {
                             e.stopPropagation();
                             appStore.deleteCustomPlaylist(pl.id);
@@ -131,13 +131,13 @@
             {/each}
 
             {#if appStore.backendPlaylists.length > 0}
-                <div class="section-divider">Library Playlists</div>
+                <div class="section-divider">Listas de la biblioteca</div>
                 {#each appStore.backendPlaylists as bpl (bpl.path)}
                     <div class="pl-item readonly">
                         <ListMusic size={15} />
                         <div class="pl-meta">
                             <div class="pl-name truncate">{bpl.name}</div>
-                            <div class="pl-count">{bpl.trackCount} tracks · {bpl.folderName}</div>
+                            <div class="pl-count">{bpl.trackCount} {bpl.trackCount === 1 ? 'canción' : 'canciones'} · {bpl.folderName}</div>
                         </div>
                     </div>
                 {/each}
@@ -155,14 +155,14 @@
                     }}
                 >
                     <ArrowLeft size={18} />
-                    <span>Playlists</span>
+                    <span>Listas</span>
                 </button>
             </div>
             <div class="detail-header">
                 <div>
                     <h2>{selectedCustom.name}</h2>
                     <p class="sub">
-                        {selectedTracks.length} track{selectedTracks.length === 1 ? '' : 's'}
+                        {selectedTracks.length} {selectedTracks.length === 1 ? 'canción' : 'canciones'}
                     </p>
                 </div>
                 <div class="detail-actions">
@@ -173,7 +173,7 @@
                         }}
                     >
                         <Plus size={13} />
-                        <span>{showTrackPicker ? 'Done' : 'Add Tracks'}</span>
+                        <span>{showTrackPicker ? 'Listo' : 'Agregar canciones'}</span>
                     </button>
                     {#if selectedTracks.length > 0}
                         <button
@@ -181,12 +181,12 @@
                             onclick={() => void appStore.playTracks(selectedTracks, 0)}
                         >
                             <Play size={13} fill="currentColor" />
-                            <span>Play</span>
+                            <span>Reproducir</span>
                         </button>
                         <button
                             class="shuffle-icon"
-                            title="Shuffle playlist"
-                            aria-label="Shuffle playlist"
+                            title="Reproducir lista en aleatorio"
+                            aria-label="Reproducir lista en aleatorio"
                             onclick={playShuffled}
                         >
                             <Shuffle size={14} />
@@ -200,12 +200,12 @@
                     <input
                         type="text"
                         class="picker-search"
-                        placeholder="Filter library tracks to add…"
+                        placeholder="Filtra canciones de tu biblioteca para agregar…"
                         bind:value={trackPickerQuery}
                     />
                     <div class="picker-list">
                         {#if pickerTracks.length === 0}
-                            <div class="picker-empty">No matching tracks available to add.</div>
+                            <div class="picker-empty">No hay canciones que coincidan para agregar.</div>
                         {:else}
                             {#each pickerTracks as track (track.id)}
                                 <div class="picker-row">
@@ -225,7 +225,7 @@
                                             )}
                                     >
                                         <Plus size={12} />
-                                        <span>Add</span>
+                                        <span>Agregar</span>
                                     </button>
                                 </div>
                             {/each}
@@ -236,7 +236,7 @@
 
             {#if selectedTracks.length === 0}
                 <div class="empty">
-                    This playlist is empty. Click "Add Tracks" above or use the + icon in Tracks.
+                    Esta lista está vacía. Toca "Agregar canciones" arriba o usa el ícono + en Canciones.
                 </div>
             {:else}
                 <div class="track-list">
@@ -271,8 +271,8 @@
                             <span class="t-dur">{formatDuration(track.durationMs)}</span>
                             <button
                                 class="rm-btn"
-                                title="Remove from playlist"
-                                aria-label="Remove from playlist"
+                                title="Quitar de la lista"
+                                aria-label="Quitar de la lista"
                                 onclick={(e) => {
                                     e.stopPropagation();
                                     appStore.removeTrackFromCustomPlaylist(
@@ -285,7 +285,7 @@
                             </button>
                             <button
                                 class="mobile-more-btn"
-                                aria-label="Track options"
+                                aria-label="Opciones de la canción"
                                 onclick={(e) =>
                                     appStore.openTrackContextMenu(e, track, selectedTracks)}
                             >
@@ -296,7 +296,7 @@
                 </div>
             {/if}
         {:else}
-            <div class="empty">Create a playlist on the left to organize your favorite tracks.</div>
+            <div class="empty">Crea una lista a la izquierda para organizar tus canciones favoritas.</div>
         {/if}
     </div>
 </section>

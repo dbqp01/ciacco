@@ -24,13 +24,13 @@
     let mobileDetailOpen = $state(Boolean(appStore.selectedAlbumKey));
 
     const sortItems: { value: AlbumSort; label: string }[] = [
-        { value: 'title', label: 'By title' },
-        { value: 'artist', label: 'By artist' },
-        { value: 'year', label: 'By year' },
-        { value: 'dateAdded', label: 'Recently added' },
+        { value: 'title', label: 'Por título' },
+        { value: 'artist', label: 'Por artista' },
+        { value: 'year', label: 'Por año' },
+        { value: 'dateAdded', label: 'Agregado recientemente' },
     ];
 
-    let sortLabel = $derived(sortItems.find((i) => i.value === sortBy)?.label ?? 'By title');
+    let sortLabel = $derived(sortItems.find((i) => i.value === sortBy)?.label ?? 'Por título');
 
     let albums = $derived.by<Album[]>(() => {
         const list = [...appStore.filteredAlbums];
@@ -74,7 +74,7 @@
     <div class="grid-pane">
         <div class="pane-head">
             <div class="head-left">
-                <h1 class="pane-title">Albums</h1>
+                <h1 class="pane-title">Álbumes</h1>
                 <span class="pane-count tabular-num">{albums.length}</span>
             </div>
 
@@ -86,7 +86,7 @@
                     sortBy = v as AlbumSort;
                 }}
             >
-                <Select.Trigger class="dopamine-select-trigger" aria-label="Sort albums">
+                <Select.Trigger class="dopamine-select-trigger" aria-label="Ordenar álbumes">
                     <span>{sortLabel}</span>
                     <ChevronDown size={13} />
                 </Select.Trigger>
@@ -120,8 +120,8 @@
         {:else if albums.length === 0}
             <div class="empty-state">
                 <EmptyState
-                    title="No albums yet"
-                    description="Add a music folder to browse your albums."
+                    title="Todavía no hay álbumes"
+                    description="Agrega una carpeta de música para explorar tus álbumes."
                     onaction={() => appStore.setSection('folders')}
                 >
                     {#snippet icon()}
@@ -159,7 +159,7 @@
                                 />
                                 <button
                                     class="hover-play accent-transition"
-                                    aria-label={`Play ${album.title}`}
+                                    aria-label={`Reproducir ${album.title}`}
                                     onclick={(e) => {
                                         e.stopPropagation();
                                         playAlbum(album);
@@ -169,7 +169,7 @@
                                 </button>
                             </div>
                             <div class="album-title truncate" title={album.title}>
-                                {album.title || 'Unknown Album'}
+                                {album.title || 'Álbum desconocido'}
                             </div>
                             <div class="album-artist truncate">{formatAlbumArtist(album)}</div>
                         </div>
@@ -190,7 +190,7 @@
                     }}
                 >
                     <ArrowLeft size={18} />
-                    <span>Albums</span>
+                    <span>Álbumes</span>
                 </button>
             </div>
             <div class="album-hero">
@@ -202,7 +202,7 @@
                 />
                 <div class="hero-meta">
                     <h2 class="truncate" title={selectedAlbum.title}>
-                        {selectedAlbum.title || 'Unknown Album'}
+                        {selectedAlbum.title || 'Álbum desconocido'}
                     </h2>
                     <div class="hero-artist truncate">{formatAlbumArtist(selectedAlbum)}</div>
                     <div class="hero-sub">
@@ -210,7 +210,7 @@
                             <span class="tabular-num">{selectedAlbum.year}</span>
                         {/if}
                         <span class="tabular-num">
-                            {albumTracks.length} track{albumTracks.length === 1 ? '' : 's'}
+                            {albumTracks.length} {albumTracks.length === 1 ? 'canción' : 'canciones'}
                         </span>
                         {#if selectedAlbum.durationMs > 0}
                             <span class="tabular-num">{formatDuration(selectedAlbum.durationMs)}</span>
@@ -222,14 +222,14 @@
                             onclick={() => playAlbum(selectedAlbum, false)}
                         >
                             <Play size={13} fill="currentColor" />
-                            <span>Play</span>
+                            <span>Reproducir</span>
                         </button>
                         <button
                             class="shuffle-btn"
                             onclick={() => playAlbum(selectedAlbum, true)}
                         >
                             <Shuffle size={13} />
-                            <span>Shuffle</span>
+                            <span>Aleatorio</span>
                         </button>
                     </div>
                 </div>
@@ -268,7 +268,7 @@
                         <button
                             class="love-btn"
                             class:loved={track.love === 1}
-                            aria-label={track.love === 1 ? 'Unlove track' : 'Love track'}
+                            aria-label={track.love === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}
                             onclick={(e) => {
                                 e.stopPropagation();
                                 void appStore.toggleTrackLove(track);
@@ -279,7 +279,7 @@
                         <span class="t-dur tabular-num">{formatDuration(track.durationMs)}</span>
                         <button
                             class="mobile-more-btn"
-                            aria-label="Track options"
+                            aria-label="Opciones de la canción"
                             onclick={(e) => appStore.openTrackContextMenu(e, track, albumTracks)}
                         >
                             <MoreVertical size={16} />
@@ -288,7 +288,7 @@
                 {/each}
             </div>
         {:else}
-            <div class="empty-state">Select an album to view its tracks.</div>
+            <div class="empty-state">Elige un álbum para ver sus canciones.</div>
         {/if}
     </aside>
 </section>

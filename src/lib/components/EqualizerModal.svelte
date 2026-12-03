@@ -1,6 +1,6 @@
 <script lang="ts">
     import { Select, Slider, Switch } from 'bits-ui';
-    import { Check, ChevronDown, RotateCcw, SlidersVertical, X } from 'lucide-svelte';
+    import { Check, ChevronDown, RotateCcw, X } from 'lucide-svelte';
     import { appStore } from '../stores/app.svelte';
 
     const BAND_LABELS = ['32Hz', '64Hz', '125Hz', '250Hz', '500Hz', '1kHz', '2kHz', '4kHz', '8kHz', '16kHz'];
@@ -16,10 +16,22 @@
         Jazz: [3, 2, 1, 2, -1, -1, 0, 1.5, 2.5, 3],
     };
 
-    const presetItems = Object.keys(EQ_PRESETS).map((name) => ({ value: name, label: name }));
+    // Display names only; preset keys stay English because they are persisted.
+    const PRESET_LABELS: Record<string, string> = {
+        Flat: 'Plano',
+        'Bass Boost': 'Más graves',
+        Rock: 'Rock',
+        Pop: 'Pop',
+        Electronic: 'Electrónica',
+        Acoustic: 'Acústica',
+        Vocal: 'Voces',
+        Jazz: 'Jazz',
+        Custom: 'Personalizado',
+    };
+
+    const presetItems = Object.keys(EQ_PRESETS).map((name) => ({ value: name, label: PRESET_LABELS[name] }));
 
     let eq = $derived(appStore.equalizer);
-    let crossfade = $derived(appStore.crossfadeSeconds);
 
     function toggleEnabled(checked: boolean) {
         void appStore.setEqualizer({
@@ -75,7 +87,7 @@
             class="eq-panel"
             role="dialog"
             aria-modal="true"
-            aria-label="10-Band Equalizer and Crossfade"
+            aria-label="Ecualizador"
             tabindex="-1"
             onclick={(e) => e.stopPropagation()}
             onkeydown={(e) => {
@@ -83,21 +95,15 @@
             }}
         >
             <header class="eq-header">
-                <div class="eq-title-wrap">
-                    <SlidersVertical size={17} class="eq-glyph" />
-                    <div>
-                        <h2>Equalizer &amp; Audio</h2>
-                        <p class="eq-sub">10-band parametric EQ and smooth track crossfade</p>
-                    </div>
-                </div>
+                <h2>Ecualizador</h2>
 
                 <div class="eq-header-controls">
                     <label class="enable-toggle">
-                        <span>{eq.enabled ? 'On' : 'Off'}</span>
+                        <span>{eq.enabled ? 'Activado' : 'Desactivado'}</span>
                         <Switch.Root
                             class="dp-switch"
                             checked={eq.enabled}
-                            aria-label="Enable equalizer"
+                            aria-label="Activar ecualizador"
                             onCheckedChange={toggleEnabled}
                         >
                             <Switch.Thumb class="dp-switch-thumb" />
@@ -106,7 +112,7 @@
 
                     <button
                         class="close-btn"
-                        aria-label="Close equalizer"
+                        aria-label="Cerrar ecualizador"
                         onclick={() => {
                             appStore.eqModalOpen = false;
                         }}
@@ -118,15 +124,15 @@
 
             <div class="eq-toolbar">
                 <div class="preset-group">
-                    <span class="toolbar-label">Preset</span>
+                    <span class="toolbar-label">Ajuste</span>
                     <Select.Root
                         type="single"
                         value={EQ_PRESETS[eq.preset] ? eq.preset : 'Flat'}
                         items={presetItems}
                         onValueChange={(v) => applyPreset(v)}
                     >
-                        <Select.Trigger class="dopamine-select-trigger" aria-label="EQ Preset">
-                            <span>{eq.preset}</span>
+                        <Select.Trigger class="dopamine-select-trigger" aria-label="Ajuste del ecualizador">
+                            <span>{PRESET_LABELS[eq.preset] ?? eq.preset}</span>
                             <ChevronDown size={13} />
                         </Select.Trigger>
                         <Select.Portal>
@@ -150,9 +156,9 @@
                     </Select.Root>
                 </div>
 
-                <button class="reset-btn" onclick={resetEq} title="Reset all bands to 0 dB">
+                <button class="reset-btn" onclick={resetEq} title="Poner todas las bandas en 0 dB">
                     <RotateCcw size={13} />
-                    <span>Reset</span>
+                    <span>Restablecer</span>
                 </button>
             </div>
 
@@ -189,7 +195,7 @@
                                         <Slider.Thumb
                                             index={0}
                                             class="eq-thumb"
-                                            aria-label={`${label} gain`}
+                                            aria-label={`Ganancia ${label}`}
                                         />
                                     {/snippet}
                                 </Slider.Root>
@@ -200,34 +206,6 @@
                 </div>
             </div>
 
-            <div class="crossfade-section">
-                <div class="crossfade-head">
-                    <div>
-                        <span class="cf-title">Crossfade</span>
-                        <span class="cf-desc">Blend smoothly between consecutive tracks</span>
-                    </div>
-                    <span class="cf-readout tabular-num">
-                        {crossfade === 0 ? 'Off' : `${crossfade}s`}
-                    </span>
-                </div>
-
-                <Slider.Root
-                    type="single"
-                    class="cf-slider-root"
-                    min={0}
-                    max={10}
-                    step={1}
-                    value={crossfade}
-                    onValueChange={(v) => void appStore.setCrossfade(v)}
-                >
-                    {#snippet children()}
-                        <span class="cf-track">
-                            <Slider.Range class="cf-range" />
-                        </span>
-                        <Slider.Thumb index={0} class="cf-thumb" aria-label="Crossfade duration" />
-                    {/snippet}
-                </Slider.Root>
-            </div>
         </div>
     </div>
 {/if}
@@ -237,7 +215,7 @@
         position: fixed;
         inset: 0;
         z-index: 140;
-        background: rgba(0, 0, 0, 0.48);
+        background: color-mix(in srgb, var(--bg-primary) 60%, transparent);
         display: flex;
         align-items: flex-end;
         justify-content: center;
@@ -247,10 +225,9 @@
 
     .eq-panel {
         width: min(640px, 94vw);
-        background: var(--bg-elevated);
-        border: 1px solid var(--border-strong);
+        background: var(--bg-primary);
+        border: 1px solid var(--border-subtle);
         border-radius: var(--radius-lg);
-        box-shadow: var(--shadow-lg);
         padding: 18px 20px;
         display: flex;
         flex-direction: column;
@@ -265,26 +242,10 @@
         gap: 12px;
     }
 
-    .eq-title-wrap {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-    }
-
-    .eq-title-wrap :global(.eq-glyph) {
-        color: var(--accent-text);
-        flex-shrink: 0;
-    }
-
     h2 {
-        font-size: 16px;
-        font-weight: 500;
+        font-size: 17px;
+        font-weight: 600;
         letter-spacing: -0.01em;
-    }
-
-    .eq-sub {
-        font-size: 11.5px;
-        color: var(--text-muted);
     }
 
     .eq-header-controls {
@@ -379,24 +340,21 @@
         height: 30px;
         padding: 0 11px;
         border-radius: var(--radius-sm);
-        background: var(--bg-input);
         color: var(--text-secondary);
-        font-size: 12px;
+        font-size: 13.5px;
     }
 
     .reset-btn:hover {
         color: var(--text-primary);
-        background: var(--bg-active);
+        background: var(--bg-hover);
     }
 
     .bands-stage {
         display: flex;
         align-items: stretch;
         gap: 8px;
-        padding: 12px 12px 10px;
-        border-radius: var(--radius-md);
-        background: var(--bg-primary);
-        border: 1px solid var(--border-subtle);
+        padding: 12px 0 4px;
+        border-top: 1px solid var(--border-subtle);
         transition: opacity 180ms var(--ease-out-quart);
     }
 
@@ -494,7 +452,6 @@
         height: 13px;
         border-radius: 50%;
         background: var(--text-primary);
-        border: 2px solid var(--accent-color);
         box-shadow: var(--shadow-sm);
         transition: transform 120ms var(--ease-out-quart);
     }
@@ -507,75 +464,6 @@
     .band-freq {
         font-size: 11px;
         color: var(--text-muted);
-    }
-
-    .crossfade-section {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding-top: 12px;
-        border-top: 1px solid var(--border-subtle);
-    }
-
-    .crossfade-head {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 10px;
-    }
-
-    .cf-title {
-        font-size: 13px;
-        font-weight: 500;
-        color: var(--text-primary);
-        margin-right: 8px;
-    }
-
-    .cf-desc {
-        font-size: 11.5px;
-        color: var(--text-muted);
-    }
-
-    .cf-readout {
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--accent-text);
-    }
-
-    .crossfade-section :global(.cf-slider-root) {
-        position: relative;
-        display: flex;
-        align-items: center;
-        width: 100%;
-        height: 20px;
-        touch-action: none;
-        cursor: pointer;
-    }
-
-    .cf-track {
-        position: relative;
-        flex: 1;
-        height: 4px;
-        border-radius: 999px;
-        background: var(--border-strong);
-        overflow: hidden;
-    }
-
-    .crossfade-section :global(.cf-range) {
-        position: absolute;
-        height: 100%;
-        background: var(--accent-color);
-        border-radius: 999px;
-    }
-
-    .crossfade-section :global(.cf-thumb) {
-        display: block;
-        width: 13px;
-        height: 13px;
-        border-radius: 50%;
-        background: var(--text-primary);
-        border: 2px solid var(--accent-color);
-        box-shadow: var(--shadow-sm);
     }
 
     @media (max-width: 768px) {
@@ -640,19 +528,6 @@
         }
 
         .band-slider-wrap :global(.eq-thumb) {
-            width: 20px;
-            height: 20px;
-        }
-
-        .crossfade-section :global(.cf-slider-root) {
-            height: 36px;
-        }
-
-        .cf-track {
-            height: 6px;
-        }
-
-        .crossfade-section :global(.cf-thumb) {
             width: 20px;
             height: 20px;
         }
