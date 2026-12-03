@@ -376,6 +376,140 @@ fn extracts_and_resizes_folder_cover_art_to_max_360px_jpeg() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn coerces_sqlite_real_and_null_values_across_all_queries() {
+    let tmp = unique_temp_dir("real_coercion");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).expect("open mem db");
+
+    // Simulate legacy better-sqlite3 rows where JS numbers are stored as SQLite REAL
+    // (e.g. Duration = 243123.7, BitRate = 320.4, ProgressSeconds = 42.6, etc.).
+    {
+        let conn = db.lock_conn().expect("lock");
+        conn.execute(
+            "INSERT INTO Folder (FolderID, Path, SafePath, ShowInCollection)
+             VALUES (1, 'C:\\Music', 'c:\\music', 1.0)",
+            [],
+        )
+        .expect("insert folder with real bool");
+
+        conn.execute(
+            "INSERT INTO Track (
+                TrackID, Artists, Genres, AlbumTitle, AlbumArtists, AlbumKey,
+                Path, SafePath, FileName, MimeType,
+                FileSize, BitRate, SampleRate,
+                TrackTitle, TrackNumber, TrackCount, DiscNumber, DiscCount,
+                Duration, Year, HasLyrics,
+                DateAdded, DateFileModified, DateLastPlayed,
+                IndexingSuccess, Rating, Love, PlayCount, SkipCount,
+                ReplayGainTrackGain, ReplayGainTrackPeak,
+                ReplayGainAlbumGain, ReplayGainAlbumPeak
+            ) VALUES (
+                1, ';Boards of Canada;', ';Electronic;;Ambient;', 'Music Has the Right to Children',
+                ';Boards of Canada;', ';Music Has the Right to Children;;Boards of Canada;',
+                'C:\\Music\\Roygbiv.flac', 'c:\\music\\roygbiv.flac', 'Roygbiv.flac', 'audio/flac',
+                25123456.8, 947.6, 44100.0,
+                'Roygbiv', 7.0, 18.0, 1.0, 1.0,
+                151456.7, 1998.0, 1.0,
+                1700000000123.4, 1700000000999.6, 1700000055555.5,
+                1, 4.6, 1.0, 12.4, 2.6,
+                -6, 0.98, -5.5, 1
+            )",
+            [],
+        )
+        .expect("insert track with REAL columns");
+
+        conn.execute(
+            "INSERT INTO AlbumArtwork (AlbumKey, ArtworkID, IsManuallySet)
+             VALUES (';Music Has the Right to Children;;Boards of Canada;', 'album-mhtrtc', 0.0)",
+            [],
+        )
+        .expect("insert album art");
+
+        conn.execute(
+            "INSERT INTO ArtistArtwork (Artist, ArtworkID, IsManuallySet)
+             VALUES ('Boards of Canada', 'artist-boc', 0.0)",
+            [],
+        )
+        .expect("insert artist art");
+
+        conn.execute(
+            "INSERT INTO QueuedTrack (Path, SafePath, IsPlaying, ProgressSeconds, OrderID)
+             VALUES ('C:\\Music\\Roygbiv.flac', 'c:\\music\\roygbiv.flac', 1.0, 42.6, 1.0)",
+            [],
+        )
+        .expect("insert queued track with REAL progress");
+    }
+
+    // Folders
+    let folders = db.get_folders().expect("get_folders");
+    assert_eq!(folders.len(), 1);
+    assert!(folders[0].show_in_collection);
+
+    // Tracks (get_tracks, get_track_by_id, get_track_by_path, search)
+    let tracks = db.get_tracks(None).expect("get_tracks with REALs");
+    assert_eq!(tracks.len(), 1);
+    let t = &tracks[0];
+    assert_eq!(t.duration_ms, 151457);
+    assert_eq!(t.bit_rate, 948);
+    assert_eq!(t.sample_rate, 44100);
+    assert_eq!(t.file_size, 25123457);
+    assert_eq!(t.track_number, 7);
+    assert_eq!(t.track_count, 18);
+    assert_eq!(t.disc_number, 1);
+    assert_eq!(t.disc_count, 1);
+    assert_eq!(t.year, 1998);
+    assert_eq!(t.rating, 5);
+    assert_eq!(t.love, 1);
+    assert_eq!(t.play_count, 12);
+    assert_eq!(t.skip_count, 3);
+    assert_eq!(t.date_added, 1700000000123);
+    assert_eq!(t.date_last_played, 1700000055556);
+    assert!(t.has_lyrics);
+    assert_eq!(t.replay_gain_track_gain, Some(-6.0));
+    assert_eq!(t.replay_gain_track_peak, Some(0.98));
+    assert_eq!(t.replay_gain_album_gain, Some(-5.5));
+    assert_eq!(t.replay_gain_album_peak, Some(1.0));
+
+    assert!(db.get_track_by_id(1).expect("get_track_by_id").is_some());
+    assert!(db
+        .get_track_by_path("C:\\Music\\Roygbiv.flac")
+        .expect("get_track_by_path")
+        .is_some());
+
+    // Albums, Artists, Genres, Search
+    let albums = db.get_albums(None).expect("get_albums");
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0].duration_ms, 151457);
+
+    let artists = db.get_artists(None).expect("get_artists");
+    assert_eq!(artists.len(), 1);
+    assert_eq!(artists[0].name, "Boards of Canada");
+
+    let genres = db.get_genres().expect("get_genres");
+    assert_eq!(genres.len(), 2);
+
+    assert_eq!(db.get_tracks(Some("roygbiv")).expect("search tracks").len(), 1);
+    assert_eq!(db.get_albums(Some("children")).expect("search albums").len(), 1);
+    assert_eq!(db.get_artists(Some("canada")).expect("search artists").len(), 1);
+
+    // Queue restore
+    let queue = db.restore_queue().expect("restore_queue with REALs");
+    assert_eq!(queue.len(), 1);
+    assert!(queue[0].is_playing);
+    assert_eq!(queue[0].progress_seconds, 43);
+    assert_eq!(queue[0].order_id, 1);
+
+    // Indexer internal helpers
+    let index = db.load_existing_track_index().expect("load_existing_track_index");
+    let entry = index
+        .get("c:\\music\\roygbiv.flac")
+        .expect("indexed entry exists");
+    assert_eq!(entry.date_file_modified, 1700000001000);
+    assert_eq!(entry.file_size, 25123457);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 fn write_minimal_wav(path: &PathBuf) {
     let sample_rate: u32 = 44100;
     let num_channels: u16 = 1;

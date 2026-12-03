@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -183,9 +184,9 @@ impl Database {
         let folders = stmt
             .query_map([], |row| {
                 Ok(Folder {
-                    id: row.get(0)?,
-                    path: row.get(1)?,
-                    show_in_collection: row.get::<_, i64>(2)? != 0,
+                    id: col_i64(row, 0)?,
+                    path: col_string(row, 1)?,
+                    show_in_collection: col_bool(row, 2)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -208,9 +209,9 @@ impl Database {
                 params![sp],
                 |row| {
                     Ok(Folder {
-                        id: row.get(0)?,
-                        path: row.get(1)?,
-                        show_in_collection: row.get::<_, i64>(2)? != 0,
+                        id: col_i64(row, 0)?,
+                        path: col_string(row, 1)?,
+                        show_in_collection: col_bool(row, 2)?,
                     })
                 },
             )
@@ -408,43 +409,43 @@ impl Database {
     }
 
     fn map_track_row(&self, row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
-        let raw_artists: Option<String> = row.get(4)?;
-        let raw_album_artists: Option<String> = row.get(6)?;
-        let raw_genres: Option<String> = row.get(8)?;
-        let raw_artwork_id: Option<String> = row.get(26)?;
+        let raw_artists = col_opt_string(row, 4)?;
+        let raw_album_artists = col_opt_string(row, 6)?;
+        let raw_genres = col_opt_string(row, 8)?;
+        let raw_artwork_id = col_opt_string(row, 26)?;
 
         Ok(Track {
-            id: row.get(0)?,
-            path: row.get(1)?,
-            file_name: row.get(2)?,
-            title: row.get(3)?,
+            id: col_i64(row, 0)?,
+            path: col_string(row, 1)?,
+            file_name: col_string(row, 2)?,
+            title: col_string(row, 3)?,
             artists: parse_delimited(raw_artists.as_deref()),
-            album_title: row.get(5)?,
+            album_title: col_string(row, 5)?,
             album_artists: parse_delimited(raw_album_artists.as_deref()),
-            album_key: row.get(7)?,
+            album_key: col_string(row, 7)?,
             genres: parse_delimited(raw_genres.as_deref()),
-            track_number: row.get::<_, i64>(9)?.max(0) as u32,
-            track_count: row.get::<_, i64>(10)?.max(0) as u32,
-            disc_number: row.get::<_, i64>(11)?.max(0) as u32,
-            disc_count: row.get::<_, i64>(12)?.max(0) as u32,
-            duration_ms: row.get::<_, i64>(13)?.max(0) as u64,
-            year: row.get::<_, i64>(14)?.max(0) as u32,
-            bit_rate: row.get::<_, i64>(15)?.max(0) as u32,
-            sample_rate: row.get::<_, i64>(16)?.max(0) as u32,
-            file_size: row.get::<_, i64>(17)?.max(0) as u64,
-            mime_type: row.get(18)?,
-            rating: row.get(19)?,
-            love: row.get(20)?,
-            play_count: row.get(21)?,
-            skip_count: row.get(22)?,
-            date_added: row.get(23)?,
-            date_last_played: row.get(24)?,
-            has_lyrics: row.get::<_, i64>(25)? != 0,
+            track_number: col_u32(row, 9)?,
+            track_count: col_u32(row, 10)?,
+            disc_number: col_u32(row, 11)?,
+            disc_count: col_u32(row, 12)?,
+            duration_ms: col_u64(row, 13)?,
+            year: col_u32(row, 14)?,
+            bit_rate: col_u32(row, 15)?,
+            sample_rate: col_u32(row, 16)?,
+            file_size: col_u64(row, 17)?,
+            mime_type: col_string(row, 18)?,
+            rating: col_i32(row, 19)?,
+            love: col_i32(row, 20)?,
+            play_count: col_i32(row, 21)?,
+            skip_count: col_i32(row, 22)?,
+            date_added: col_i64(row, 23)?,
+            date_last_played: col_i64(row, 24)?,
+            has_lyrics: col_bool(row, 25)?,
             artwork_id: self.resolve_cover_art_path(raw_artwork_id.as_deref()),
-            replay_gain_track_gain: row.get(27)?,
-            replay_gain_track_peak: row.get(28)?,
-            replay_gain_album_gain: row.get(29)?,
-            replay_gain_album_peak: row.get(30)?,
+            replay_gain_track_gain: col_opt_f64(row, 27)?,
+            replay_gain_track_peak: col_opt_f64(row, 28)?,
+            replay_gain_album_gain: col_opt_f64(row, 29)?,
+            replay_gain_album_peak: col_opt_f64(row, 30)?,
         })
     }
 
@@ -652,7 +653,7 @@ impl Database {
         )?;
         let mut map = HashMap::new();
         let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((col_string(row, 0)?, col_string(row, 1)?))
         })?;
         for row in rows.flatten() {
             let artist = row.0.trim();
@@ -813,10 +814,10 @@ impl Database {
         let entries = stmt
             .query_map([], |row| {
                 Ok(QueuedTrackEntry {
-                    path: row.get(0)?,
-                    is_playing: row.get::<_, i64>(1)? != 0,
-                    progress_seconds: row.get(2)?,
-                    order_id: row.get(3)?,
+                    path: col_string(row, 0)?,
+                    is_playing: col_bool(row, 1)?,
+                    progress_seconds: col_i64(row, 2)?,
+                    order_id: col_i64(row, 3)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -846,13 +847,13 @@ impl Database {
         let mut map = HashMap::new();
         let rows = stmt.query_map([], |row| {
             Ok((
-                row.get::<_, String>(2)?,
+                col_string(row, 2)?,
                 ExistingTrackIndex {
-                    track_id: row.get(0)?,
-                    path: row.get(1)?,
-                    date_file_modified: row.get(3)?,
-                    file_size: row.get(4)?,
-                    album_key: row.get(5)?,
+                    track_id: col_i64(row, 0)?,
+                    path: col_string(row, 1)?,
+                    date_file_modified: col_i64(row, 3)?,
+                    file_size: col_i64(row, 4)?,
+                    album_key: col_string(row, 5)?,
                 },
             ))
         })?;
@@ -870,7 +871,7 @@ impl Database {
             "SELECT COALESCE(AlbumKey, '') FROM AlbumArtwork WHERE ArtworkID IS NOT NULL AND ArtworkID != ''",
         )?;
         let keys = stmt
-            .query_map([], |row| row.get::<_, String>(0))?
+            .query_map([], |row| col_string(row, 0))?
             .filter_map(Result::ok)
             .filter(|k| !k.is_empty())
             .collect();
@@ -886,7 +887,7 @@ impl Database {
             .query_row(
                 "SELECT TrackID FROM Track WHERE SafePath = ?1",
                 params![data.safe_path],
-                |row| row.get(0),
+                |row| col_i64(row, 0),
             )
             .optional()?;
 
@@ -1042,7 +1043,7 @@ impl Database {
                 "SELECT AlbumArtworkID, COALESCE(IsManuallySet, 0)
                  FROM AlbumArtwork WHERE AlbumKey = ?1 LIMIT 1",
                 params![album_key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((col_i64(row, 0)?, col_i64(row, 1)?)),
             )
             .optional()?;
 
@@ -1159,6 +1160,70 @@ fn track_matches_query(track: &Track, query: &str) -> bool {
             .genres
             .iter()
             .any(|g| g.to_lowercase().contains(query))
+}
+
+fn col_i64(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<i64> {
+    match row.get_ref(idx)? {
+        ValueRef::Null => Ok(0),
+        ValueRef::Integer(v) => Ok(v),
+        ValueRef::Real(v) => Ok(if v.is_finite() { v.round() as i64 } else { 0 }),
+        ValueRef::Text(bytes) => Ok(std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .map(|v| v.round() as i64)
+            .unwrap_or(0)),
+        ValueRef::Blob(_) => Ok(0),
+    }
+}
+
+fn col_i32(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<i32> {
+    Ok(col_i64(row, idx)?.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+}
+
+fn col_u32(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<u32> {
+    Ok(col_i64(row, idx)?.clamp(0, u32::MAX as i64) as u32)
+}
+
+fn col_u64(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<u64> {
+    Ok(col_i64(row, idx)?.max(0) as u64)
+}
+
+fn col_bool(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<bool> {
+    Ok(col_i64(row, idx)? != 0)
+}
+
+fn col_opt_f64(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Option<f64>> {
+    match row.get_ref(idx)? {
+        ValueRef::Null => Ok(None),
+        ValueRef::Real(v) => Ok(if v.is_finite() { Some(v) } else { None }),
+        ValueRef::Integer(v) => Ok(Some(v as f64)),
+        ValueRef::Text(bytes) => Ok(std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())),
+        ValueRef::Blob(_) => Ok(None),
+    }
+}
+
+fn col_string(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<String> {
+    match row.get_ref(idx)? {
+        ValueRef::Null => Ok(String::new()),
+        ValueRef::Text(bytes) => Ok(String::from_utf8_lossy(bytes).into_owned()),
+        ValueRef::Integer(v) => Ok(v.to_string()),
+        ValueRef::Real(v) => Ok(v.to_string()),
+        ValueRef::Blob(bytes) => Ok(String::from_utf8_lossy(bytes).into_owned()),
+    }
+}
+
+fn col_opt_string(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Option<String>> {
+    match row.get_ref(idx)? {
+        ValueRef::Null => Ok(None),
+        ValueRef::Text(bytes) => Ok(Some(String::from_utf8_lossy(bytes).into_owned())),
+        ValueRef::Integer(v) => Ok(Some(v.to_string())),
+        ValueRef::Real(v) => Ok(Some(v.to_string())),
+        ValueRef::Blob(bytes) => Ok(Some(String::from_utf8_lossy(bytes).into_owned())),
+    }
 }
 
 fn now_millis() -> i64 {
