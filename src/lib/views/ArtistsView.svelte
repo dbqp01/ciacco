@@ -470,7 +470,8 @@
         <div class="virtual-inner track-list" style="height: {$trackVirtualizer.getTotalSize()}px;">
             {#each $trackVirtualizer.getVirtualItems() as vrow (vrow.key)}
                 {@const row = trackRows[vrow.index]}
-                {#if row.kind === 'head'}
+                <!-- virtual items can lag one tick behind trackRows when switching artists -->
+                {#if !row}{:else if row.kind === 'head'}
                     <div
                         class="vrow section-head track-head"
                         class:feat-head={row.label === 'Colaboraciones'}

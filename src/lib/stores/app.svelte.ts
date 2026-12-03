@@ -196,6 +196,8 @@ class AppStore {
     private lastTickMs = 0;
     private lastDiscordSyncMs = 0;
     private advancingTrack = false;
+    // Bumped on every track start so backend replies requested earlier can't overwrite the new track.
+    private playEpoch = 0;
     private playRecordedForTrackId: number | null = null;
     private unlistenMediaControl: UnlistenFn | null = null;
     private restorePositionMs = 0;
@@ -1013,6 +1015,7 @@ class AppStore {
         this.playRecordedForTrackId = null;
         const pendingSeek = this.restorePositionMs;
         this.restorePositionMs = 0;
+        const epoch = ++this.playEpoch;
         this.playback.currentTrack = track;
         this.playback.durationMs = track.durationMs;
         this.playback.positionMs = pendingSeek;
@@ -1022,6 +1025,7 @@ class AppStore {
         if (isTauriRuntime()) {
             try {
                 const state = await playTrackCmd(track);
+                if (epoch !== this.playEpoch) return; // a newer track started meanwhile
                 this.mergeBackendPlaybackState(state);
                 if (pendingSeek > 0) {
                     const seeked = await seekPlaybackCmd(pendingSeek);
@@ -1414,7 +1418,9 @@ class AppStore {
 
         if (isTauriRuntime()) {
             try {
+                const epoch = this.playEpoch;
                 const state = await getPlaybackStateCmd();
+                if (epoch !== this.playEpoch) return; // stale: issued before a new track started
                 const wasPlaying = this.playback.isPlaying;
                 this.mergeBackendPlaybackState(state);
 
