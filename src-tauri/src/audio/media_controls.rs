@@ -34,6 +34,22 @@ pub enum MediaEvent {
     SetVolume(f32),
 }
 
+impl MediaEvent {
+    /// Name sent to the frontend once the engine has applied this event (Android only;
+    /// desktop transport keys go straight to the frontend as `ui-*`).
+    pub fn frontend_action(&self) -> Option<&'static str> {
+        match self {
+            Self::Play => Some("native-play"),
+            Self::Pause => Some("native-pause"),
+            Self::Toggle => Some("native-toggle"),
+            Self::Stop => Some("native-stop"),
+            Self::Next => Some("native-next"),
+            Self::Previous => Some("native-previous"),
+            Self::Seek(_) | Self::SetVolume(_) => None,
+        }
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 fn media_cover_url(raw: Option<&str>) -> Option<String> {
     let raw = raw?.trim();
@@ -439,17 +455,19 @@ mod android_impl {
         action: jint,
         seek_ms: jlong,
     ) {
-        let (event, action_name) = match action {
-            1 => (Some(MediaEvent::Play), Some("play")),
-            2 => (Some(MediaEvent::Pause), Some("pause")),
-            3 => (Some(MediaEvent::Toggle), Some("toggle")),
-            4 => (Some(MediaEvent::Stop), Some("stop")),
-            5 => (Some(MediaEvent::Next), Some("next")),
-            6 => (Some(MediaEvent::Previous), Some("previous")),
-            7 => (Some(MediaEvent::Seek(seek_ms.max(0) as u64)), None),
+        // The audio worker tells the frontend after it has applied the event (see
+        // `MediaEvent::frontend_action`), so the frontend never reads the pre-event state.
+        let event = match action {
+            1 => Some(MediaEvent::Play),
+            2 => Some(MediaEvent::Pause),
+            3 => Some(MediaEvent::Toggle),
+            4 => Some(MediaEvent::Stop),
+            5 => Some(MediaEvent::Next),
+            6 => Some(MediaEvent::Previous),
+            7 => Some(MediaEvent::Seek(seek_ms.max(0) as u64)),
             _ => {
                 log::warn!("[MediaControls] Unknown Android media action code: {action}");
-                (None, None)
+                None
             }
         };
 
@@ -461,10 +479,6 @@ mod android_impl {
                     }
                 }
             }
-        }
-
-        if let Some(name) = action_name {
-            crate::emit_media_control_action(name);
         }
     }
 }

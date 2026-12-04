@@ -1381,19 +1381,25 @@ fn run_audio_worker(
         media_controls: None,
         media_tx,
     };
-    let mut last_reopen = Instant::now();
+    // None while the stream is healthy: the first reopen after a loss (e.g. Android
+    // rerouting audio for a notification) is immediate, later retries wait a second.
+    let mut last_reopen: Option<Instant> = None;
 
     loop {
-        if !ctx.shared.stream_active.load(Ordering::Acquire)
-            && last_reopen.elapsed() >= Duration::from_secs(1)
-        {
-            last_reopen = Instant::now();
+        if ctx.shared.stream_active.load(Ordering::Acquire) {
+            last_reopen = None;
+        } else if last_reopen.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+            last_reopen = Some(Instant::now());
             ctx.reopen_output_stream();
         }
 
         // Drain any OS media control events.
         while let Ok(event) = media_rx.try_recv() {
+            let action = event.frontend_action();
             ctx.handle_media_event(event);
+            if let Some(name) = action {
+                crate::emit_media_control_action(name);
+            }
         }
 
         // Check for gapless track boundary crossings.

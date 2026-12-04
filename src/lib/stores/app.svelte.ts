@@ -439,6 +439,9 @@ class AppStore {
 
         await this.loadLibrary();
         this.restorePlaybackSession();
+        // Android can recreate the WebView while the engine keeps playing: adopt the live
+        // state instead of the saved session, or the next Play restarts the song.
+        void this.resyncAfterBackground();
 
         // Android WebView can be killed without any unload hook; flush while hidden too.
         if (typeof window !== 'undefined') {
@@ -520,6 +523,8 @@ class AppStore {
         try {
             const epoch = this.playEpoch;
             const state = await getPlaybackStateCmd();
+            if (!state.currentTrack) return; // engine idle: keep the restored session as is
+            this.restorePositionMs = 0; // engine has a track loaded, so resume it rather than reload
             this.mergeBackendPlaybackState(state, epoch);
             if (state.isPlaying && !state.isPaused) this.ensurePolling();
             else this.stopPolling();
@@ -549,16 +554,43 @@ class AppStore {
             case 'previous':
                 await this.prevTrack();
                 break;
-            case 'play':
-            case 'pause':
-            case 'toggle':
-            case 'stop': {
+            // Android notification / headset / audio focus: the engine already applied the
+            // action before this event is sent, so the frontend only syncs to it.
+            case 'native-next': {
+                if (!isTauriRuntime()) return;
+                const epoch = this.playEpoch;
+                const before = this.playback.currentTrack?.path;
+                const state = await getPlaybackStateCmd().catch(() => null);
+                // No preloaded track in the engine: nothing changed there, so advance here.
+                if (!state || !state.currentTrack || state.currentTrack.path === before) {
+                    await this.nextTrack(true);
+                } else {
+                    this.mergeBackendPlaybackState(state, epoch);
+                    this.ensurePolling();
+                    this.savePlaybackSession();
+                }
+                break;
+            }
+            case 'native-previous':
+                await this.prevTrack();
+                break;
+            case 'native-play':
+            case 'native-pause':
+            case 'native-toggle':
+            case 'native-stop': {
                 if (!isTauriRuntime()) return;
                 try {
                     const epoch = this.playEpoch;
                     const state = await getPlaybackStateCmd();
                     this.mergeBackendPlaybackState(state, epoch);
-                    if (action === 'play' && !state.isPlaying && this.playback.currentTrack) {
+                    // Only start from scratch when the engine has nothing loaded (restored
+                    // session). Restarting whenever it read "not playing" restarted the song
+                    // each time Instagram or a notification gave audio focus back.
+                    if (
+                        (action === 'native-play' || action === 'native-toggle') &&
+                        !state.currentTrack &&
+                        this.playback.currentTrack
+                    ) {
                         await this.startTrackInternal(this.playback.currentTrack);
                         return;
                     }
@@ -567,7 +599,7 @@ class AppStore {
                     } else {
                         this.stopPolling();
                     }
-                    if (action === 'stop') {
+                    if (action === 'native-stop') {
                         void clearDiscordPresenceCmd().catch(() => {});
                     } else {
                         void this.syncDiscordPresence(true);
