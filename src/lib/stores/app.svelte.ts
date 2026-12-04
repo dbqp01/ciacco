@@ -530,8 +530,18 @@ class AppStore {
 
     private async handleMediaControlAction(action: string): Promise<void> {
         switch (action) {
+            // Desktop OS media keys and tray: the frontend runs the command itself.
             case 'ui-toggle':
                 await this.togglePlayPause();
+                break;
+            case 'ui-play':
+                if (!this.playback.isPlaying || this.playback.isPaused) await this.togglePlayPause();
+                break;
+            case 'ui-pause':
+                if (this.playback.isPlaying && !this.playback.isPaused) await this.togglePlayPause();
+                break;
+            case 'ui-stop':
+                await this.stop();
                 break;
             case 'next':
                 await this.nextTrack(true);

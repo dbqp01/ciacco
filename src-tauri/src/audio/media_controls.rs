@@ -98,25 +98,14 @@ impl OsMediaControls {
         };
 
         if let Err(err) = controls.attach(move |event: MediaControlEvent| match event {
-            MediaControlEvent::Play => {
-                let _ = event_tx.send(MediaEvent::Play);
-                crate::emit_media_control_action("play");
-            }
-            MediaControlEvent::Pause => {
-                let _ = event_tx.send(MediaEvent::Pause);
-                crate::emit_media_control_action("pause");
-            }
-            MediaControlEvent::Toggle => {
-                let _ = event_tx.send(MediaEvent::Toggle);
-                crate::emit_media_control_action("toggle");
-            }
-            MediaControlEvent::Stop => {
-                let _ = event_tx.send(MediaEvent::Stop);
-                crate::emit_media_control_action("stop");
-            }
-            // Desktop: the frontend owns the queue, so Next/Previous go only to it.
-            // Also sending them to the engine played the preloaded track and then
-            // the frontend advanced again, restarting or skipping a song.
+            // Desktop: the frontend drives all transport keys ("ui-*" actions run the real
+            // command there). Sending them to the engine too raced the frontend's state read:
+            // a paused->play key started audio while the UI stayed paused and stopped polling,
+            // and the engine's Next played the preload before the frontend advanced again.
+            MediaControlEvent::Play => crate::emit_media_control_action("ui-play"),
+            MediaControlEvent::Pause => crate::emit_media_control_action("ui-pause"),
+            MediaControlEvent::Toggle => crate::emit_media_control_action("ui-toggle"),
+            MediaControlEvent::Stop => crate::emit_media_control_action("ui-stop"),
             MediaControlEvent::Next => crate::emit_media_control_action("next"),
             MediaControlEvent::Previous => crate::emit_media_control_action("previous"),
             MediaControlEvent::SetPosition(pos) => {

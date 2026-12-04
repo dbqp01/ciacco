@@ -26,6 +26,23 @@ pub fn emit_media_control_action(action: &str) {
     }
 }
 
+/// Logs to stderr in dev; in release (no console) also to `<app data>/logs/dopamine-v2.log`,
+/// keeping the previous run as `dopamine-v2.old.log`.
+fn init_logging() {
+    let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    #[cfg(all(not(debug_assertions), not(target_os = "android")))]
+    {
+        let dir = crate::db::default_app_data_dir().join("logs");
+        let path = dir.join("dopamine-v2.log");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::rename(&path, dir.join("dopamine-v2.old.log"));
+        if let Ok(file) = std::fs::File::create(&path) {
+            builder.target(env_logger::Target::Pipe(Box::new(file)));
+        }
+    }
+    let _ = builder.try_init();
+}
+
 /// Returns the cached application data directory initialized during Tauri setup.
 pub fn app_data_dir_cached() -> Option<&'static PathBuf> {
     APP_DATA_DIR.get()
@@ -753,7 +770,7 @@ fn resolve_app_data_dir(app: &tauri::App) -> PathBuf {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    env_logger::init();
+    init_logging();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
