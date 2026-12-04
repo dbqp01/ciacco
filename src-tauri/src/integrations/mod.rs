@@ -81,13 +81,14 @@ impl Integrations {
     ) -> IntegrationsResult<()> {
         self.discord
             .update(&self.http, track, is_playing, position_ms)
-            .await;
-        Ok(())
+            .await
+            .map_err(IntegrationsError::Message)
     }
 
     pub async fn clear_discord_presence(&self) -> IntegrationsResult<()> {
-        self.discord.clear();
-        Ok(())
+        self.discord
+            .clear()
+            .map_err(IntegrationsError::Message)
     }
 
     pub async fn get_lyrics(

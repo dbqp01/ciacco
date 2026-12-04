@@ -14,6 +14,7 @@ use discord_rich_presence::activity::{
     Activity, ActivityType, Assets, StatusDisplayType, Timestamps,
 };
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use crate::integrations::DISCORD_CLIENT_ID;
@@ -64,23 +65,44 @@ impl DiscordPresence {
         }
     }
 
-    fn ensure_worker(&self) -> Option<Sender<DiscordCommand>> {
-        let mut guard = self.tx.lock().ok()?;
-        if let Some(ref sender) = *guard {
-            return Some(sender.clone());
-        }
+    fn queue_command(&self, command: DiscordCommand, start_worker: bool) -> Result<(), String> {
+        let mut guard = self.tx.lock().map_err(|_| {
+            log::error!("[Discord] Worker state lock is poisoned");
+            "Discord worker state is unavailable".to_string()
+        })?;
+
+        let command = match guard.as_ref() {
+            Some(sender) => match sender.send(command) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    log::warn!("[Discord] IPC worker exited; discarded stale sender");
+                    *guard = None;
+                    if !start_worker {
+                        return Err("Discord IPC worker exited before the command was queued".into());
+                    }
+                    error.0
+                }
+            },
+            None if start_worker => command,
+            None => return Ok(()),
+        };
 
         let (tx, rx) = mpsc::channel::<DiscordCommand>();
-        let spawn_res = thread::Builder::new()
+        thread::Builder::new()
             .name("dopamine-discord-rpc".to_string())
-            .spawn(move || discord_worker_loop(rx));
+            .spawn(move || discord_worker_loop(rx))
+            .map_err(|error| {
+                log::error!("[Discord] Failed to start IPC worker: {error}");
+                format!("Failed to start Discord IPC worker: {error}")
+            })?;
 
-        if spawn_res.is_err() {
-            return None;
+        if tx.send(command).is_err() {
+            log::error!("[Discord] IPC worker exited during startup");
+            return Err("Discord IPC worker exited during startup".into());
         }
 
-        *guard = Some(tx.clone());
-        Some(tx)
+        *guard = Some(tx);
+        Ok(())
     }
 
     /// Resolve album cover URL via Deezer public API with in-memory LRU/TTL cache,
@@ -90,21 +112,27 @@ impl DiscordPresence {
         http: &reqwest::Client,
         artist: &str,
         album: &str,
+        title: &str,
     ) -> String {
         let artist_trimmed = artist.trim();
         let album_trimmed = album.trim();
-        if artist_trimmed.is_empty() && album_trimmed.is_empty() {
+        let title_trimmed = title.trim();
+        if artist_trimmed.is_empty() && album_trimmed.is_empty() && title_trimmed.is_empty() {
             return FALLBACK_ICON.to_string();
         }
 
+        let cache_subject = if album_trimmed.is_empty() {
+            title_trimmed
+        } else {
+            album_trimmed
+        };
         let cache_key = format!(
             "{}|{}",
             artist_trimmed.to_lowercase(),
-            album_trimmed.to_lowercase()
+            cache_subject.to_lowercase()
         );
         let now = Instant::now();
 
-        // Check in-memory cache first.
         if let Ok(mut cache) = self.cover_cache.lock() {
             if let Some(entry) = cache.get_mut(&cache_key) {
                 let ttl = if entry.is_hit {
@@ -118,10 +146,12 @@ impl DiscordPresence {
                 }
                 cache.remove(&cache_key);
             }
+        } else {
+            log::warn!("[Discord] Cover cache lock is poisoned; bypassing cache");
         }
 
-        // Fetch from Deezer public API.
-        let fetched = fetch_deezer_album_cover(http, artist_trimmed, album_trimmed).await;
+        let fetched =
+            fetch_deezer_album_cover(http, artist_trimmed, album_trimmed, title_trimmed).await;
         let (url, is_hit) = match fetched {
             Some(u) if !u.is_empty() => (u, true),
             _ => (FALLBACK_ICON.to_string(), false),
@@ -148,6 +178,8 @@ impl DiscordPresence {
                     last_used: now,
                 },
             );
+        } else {
+            log::warn!("[Discord] Cover cache lock is poisoned; skipping cache update");
         }
 
         url
@@ -159,7 +191,7 @@ impl DiscordPresence {
         track: &Track,
         is_playing: bool,
         position_ms: u64,
-    ) {
+    ) -> Result<(), String> {
         // Capture wall-clock time before Deezer cover lookup so HTTP latency does not skew timestamps.
         let captured_at = SystemTime::now();
         let title = if track.title.trim().is_empty() {
@@ -174,12 +206,20 @@ impl DiscordPresence {
         } else {
             String::new()
         };
+        let cover_artist = track
+            .artists
+            .first()
+            .or_else(|| track.album_artists.first())
+            .map(String::as_str)
+            .unwrap_or_default();
         let album = track.album_title.trim().to_string();
 
-        let cover_url = self.resolve_cover_url(http, &artist, &album).await;
+        let cover_url = self
+            .resolve_cover_url(http, cover_artist, &album, &title)
+            .await;
 
-        if let Some(tx) = self.ensure_worker() {
-            let _ = tx.send(DiscordCommand::Update {
+        self.queue_command(
+            DiscordCommand::Update {
                 title,
                 artist,
                 album,
@@ -188,16 +228,13 @@ impl DiscordPresence {
                 position_ms,
                 duration_ms: track.duration_ms,
                 captured_at,
-            });
-        }
+            },
+            true,
+        )
     }
 
-    pub fn clear(&self) {
-        if let Ok(guard) = self.tx.lock() {
-            if let Some(ref tx) = *guard {
-                let _ = tx.send(DiscordCommand::Clear);
-            }
-        }
+    pub fn clear(&self) -> Result<(), String> {
+        self.queue_command(DiscordCommand::Clear, false)
     }
 }
 
@@ -227,19 +264,107 @@ struct DeezerAlbumItem {
     cover: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct DeezerTrackSearchResponse {
+    #[serde(default)]
+    data: Vec<DeezerTrackItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerTrackItem {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    artist: Option<DeezerArtistItem>,
+    #[serde(default)]
+    album: Option<DeezerTrackAlbum>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerArtistItem {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerTrackAlbum {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    cover_big: String,
+    #[serde(default)]
+    cover_medium: String,
+    #[serde(default)]
+    cover_xl: String,
+    #[serde(default)]
+    cover: String,
+}
+
+fn first_cover(candidates: [&String; 4]) -> Option<String> {
+    candidates
+        .into_iter()
+        .find(|url| !url.trim().is_empty())
+        .cloned()
+}
+
 impl DeezerAlbumItem {
     fn best_cover(&self) -> Option<String> {
-        for candidate in [
+        first_cover([
             &self.cover_big,
             &self.cover_medium,
             &self.cover_xl,
             &self.cover,
-        ] {
-            if !candidate.trim().is_empty() {
-                return Some(candidate.clone());
-            }
+        ])
+    }
+}
+
+impl DeezerTrackAlbum {
+    fn best_cover(&self) -> Option<String> {
+        first_cover([
+            &self.cover_big,
+            &self.cover_medium,
+            &self.cover_xl,
+            &self.cover,
+        ])
+    }
+}
+
+async fn fetch_deezer_search<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    endpoint: &str,
+    query: &str,
+) -> Option<T> {
+    let response = match http
+        .get(endpoint)
+        .timeout(DEEZER_TIMEOUT)
+        .query(&[("q", query), ("limit", "5")])
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            log::warn!("[Discord] Deezer artwork request failed: {}", error.without_url());
+            return None;
         }
-        None
+    };
+
+    if !response.status().is_success() {
+        log::warn!(
+            "[Discord] Deezer artwork request returned HTTP {}",
+            response.status()
+        );
+        return None;
+    }
+
+    match response.json().await {
+        Ok(parsed) => Some(parsed),
+        Err(error) => {
+            log::warn!(
+                "[Discord] Deezer artwork response could not be parsed: {}",
+                error.without_url()
+            );
+            None
+        }
     }
 }
 
@@ -247,38 +372,74 @@ async fn fetch_deezer_album_cover(
     http: &reqwest::Client,
     artist: &str,
     album: &str,
+    title: &str,
 ) -> Option<String> {
-    let query = match (artist.is_empty(), album.is_empty()) {
-        (false, false) => format!("{} {}", artist, album),
-        (false, true) => artist.to_string(),
-        (true, false) => album.to_string(),
-        (true, true) => return None,
-    };
-
-    let resp = http
-        .get("https://api.deezer.com/search/album")
-        .timeout(DEEZER_TIMEOUT)
-        .query(&[("q", query.as_str()), ("limit", "5")])
-        .send()
+    if !title.is_empty() {
+        let query = if artist.is_empty() {
+            title.to_string()
+        } else {
+            format!("{artist} {title}")
+        };
+        if let Some(parsed) = fetch_deezer_search::<DeezerTrackSearchResponse>(
+            http,
+            "https://api.deezer.com/search/track",
+            &query,
+        )
         .await
-        .ok()?;
+        {
+            let title_lower = title.to_lowercase();
+            let artist_lower = artist.to_lowercase();
+            let album_lower = album.to_lowercase();
+            let matching_artist = |item: &DeezerTrackItem| {
+                artist_lower.is_empty()
+                    || item.artist.as_ref().is_some_and(|value| {
+                        value.name.trim().to_lowercase() == artist_lower
+                    })
+            };
+            let chosen = parsed
+                .data
+                .iter()
+                .find(|item| {
+                    item.title.trim().to_lowercase() == title_lower
+                        && matching_artist(item)
+                        && (album_lower.is_empty()
+                            || item.album.as_ref().is_some_and(|value| {
+                                value.title.trim().to_lowercase() == album_lower
+                            }))
+                })
+                .or_else(|| {
+                    parsed.data.iter().find(|item| {
+                        item.title.trim().to_lowercase() == title_lower && matching_artist(item)
+                    })
+                });
 
-    if !resp.status().is_success() {
+            if let Some(cover) = chosen.and_then(|item| item.album.as_ref()?.best_cover()) {
+                return Some(cover);
+            }
+        }
+        log::debug!("[Discord] Track artwork was unavailable; trying album lookup");
+    }
+
+    if album.is_empty() {
         return None;
     }
 
-    let parsed: DeezerAlbumSearchResponse = resp.json().await.ok()?;
-    let album_lower = album.to_lowercase();
-    let chosen = if !album_lower.is_empty() {
-        parsed
-            .data
-            .iter()
-            .find(|item| item.title.to_lowercase() == album_lower)
-            .or_else(|| parsed.data.first())
+    let query = if artist.is_empty() {
+        album.to_string()
     } else {
-        parsed.data.first()
-    }?;
-
+        format!("{artist} {album}")
+    };
+    let parsed: DeezerAlbumSearchResponse = fetch_deezer_search(
+        http,
+        "https://api.deezer.com/search/album",
+        &query,
+    )
+    .await?;
+    let album_lower = album.to_lowercase();
+    let chosen = parsed
+        .data
+        .iter()
+        .find(|item| item.title.trim().to_lowercase() == album_lower)?;
     chosen.best_cover()
 }
 
@@ -297,7 +458,8 @@ fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
             DiscordCommand::Clear => {
                 if connected {
                     if let Some(ref mut c) = client {
-                        if c.clear_activity().is_err() {
+                        if let Err(error) = c.clear_activity() {
+                            log::warn!("[Discord] Failed to clear activity: {error:?}");
                             connected = false;
                         }
                     }
@@ -322,13 +484,16 @@ fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
                     }
                     last_connect_attempt = Some(Instant::now());
 
-                    let mut c = DiscordIpcClient::new(DISCORD_CLIENT_ID);
-                    if c.connect().is_ok() {
-                        client = Some(c);
-                        connected = true;
-                    } else {
-                        log::debug!("Discord IPC not available; will retry later.");
-                        continue;
+                    let mut new_client = DiscordIpcClient::new(DISCORD_CLIENT_ID);
+                    match new_client.connect() {
+                        Ok(()) => {
+                            client = Some(new_client);
+                            connected = true;
+                        }
+                        Err(error) => {
+                            log::debug!("[Discord] IPC connection unavailable: {error:?}");
+                            continue;
+                        }
                     }
                 }
 
@@ -349,29 +514,53 @@ fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
                 );
                 let activity = prepared.to_activity();
 
-                if c.set_activity(activity.clone()).is_err() {
-                    // Attempt reconnect in case Discord restarted on a new IPC pipe.
+                if let Err(error) = c.set_activity(activity.clone()) {
+                    log::warn!("[Discord] Failed to update activity; reconnecting: {error:?}");
                     last_connect_attempt = Some(Instant::now());
-                    if c.reconnect().is_ok() && c.set_activity(activity.clone()).is_ok() {
+                    let recovered = match c.reconnect() {
+                        Ok(()) => match c.set_activity(activity.clone()) {
+                            Ok(()) => true,
+                            Err(error) => {
+                                log::warn!("[Discord] Activity update after reconnect failed: {error:?}");
+                                false
+                            }
+                        },
+                        Err(error) => {
+                            log::warn!("[Discord] IPC reconnect failed: {error:?}");
+                            false
+                        }
+                    };
+                    if recovered {
                         connected = true;
-                    } else {
-                        let mut fresh = DiscordIpcClient::new(DISCORD_CLIENT_ID);
-                        if fresh.connect().is_ok() && fresh.set_activity(activity).is_ok() {
-                            client = Some(fresh);
-                            connected = true;
-                        } else {
-                            client = None;
-                            connected = false;
+                        continue;
+                    }
+
+                    let mut fresh = DiscordIpcClient::new(DISCORD_CLIENT_ID);
+                    match fresh.connect() {
+                        Ok(()) => match fresh.set_activity(activity) {
+                            Ok(()) => {
+                                client = Some(fresh);
+                                connected = true;
+                                continue;
+                            }
+                            Err(error) => log::warn!(
+                                "[Discord] Activity update on a fresh connection failed: {error:?}"
+                            ),
+                        },
+                        Err(error) => {
+                            log::warn!("[Discord] Fresh IPC connection failed: {error:?}");
                         }
                     }
+                    client = None;
+                    connected = false;
                 }
             }
         }
     }
 
-    if connected {
-        if let Some(ref mut c) = client {
-            let _ = c.close();
+    if let Some(mut c) = client {
+        if let Err(error) = c.close() {
+            log::debug!("[Discord] Failed to close IPC connection: {error:?}");
         }
     }
 }
@@ -611,6 +800,7 @@ mod android {
             _http: &reqwest::Client,
             _artist: &str,
             _album: &str,
+            _title: &str,
         ) -> String {
             "icon".to_string()
         }
@@ -621,10 +811,13 @@ mod android {
             _track: &Track,
             _is_playing: bool,
             _position_ms: u64,
-        ) {
+        ) -> Result<(), String> {
+            Ok(())
         }
 
-        pub fn clear(&self) {}
+        pub fn clear(&self) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     impl Default for DiscordPresence {

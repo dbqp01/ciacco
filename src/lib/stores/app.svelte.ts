@@ -1583,8 +1583,8 @@ class AppStore {
         if (!this.settings.enableDiscordRichPresence || !this.playback.currentTrack) {
             try {
                 await clearDiscordPresenceCmd();
-            } catch {
-                // ignore
+            } catch (error) {
+                console.warn('[Discord] Could not clear Rich Presence:', error);
             }
             return;
         }
@@ -1595,8 +1595,8 @@ class AppStore {
                 this.playback.isPlaying && !this.playback.isPaused,
                 this.playback.positionMs,
             );
-        } catch {
-            // Discord not running is non-fatal
+        } catch (error) {
+            console.warn('[Discord] Could not update Rich Presence:', error);
         }
     }
 
