@@ -153,6 +153,8 @@ enum EngineCommand {
         reply: Sender<AudioResult<()>>,
     },
     InitMediaControls {
+        /// Native window handle (`HWND` on Windows) as an integer so the command stays `Send`.
+        hwnd: Option<usize>,
         reply: Sender<AudioResult<()>>,
     },
     Shutdown,
@@ -237,9 +239,9 @@ impl AudioEngine {
 
     /// Initializes OS media controls (Windows SMTC / Linux MPRIS via `souvlaki`).
     /// Never panics; degrades gracefully if headless or unavailable.
-    pub fn init_media_controls(&self) -> AudioResult<()> {
+    pub fn init_media_controls(&self, hwnd: Option<usize>) -> AudioResult<()> {
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_command(EngineCommand::InitMediaControls { reply: reply_tx })?;
+        self.send_command(EngineCommand::InitMediaControls { hwnd, reply: reply_tx })?;
         reply_rx
             .recv()
             .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
@@ -445,10 +447,13 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let err_shared = Arc::clone(&shared);
-    let err_fn = move |err| {
+    let err_fn = move |err: cpal::StreamError| {
         log::error!("[AudioEngine] cpal stream error: {}", err);
-        // Mark the stream dead so the worker reopens the (possibly new) default device.
-        err_shared.stream_active.store(false, Ordering::Release);
+        // Only a lost device needs a reopen; other backend errors are transient and a
+        // reopen + re-seek on each one is audible as stutter.
+        if matches!(err, cpal::StreamError::DeviceNotAvailable) {
+            err_shared.stream_active.store(false, Ordering::Release);
+        }
     };
 
     let sample_rate = config.sample_rate.0.max(1);
@@ -1461,9 +1466,12 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         EngineCommand::PreloadNext { track, reply } => {
             let _ = reply.send(ctx.handle_preload_next(track));
         }
-        EngineCommand::InitMediaControls { reply } => {
+        EngineCommand::InitMediaControls { hwnd, reply } => {
             if ctx.media_controls.is_none() {
-                ctx.media_controls = Some(OsMediaControls::try_new(ctx.media_tx.clone()));
+                ctx.media_controls = Some(OsMediaControls::try_new_with_hwnd(
+                    ctx.media_tx.clone(),
+                    hwnd.map(|h| h as *mut std::ffi::c_void),
+                ));
             }
             let _ = reply.send(Ok(()));
         }
@@ -1589,7 +1597,7 @@ mod tests {
         let wav_path = write_test_wav("preload", 48_000, 2, 0.5, 880.0);
         let engine = AudioEngine::new();
 
-        assert!(engine.init_media_controls().is_ok());
+        assert!(engine.init_media_controls(None).is_ok());
         assert!(engine
             .preload_next(Some(preload_track(&wav_path)))
             .is_ok());

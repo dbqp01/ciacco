@@ -114,14 +114,11 @@ impl OsMediaControls {
                 let _ = event_tx.send(MediaEvent::Stop);
                 crate::emit_media_control_action("stop");
             }
-            MediaControlEvent::Next => {
-                let _ = event_tx.send(MediaEvent::Next);
-                crate::emit_media_control_action("next");
-            }
-            MediaControlEvent::Previous => {
-                let _ = event_tx.send(MediaEvent::Previous);
-                crate::emit_media_control_action("previous");
-            }
+            // Desktop: the frontend owns the queue, so Next/Previous go only to it.
+            // Also sending them to the engine played the preloaded track and then
+            // the frontend advanced again, restarting or skipping a song.
+            MediaControlEvent::Next => crate::emit_media_control_action("next"),
+            MediaControlEvent::Previous => crate::emit_media_control_action("previous"),
             MediaControlEvent::SetPosition(pos) => {
                 let _ = event_tx.send(MediaEvent::Seek(pos.0.as_millis() as u64));
             }

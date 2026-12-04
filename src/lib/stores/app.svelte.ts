@@ -2,6 +2,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
     addFolder,
     clearDiscordPresenceCmd,
+    updateTrayCmd,
     extractAccentColorCmd,
     getAlbums,
     getArtistInfoCmd,
@@ -529,6 +530,9 @@ class AppStore {
 
     private async handleMediaControlAction(action: string): Promise<void> {
         switch (action) {
+            case 'ui-toggle':
+                await this.togglePlayPause();
+                break;
             case 'next':
                 await this.nextTrack(true);
                 break;
@@ -1527,6 +1531,12 @@ class AppStore {
         const now = Date.now();
         if (!force && now - this.lastDiscordSyncMs < 10_000) return;
         this.lastDiscordSyncMs = now;
+        const t = this.playback.currentTrack;
+        void updateTrayCmd(
+            t ? t.title || t.fileName : null,
+            t ? t.artists.join(', ') : null,
+            this.playback.isPlaying && !this.playback.isPaused,
+        ).catch(() => {});
 
         if (!this.settings.enableDiscordRichPresence || !this.playback.currentTrack) {
             try {

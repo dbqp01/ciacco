@@ -334,3 +334,7 @@ export async function revealInFolderCmd(path: string): Promise<void> {
     if (!isTauriRuntime() || !path) return;
     return invoke<void>('reveal_in_folder', { path });
 }
+
+export async function updateTrayCmd(title: string | null, artist: string | null, playing: boolean): Promise<void> {
+    return invoke<void>('update_tray', { title, artist, playing });
+}

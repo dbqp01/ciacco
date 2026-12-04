@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 #[cfg(not(target_os = "android"))]
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri::{Emitter, Manager, State};
@@ -615,9 +615,10 @@ fn window_toggle_maximize(window: tauri::Window) -> Result<(), String> {
 
 #[tauri::command]
 fn window_close(window: tauri::Window) -> Result<(), String> {
+    // Closing keeps the app (and the music) running in the tray; "Salir" in the tray quits.
     #[cfg(not(target_os = "android"))]
     {
-        window.close().map_err(|e| e.to_string())
+        window.hide().map_err(|e| e.to_string())
     }
     #[cfg(target_os = "android")]
     {
@@ -626,25 +627,87 @@ fn window_close(window: tauri::Window) -> Result<(), String> {
     }
 }
 
+/// Tray items whose text follows playback; managed so `update_tray` can reach them.
+#[cfg(not(target_os = "android"))]
+struct TrayItems {
+    now_playing: MenuItem<tauri::Wry>,
+    play_pause: MenuItem<tauri::Wry>,
+}
+
+/// Called by the frontend on every track/play-state change.
+#[tauri::command]
+fn update_tray(app: tauri::AppHandle, title: Option<String>, artist: Option<String>, playing: bool) {
+    #[cfg(not(target_os = "android"))]
+    {
+        let label = match (&title, &artist) {
+            (Some(t), Some(a)) if !a.is_empty() => format!("{t} · {a}"),
+            (Some(t), _) => t.clone(),
+            _ => "Nada en reproducción".to_string(),
+        };
+        if let Some(items) = app.try_state::<TrayItems>() {
+            // Windows truncates long menu items badly; keep it readable.
+            let short: String = if label.chars().count() > 48 {
+                label.chars().take(47).chain(std::iter::once('…')).collect()
+            } else {
+                label.clone()
+            };
+            let _ = items.now_playing.set_text(short);
+            let _ = items.play_pause.set_text(if playing { "Pausar" } else { "Reproducir" });
+        }
+        if let Some(tray) = app.tray_by_id("main") {
+            let tip = if title.is_some() { format!("Dopamine
+{label}") } else { "Dopamine".into() };
+            // Windows caps tray tooltips at 127 chars.
+            let _ = tray.set_tooltip(Some(tip.chars().take(127).collect::<String>()));
+        }
+    }
+    #[cfg(target_os = "android")]
+    let _ = (app, title, artist, playing);
+}
+
+#[cfg(not(target_os = "android"))]
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "show", "Show Dopamine", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+    let now_playing = MenuItem::with_id(app, "now", "Nada en reproducción", false, None::<&str>)?;
+    let prev_item = MenuItem::with_id(app, "prev", "Anterior", true, None::<&str>)?;
+    let play_pause = MenuItem::with_id(app, "toggle", "Reproducir", true, None::<&str>)?;
+    let next_item = MenuItem::with_id(app, "next", "Siguiente", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", "Mostrar Dopamine", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &now_playing,
+            &PredefinedMenuItem::separator(app)?,
+            &prev_item,
+            &play_pause,
+            &next_item,
+            &PredefinedMenuItem::separator(app)?,
+            &show_item,
+            &quit_item,
+        ],
+    )?;
+    app.manage(TrayItems { now_playing, play_pause });
 
-    let mut builder = TrayIconBuilder::new()
+    let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
+        .show_menu_on_left_click(false)
         .tooltip("Dopamine")
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
-            "quit" => {
-                app.exit(0);
-            }
+            "show" => show_main_window(app),
+            // The frontend owns the queue; "ui-toggle" runs its full play/pause (incl. restored sessions).
+            "toggle" => emit_media_control_action("ui-toggle"),
+            "next" => emit_media_control_action("next"),
+            "prev" => emit_media_control_action("previous"),
+            "quit" => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -654,11 +717,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 ..
             } = event
             {
-                let app = tray.app_handle();
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                show_main_window(tray.app_handle());
             }
         });
 
@@ -699,6 +758,18 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            // Alt+F4 / taskbar "Cerrar ventana" also go to the tray instead of quitting.
+            #[cfg(not(target_os = "android"))]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            #[cfg(target_os = "android")]
+            let _ = (window, event);
+        })
         .setup(|app| {
             let _ = APP_HANDLE.set(app.handle().clone());
             let app_data_dir = resolve_app_data_dir(app);
@@ -735,7 +806,15 @@ pub fn run() {
             audio.set_equalizer(loaded_settings.equalizer.clone());
             loaded_settings.equalizer = audio.get_equalizer();
             audio.set_crossfade(loaded_settings.crossfade_seconds);
-            let _ = audio.init_media_controls();
+            // Windows SMTC (media keys, volume flyout) needs the main window's HWND.
+            #[cfg(target_os = "windows")]
+            let hwnd = app
+                .get_webview_window("main")
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as usize);
+            #[cfg(not(target_os = "windows"))]
+            let hwnd = None;
+            let _ = audio.init_media_controls(hwnd);
 
             let app_state = AppState {
                 db,
@@ -794,6 +873,7 @@ pub fn run() {
             window_minimize,
             window_toggle_maximize,
             window_close,
+            update_tray,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Dopamine");
