@@ -849,8 +849,12 @@ impl Database {
                     albums: HashSet::new(),
                     track_count: 0,
                     artwork_id: artist_artwork_map.get(&lower).cloned(),
+                    fallback_artwork: None,
                 });
                 entry.track_count += 1;
+                if entry.fallback_artwork.is_none() {
+                    entry.fallback_artwork = track.artwork_id.clone();
+                }
                 if !track.album_key.is_empty() {
                     entry.albums.insert(track.album_key.clone());
                 } else if !track.album_title.is_empty() {
@@ -865,7 +869,8 @@ impl Database {
                 name: acc.name,
                 album_count: acc.albums.len() as u32,
                 track_count: acc.track_count,
-                artwork_id: acc.artwork_id,
+                // ArtistArtwork is never populated; fall back to a cover so the row isn't a bare initial.
+                artwork_id: acc.artwork_id.or(acc.fallback_artwork),
             })
             .collect();
 
@@ -1602,6 +1607,7 @@ struct ArtistAccumulator {
     albums: HashSet<String>,
     track_count: u32,
     artwork_id: Option<String>,
+    fallback_artwork: Option<String>,
 }
 
 struct GenreAccumulator {

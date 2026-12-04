@@ -1,0 +1,780 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PROTOTYPE · Flat · Spring Deluxe</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="flat-base.css">
+<style>
+  /* Variant: Spring Deluxe — Spring's physics, plus the premium layer:
+     a vinyl mark with an off-centre label, a display face for heads and figures,
+     a sliding nav pill, a record that slides out from behind each cover. */
+  :root{--display:'Space Grotesk','Inter',system-ui,sans-serif}
+
+  /* Brand mark: a record seen from above — one tiny accent hit for the needle */
+  .brand{gap:10px;font-family:var(--display);font-size:15px;letter-spacing:-.02em}
+  .mark{all:unset;width:19px;height:19px;border-radius:50%;border:1.6px solid var(--text);position:relative;display:block}
+  .mark::after{inset:auto;left:10px;top:4.5px;width:5px;height:5px;border-radius:50%;background:var(--accent);position:absolute;content:""}
+
+  /* Display type: the page speaks in Space Grotesk, the UI works in Inter */
+  h1{font-family:var(--display);font-size:32px;font-weight:600;letter-spacing:-.03em}
+  .kpi b{font-family:var(--display);font-size:30px;font-weight:600;letter-spacing:-.025em}
+  .kpi b small{font-family:var(--inter, 'Inter'),sans-serif;font-size:12px;letter-spacing:0}
+  .ribbon-head h2{font-family:var(--display);font-size:17px;font-weight:600;letter-spacing:-.015em}
+  .np b{font-family:var(--display);font-size:13.5px;letter-spacing:-.01em}
+  .queue .t{font-size:13px}
+
+  /* Nav: one pill glides to whatever you point at, home is the resting place */
+  nav{position:relative}
+  .nav-pill{position:absolute;left:0;right:0;top:0;height:0;border-radius:8px;background:#ffffff10;
+    transition:transform .45s var(--spring),height .3s var(--ease),opacity .2s;pointer-events:none;z-index:0}
+  nav a{position:relative;z-index:1;transition:color .2s}
+
+  .primary{will-change:transform;transition:transform .45s var(--spring),background-color .2s}
+  .primary:active{transform:scale(.96);transition-duration:.12s}
+  .primary:hover{background:var(--accent);color:#000}
+  .icon-btn{transition:transform .45s var(--spring),background-color .2s,color .2s}
+  .icon-btn:active{transform:scale(.9)}
+  .icon-btn:hover{transform:scale(1.08)}
+
+  /* KPI figures roll in, and lean toward the display face's cap height */
+  .kpi b{transition:color .3s}
+
+  /* Ribbon bars rise, staggered; today stays the accent */
+  .seg{transform-origin:bottom;animation:seg-rise .7s var(--spring) both;animation-delay:calc(var(--i) * 9ms)}
+  @keyframes seg-rise{from{transform:scaleY(.05)}to{transform:scaleY(1)}}
+  .seg{transition:background .2s,transform .3s var(--spring)}
+  .seg.heard:hover,.seg.active:hover{transform:scaleY(1.06)}
+
+  /* THE COVER, UPGRADED: a record slides out from behind it on hover */
+  .recent .tile{position:relative}
+  .stack{position:relative;aspect-ratio:1;z-index:0}
+  .tile:hover .stack{z-index:3}
+  .cover{position:absolute;inset:0;border-radius:12px;z-index:2;overflow:hidden;
+    transition:transform .55s var(--spring)}
+  .cover::after{content:"";position:absolute;inset:0;border-radius:12px;box-shadow:inset 0 0 0 1px #ffffff12}
+  .disc{position:absolute;inset:0;border-radius:50%;background:#111;border:1px solid #3a3a3a;z-index:1;
+    transform:translate(0,0);transition:transform .65s var(--spring)}
+  .disc::before{content:"";position:absolute;inset:33%;border-radius:50%;background:var(--lbl)}
+  .disc::after{content:"";position:absolute;inset:47.5%;border-radius:50%;background:var(--ground)}
+  .tile:hover .cover{transform:translateX(-5%)}
+  .tile:hover .disc{transform:translate(30%,5%) rotate(20deg)}
+  .tile .fab{position:absolute;right:9px;bottom:9px;width:32px;height:32px;border-radius:50%;background:#fff;color:#000;
+    display:grid;place-items:center;z-index:3;
+    opacity:0;transform:translateY(7px) scale(.85);transition:opacity .25s,transform .4s var(--spring)}
+  .tile:hover .fab,.tile:focus-within .fab{opacity:1;transform:none}
+  .tile .fab:active{transform:scale(.88)}
+  .tile b{margin-top:10px;font-family:var(--display);font-weight:500;letter-spacing:-.01em}
+
+  /* Track rows: number becomes a play glyph */
+  .trow .n{position:relative;display:grid;place-items:center;width:26px;height:26px}
+  .trow .n span,.trow .n svg{grid-area:1/1;transition:opacity .15s,transform .3s var(--spring)}
+  .trow .n svg{opacity:0;transform:scale(.5)}
+  .trow:hover .n span{opacity:0}
+  .trow:hover .n svg{opacity:1;transform:scale(1)}
+  .trow:hover{background:#ffffff06}
+
+  /* Player: progress head is the only bright dot on the page */
+  .pbar{transition:height .3s var(--spring)}
+  .pbar i{transition:transform .45s var(--spring)}
+  .pbar i::after{content:"";position:absolute;right:0;top:50%;width:8px;height:8px;border-radius:50%;background:#fff;
+    transform:translate(50%,-50%) scale(.3);opacity:0;transition:transform .3s var(--spring),opacity .2s}
+  .pbar:hover{height:4px}
+  .pbar:hover i::after{transform:translate(50%,-50%) scale(1);opacity:1}
+  .ctr .main{transition:transform .5s var(--spring),background .2s}
+  .ctr .main:active{transform:scale(.9)}
+  .ctr .main:hover{transform:scale(1.05)}
+
+  /* The shell reads as made, not generated */
+  ::selection{background:var(--accent);color:#000}
+  :focus-visible{outline:1.5px solid #fff;outline-offset:2px;border-radius:8px}
+  ::-webkit-scrollbar{width:10px}
+  ::-webkit-scrollbar-thumb{background:#222;border-radius:6px;border:2px solid var(--ground)}
+  ::-webkit-scrollbar-track{background:transparent}
+
+  /* Sections arrive */
+  .content > *{animation:rise .6s var(--ease) both}
+  .content > :nth-child(2){animation-delay:60ms}
+  .content > :nth-child(3){animation-delay:120ms}
+  .content > :nth-child(4){animation-delay:180ms}
+  @keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+
+  @media (max-width:768px){
+    h1{font-size:26px}
+    .kpi b{font-size:26px}
+    .tile .fab{opacity:1;transform:none}
+  }
+
+  /* ============================================================
+     LEGACY IMMERSION LAYER — transplanted from Dopamine 3.0.12
+     (now-playing route + Highlights screen), restyled flat-black.
+     ============================================================ */
+
+  /* Full-window stage: hidden until opened */
+  .stage{position:fixed;inset:0;z-index:600;background:#000;visibility:hidden;opacity:0;
+    transition:opacity .28s var(--ease),visibility 0s .28s}
+  .stage.open{visibility:visible;opacity:1;transition:opacity .32s var(--ease)}
+  .stage.open ~ #proto-switcher{opacity:0;pointer-events:none;transition:opacity .3s}
+
+  /* Backdrop: two stacked blurred artwork layers, cross-faded (legacy blur(8px), here tuned for flat art) */
+  .stage-bgs{position:absolute;inset:0;overflow:hidden;z-index:0}
+  .stage-bg{position:absolute;inset:-14%;filter:blur(72px) saturate(1.25);opacity:0;
+    transition:opacity .9s ease;animation:bg-drift 30s ease-in-out infinite alternate}
+  .stage-bg.on{opacity:.58}
+  @keyframes bg-drift{from{transform:scale(1.14) translate(-1%,1%)}to{transform:scale(1.24) translate(1.5%,-1%)}}
+  .stage-scrim{position:absolute;inset:0;background:#00000059}
+
+  /* Chrome fades out after 5 s idle, returns in .25 s (legacy now-playing behaviour) */
+  .stage-chrome{transition:opacity .25s var(--ease)}
+  .stage.is-idle .stage-chrome{opacity:0;pointer-events:none;transition:opacity 1s ease}
+  .stage-top{position:absolute;top:0;left:0;right:0;height:56px;display:flex;align-items:center;gap:12px;padding:0 10px;z-index:5}
+  .stage-back{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--muted);
+    transition:background-color .2s,color .2s,transform .4s var(--spring)}
+  .stage-back:hover{background:#ffffff12;color:#fff}
+  .stage-back:active{transform:scale(.92)}
+  .stage-cap{font-size:12.5px;color:var(--faint)}
+
+  /* NOW PLAYING — showcase: cover sizing follows legacy sqrt(area)/3, bottom-aligned info */
+  #np{--np-cover:clamp(200px,min(46vh,26vw),430px)}
+  .np-showcase{position:absolute;inset:0;display:flex;align-items:flex-end;justify-content:center;
+    gap:clamp(28px,4vw,64px);padding:104px clamp(22px,4vw,60px) 148px;z-index:2}
+  .np-cover{width:var(--np-cover);aspect-ratio:1;border-radius:16px;flex:none;cursor:zoom-in;position:relative;
+    -webkit-box-reflect:below 6px -webkit-linear-gradient(transparent,transparent 80%,rgba(255,255,255,.25)); /* taste-skill-ignore: reflection mask, not a fill */
+    filter:drop-shadow(0 18px 44px #000a)}
+  .np-cover::after{content:"";position:absolute;inset:0;border-radius:16px;box-shadow:inset 0 0 0 1px #ffffff14}
+  .np-info{max-width:min(38vw,480px);padding-bottom:2px;min-width:0}
+  .np-title{font-family:var(--display);font-size:clamp(28px,calc(var(--np-cover) / 7),62px);font-weight:600;
+    letter-spacing:-.03em;line-height:1.04;overflow-wrap:anywhere}
+  .np-artist{font-size:clamp(15px,calc(var(--np-cover) / 14),23px);color:var(--muted);margin-top:12px}
+  .np-album{font-size:12.5px;color:var(--faint);margin-top:6px}
+  .np-meta{display:flex;align-items:center;gap:18px;margin-top:22px}
+  .stars{display:flex;gap:4px}
+  .star{width:26px;height:26px;display:grid;place-items:center;color:#4a4a4a;
+    transition:color .15s,transform .3s var(--spring)}
+  .star:hover{transform:scale(1.12)}
+  .star svg{grid-area:1/1;width:19px;height:19px}
+  .star .s-fill{opacity:0;color:var(--accent)}
+  .star.full .s-fill,.star.half .s-fill{opacity:1}
+  .star.half .s-fill{clip-path:inset(0 50% 0 0)}
+  .love{width:30px;height:30px;display:grid;place-items:center;color:#4a4a4a;
+    transition:color .2s,transform .3s var(--spring)}
+  .love.on{color:var(--accent)}
+  .love:active{transform:scale(.85)}
+
+  /* Shared immersion footer: hairline accent progress over an 80px bar */
+  .stage-foot{position:absolute;left:0;right:0;bottom:0;height:80px;background:#050505;
+    border-top:1px solid #161616;z-index:4}
+  .prog-hit{position:absolute;top:0;left:0;right:0;height:12px;cursor:pointer}
+  .prog-hit::before{content:"";position:absolute;top:5px;left:0;right:0;height:2px;background:#2e2e2e}
+  .prog-fill{position:absolute;top:5px;left:0;height:2px;width:100%;background:var(--accent);
+    transform-origin:left;transform:scaleX(0)}
+  .prog-hit:hover .prog-fill,.prog-hit:hover::before{height:4px}
+  .ctr-row{position:relative;z-index:1;height:100%;display:grid;grid-template-columns:1fr auto 1fr;
+    align-items:center;padding:0 clamp(14px,2vw,26px)}
+  .sf-left{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--faint);
+    font-variant-numeric:tabular-nums}
+  .sf-center{display:flex;align-items:center;gap:10px}
+  .sf-center button{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;color:var(--muted);
+    transition:color .2s,background-color .2s,transform .35s var(--spring)}
+  .sf-center button:hover{color:#fff;background:#ffffff10}
+  .sf-center button:active{transform:scale(.9)}
+  .sf-center .main{width:46px;height:46px;background:#fff;color:#000;margin:0 4px}
+  .sf-center .main:hover{background:var(--accent);color:#000;transform:scale(1.04)}
+  .sf-right{display:flex;align-items:center;justify-content:flex-end;gap:14px;color:var(--muted)}
+  .vol{display:flex;align-items:center;gap:8px}
+  .vol-track{width:110px;height:16px;display:flex;align-items:center}
+  .vol-track i{display:block;width:100%;height:2px;background:#2a2a2a;border-radius:2px;position:relative}
+  .vol-track i::after{content:"";position:absolute;left:0;top:0;height:2px;width:62%;background:var(--muted);border-radius:2px}
+
+  /* Equalizer strip peeking above the footer edge (legacy 300x30 canvas, CSS-drawn) */
+  .stage-viz{position:absolute;left:50%;bottom:2px;transform:translateX(-50%);display:flex;align-items:flex-end;
+    gap:3px;height:24px;opacity:.32;pointer-events:none;z-index:3}
+  body.motion-off .stage.is-idle .stage-chrome{opacity:1;pointer-events:auto}
+  body.motion-off #hl.open .hl-tile{animation:none;opacity:1;transform:none}
+  .stage-viz span{width:3px;height:100%;background:var(--accent);border-radius:1px;
+    transform-origin:bottom;animation:viz 1.1s ease-in-out infinite alternate}
+  @keyframes viz{from{transform:scaleY(.12)}to{transform:scaleY(var(--h,1))}}
+  body:not(.playing) .stage-viz span{animation-play-state:paused}
+
+  /* Click the cover for a full-window zoom (legacy cover overlay) */
+  .cover-zoom{position:absolute;inset:0;z-index:8;display:grid;place-items:center;background:#000000e6;
+    opacity:0;visibility:hidden;transition:opacity .22s ease,visibility 0s .22s}
+  .cover-zoom.open{opacity:1;visibility:visible;transition:opacity .3s ease}
+  .cover-zoom-art{width:min(80vh,80vw);aspect-ratio:1;border-radius:18px;transform:scale(.94);
+    transition:transform .35s var(--spring)}
+  .cover-zoom.open .cover-zoom-art{transform:scale(1)}
+
+  /* HIGHLIGHTS — the legacy 12-slot album cloud, slot maths kept as-is */
+  .hl-stage{position:absolute;left:50%;top:calc((100vh - (58 * var(--u))) / 2);transform:translateX(-50%);
+    display:flex;gap:var(--u);width:calc(94 * var(--u));z-index:2;
+    --u:min(calc((100vh - 160px) * 0.015),calc((100vw - 20px) * 0.0085))}
+  .hl-half{position:relative;height:calc(58 * var(--u))}
+  .hl-left{width:calc(48 * var(--u))}
+  .hl-right{width:calc(45 * var(--u))}
+  .hl-tile{position:absolute;aspect-ratio:1;border-radius:8px;overflow:hidden;cursor:pointer;
+    width:calc(var(--u) * var(--w));top:calc(var(--u) * var(--t));opacity:0;
+    filter:drop-shadow(0 5px 8px #0000004d)}
+  #hl.open .hl-tile{animation:hl-in 1.2s var(--ease) both;animation-delay:var(--d)}
+  @keyframes hl-in{0%{opacity:0;transform:scale(.8)}50%{opacity:1}100%{opacity:1;transform:scale(1)}}
+  .hl-art{position:absolute;inset:0;transition:transform .5s var(--spring)}
+  .hl-tile:hover .hl-art{transform:scale(1.05)}
+  .hl-tile:active .hl-art{transform:scale(.96)}
+  .hl-veil{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:6px;background:#00000066;opacity:0;transition:opacity .2s;color:#fff}
+  .hl-tile:hover .hl-veil{opacity:1}
+  .hl-veil b{font-family:var(--display);font-size:15px;font-weight:500;font-variant-numeric:tabular-nums}
+  .hl-tile.on{outline:2px solid var(--accent);outline-offset:-2px}
+
+  /* The player block opens the immersion */
+  .player .np{cursor:pointer}
+  .player .np .art{transition:transform .4s var(--spring)}
+  .player .np:hover .art{transform:scale(1.06)}
+
+  @media (prefers-reduced-motion: reduce){
+    .stage-bg,.stage-viz span,#hl.open .hl-tile{animation:none !important}
+  }
+
+  @media (max-width:768px){
+    #np{--np-cover:min(64vw,36vh)}
+    .np-showcase{flex-direction:column;align-items:center;justify-content:center;gap:28px;
+      padding:84px 24px 128px;text-align:center}
+    .np-info{max-width:100%}
+    .np-meta{justify-content:center}
+    .np-title{font-size:clamp(26px,9vw,40px)}
+    .np-artist{font-size:15px}
+    .sf-left{display:none}
+    .sf-center{gap:6px}
+    .vol-track{width:64px}
+    .hl-stage{--u:calc(min((100vh - 160px) * 0.015,(100vw - 30px) * 0.0102))}
+    .stage-cap{display:none}
+  }
+</style>
+</head>
+<body data-variant="flat-spring-pro">
+<div class="frame">
+  <aside>
+    <div class="brand"><span class="mark"></span>Dopamine</div>
+    <nav id="nav"><span class="nav-pill" id="navPill"></span></nav>
+    <div class="foot"><span class="num" id="fTracks">0</span> tracks<br/><span class="num" id="fHours">0</span> h<br/>Scanned 2 min ago</div>
+  </aside>
+
+  <main>
+    <div class="topbar">
+      <button class="search" aria-label="Search library">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        Search your library
+      </button>
+      <div class="right">
+        <button class="icon-btn" aria-label="Shuffle"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7h11a4 4 0 0 1 0 8H9"/><path d="m6 4 3 3-3 3"/><path d="m12 20-3-3 3-3"/></svg></button>
+        <button class="icon-btn" aria-label="Settings"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></button>
+        <button class="primary" id="magnet" data-play>
+          <svg class="i-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>
+          <svg class="i-pause" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+          Play all
+        </button>
+      </div>
+    </div>
+
+    <div class="content">
+      <div class="head">
+        <div>
+          <h1>Home</h1>
+          <div class="sub">Wednesday afternoon — <span id="subTracks" class="num">0</span> tracks across <span id="subAlbums" class="num">0</span> albums</div>
+        </div>
+      </div>
+
+      <div class="kpis">
+        <div class="kpi"><label>Tracks</label><b><span class="num" data-count="2481">0</span></b></div>
+        <div class="kpi"><label>Albums</label><b><span class="num" data-count="187">0</span></b></div>
+        <div class="kpi"><label>Artists</label><b><span class="num" data-count="93">0</span></b></div>
+        <div class="kpi"><label>Listened this week</label><b><span class="num" data-count="14">0</span><small>h 20m</small></b></div>
+      </div>
+
+      <section class="ribbon" aria-label="Listening history">
+        <div class="ribbon-head"><h2>Your week, hour by hour</h2><span>last 7 days · 14 h 20 m heard</span></div>
+        <div class="ribbon-track" id="ribbon"></div>
+        <div class="ribbon-labels"><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span></div>
+        <div class="ribbon-legend">
+          <span><i style="background:#4d4d4d"></i>Heard</span>
+          <span><i style="background:var(--accent)"></i>Right now · <span data-title>Harbour Lights</span></span>
+        </div>
+      </section>
+
+      <div class="split">
+        <div class="col">
+          <section class="panel">
+            <div class="panel-head"><h2>Recently added</h2><button>View all</button></div>
+            <div class="recent" id="recent"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head"><h2>Up next</h2><button>Clear</button></div>
+            <div class="table" id="upnext"></div>
+          </section>
+        </div>
+
+        <div class="col">
+          <section class="panel queue">
+            <div class="panel-head"><h2>Queue</h2><button>6 tracks</button></div>
+            <div id="queue"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<footer class="player">
+  <div class="np"><div class="art" data-art></div><div><b data-title>Harbour Lights</b><span data-sub>Marisol Vega — Between Tides</span></div></div>
+  <div class="ctr">
+    <button aria-label="Shuffle"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7h11a4 4 0 0 1 0 8H9"/><path d="m6 4 3 3-3 3"/><path d="m12 20-3-3 3-3"/></svg></button>
+    <button data-prev aria-label="Previous"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+    <button class="main" data-play aria-label="Play">
+      <svg class="i-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>
+      <svg class="i-pause" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+    </button>
+    <button data-next aria-label="Next"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+    <button aria-label="Repeat"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg></button>
+  </div>
+  <div class="prog"><span data-cur>0:00</span><div class="pbar"><i data-fill></i></div><span data-dur>0:00</span></div>
+</footer>
+
+<!-- IMMERSION 1 — Now Playing, after Dopamine 3's #/nowplaying: blurred artwork backdrop,
+     large cover with reflection, cover-derived type, rating · love, hairline progress, auto-hiding chrome. -->
+<section class="stage" id="np" role="dialog" aria-modal="true" aria-label="Now playing" aria-hidden="true">
+  <div class="stage-bgs" aria-hidden="true">
+    <div class="stage-bg" id="npBgA"></div>
+    <div class="stage-bg" id="npBgB"></div>
+    <div class="stage-scrim"></div>
+  </div>
+
+  <div class="stage-chrome stage-top">
+    <button class="stage-back" data-close-np aria-label="Back to library">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m11 18-6-6 6-6"/></svg>
+    </button>
+  </div>
+
+  <div class="np-showcase">
+    <div class="np-cover" id="npCover" role="button" tabindex="0" aria-label="View cover art"></div>
+    <div class="np-info">
+      <div class="np-title" id="npTitle">Harbour Lights</div>
+      <div class="np-artist" id="npArtist">Marisol Vega</div>
+      <div class="np-album" id="npAlbum">Between Tides · 2021</div>
+      <div class="np-meta">
+        <div class="stars" id="npStars" role="group" aria-label="Rating"></div>
+        <button class="love" id="npLove" aria-label="Love this track" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="stage-chrome stage-foot">
+    <div class="prog-hit pbar"><i class="prog-fill" data-fill></i></div>
+    <div class="ctr-row">
+      <div class="sf-left"><span data-cur>0:00</span><span style="opacity:.5">/</span><span data-dur>0:00</span></div>
+      <div class="sf-center">
+        <button aria-label="Shuffle"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7h11a4 4 0 0 1 0 8H9"/><path d="m6 4 3 3-3 3"/><path d="m12 20-3-3 3-3"/></svg></button>
+        <button data-prev aria-label="Previous"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+        <button class="main" data-play aria-label="Play">
+          <svg class="i-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>
+          <svg class="i-pause" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+        </button>
+        <button data-next aria-label="Next"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+        <button aria-label="Repeat"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg></button>
+      </div>
+      <div class="sf-right">
+        <div class="vol" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9a4 4 0 0 1 0 6"/></svg>
+          <span class="vol-track"><i></i></span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="stage-viz" id="npViz" aria-hidden="true"></div>
+
+  <div class="cover-zoom" id="coverZoom" aria-hidden="true">
+    <div class="cover-zoom-art" id="coverZoomArt"></div>
+  </div>
+</section>
+
+<!-- IMMERSION 2 — Highlights, after Dopamine 3's album cloud: top 12 most-played albums,
+     fixed 94x58-unit collage, staggered zoom-in, auto-hiding chrome. -->
+<section class="stage" id="hl" role="dialog" aria-modal="true" aria-label="Highlights" aria-hidden="true">
+  <div class="stage-bgs" aria-hidden="true">
+    <div class="stage-bg" id="hlBgA"></div>
+    <div class="stage-bg" id="hlBgB"></div>
+    <div class="stage-scrim"></div>
+  </div>
+
+  <div class="stage-chrome stage-top">
+    <button class="stage-back" data-close-hl aria-label="Back to library">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m11 18-6-6 6-6"/></svg>
+    </button>
+    <span class="stage-cap">Highlights · most played</span>
+  </div>
+
+  <div class="hl-stage" id="hlStage">
+    <div class="hl-half hl-left" id="hlLeft"></div>
+    <div class="hl-half hl-right" id="hlRight"></div>
+  </div>
+
+  <div class="stage-chrome stage-foot">
+    <div class="prog-hit pbar"><i class="prog-fill" data-fill></i></div>
+    <div class="ctr-row">
+      <div class="sf-left"><span data-cur>0:00</span><span style="opacity:.5">/</span><span data-dur>0:00</span></div>
+      <div class="sf-center">
+        <button aria-label="Shuffle"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7h11a4 4 0 0 1 0 8H9"/><path d="m6 4 3 3-3 3"/><path d="m12 20-3-3 3-3"/></svg></button>
+        <button data-prev aria-label="Previous"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+        <button class="main" data-play aria-label="Play">
+          <svg class="i-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>
+          <svg class="i-pause" viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+        </button>
+        <button data-next aria-label="Next"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+        <button aria-label="Repeat"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg></button>
+      </div>
+      <div class="sf-right">
+        <div class="vol" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9a4 4 0 0 1 0 6"/></svg>
+          <span class="vol-track"><i></i></span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="stage-viz" id="hlViz" aria-hidden="true"></div>
+</section>
+
+<script src="data.js"></script>
+<script src="proto-player.js"></script>
+<script>
+  const D = window.__DP, A = window.__dpArt;
+  const el = (id) => document.getElementById(id);
+
+  // Nav with a pill that follows the pointer and returns to the current page
+  const nav = el('nav');
+  const navNames = D.nav.slice();
+  navNames.splice(1, 0, 'Highlights');
+  nav.insertAdjacentHTML('beforeend', navNames.map((n, i) =>
+    `<a href="#" ${i === 0 ? 'aria-current="page"' : ''}>${n}</a>`).join(''));
+  const links = [...nav.querySelectorAll('a')];
+  const pill = el('navPill');
+  function placePill(link) {
+    pill.style.height = link.offsetHeight + 'px';
+    pill.style.transform = `translateY(${link.offsetTop}px)`;
+  }
+  links.forEach((a) => a.addEventListener('mouseenter', () => placePill(a)));
+  nav.addEventListener('mouseleave', () => placePill(nav.querySelector('[aria-current]') || links[0]));
+  requestAnimationFrame(() => placePill(links[0]));
+
+  // Counters
+  function countTo(node, to, dur = 1000) {
+    const t0 = performance.now();
+    const fmtNum = (n) => Math.round(n).toLocaleString('en-US');
+    function tick(t) {
+      const p = Math.min(1, (t - t0) / dur);
+      const e = p >= 1 ? 1 : 1 - Math.pow(2, -10 * p);
+      node.textContent = fmtNum(to * e);
+      if (p < 1) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+  document.querySelectorAll('[data-count]').forEach((n, i) =>
+    setTimeout(() => countTo(n, Number(n.dataset.count)), 120 + i * 70));
+  countTo(el('fTracks'), D.library.tracks, 1200);
+  countTo(el('fHours'), D.library.hours, 1200);
+  countTo(el('subTracks'), D.library.tracks, 1200);
+  countTo(el('subAlbums'), D.library.albums, 1200);
+
+  // Magnetic primary
+  const mag = el('magnet');
+  mag.addEventListener('mousemove', (e) => {
+    const r = mag.getBoundingClientRect();
+    mag.style.transform = `translate(${(e.clientX - r.left - r.width / 2) * 0.18}px, ${(e.clientY - r.top - r.height / 2) * 0.3}px)`;
+  });
+  mag.addEventListener('mouseleave', () => { mag.style.transform = ''; });
+
+  // Ribbon
+  const heard = [0,2,1,3,4,2,1, 1,0,2,5,6,3,1, 2,3,2,4,6,5,2, 1,0,1,3,5,4,2, 2,4,3,5,6,6,3, 1,2,1,4,5,3,2, 3,4,5,6,7,6,4,5, 5,6,4,3];
+  el('ribbon').innerHTML = heard.map((h, i) => {
+    const active = i === heard.length - 1;
+    return `<div class="seg ${active ? 'active' : h > 0 ? 'heard' : ''}" style="--i:${i};flex:${Math.max(1, h + 0.6)}" title="${h} min"></div>`;
+  }).join('');
+
+  // Covers: art + the record hiding behind it
+  el('recent').innerHTML = [3, 2, 7, 4].map((i) => {
+    const a = D.albums[i];
+    return `<div class="tile" data-album="${i}" tabindex="0" role="button" aria-label="Play ${a.title} by ${a.artist}">
+      <div class="stack">
+        <i class="disc" style="--lbl:${a.art[1]}"></i>
+        <div class="cover" style="${A(a.art)}"></div>
+        <button class="fab" aria-label="Play">${'<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>'}</button>
+      </div>
+      <b>${a.title}</b><span>${a.artist}</span></div>`;
+  }).join('');
+  el('recent').addEventListener('click', (e) => {
+    const tile = e.target.closest('.tile');
+    if (!tile) return;
+    const i = Number(tile.dataset.album), a = D.albums[i];
+    const mins = parseInt(a.time, 10) || 40;
+    window.__proto.pushTrack({ title: a.title, artist: a.artist, time: mins + ':00', album: i }, true);
+  });
+
+  const playIcon = '<svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>';
+  el('upnext').innerHTML =
+    '<div class="thead"><span>#</span><span>Title</span><span>Artist</span><span style="text-align:right">Time</span></div>' +
+    D.queue.slice(0, 4).map((q, k) =>
+      `<div class="trow" data-row="${k}"><span class="n"><span>${k + 1}</span>${playIcon}</span><span class="t">${q.title}</span><span class="a">${q.artist}</span><span class="d num">${q.time}</span></div>`).join('');
+
+  function renderQueue() {
+    el('queue').innerHTML = D.queue.map((q, i) =>
+      `<div class="qrow" data-row="${i}"><div class="art" style="${A(D.albums[q.album].art)}"></div><div><div class="t">${q.title}</div><div class="s">${q.artist}</div></div><span class="d num">${q.time}</span></div>`).join('');
+    el('queue').querySelectorAll('.qrow').forEach((r) => r.classList.toggle('on', Number(r.dataset.row) === window.__proto.qi));
+  }
+  renderQueue();
+  window.addEventListener('proto:queue', renderQueue);
+
+  // ============================================================
+  // LEGACY IMMERSION LAYER — transplanted from Dopamine 3.0.12
+  // ============================================================
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const npStage = el('np'), hlStage = el('hl'), zoom = el('coverZoom');
+  let lastTrack = D.queue[0];
+
+  const artCss = (i) => A(D.albums[i].art);
+
+  // Two stacked backdrop layers, newest on top (legacy background1/background2)
+  function twoLayerBg(aId, bId) {
+    const layers = [el(aId), el(bId)];
+    let flip = 0;
+    return (track) => {
+      const show = layers[flip], hide = layers[flip ^ 1];
+      show.style.cssText = artCss(track.album);
+      show.classList.add('on');
+      hide.classList.remove('on');
+      flip ^= 1;
+    };
+  }
+  const npBg = twoLayerBg('npBgA', 'npBgB');
+  const hlBg = twoLayerBg('hlBgA', 'hlBgB');
+
+  // Chrome auto-hide: 5 s idle fades chrome out, pointer activity brings it back
+  function chromeIdle(stage) {
+    let timer = null;
+    const wake = () => {
+      stage.classList.remove('is-idle');
+      clearTimeout(timer);
+      timer = setTimeout(() => stage.classList.add('is-idle'), 5000);
+    };
+    stage.addEventListener('mousemove', wake, { passive: true });
+    stage.addEventListener('mousedown', wake, { passive: true });
+    stage._wake = wake;
+    stage._rest = () => { clearTimeout(timer); stage.classList.remove('is-idle'); };
+  }
+  chromeIdle(npStage); chromeIdle(hlStage);
+
+  function openStage(stage) {
+    stage.classList.add('open');
+    stage.setAttribute('aria-hidden', 'false');
+    stage._wake();
+  }
+  function closeStage(stage) {
+    stage.classList.remove('open');
+    stage.setAttribute('aria-hidden', 'true');
+    stage._rest();
+  }
+
+  // ---- Now playing
+  const ratings = { 'Harbour Lights': 8 };
+  const loved = new Set(D.loved.map((t) => t.title));
+  const STAR = 'M12 3.1l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17.1l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z';
+
+  function renderStars() {
+    const box = el('npStars');
+    if (!box.children.length) {
+      box.innerHTML = [1, 2, 3, 4, 5].map((i) =>
+        `<button class="star" data-star="${i}" aria-label="Rate ${i} stars">` +
+        `<svg class="s-line" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="${STAR}"/></svg>` +
+        `<svg class="s-fill" viewBox="0 0 24 24" fill="currentColor"><path d="${STAR}"/></svg></button>`).join('');
+    }
+    const r = ratings[lastTrack.title] || 0;
+    [...box.children].forEach((b, idx) => {
+      const i = idx + 1;
+      b.classList.toggle('full', r >= i * 2);
+      b.classList.toggle('half', r === i * 2 - 1);
+    });
+    el('npLove').classList.toggle('on', loved.has(lastTrack.title));
+    el('npLove').setAttribute('aria-pressed', String(loved.has(lastTrack.title)));
+  }
+
+  function slideText(node, text) {
+    if (node.textContent === text) return;
+    if (reduceMotion) { node.textContent = text; return; }
+    const out = node.animate(
+      [{ opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: 'translateY(-6px)' }],
+      { duration: 130, easing: 'cubic-bezier(.22,1,.36,1)' });
+    out.onfinish = () => {
+      node.textContent = text;
+      node.animate(
+        [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'translateY(0)' }],
+        { duration: 260, easing: 'cubic-bezier(.22,1,.36,1)' });
+    };
+  }
+
+  function syncNp(track, instant) {
+    const alb = D.albums[track.album];
+    slideText(el('npTitle'), track.title);
+    slideText(el('npArtist'), track.artist);
+    slideText(el('npAlbum'), `${alb.title} · ${alb.year}`);
+    renderStars();
+    npBg(track);
+    const cover = el('npCover');
+    if (instant || reduceMotion) { cover.style.cssText = artCss(track.album); return; }
+    const out = cover.animate(
+      [{ opacity: 1, transform: 'translateY(0)' }, { opacity: .15, transform: 'translateY(-4%)' }],
+      { duration: 160, easing: 'cubic-bezier(.4,0,.7,.2)', fill: 'forwards' });
+    out.onfinish = () => {
+      cover.style.cssText = artCss(track.album);
+      out.cancel();
+      cover.animate(
+        [{ opacity: .15, transform: 'translateY(4%)' }, { opacity: 1, transform: 'translateY(0)' }],
+        { duration: 280, easing: 'cubic-bezier(.22,1,.36,1)' });
+    };
+  }
+
+  function openZoom() {
+    el('coverZoomArt').style.cssText = artCss(lastTrack.album);
+    zoom.classList.add('open');
+    zoom.setAttribute('aria-hidden', 'false');
+  }
+  function closeZoom() {
+    zoom.classList.remove('open');
+    zoom.setAttribute('aria-hidden', 'true');
+  }
+
+  // ---- Highlights: top 12 by plays, legacy 94x58-unit collage
+  const PLAYS = [143, 211, 98, 176, 64, 121, 87, 154, 73, 45, 112, 60, 91, 133, 58, 76, 104, 69];
+  const SLOTS = [
+    { w: 24, t: 10, side: 'left', off: 'right', o: 0 },
+    { w: 22, t: 25, side: 'right', off: 'left', o: 0 },
+    { w: 20, t: 4, side: 'right', off: 'left', o: 0 },
+    { w: 18, t: 35, side: 'left', off: 'right', o: 0 },
+    { w: 16, t: 18, side: 'left', off: 'right', o: 25 },
+    { w: 14, t: 25, side: 'right', off: 'left', o: 23 },
+    { w: 12, t: 35, side: 'left', off: 'right', o: 19 },
+    { w: 10, t: 14, side: 'right', off: 'left', o: 21 },
+    { w: 9, t: 0, side: 'left', off: 'right', o: 0 },
+    { w: 8, t: 48, side: 'right', off: 'left', o: 0 },
+    { w: 7, t: 25, side: 'right', off: 'left', o: 38 },
+    { w: 6, t: 28, side: 'left', off: 'right', o: 42 },
+  ];
+
+  function markHlCurrent() {
+    document.querySelectorAll('.hl-tile').forEach((t) =>
+      t.classList.toggle('on', Number(t.dataset.album) === lastTrack.album));
+  }
+
+  function buildHighlights() {
+    const top = D.albums.map((a, i) => ({ i, plays: PLAYS[i] || 40 }))
+      .sort((x, y) => y.plays - x.plays).slice(0, 12);
+    el('hlLeft').innerHTML = '';
+    el('hlRight').innerHTML = '';
+    top.forEach((entry, rank) => {
+      const slot = SLOTS[rank], a = D.albums[entry.i];
+      const tile = document.createElement('button');
+      tile.className = 'hl-tile';
+      tile.dataset.album = entry.i;
+      tile.style.cssText = `--w:${slot.w};--t:${slot.t};--d:${(Math.random() * 0.6).toFixed(2)}s;${slot.off}:calc(var(--u) * ${slot.o});`;
+      tile.setAttribute('aria-label', `Play ${a.title} by ${a.artist}`);
+      tile.innerHTML = `<span class="hl-art" style="${A(a.art)}"></span>
+        <span class="hl-veil"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M7 4v16l13-8z"/></svg><b>${entry.plays}</b></span>`;
+      (slot.side === 'left' ? el('hlLeft') : el('hlRight')).appendChild(tile);
+    });
+    markHlCurrent();
+  }
+  buildHighlights();
+
+  el('hlStage').addEventListener('click', (e) => {
+    const tile = e.target.closest('.hl-tile');
+    if (!tile) return;
+    const i = Number(tile.dataset.album), a = D.albums[i];
+    const mins = parseInt(a.time, 10) || 40;
+    window.__proto.pushTrack({ title: a.title, artist: a.artist, time: mins + ':00', album: i }, true);
+  });
+
+  // Equalizer strips (the legacy footer canvas, drawn in CSS)
+  function buildViz(id) {
+    el(id).innerHTML = Array.from({ length: 22 }, () =>
+      `<span style="--h:${(0.35 + Math.random() * 0.65).toFixed(2)};animation-delay:-${(Math.random() * 1.2).toFixed(2)}s;animation-duration:${(0.8 + Math.random() * 0.7).toFixed(2)}s"></span>`).join('');
+  }
+  buildViz('npViz'); buildViz('hlViz');
+
+  // ---- Wiring
+  window.addEventListener('proto:track', (e) => {
+    lastTrack = e.detail.track;
+    markHlCurrent();
+    if (npStage.classList.contains('open')) syncNp(lastTrack);
+    if (hlStage.classList.contains('open')) hlBg(lastTrack);
+  });
+
+  const npTrigger = document.querySelector('.player .np');
+  npTrigger.addEventListener('click', () => { syncNp(lastTrack, true); openStage(npStage); });
+  npTrigger.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); syncNp(lastTrack, true); openStage(npStage); }
+  });
+  npTrigger.setAttribute('role', 'button');
+  npTrigger.tabIndex = 0;
+  npTrigger.setAttribute('aria-label', 'Open now playing');
+
+  el('npStars').addEventListener('click', (e) => {
+    const star = e.target.closest('.star');
+    if (!star) return;
+    const i = Number(star.dataset.star);
+    const rect = star.getBoundingClientRect();
+    const half = e.clientX - rect.left < rect.width / 2;
+    const value = (i - 1) * 2 + (half ? 1 : 2);
+    ratings[lastTrack.title] = (ratings[lastTrack.title] || 0) === value ? 0 : value;
+    renderStars();
+  });
+
+  el('npLove').addEventListener('click', () => {
+    const on = !loved.has(lastTrack.title);
+    on ? loved.add(lastTrack.title) : loved.delete(lastTrack.title);
+    renderStars();
+    if (!reduceMotion) el('npLove').animate(
+      [{ transform: 'scale(1)' }, { transform: 'scale(1.35)' }, { transform: 'scale(1)' }],
+      { duration: 320, easing: 'cubic-bezier(.34,1.56,.64,1)' });
+  });
+
+  el('npCover').addEventListener('click', openZoom);
+  el('npCover').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openZoom(); }
+  });
+  el('coverZoom').addEventListener('click', (e) => { if (e.target === zoom) closeZoom(); });
+
+  nav.addEventListener('click', (e) => {
+    const a = e.target.closest('a');
+    if (!a) return;
+    e.preventDefault();
+    if (a.textContent === 'Highlights') {
+      hlBg(lastTrack);
+      openStage(hlStage);
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-close-np]')) { closeZoom(); closeStage(npStage); }
+    if (e.target.closest('[data-close-hl]')) closeStage(hlStage);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (zoom.classList.contains('open')) { closeZoom(); return; }
+    if (hlStage.classList.contains('open')) { closeStage(hlStage); return; }
+    if (npStage.classList.contains('open')) closeStage(npStage);
+  });
+</script>
+<script src="switcher.js"></script>
+</body>
+</html>

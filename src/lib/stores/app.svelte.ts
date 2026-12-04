@@ -1730,6 +1730,14 @@ class AppStore {
         }
     }
 
+    // Reactive: both fields are $state, so a $derived caller updates when the fetch lands.
+    artistImage(artistName: string | null): string | null {
+        if (!artistName) return null;
+        const key = artistName.trim().toLowerCase();
+        if (this.lastArtistInfoName === key) return this.artistInfo?.imageUrl || null;
+        return this.artistInfoCache.get(key)?.imageUrl || null;
+    }
+
     // --- Track metadata actions ---
 
     async toggleTrackLove(track: Track): Promise<void> {

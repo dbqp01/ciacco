@@ -30,6 +30,10 @@
     let detailTopHeight = $state(0);
 
     onMount(() => {
+        const initial = appStore.selectedArtistName;
+        if (initial && appStore.settings.downloadArtistInformation && !appStore.artistImage(initial)) {
+            void appStore.fetchArtistInfo(initial);
+        }
         if (typeof window === 'undefined' || !window.matchMedia) return;
         const mq = window.matchMedia('(max-width: 768px)');
         isMobile = mq.matches;
@@ -81,6 +85,8 @@
     let selectedArtistObj = $derived(
         selectedArtist ? (artists.find((a) => a.name === selectedArtist) ?? null) : null,
     );
+    // Deezer/Wikipedia photo beats the album-cover fallback.
+    let heroImage = $derived(appStore.artistImage(selectedArtist));
 
     // Main = credited as album artist (or the album has no album artist tag); otherwise featured.
     let albumSplit = $derived.by(() => {
@@ -217,6 +223,9 @@
         selectedAlbumKey = null;
         detailScrollEl?.scrollTo({ top: 0 });
         if (openDetail) mobileDetailOpen = true;
+        if (name && appStore.settings.downloadArtistInformation) {
+            void appStore.fetchArtistInfo(name);
+        }
     }
 
     function jumpToLetter(letter: string) {
@@ -343,6 +352,7 @@
                                 </button>
                             {:else}
                                 {@const artist = row.artist}
+                                {@const photo = appStore.artistImage(artist.name)}
                                 <button
                                     class="artist-row"
                                     class:selected={selectedArtist === artist.name}
@@ -352,7 +362,11 @@
                                         playArtist(artist.name);
                                     }}
                                 >
-                                    {#if artist.artworkId}
+                                    {#if photo}
+                                        <span class="portrait">
+                                            <img src={photo} alt="" loading="lazy" decoding="async" draggable="false" />
+                                        </span>
+                                    {:else if artist.artworkId}
                                         <span class="portrait">
                                             <CoverArt artworkId={artist.artworkId} alt="" rounded="full" />
                                         </span>
@@ -381,6 +395,13 @@
     <div bind:this={detailScrollEl} class="detail">
         <div class="detail-top" bind:offsetHeight={detailTopHeight}>
             <header class="hero">
+                {#if heroImage}
+                    <div
+                        class="hero-backdrop"
+                        style="background-image: url('{heroImage}');"
+                        aria-hidden="true"
+                    ></div>
+                {/if}
                 <button
                     class="back-btn"
                     aria-label="Volver a artistas"
@@ -393,7 +414,14 @@
                 </button>
 
                 <div class="hero-portrait">
-                    {#if selectedArtistObj?.artworkId ?? albumSplit.main[0]?.artworkId}
+                    {#if heroImage}
+                        <img
+                            class="hero-photo"
+                            src={heroImage}
+                            alt={selectedArtist ?? 'Todos los artistas'}
+                            draggable="false"
+                        />
+                    {:else if selectedArtistObj?.artworkId ?? albumSplit.main[0]?.artworkId}
                         <CoverArt
                             artworkId={selectedArtistObj?.artworkId ?? albumSplit.main[0]?.artworkId}
                             alt={selectedArtist ?? 'Todos los artistas'}
@@ -415,8 +443,9 @@
                     <h2 class="hero-name">{selectedArtist ?? 'Todos los artistas'}</h2>
                     <div class="hero-meta tabular-num">
                         {#if selectedArtist}
-                            <span>{plural(albumSplit.main.length, 'álbum', 'álbumes')}</span>
-                            <span>{plural(trackSplit.main.length, 'canción', 'canciones')}</span>
+                            {@const counts = selectedArtistObj}
+                            <span>{plural(counts?.albumCount ?? 0, 'álbum', 'álbumes')}</span>
+                            <span>{plural(counts?.trackCount ?? 0, 'canción', 'canciones')}</span>
                             {#if trackSplit.feat.length > 0}
                                 <span>Colabora en {trackSplit.feat.length}</span>
                             {/if}
@@ -698,6 +727,13 @@
         width: 100%;
     }
 
+    .portrait img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+    }
+
     .portrait-initial,
     .portrait-all {
         background: linear-gradient(
@@ -737,14 +773,18 @@
         overflow-y: auto;
         overflow-anchor: none;
         padding-bottom: 24px;
+        /* The queue drawer shrinks this pane while the window stays wide: size by pane, not viewport. */
+        container-type: inline-size;
     }
 
     .hero {
         position: relative;
         display: flex;
+        flex-wrap: wrap;
         align-items: flex-end;
         gap: 28px;
         padding: 40px 32px 28px;
+        overflow: hidden;
         background:
             radial-gradient(
                 120% 140% at 0% 0%,
@@ -752,6 +792,31 @@
                 transparent 70%
             ),
             linear-gradient(180deg, var(--ambient-2), transparent);
+    }
+
+    .hero-backdrop {
+        position: absolute;
+        inset: -40px;
+        background-size: cover;
+        background-position: center 20%;
+        filter: blur(46px) saturate(1.25);
+        opacity: 0.42;
+        transform: scale(1.15);
+        pointer-events: none;
+    }
+
+    .hero > :not(.hero-backdrop) {
+        position: relative;
+    }
+
+    .hero-photo {
+        width: 100%;
+        aspect-ratio: 1;
+        border-radius: 999px;
+        object-fit: cover;
+        display: block;
+        box-shadow: var(--picture-shadow-lg);
+        background: var(--bg-cover);
     }
 
     .back-btn {
@@ -1074,13 +1139,50 @@
         .t-album {
             display: none;
         }
+    }
 
+    /* Pane width, not window width — shrinks when the queue drawer opens. */
+    @container (max-width: 860px) {
         .hero-name {
             font-size: 44px;
         }
 
         .hero-portrait {
-            width: 160px;
+            width: 150px;
+        }
+    }
+
+    /* Desktop windows only: phones keep the centered layout from the media query above. */
+    @media (min-width: 769px) {
+        @container (max-width: 560px) {
+            .hero {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 16px;
+                padding: 24px 20px 20px;
+            }
+
+            .hero-name {
+                font-size: 30px;
+            }
+
+            .hero-portrait {
+                width: 112px;
+            }
+
+            .hero-actions {
+                flex-wrap: wrap;
+            }
+
+            .section-head,
+            .shelf-scroll {
+                padding-left: 20px;
+                padding-right: 20px;
+            }
+
+            .shelf-scroll {
+                grid-auto-columns: 118px;
+            }
         }
     }
 
