@@ -1,12 +1,11 @@
 //! Native audio playback engine module (owned by `audio-engine` worker).
 //!
 //! Uses `symphonia` for decoding (FLAC, MP3, OGG/Vorbis, WAV, M4A/AAC/ALAC),
-//! `cpal` for cross-platform audio output, `rustfft` for live spectrum analysis,
+//! `cpal` for cross-platform audio output,
 //! and `souvlaki` for Windows SMTC / Linux MPRIS media controls.
 
 pub mod decoder;
 pub mod eq;
-pub mod fft;
 pub mod media_controls;
 pub mod resampler;
 pub mod ring_buffer;
@@ -23,18 +22,16 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use thiserror::Error;
 
-use crate::models::{EqSettings, PlaybackState, Track, VisualizerData};
+use crate::models::{EqSettings, PlaybackState, Track};
 
 use decoder::SymphoniaDecoder;
 use eq::{clamp_bands, soft_clip, TenBandEq, EQ_BAND_COUNT};
-use fft::{SpectrumAnalyzer, FFT_SIZE};
 use media_controls::{MediaEvent, OsMediaControls};
 use resampler::Resampler;
-use ring_buffer::{FftRingBuffer, PcmRingBuffer};
+use ring_buffer::PcmRingBuffer;
 
 // ~2.7 s of stereo 48 kHz: rides out UI/GC stalls on phones without skewing position (counted at playback).
 const PCM_RING_CAPACITY: usize = 262_144;
-const FFT_RING_CAPACITY: usize = 2_048;
 const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 const DEFAULT_CHANNELS: usize = 2;
 const DEFAULT_VOLUME: f32 = 0.75;
@@ -60,7 +57,6 @@ pub type AudioResult<T> = Result<T, AudioError>;
 /// Lock-free shared state accessed by the real-time `cpal` callback and the engine.
 struct SharedAudio {
     pcm_ring: PcmRingBuffer,
-    fft_ring: FftRingBuffer,
     is_playing: AtomicBool,
     is_muted: AtomicBool,
     volume_bits: AtomicU32,
@@ -82,7 +78,6 @@ impl SharedAudio {
     fn new() -> Self {
         Self {
             pcm_ring: PcmRingBuffer::new(PCM_RING_CAPACITY),
-            fft_ring: FftRingBuffer::new(FFT_RING_CAPACITY),
             is_playing: AtomicBool::new(false),
             is_muted: AtomicBool::new(false),
             volume_bits: AtomicU32::new(DEFAULT_VOLUME.to_bits()),
@@ -161,12 +156,11 @@ enum EngineCommand {
 }
 
 /// Native Rust audio playback engine with dedicated decoder/output thread,
-/// lock-free ring buffers, real-time FFT spectrum analysis, and OS media controls.
+/// lock-free ring buffers and OS media controls.
 pub struct AudioEngine {
     state: Arc<Mutex<PlaybackState>>,
     shared: Arc<SharedAudio>,
     eq_settings: Mutex<EqSettings>,
-    analyzer: Mutex<SpectrumAnalyzer>,
     cmd_tx: Mutex<Sender<EngineCommand>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
@@ -191,7 +185,6 @@ impl AudioEngine {
             state,
             shared,
             eq_settings: Mutex::new(EqSettings::default()),
-            analyzer: Mutex::new(SpectrumAnalyzer::new()),
             cmd_tx: Mutex::new(cmd_tx),
             worker: Mutex::new(Some(handle)),
         }
@@ -334,23 +327,6 @@ impl AudioEngine {
         Ok(snapshot)
     }
 
-    /// Computes normalized logarithmic FFT spectrum bins (`0.0..=1.0`) and RMS
-    /// from the latest audio output ring buffer snapshot.
-    pub fn get_fft_bins(&self, bin_count: usize) -> VisualizerData {
-        let mut samples = [0.0_f32; FFT_SIZE];
-        if self.shared.is_playing.load(Ordering::Acquire) {
-            self.shared.fft_ring.read_latest(&mut samples);
-        }
-
-        let sample_rate = self.shared.output_sample_rate.load(Ordering::Acquire);
-        match self.analyzer.lock() {
-            Ok(mut analyzer) => analyzer.analyze(&samples, sample_rate, bin_count),
-            Err(_) => VisualizerData {
-                bins: vec![0.0; bin_count.max(1)],
-                rms: 0.0,
-            },
-        }
-    }
 }
 
 impl Default for AudioEngine {
@@ -543,7 +519,6 @@ fn fill_audio_callback<T>(
 
         for f in 0..frames_popped {
             let base = f * ch;
-            let mut mono_sum = 0.0_f32;
             for c in 0..ch {
                 let raw = scratch[base + c];
                 let bounded = if raw.is_finite() {
@@ -553,9 +528,7 @@ fn fill_audio_callback<T>(
                 };
                 let s = (bounded * gain).clamp(-1.0, 1.0);
                 out_chunk[base + c] = T::from_sample(s);
-                mono_sum += s;
             }
-            shared.fft_ring.push_mono(mono_sum / ch as f32);
         }
 
         // Fill any underrun tail with silence.
@@ -645,6 +618,13 @@ impl ActiveCrossfade {
             self.next_raw_buf.clear();
             match self.next_decoder.decode_next(&mut self.next_raw_buf) {
                 Ok(true) => {
+                    let (rate, channels) =
+                        (self.next_decoder.sample_rate(), self.next_decoder.channels());
+                    if rate != self.next_resampler.src_rate()
+                        || channels != self.next_resampler.src_channels()
+                    {
+                        self.next_resampler.reconfigure(rate, channels);
+                    }
                     self.next_resampler
                         .process(&self.next_raw_buf, &mut self.next_resampled_buf);
                 }
@@ -846,10 +826,16 @@ impl WorkerContext {
                 .state
                 .lock()
                 .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
-            if guard.current_track.is_some() {
+            if guard.current_track.is_some() && self.decoder.is_some() {
                 guard.is_playing = true;
                 guard.is_paused = false;
                 self.shared.is_playing.store(true, Ordering::Release);
+            } else if guard.current_track.is_some() {
+                // Stopped or reached EOF: nothing is loaded. Report no track so the UI
+                // replays it instead of showing a playing-but-silent state forever.
+                guard.current_track = None;
+                guard.is_playing = false;
+                guard.is_paused = false;
             }
             guard.clone()
         };
@@ -864,7 +850,6 @@ impl WorkerContext {
     fn handle_stop(&mut self) -> AudioResult<PlaybackState> {
         self.shared.is_playing.store(false, Ordering::Release);
         self.flush_buffers();
-        self.shared.fft_ring.clear();
         self.shared.played_frames.store(0, Ordering::Release);
         self.written_frames_in_track = 0;
         self.decoded_frames_in_track = 0;
@@ -1208,7 +1193,6 @@ impl WorkerContext {
                 || !self.shared.stream_active.load(Ordering::Acquire)
             {
                 self.shared.is_playing.store(false, Ordering::Release);
-                self.shared.fft_ring.clear();
                 if let Ok(mut guard) = self.state.lock() {
                     guard.is_playing = false;
                     guard.is_paused = false;
@@ -1230,6 +1214,14 @@ impl WorkerContext {
         self.raw_buf.clear();
         match dec.decode_next(&mut self.raw_buf) {
             Ok(true) => {
+                // Container metadata can lie (mono AAC reports no channel count); the decoded
+                // spec is authoritative, so reconfigure before processing.
+                let (dec_rate, dec_channels) = (dec.sample_rate(), dec.channels());
+                if dec_rate != self.resampler.src_rate()
+                    || dec_channels != self.resampler.src_channels()
+                {
+                    self.resampler.reconfigure(dec_rate, dec_channels);
+                }
                 self.resampled_buf.clear();
                 self.resampler
                     .process(&self.raw_buf, &mut self.resampled_buf);
@@ -1655,27 +1647,6 @@ mod tests {
     }
 
     #[test]
-    fn fft_bins_api_returns_normalized_bands() {
-        let engine = AudioEngine::new();
-
-        // Push a 1kHz sine wave directly into the FFT ring buffer and mark playing.
-        let sr = engine.shared.output_sample_rate.load(Ordering::Acquire);
-        for i in 0..FFT_SIZE {
-            let s = (2.0 * PI * 1000.0 * i as f32 / sr as f32).sin();
-            engine.shared.fft_ring.push_mono(s);
-        }
-        engine.shared.is_playing.store(true, Ordering::Release);
-
-        let _ = engine.get_fft_bins(48);
-        let vis = engine.get_fft_bins(48);
-        assert_eq!(vis.bins.len(), 48);
-        assert!(vis.bins.iter().all(|&v| (0.0..=1.0).contains(&v)));
-        let max_bin = vis.bins.iter().copied().fold(0.0_f32, f32::max);
-        assert!(max_bin > 0.6, "Expected peak bin > 0.6, got {}", max_bin);
-        assert!(vis.rms > 0.4);
-    }
-
-    #[test]
     fn equalizer_and_crossfade_controls_clamp_and_roundtrip() {
         let engine = AudioEngine::new();
         assert_eq!(engine.get_equalizer(), EqSettings::default());
@@ -1930,5 +1901,35 @@ mod tests {
             out.iter().all(|&s| s == 0.0),
             "Paused callback must output exact silence"
         );
+    }
+
+    #[test]
+    fn resume_after_stop_reports_no_track_instead_of_silent_playback() {
+        let engine = AudioEngine::new();
+        let wav = write_test_wav("resume_after_stop", 44_100, 2, 1.0, 440.0);
+
+        engine.play(preload_track(&wav)).expect("play");
+        engine.stop().expect("stop");
+
+        let state = engine.resume().expect("resume");
+        assert!(!state.is_playing, "resume with no decoder must not report playing");
+        assert!(
+            state.current_track.is_none(),
+            "resume with no decoder must clear the track so the UI replays it"
+        );
+
+        let _ = fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn malformed_zero_sample_rate_file_does_not_panic() {
+        // A corrupt or zeroed WAV header used to panic inside symphonia and kill the worker.
+        let wav = write_test_wav("zero_sample_rate", 0, 2, 1.0, 440.0);
+        let path = wav.to_string_lossy().into_owned();
+        if let Ok(mut dec) = SymphoniaDecoder::open(&path) {
+            let mut out = Vec::new();
+            let _ = dec.decode_next(&mut out);
+        }
+        let _ = fs::remove_file(&wav);
     }
 }

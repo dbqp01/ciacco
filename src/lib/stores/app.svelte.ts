@@ -101,11 +101,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     downloadLyricsOnline: true,
     saveLyricsToLrc: true,
     downloadArtistInformation: true,
-    showVisualizer: true,
-    minimizeToTray: false,
-    closeToTray: false,
     gaplessPlayback: true,
-    replayGainMode: 'off',
     equalizer: { ...DEFAULT_EQ, bands: [...DEFAULT_EQ.bands] },
     crossfadeSeconds: 0,
 };
@@ -148,6 +144,35 @@ function clampVolume(value: unknown, fallback = DEFAULT_SETTINGS.volume): number
     if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
     return Math.max(0, Math.min(1, value));
 }
+
+// Fold accents and case so "cancion" matches "Canción". Memoized: the same
+// artist/album strings repeat across a big library and every keystroke refilters.
+const foldCache = new Map<string, string>();
+function foldSearchText(value: string): string {
+    const hit = foldCache.get(value);
+    if (hit !== undefined) return hit;
+    const folded = value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+    setCapped(foldCache, value, folded, 20_000);
+    return folded;
+}
+
+function sameTrack(a: Track, b: Track): boolean {
+    return a.id === b.id && a.path === b.path;
+}
+
+// Map keeps insertion order, so this evicts the oldest entries past the cap.
+function setCapped<T>(map: Map<string, T>, key: string, value: T, max: number): void {
+    map.set(key, value);
+    for (const oldest of map.keys()) {
+        if (map.size <= max) break;
+        map.delete(oldest);
+    }
+}
+
+const trackCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const MAX_LYRICS_CACHE = 200;
+const MAX_ARTIST_INFO_CACHE = 100;
+const MAX_ACCENT_CACHE = 500;
 
 class AppStore {
     // Navigation & UI
@@ -204,7 +229,10 @@ class AppStore {
     private playRecordedForTrackId: number | null = null;
     private unlistenMediaControl: UnlistenFn | null = null;
     private restorePositionMs = 0;
+    private restoreTrackPath: string | null = null;
     private lastSessionSaveMs = 0;
+    // A rescan requested while one is already running runs once the current scan finishes.
+    private pendingRescan = false;
 
     // Sleep Timer
     sleepTimerMode = $state<SleepTimerMode>('off');
@@ -284,46 +312,46 @@ class AppStore {
     });
 
     filteredAlbums = $derived.by(() => {
-        const q = this.searchQuery.trim().toLowerCase();
+        const q = foldSearchText(this.searchQuery.trim());
         if (!q) return this.albums;
         return this.albums.filter(
             (a) =>
-                a.title.toLowerCase().includes(q) ||
-                a.albumArtists.some((ar) => ar.toLowerCase().includes(q)) ||
-                a.artists.some((ar) => ar.toLowerCase().includes(q)) ||
-                a.genres.some((g) => g.toLowerCase().includes(q)),
+                foldSearchText(a.title).includes(q) ||
+                a.albumArtists.some((ar) => foldSearchText(ar).includes(q)) ||
+                a.artists.some((ar) => foldSearchText(ar).includes(q)) ||
+                a.genres.some((g) => foldSearchText(g).includes(q)),
         );
     });
 
     filteredArtists = $derived.by(() => {
-        const q = this.searchQuery.trim().toLowerCase();
+        const q = foldSearchText(this.searchQuery.trim());
         if (!q) return this.artists;
-        return this.artists.filter((a) => a.name.toLowerCase().includes(q));
+        return this.artists.filter((a) => foldSearchText(a.name).includes(q));
     });
 
     filteredTracks = $derived.by(() => {
-        const q = this.searchQuery.trim().toLowerCase();
+        const q = foldSearchText(this.searchQuery.trim());
         if (!q) return this.tracks;
         return this.tracks.filter(
             (t) =>
-                t.title.toLowerCase().includes(q) ||
-                t.albumTitle.toLowerCase().includes(q) ||
-                t.artists.some((ar) => ar.toLowerCase().includes(q)) ||
-                t.genres.some((g) => g.toLowerCase().includes(q)) ||
-                t.fileName.toLowerCase().includes(q),
+                foldSearchText(t.title).includes(q) ||
+                foldSearchText(t.albumTitle).includes(q) ||
+                t.artists.some((ar) => foldSearchText(ar).includes(q)) ||
+                t.genres.some((g) => foldSearchText(g).includes(q)) ||
+                foldSearchText(t.fileName).includes(q),
         );
     });
 
     filteredGenres = $derived.by(() => {
-        const q = this.searchQuery.trim().toLowerCase();
+        const q = foldSearchText(this.searchQuery.trim());
         if (!q) return this.genres;
-        return this.genres.filter((g) => g.name.toLowerCase().includes(q));
+        return this.genres.filter((g) => foldSearchText(g.name).includes(q));
     });
 
     filteredFolders = $derived.by(() => {
-        const q = this.searchQuery.trim().toLowerCase();
+        const q = foldSearchText(this.searchQuery.trim());
         if (!q) return this.folders;
-        return this.folders.filter((f) => f.path.toLowerCase().includes(q));
+        return this.folders.filter((f) => foldSearchText(f.path).includes(q));
     });
 
     // O(1) pre-sorted tracks lookup by albumKey for AlbumsView / ArtistsView / GenresView
@@ -339,7 +367,7 @@ class AppStore {
                 (a, b) =>
                     a.discNumber - b.discNumber ||
                     a.trackNumber - b.trackNumber ||
-                    a.title.localeCompare(b.title),
+                    trackCollator.compare(a.title, b.title),
             );
         }
         return map;
@@ -513,6 +541,7 @@ class AppStore {
         // apply it once the user presses play.
         const maxPos = current.durationMs > 0 ? current.durationMs - 1000 : 0;
         this.restorePositionMs = Math.max(0, Math.min(stored.positionMs, maxPos));
+        this.restoreTrackPath = current.path;
         this.playback.positionMs = this.restorePositionMs;
     }
 
@@ -525,6 +554,7 @@ class AppStore {
             const state = await getPlaybackStateCmd();
             if (!state.currentTrack) return; // engine idle: keep the restored session as is
             this.restorePositionMs = 0; // engine has a track loaded, so resume it rather than reload
+            this.restoreTrackPath = null;
             this.mergeBackendPlaybackState(state, epoch);
             if (state.isPlaying && !state.isPaused) this.ensurePolling();
             else this.stopPolling();
@@ -875,7 +905,10 @@ class AppStore {
     }
 
     async reindexLibrary(): Promise<void> {
-        if (this.isIndexing) return;
+        if (this.isIndexing) {
+            this.pendingRescan = true;
+            return;
+        }
         this.isIndexing = true;
         this.errorMessage = null;
         this.statusMessage = 'Escaneando la biblioteca…';
@@ -888,6 +921,10 @@ class AppStore {
             this.statusMessage = null;
         } finally {
             this.isIndexing = false;
+            if (this.pendingRescan) {
+                this.pendingRescan = false;
+                void this.reindexLibrary();
+            }
         }
     }
 
@@ -961,6 +998,13 @@ class AppStore {
 
     removeFromQueue(index: number): void {
         if (index < 0 || index >= this.playback.queue.length) return;
+        const removed = this.playback.queue[index];
+        // Mirror the edit into the unshuffled snapshot so turning shuffle off keeps it.
+        // First occurrence only: the queue may hold the same track twice.
+        if (this.originalQueue.length > 0) {
+            const mirrorIdx = this.originalQueue.findIndex((t) => sameTrack(t, removed));
+            if (mirrorIdx >= 0) this.originalQueue.splice(mirrorIdx, 1);
+        }
         const nextQueue = this.playback.queue.filter((_, i) => i !== index);
         let nextIdx = this.playback.queueIndex;
         const removedCurrent = nextIdx === index;
@@ -991,6 +1035,19 @@ class AppStore {
             track,
             ...this.playback.queue.slice(insertAt),
         ];
+        // Mirror the edit into the unshuffled snapshot, after the same current track.
+        if (this.originalQueue.length > 0) {
+            const anchor = this.playback.queue[this.playback.queueIndex];
+            const anchorIdx = anchor ? this.originalQueue.findIndex((t) => sameTrack(t, anchor)) : -1;
+            this.originalQueue =
+                anchorIdx >= 0
+                    ? [
+                          ...this.originalQueue.slice(0, anchorIdx + 1),
+                          track,
+                          ...this.originalQueue.slice(anchorIdx + 1),
+                      ]
+                    : [...this.originalQueue, track];
+        }
         this.playback.queue = nextQueue;
         this.preloadNextIfNeeded();
         this.showToast(`Sonará después: ${track.title || track.fileName}`);
@@ -1002,6 +1059,10 @@ class AppStore {
             return;
         }
         this.playback.queue = [...this.playback.queue, track];
+        // Mirror the edit into the unshuffled snapshot so turning shuffle off keeps it.
+        if (this.originalQueue.length > 0) {
+            this.originalQueue = [...this.originalQueue, track];
+        }
         this.preloadNextIfNeeded();
         this.showToast(`Agregada a la cola: ${track.title || track.fileName}`);
     }
@@ -1014,6 +1075,17 @@ class AppStore {
         const nextQueue = [...this.playback.queue];
         const [moved] = nextQueue.splice(fromIndex, 1);
         nextQueue.splice(toIndex, 0, moved);
+
+        // Mirror the move into the unshuffled snapshot, next to its new neighbor.
+        if (this.originalQueue.length > 0) {
+            const without = this.originalQueue.filter((t) => !sameTrack(t, moved));
+            const neighbor = toIndex > 0 ? nextQueue[toIndex - 1] : undefined;
+            const neighborIdx = neighbor ? without.findIndex((t) => sameTrack(t, neighbor)) : -1;
+            this.originalQueue =
+                neighborIdx >= 0
+                    ? [...without.slice(0, neighborIdx + 1), moved, ...without.slice(neighborIdx + 1)]
+                    : [moved, ...without];
+        }
 
         let curIdx = this.playback.queueIndex;
         if (curIdx !== null) {
@@ -1071,8 +1143,14 @@ class AppStore {
 
     private async startTrackInternal(track: Track): Promise<void> {
         this.playRecordedForTrackId = null;
-        const pendingSeek = this.restorePositionMs;
+        // Only the restored track may consume the saved offset; any other track starts at 0.
+        const pendingSeek =
+            this.restoreTrackPath !== null &&
+            this.normalizeTrackPath(this.restoreTrackPath) === this.normalizeTrackPath(track.path)
+                ? this.restorePositionMs
+                : 0;
         this.restorePositionMs = 0;
+        this.restoreTrackPath = null;
         const epoch = ++this.playEpoch;
         this.playback.currentTrack = track;
         this.playback.durationMs = track.durationMs;
@@ -1439,12 +1517,16 @@ class AppStore {
             this.playback.queueIndex = current ? 0 : this.playback.queueIndex;
         } else if (this.originalQueue.length > 0) {
             this.playback.queue = [...this.originalQueue];
-            this.playback.queueIndex = current
-                ? Math.max(
-                      0,
-                      this.playback.queue.findIndex((t) => t.id === current.id && t.path === current.path),
-                  )
-                : 0;
+            let currentIdx = current
+                ? this.playback.queue.findIndex((t) => t.id === current.id && t.path === current.path)
+                : -1;
+            // If the current track is missing from the snapshot, append it instead of
+            // pointing queueIndex at an unrelated track.
+            if (current && currentIdx < 0) {
+                this.playback.queue = [...this.playback.queue, current];
+                currentIdx = this.playback.queue.length - 1;
+            }
+            this.playback.queueIndex = Math.max(0, currentIdx);
         }
         this.preloadNextIfNeeded();
         this.savePlaybackSession();
@@ -1642,13 +1724,13 @@ class AppStore {
         }
         try {
             const color = await extractAccentColorCmd(artworkId);
-            this.accentCache.set(artworkId, color);
+            setCapped(this.accentCache, artworkId, color, MAX_ACCENT_CACHE);
             if (this.lastAccentArtwork === artworkId) {
                 this.dynamicAccentColor = color;
                 this.applyThemeToDom();
             }
         } catch {
-            this.accentCache.set(artworkId, null);
+            setCapped(this.accentCache, artworkId, null, MAX_ACCENT_CACHE);
             if (this.lastAccentArtwork === artworkId) {
                 this.dynamicAccentColor = null;
                 this.applyThemeToDom();
@@ -1677,7 +1759,7 @@ class AppStore {
                 this.settings.downloadLyricsOnline,
                 this.settings.saveLyricsToLrc,
             );
-            this.lyricsCache.set(track.path, result);
+            setCapped(this.lyricsCache, track.path, result, MAX_LYRICS_CACHE);
             if (this.lastLyricsTrackPath === track.path) {
                 this.lyrics = result;
             }
@@ -1715,7 +1797,7 @@ class AppStore {
         this.artistInfoLoading = true;
         try {
             const info = await getArtistInfoCmd(normalized);
-            this.artistInfoCache.set(key, info);
+            setCapped(this.artistInfoCache, key, info, MAX_ARTIST_INFO_CACHE);
             if (this.lastArtistInfoName === key) {
                 this.artistInfo = info;
             }
@@ -1730,11 +1812,13 @@ class AppStore {
         }
     }
 
-    // Reactive: both fields are $state, so a $derived caller updates when the fetch lands.
+    // Reads the $state field unconditionally so $derived callers re-run when the fetch lands,
+    // and matches by name so a pending fetch never shows the previous artist's photo.
     artistImage(artistName: string | null): string | null {
         if (!artistName) return null;
         const key = artistName.trim().toLowerCase();
-        if (this.lastArtistInfoName === key) return this.artistInfo?.imageUrl || null;
+        const info = this.artistInfo;
+        if (info && info.name.trim().toLowerCase() === key) return info.imageUrl || null;
         return this.artistInfoCache.get(key)?.imageUrl || null;
     }
 

@@ -30,7 +30,18 @@ pub struct SymphoniaDecoder {
 
 impl SymphoniaDecoder {
     /// Opens an audio file from disk and initializes the appropriate `symphonia` demuxer and codec.
+    /// A malformed header can panic inside symphonia (e.g. a zero sample rate), so contain it.
     pub fn open(path: &str) -> AudioResult<Self> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::open_inner(path)))
+            .unwrap_or_else(|_| {
+                Err(AudioError::Message(format!(
+                    "Decoder panicked while opening '{}'",
+                    path
+                )))
+            })
+    }
+
+    fn open_inner(path: &str) -> AudioResult<Self> {
         let file = File::open(path)
             .map_err(|e| AudioError::Message(format!("Failed to open '{}': {}", path, e)))?;
 
@@ -68,7 +79,10 @@ impl SymphoniaDecoder {
 
         let track_id = track.id;
         let codec_params = track.codec_params.clone();
-        let sample_rate = codec_params.sample_rate.unwrap_or(44_100);
+        let sample_rate = codec_params
+            .sample_rate
+            .filter(|rate| *rate > 0)
+            .unwrap_or(44_100);
         let channels = codec_params
             .channels
             .map(|c| c.count())
@@ -129,7 +143,23 @@ impl SymphoniaDecoder {
 
     /// Decodes the next audio packet and appends interleaved `f32` samples to `out`.
     /// Returns `Ok(true)` if samples were produced, or `Ok(false)` on EOF.
+    /// A panic in symphonia would unwind the audio worker thread and kill playback for the
+    /// session, so contain it and mark the stream ended instead.
     pub fn decode_next(&mut self, out: &mut Vec<f32>) -> AudioResult<bool> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.decode_next_inner(out)))
+        {
+            Ok(result) => result,
+            Err(_) => {
+                self.eof = true;
+                Err(AudioError::Message(format!(
+                    "Decoder panicked while reading '{}'",
+                    self.path
+                )))
+            }
+        }
+    }
+
+    fn decode_next_inner(&mut self, out: &mut Vec<f32>) -> AudioResult<bool> {
         if self.eof {
             return Ok(false);
         }

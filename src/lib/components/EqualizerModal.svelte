@@ -1,6 +1,8 @@
 <script lang="ts">
     import { Select, Slider, Switch } from 'bits-ui';
     import { Check, ChevronDown, RotateCcw, X } from 'lucide-svelte';
+    import { tick } from 'svelte';
+    import { setEqualizerCmd } from '../api';
     import { appStore } from '../stores/app.svelte';
 
     const BAND_LABELS = ['32Hz', '64Hz', '125Hz', '250Hz', '500Hz', '1kHz', '2kHz', '4kHz', '8kHz', '16kHz'];
@@ -33,6 +35,49 @@
 
     let eq = $derived(appStore.equalizer);
 
+    let panelEl = $state<HTMLDivElement | null>(null);
+    // Dragging only touches this local mirror; the store/backend is written on commit.
+    let bands = $state<number[]>(appStore.equalizer.bands.slice());
+
+    $effect(() => {
+        bands = eq.bands.slice();
+    });
+
+    // Move focus into the dialog on open and restore it on close.
+    $effect(() => {
+        if (!appStore.eqModalOpen) return;
+        const previous = document.activeElement as HTMLElement | null;
+        void tick().then(() => panelEl?.focus());
+        return () => previous?.focus?.();
+    });
+
+    function handlePanelKeydown(e: KeyboardEvent) {
+        if (e.key === 'Escape') {
+            appStore.eqModalOpen = false;
+            return;
+        }
+        if (e.key !== 'Tab' || !panelEl) return;
+        const focusables = Array.from(
+            panelEl.querySelectorAll<HTMLElement>(
+                'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ),
+        );
+        if (focusables.length === 0) {
+            e.preventDefault();
+            return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey && (active === first || active === panelEl)) {
+            e.preventDefault();
+            last.focus();
+        } else if (!e.shiftKey && (active === last || active === panelEl)) {
+            e.preventDefault();
+            first.focus();
+        }
+    }
+
     function toggleEnabled(checked: boolean) {
         void appStore.setEqualizer({
             ...eq,
@@ -41,22 +86,29 @@
     }
 
     function applyPreset(name: string) {
-        const bands = EQ_PRESETS[name] ?? EQ_PRESETS.Flat;
+        const presetBands = EQ_PRESETS[name] ?? EQ_PRESETS.Flat;
         void appStore.setEqualizer({
             enabled: true,
             preset: name,
-            bands: [...bands],
+            bands: [...presetBands],
         });
     }
 
     function updateBand(index: number, value: number) {
-        const nextBands = [...eq.bands];
-        nextBands[index] = value;
+        const next = [...bands];
+        while (next.length < 10) next.push(0);
+        next[index] = value;
+        bands = next;
+        // Live audio preview only; the disk write happens in commitBands.
+        void setEqualizerCmd({ enabled: true, preset: 'Custom', bands: next });
+    }
+
+    function commitBands() {
         void appStore.setEqualizer({
             ...eq,
             enabled: true,
             preset: 'Custom',
-            bands: nextBands,
+            bands: [...bands],
         });
     }
 
@@ -89,10 +141,9 @@
             aria-modal="true"
             aria-label="Ecualizador"
             tabindex="-1"
+            bind:this={panelEl}
             onclick={(e) => e.stopPropagation()}
-            onkeydown={(e) => {
-                if (e.key === 'Escape') appStore.eqModalOpen = false;
-            }}
+            onkeydown={handlePanelKeydown}
         >
             <header class="eq-header">
                 <h2>Ecualizador</h2>
@@ -127,7 +178,7 @@
                     <span class="toolbar-label">Ajuste</span>
                     <Select.Root
                         type="single"
-                        value={EQ_PRESETS[eq.preset] ? eq.preset : 'Flat'}
+                        value={eq.preset}
                         items={presetItems}
                         onValueChange={(v) => applyPreset(v)}
                     >
@@ -171,7 +222,7 @@
 
                 <div class="bands-grid">
                     {#each BAND_LABELS as label, idx (label)}
-                        {@const val = eq.bands[idx] ?? 0}
+                        {@const val = bands[idx] ?? eq.bands[idx] ?? 0}
                         <div class="band-col">
                             <span class="band-db tabular-num" class:boosted={val > 0} class:cut={val < 0}>
                                 {formatDb(val)}
@@ -186,6 +237,7 @@
                                     step={0.5}
                                     value={val}
                                     onValueChange={(v) => updateBand(idx, v)}
+                                    onValueCommit={commitBands}
                                 >
                                     {#snippet children()}
                                         <span class="eq-track">

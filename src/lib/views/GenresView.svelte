@@ -50,7 +50,20 @@
         }
     });
 
+    // Sort the whole library once per library change, not per search keystroke.
+    let sortedLibrary = $derived.by<Track[]>(() =>
+        [...appStore.tracks].sort((a, b) => {
+            const albCmp = collator.compare(a.albumTitle, b.albumTitle);
+            if (albCmp !== 0) return albCmp;
+            if (a.discNumber !== b.discNumber) return a.discNumber - b.discNumber;
+            if (a.trackNumber !== b.trackNumber) return a.trackNumber - b.trackNumber;
+            return collator.compare(a.title, b.title);
+        }),
+    );
+
     let visibleTracks = $derived.by<Track[]>(() => {
+        // Skip while the tracks pane is off-screen on mobile.
+        if (isMobile && !mobileDetailOpen) return [];
         if (selectedAlbumKey && !appStore.searchQuery.trim()) {
             const albumList = appStore.tracksByAlbumKey.get(selectedAlbumKey) ?? [];
             if (!selectedGenre) return albumList;
@@ -58,7 +71,11 @@
             return albumList.filter((t) => t.genres.some((g) => g.toLowerCase() === target));
         }
 
-        let list = appStore.filteredTracks;
+        let list = sortedLibrary;
+        if (appStore.searchQuery.trim()) {
+            const ids = new Set(appStore.filteredTracks.map((t) => t.id));
+            list = list.filter((t) => ids.has(t.id));
+        }
         if (selectedGenre) {
             const target = selectedGenre.toLowerCase();
             list = list.filter((t) => t.genres.some((g) => g.toLowerCase() === target));
@@ -66,13 +83,7 @@
         if (selectedAlbumKey) {
             list = list.filter((t) => t.albumKey === selectedAlbumKey);
         }
-        return [...list].sort((a, b) => {
-            const albCmp = collator.compare(a.albumTitle, b.albumTitle);
-            if (albCmp !== 0) return albCmp;
-            if (a.discNumber !== b.discNumber) return a.discNumber - b.discNumber;
-            if (a.trackNumber !== b.trackNumber) return a.trackNumber - b.trackNumber;
-            return collator.compare(a.title, b.title);
-        });
+        return list;
     });
 
     const trackVirtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -134,7 +145,7 @@
             >
                 <span class="truncate">Todos los géneros</span>
                 <span class="row-right">
-                    <span class="row-count tabular-num">{appStore.genres.length}</span>
+                    <span class="row-count tabular-num">{genres.length}</span>
                     <ChevronRight size={15} class="mobile-chevron" />
                 </span>
             </button>
@@ -288,6 +299,7 @@
                             oncontextmenu={(e) =>
                                 appStore.openTrackContextMenu(e, track, visibleTracks)}
                             onkeydown={(e) => {
+                                if (e.target !== e.currentTarget) return;
                                 if (e.key === 'Enter') {
                                     void appStore.playTracks(visibleTracks, row.index);
                                 }

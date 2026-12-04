@@ -53,7 +53,7 @@ use crate::db::{Database, Indexer};
 use crate::integrations::Integrations;
 use crate::models::{
     Album, AppSettings, Artist, ArtistInfo, DirectoryEntry, DirectoryListing, EqSettings, Folder,
-    Genre, LyricsResult, PlaybackState, Playlist, Track, VisualizerData,
+    Genre, LyricsResult, PlaybackState, Playlist, Track,
 };
 
 pub struct AppState {
@@ -238,11 +238,6 @@ fn get_playback_state(state: State<'_, AppState>) -> Result<PlaybackState, Strin
 }
 
 #[tauri::command]
-fn get_visualizer_data(state: State<'_, AppState>, bin_count: Option<usize>) -> VisualizerData {
-    state.audio.get_fft_bins(bin_count.unwrap_or(48))
-}
-
-#[tauri::command]
 fn set_equalizer(state: State<'_, AppState>, eq: EqSettings) -> Result<(), String> {
     state.audio.set_equalizer(eq);
     let normalized = state.audio.get_equalizer();
@@ -382,11 +377,6 @@ fn update_settings(
         .map_err(|_| "Settings lock poisoned".to_string())?;
     *guard = settings.clone();
     Ok(settings)
-}
-
-#[tauri::command]
-fn is_mobile() -> bool {
-    cfg!(target_os = "android") || cfg!(target_os = "ios")
 }
 
 fn build_quick_paths() -> Vec<DirectoryEntry> {
@@ -849,7 +839,6 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            is_mobile,
             list_directory_entries,
             get_folders,
             add_folder,
@@ -875,7 +864,6 @@ pub fn run() {
             set_volume,
             preload_next_track,
             get_playback_state,
-            get_visualizer_data,
             set_equalizer,
             get_equalizer,
             set_crossfade,

@@ -24,8 +24,23 @@
     let isPaused = $derived(!appStore.playback.isPlaying || appStore.playback.isPaused);
     let stats = $derived(appStore.libraryStats);
 
-    const hour = new Date().getHours();
-    const greeting = hour < 5 ? 'Buenas noches' : hour < 12 ? 'Buenos días' : hour < 18 ? 'Buenas tardes' : 'Buenas noches';
+    let hour = $state(new Date().getHours());
+    let greeting = $derived(
+        hour < 5 ? 'Buenas noches' : hour < 12 ? 'Buenos días' : hour < 18 ? 'Buenas tardes' : 'Buenas noches',
+    );
+
+    // Keep the greeting honest across the day boundary while the app stays open.
+    $effect(() => {
+        const refresh = () => {
+            hour = new Date().getHours();
+        };
+        const id = setInterval(refresh, 60_000);
+        document.addEventListener('visibilitychange', refresh);
+        return () => {
+            clearInterval(id);
+            document.removeEventListener('visibilitychange', refresh);
+        };
+    });
 
     // Fallback to recently added tracks if no listening history exists yet
     let recentTracks = $derived.by<Track[]>(() => {

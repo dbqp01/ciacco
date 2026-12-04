@@ -53,6 +53,19 @@
     const reduceMotion = new MediaQuery('(prefers-reduced-motion: reduce)');
 
     let coverLightboxOpen = $state(false);
+    // Focus the lightbox while it is open so it receives Escape itself; hand focus back on close.
+    let coverBtnEl = $state<HTMLButtonElement | null>(null);
+    let lightboxEl = $state<HTMLDivElement | null>(null);
+    let lightboxWasOpen = false;
+
+    $effect(() => {
+        if (coverLightboxOpen) {
+            lightboxEl?.focus();
+        } else if (lightboxWasOpen) {
+            coverBtnEl?.focus();
+        }
+        lightboxWasOpen = coverLightboxOpen;
+    });
 
     // Idle immersion: only the window controls retreat; tabs and transport always stay.
     const IDLE_MS = 5000;
@@ -100,10 +113,7 @@
     let primaryArtist = $derived(track ? track.artists[0] ?? track.albumArtists[0] ?? '' : '');
     let backdropUrl = $derived(resolveArtworkUrl(track?.artworkId));
 
-    // The visualizer view is gone; the value is still accepted and shows the player.
-    let currentTab = $derived<Section>(
-        appStore.nowPlayingTab === 'visualizer' ? 'cover' : appStore.nowPlayingTab,
-    );
+    let currentTab = $derived<Section>(appStore.nowPlayingTab);
     let upNext = $state(false);
     let paneTab = $derived<PaneTab>(upNext ? 'queue' : currentTab === 'artist' ? 'artist' : 'lyrics');
 
@@ -132,7 +142,7 @@
     function selectSection(id: NowPlayingTab) {
         appStore.nowPlayingTab = id;
         upNext = false;
-        if (!wide.current && id !== 'visualizer') scrollToSection(id);
+        if (!wide.current) scrollToSection(id);
     }
 
     function selectPane(id: PaneTab) {
@@ -367,6 +377,7 @@
                             <button
                                 class="hero-cover"
                                 title="Ver portada completa" aria-label="Ver portada completa"
+                                bind:this={coverBtnEl}
                                 onclick={() => {
                                     if (backdropUrl) coverLightboxOpen = true;
                                 }}
@@ -518,11 +529,15 @@
             aria-modal="true"
             aria-label="Vista previa de la portada"
             tabindex="-1"
+            bind:this={lightboxEl}
             onclick={() => {
                 coverLightboxOpen = false;
             }}
             onkeydown={(e) => {
-                if (e.key === 'Escape') coverLightboxOpen = false;
+                if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    coverLightboxOpen = false;
+                }
             }}
         >
             <img src={backdropUrl} alt={track?.albumTitle || 'Portada'} draggable="false" />

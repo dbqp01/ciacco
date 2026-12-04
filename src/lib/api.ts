@@ -15,7 +15,6 @@ import type {
     PlaybackState,
     Playlist,
     Track,
-    VisualizerData,
 } from './types';
 
 export function isTauriRuntime(): boolean {
@@ -231,11 +230,6 @@ export async function preloadNextTrackCmd(track: Track | null): Promise<void> {
 
 export async function getPlaybackStateCmd(): Promise<PlaybackState> {
     return invoke<PlaybackState>('get_playback_state');
-}
-
-export async function getVisualizerDataCmd(binCount = 48): Promise<VisualizerData> {
-    if (!isTauriRuntime()) return { bins: new Array(binCount).fill(0), rms: 0 };
-    return invoke<VisualizerData>('get_visualizer_data', { binCount });
 }
 
 // --- Integrations IPC ---

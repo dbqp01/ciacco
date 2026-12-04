@@ -40,6 +40,10 @@ impl Resampler {
         self.src_rate
     }
 
+    pub fn src_channels(&self) -> usize {
+        self.src_channels
+    }
+
     pub fn dst_rate(&self) -> u32 {
         self.dst_rate
     }

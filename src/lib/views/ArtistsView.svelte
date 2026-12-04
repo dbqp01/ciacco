@@ -21,6 +21,8 @@
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
     const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
     const lc = (s: string) => s.toLowerCase();
+    // "Todos los artistas" would otherwise mount a tile per album in the whole library.
+    const ALBUM_SHELF_LIMIT = 40;
 
     let selectedAlbumKey = $state<string | null>(null);
     let mobileDetailOpen = $state(Boolean(appStore.selectedArtistName));
@@ -28,6 +30,7 @@
     let artistListEl = $state<HTMLDivElement | null>(null);
     let detailScrollEl = $state<HTMLDivElement | null>(null);
     let detailTopHeight = $state(0);
+    let failedSrc = $state<string | null>(null);
 
     onMount(() => {
         const initial = appStore.selectedArtistName;
@@ -76,15 +79,12 @@
         return { rows, letterAt, letterRow, letters: sorted.map(([l]) => l) };
     });
 
-    let selectedArtist = $derived<string | null>(
-        appStore.selectedArtistName &&
-            artists.some((a) => a.name === appStore.selectedArtistName)
-            ? appStore.selectedArtistName
-            : null,
-    );
-    let selectedArtistObj = $derived(
-        selectedArtist ? (artists.find((a) => a.name === selectedArtist) ?? null) : null,
-    );
+    // Backend artist names are case-insensitive (get_artists keeps one casing), so resolve by lc.
+    let selectedArtistObj = $derived.by(() => {
+        const name = appStore.selectedArtistName;
+        return name ? (artists.find((a) => lc(a.name) === lc(name)) ?? null) : null;
+    });
+    let selectedArtist = $derived(selectedArtistObj?.name ?? null);
     // Deezer/Wikipedia photo beats the album-cover fallback.
     let heroImage = $derived(appStore.artistImage(selectedArtist));
 
@@ -263,7 +263,7 @@
             {#if note}<span class="section-note">{note}</span>{/if}
         </div>
         <div class="shelf-scroll">
-            {#each albums as album (album.albumKey)}
+            {#each albums.slice(0, ALBUM_SHELF_LIMIT) as album (album.albumKey)}
                 <div
                     class="album-tile"
                     class:selected={selectedAlbumKey === album.albumKey}
@@ -288,6 +288,16 @@
                     </div>
                 </div>
             {/each}
+            {#if albums.length > ALBUM_SHELF_LIMIT}
+                <button
+                    class="album-tile album-more"
+                    onclick={() => appStore.setSection('albums')}
+                    title="Ver todos los álbumes"
+                >
+                    <span class="more-box tabular-num">+{albums.length - ALBUM_SHELF_LIMIT}</span>
+                    <span class="album-title">Ver en Álbumes</span>
+                </button>
+            {/if}
         </div>
     </section>
 {/snippet}
@@ -362,9 +372,18 @@
                                         playArtist(artist.name);
                                     }}
                                 >
-                                    {#if photo}
+                                    {#if photo && photo !== failedSrc}
                                         <span class="portrait">
-                                            <img src={photo} alt="" loading="lazy" decoding="async" draggable="false" />
+                                            <img
+                                                src={photo}
+                                                alt=""
+                                                loading="lazy"
+                                                decoding="async"
+                                                draggable="false"
+                                                onerror={() => {
+                                                    failedSrc = photo;
+                                                }}
+                                            />
                                         </span>
                                     {:else if artist.artworkId}
                                         <span class="portrait">
@@ -414,12 +433,15 @@
                 </button>
 
                 <div class="hero-portrait">
-                    {#if heroImage}
+                    {#if heroImage && heroImage !== failedSrc}
                         <img
                             class="hero-photo"
                             src={heroImage}
                             alt={selectedArtist ?? 'Todos los artistas'}
                             draggable="false"
+                            onerror={() => {
+                                failedSrc = heroImage;
+                            }}
                         />
                     {:else if selectedArtistObj?.artworkId ?? albumSplit.main[0]?.artworkId}
                         <CoverArt
@@ -443,9 +465,8 @@
                     <h2 class="hero-name">{selectedArtist ?? 'Todos los artistas'}</h2>
                     <div class="hero-meta tabular-num">
                         {#if selectedArtist}
-                            {@const counts = selectedArtistObj}
-                            <span>{plural(counts?.albumCount ?? 0, 'álbum', 'álbumes')}</span>
-                            <span>{plural(counts?.trackCount ?? 0, 'canción', 'canciones')}</span>
+                            <span>{plural(albumSplit.main.length, 'álbum', 'álbumes')}</span>
+                            <span>{plural(trackSplit.main.length, 'canción', 'canciones')}</span>
                             {#if trackSplit.feat.length > 0}
                                 <span>Colabora en {trackSplit.feat.length}</span>
                             {/if}
@@ -533,6 +554,7 @@
                         onclick={() => void appStore.playTracks(row.list, row.index)}
                         oncontextmenu={(e) => appStore.openTrackContextMenu(e, track, row.list)}
                         onkeydown={(e) => {
+                            if (e.target !== e.currentTarget) return;
                             if (e.key === 'Enter') void appStore.playTracks(row.list, row.index);
                         }}
                     >
@@ -967,6 +989,22 @@
     .album-tile:hover {
         background: var(--bg-hover);
         transform: translateY(-2px);
+    }
+
+    .album-more {
+        justify-content: center;
+        text-align: center;
+    }
+
+    .more-box {
+        aspect-ratio: 1;
+        display: grid;
+        place-items: center;
+        border-radius: var(--radius-md);
+        border: 1px dashed var(--border-subtle);
+        color: var(--text-muted);
+        font-size: 20px;
+        font-weight: 600;
     }
 
     .album-tile.selected {

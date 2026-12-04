@@ -30,6 +30,12 @@
         };
     });
 
+    // External closes (App's Escape/back) bypass close(); reset the submenu whenever the track changes.
+    $effect(() => {
+        void track;
+        playlistSubOpen = false;
+    });
+
     function close() {
         playlistSubOpen = false;
         appStore.closeTrackContextMenu();
@@ -125,7 +131,7 @@
             class="ctx-menu dopamine-menu-content"
             role="menu"
             tabindex="-1"
-            style="left: {clampedPos.left}px; top: {clampedPos.top}px;"
+            style="left: {clampedPos.left}px; top: {clampedPos.top}px; --ctx-max-h: calc(100vh - {clampedPos.top}px - 8px);"
             onclick={(e) => e.stopPropagation()}
             onkeydown={(e) => {
                 if (e.key === 'Escape') close();
@@ -226,6 +232,8 @@
         position: fixed;
         width: 224px;
         max-width: 224px;
+        max-height: var(--ctx-max-h, calc(100vh - 16px));
+        overflow-y: auto;
         padding: 5px;
         animation: dp-fade-scale-in 120ms var(--ease-out-quart) both;
         transform-origin: top left;

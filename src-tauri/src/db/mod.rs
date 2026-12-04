@@ -15,7 +15,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::db::indexer::IndexedTrackData;
@@ -39,16 +38,6 @@ pub enum DbError {
 }
 
 pub type DbResult<T> = Result<T, DbError>;
-
-/// Persisted playback queue row matching legacy `QueuedTrack` table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueuedTrackEntry {
-    pub path: String,
-    pub is_playing: bool,
-    pub progress_seconds: i64,
-    pub order_id: i64,
-}
 
 #[derive(Debug, Clone)]
 pub(crate) struct ExistingTrackIndex {
@@ -345,7 +334,7 @@ impl Database {
                 COALESCE(t.SampleRate, 0),
                 COALESCE(t.FileSize, 0),
                 COALESCE(t.MimeType, ''),
-                COALESCE(t.Rating, 0),
+                COALESCE(t.NewRating, COALESCE(t.Rating, 0) * 2),
                 COALESCE(t.Love, 0),
                 COALESCE(t.PlayCount, 0),
                 COALESCE(t.SkipCount, 0),
@@ -400,7 +389,7 @@ impl Database {
                     COALESCE(t.SampleRate, 0),
                     COALESCE(t.FileSize, 0),
                     COALESCE(t.MimeType, ''),
-                    COALESCE(t.Rating, 0),
+                    COALESCE(t.NewRating, COALESCE(t.Rating, 0) * 2),
                     COALESCE(t.Love, 0),
                     COALESCE(t.PlayCount, 0),
                     COALESCE(t.SkipCount, 0),
@@ -446,7 +435,7 @@ impl Database {
                     COALESCE(t.SampleRate, 0),
                     COALESCE(t.FileSize, 0),
                     COALESCE(t.MimeType, ''),
-                    COALESCE(t.Rating, 0),
+                    COALESCE(t.NewRating, COALESCE(t.Rating, 0) * 2),
                     COALESCE(t.Love, 0),
                     COALESCE(t.PlayCount, 0),
                     COALESCE(t.SkipCount, 0),
@@ -509,12 +498,9 @@ impl Database {
     }
 
     pub fn set_track_rating(&self, track_id: i64, rating: i32) -> DbResult<()> {
-        let clamped_legacy = rating.clamp(0, 5);
-        let new_rating = if rating > 5 {
-            rating.clamp(0, 10)
-        } else {
-            clamped_legacy * 2
-        };
+        // The UI works in half-stars (0..10); the legacy column is whole stars (0..5).
+        let new_rating = rating.clamp(0, 10);
+        let clamped_legacy = ((new_rating + 1) / 2).min(5);
 
         let conn = self.lock_conn()?;
         ensure_track_statistic(&conn, track_id)?;
@@ -615,7 +601,7 @@ impl Database {
                 COALESCE(t.SampleRate, 0),
                 COALESCE(t.FileSize, 0),
                 COALESCE(t.MimeType, ''),
-                COALESCE(t.Rating, 0),
+                COALESCE(t.NewRating, COALESCE(t.Rating, 0) * 2),
                 COALESCE(t.Love, 0),
                 COALESCE(t.PlayCount, 0),
                 COALESCE(t.SkipCount, 0),
@@ -666,7 +652,7 @@ impl Database {
                 COALESCE(t.SampleRate, 0),
                 COALESCE(t.FileSize, 0),
                 COALESCE(t.MimeType, ''),
-                COALESCE(t.Rating, 0),
+                COALESCE(t.NewRating, COALESCE(t.Rating, 0) * 2),
                 COALESCE(t.Love, 0),
                 COALESCE(t.PlayCount, 0),
                 COALESCE(t.SkipCount, 0),
@@ -714,7 +700,7 @@ impl Database {
                 COALESCE(t.SampleRate, 0),
                 COALESCE(t.FileSize, 0),
                 COALESCE(t.MimeType, ''),
-                COALESCE(t.Rating, 0),
+                COALESCE(t.NewRating, COALESCE(t.Rating, 0) * 2),
                 COALESCE(t.Love, 0),
                 COALESCE(t.PlayCount, 0),
                 COALESCE(t.SkipCount, 0),
@@ -948,117 +934,6 @@ impl Database {
 
     pub fn get_playlists(&self) -> DbResult<Vec<Playlist>> {
         playlists::list_playlists(&self.playlists_dir)
-    }
-
-    pub fn get_playlist_tracks(&self, playlist_path: &str) -> DbResult<Vec<Track>> {
-        let entries = playlists::read_playlist_entries(Path::new(playlist_path))?;
-        let mut tracks = Vec::with_capacity(entries.len());
-
-        for entry_path in entries {
-            if let Some(track) = self.get_track_by_path(&entry_path)? {
-                tracks.push(track);
-            } else {
-                let p = Path::new(&entry_path);
-                let file_name = p
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let title = p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(&file_name)
-                    .to_string();
-                tracks.push(Track {
-                    path: entry_path,
-                    file_name,
-                    title,
-                    ..Track::default()
-                });
-            }
-        }
-
-        Ok(tracks)
-    }
-
-    pub fn create_playlist(
-        &self,
-        name: &str,
-        folder_name: Option<&str>,
-    ) -> DbResult<Playlist> {
-        playlists::create_playlist(&self.playlists_dir, name, folder_name)
-    }
-
-    pub fn add_tracks_to_playlist(
-        &self,
-        playlist_path: &str,
-        track_paths: &[String],
-    ) -> DbResult<u32> {
-        playlists::add_tracks_to_playlist(Path::new(playlist_path), track_paths)
-    }
-
-    pub fn remove_tracks_from_playlist(
-        &self,
-        playlist_path: &str,
-        track_paths: &[String],
-    ) -> DbResult<u32> {
-        playlists::remove_tracks_from_playlist(Path::new(playlist_path), track_paths)
-    }
-
-    pub fn delete_playlist(&self, playlist_path: &str) -> DbResult<()> {
-        playlists::delete_playlist(Path::new(playlist_path))
-    }
-
-    // --- Playback Queue Persistence (`QueuedTrack`) ---
-
-    pub fn save_queue(&self, entries: &[QueuedTrackEntry]) -> DbResult<()> {
-        let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM QueuedTrack", [])?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO QueuedTrack (Path, SafePath, IsPlaying, ProgressSeconds, OrderID)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-            for (idx, entry) in entries.iter().enumerate() {
-                let sp = safe_path(&entry.path);
-                let order_id = if entry.order_id > 0 {
-                    entry.order_id
-                } else {
-                    idx as i64
-                };
-                stmt.execute(params![
-                    entry.path,
-                    sp,
-                    if entry.is_playing { 1 } else { 0 },
-                    entry.progress_seconds,
-                    order_id
-                ])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn restore_queue(&self) -> DbResult<Vec<QueuedTrackEntry>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT COALESCE(Path, ''), COALESCE(IsPlaying, 0),
-                    COALESCE(ProgressSeconds, 0), COALESCE(OrderID, 0)
-             FROM QueuedTrack
-             ORDER BY OrderID ASC, QueuedTrackID ASC",
-        )?;
-        let entries = stmt
-            .query_map([], |row| {
-                Ok(QueuedTrackEntry {
-                    path: col_string(row, 0)?,
-                    is_playing: col_bool(row, 1)?,
-                    progress_seconds: col_i64(row, 2)?,
-                    order_id: col_i64(row, 3)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(entries)
     }
 
     // --- Settings Persistence (`v2-settings.json`) ---
@@ -1329,221 +1204,6 @@ impl Database {
 
         tx.commit()?;
         Ok(tracks.len())
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn upsert_indexed_track(&self, data: &IndexedTrackData) -> DbResult<i64> {
-        let now = now_millis();
-        let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
-
-        let existing_id: Option<i64> = tx
-            .query_row(
-                "SELECT TrackID FROM Track WHERE SafePath = ?1",
-                params![data.safe_path],
-                |row| col_i64(row, 0),
-            )
-            .optional()?;
-
-        let track_id = if let Some(id) = existing_id {
-            tx.execute(
-                "UPDATE Track SET
-                    Artists = ?1,
-                    Genres = ?2,
-                    AlbumTitle = ?3,
-                    AlbumArtists = ?4,
-                    AlbumKey = ?5,
-                    Path = ?6,
-                    FileName = ?7,
-                    MimeType = ?8,
-                    FileSize = ?9,
-                    BitRate = ?10,
-                    SampleRate = ?11,
-                    TrackTitle = ?12,
-                    TrackNumber = ?13,
-                    TrackCount = ?14,
-                    DiscNumber = ?15,
-                    DiscCount = ?16,
-                    Duration = ?17,
-                    Year = ?18,
-                    HasLyrics = ?19,
-                    DateFileCreated = ?20,
-                    DateLastSynced = ?21,
-                    DateFileModified = ?22,
-                    NeedsIndexing = 0,
-                    NeedsAlbumArtworkIndexing = 0,
-                    IndexingSuccess = 1,
-                    IndexingFailureReason = NULL,
-                    ReplayGainTrackGain = ?23,
-                    ReplayGainTrackPeak = ?24,
-                    ReplayGainAlbumGain = ?25,
-                    ReplayGainAlbumPeak = ?26,
-                    ArtistsKey = ?27
-                 WHERE TrackID = ?28",
-                params![
-                    data.artists_delimited,
-                    data.genres_delimited,
-                    data.album_title,
-                    data.album_artists_delimited,
-                    data.album_key,
-                    data.path,
-                    data.file_name,
-                    data.mime_type,
-                    data.file_size,
-                    data.bit_rate,
-                    data.sample_rate,
-                    data.track_title,
-                    data.track_number,
-                    data.track_count,
-                    data.disc_number,
-                    data.disc_count,
-                    data.duration_ms,
-                    data.year,
-                    if data.has_lyrics { 1 } else { 0 },
-                    data.date_file_created,
-                    now,
-                    data.date_file_modified,
-                    data.replay_gain_track_gain,
-                    data.replay_gain_track_peak,
-                    data.replay_gain_album_gain,
-                    data.replay_gain_album_peak,
-                    data.artists_key,
-                    id,
-                ],
-            )?;
-            id
-        } else {
-            tx.execute(
-                "INSERT INTO Track (
-                    Artists, Genres, AlbumTitle, AlbumArtists, AlbumKey,
-                    Path, SafePath, FileName, MimeType, FileSize,
-                    BitRate, SampleRate, TrackTitle, TrackNumber, TrackCount,
-                    DiscNumber, DiscCount, Duration, Year, HasLyrics,
-                    DateAdded, DateFileCreated, DateLastSynced, DateFileModified,
-                    NeedsIndexing, NeedsAlbumArtworkIndexing, IndexingSuccess, IndexingFailureReason,
-                    Rating, Love, PlayCount, SkipCount, DateLastPlayed,
-                    NewRating, ReplayGainTrackGain, ReplayGainTrackPeak,
-                    ReplayGainAlbumGain, ReplayGainAlbumPeak, ArtistsKey
-                ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5,
-                    ?6, ?7, ?8, ?9, ?10,
-                    ?11, ?12, ?13, ?14, ?15,
-                    ?16, ?17, ?18, ?19, ?20,
-                    ?21, ?22, ?23, ?24,
-                    0, 0, 1, NULL,
-                    COALESCE((SELECT Rating FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
-                    COALESCE((SELECT Love FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
-                    COALESCE((SELECT PlayCount FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
-                    COALESCE((SELECT SkipCount FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
-                    COALESCE((SELECT DateLastPlayed FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
-                    COALESCE((SELECT Rating * 2 FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0), ?25, ?26,
-                    ?27, ?28, ?29
-                )",
-                params![
-                    data.artists_delimited,
-                    data.genres_delimited,
-                    data.album_title,
-                    data.album_artists_delimited,
-                    data.album_key,
-                    data.path,
-                    data.safe_path,
-                    data.file_name,
-                    data.mime_type,
-                    data.file_size,
-                    data.bit_rate,
-                    data.sample_rate,
-                    data.track_title,
-                    data.track_number,
-                    data.track_count,
-                    data.disc_number,
-                    data.disc_count,
-                    data.duration_ms,
-                    data.year,
-                    if data.has_lyrics { 1 } else { 0 },
-                    now,
-                    data.date_file_created,
-                    now,
-                    data.date_file_modified,
-                    data.replay_gain_track_gain,
-                    data.replay_gain_track_peak,
-                    data.replay_gain_album_gain,
-                    data.replay_gain_album_peak,
-                    data.artists_key,
-                ],
-            )?;
-            tx.last_insert_rowid()
-        };
-
-        let link_exists: bool = tx
-            .query_row(
-                "SELECT 1 FROM FolderTrack WHERE FolderID = ?1 AND TrackID = ?2 LIMIT 1",
-                params![data.folder_id, track_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-
-        if !link_exists {
-            tx.execute(
-                "INSERT INTO FolderTrack (FolderID, TrackID) VALUES (?1, ?2)",
-                params![data.folder_id, track_id],
-            )?;
-        }
-
-        tx.commit()?;
-        Ok(track_id)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn ensure_folder_track_link(&self, folder_id: i64, track_id: i64) -> DbResult<()> {
-        let conn = self.lock_conn()?;
-        let link_exists: bool = conn
-            .query_row(
-                "SELECT 1 FROM FolderTrack WHERE FolderID = ?1 AND TrackID = ?2 LIMIT 1",
-                params![folder_id, track_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-
-        if !link_exists {
-            conn.execute(
-                "INSERT INTO FolderTrack (FolderID, TrackID) VALUES (?1, ?2)",
-                params![folder_id, track_id],
-            )?;
-        }
-        Ok(())
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn upsert_album_artwork(&self, album_key: &str, artwork_id: &str) -> DbResult<()> {
-        let conn = self.lock_conn()?;
-        let existing: Option<(i64, i64)> = conn
-            .query_row(
-                "SELECT AlbumArtworkID, COALESCE(IsManuallySet, 0)
-                 FROM AlbumArtwork WHERE AlbumKey = ?1 LIMIT 1",
-                params![album_key],
-                |row| Ok((col_i64(row, 0)?, col_i64(row, 1)?)),
-            )
-            .optional()?;
-
-        match existing {
-            Some((id, is_manual)) if is_manual == 0 => {
-                conn.execute(
-                    "UPDATE AlbumArtwork SET ArtworkID = ?1 WHERE AlbumArtworkID = ?2",
-                    params![artwork_id, id],
-                )?;
-            }
-            Some(_) => {}
-            None => {
-                conn.execute(
-                    "INSERT INTO AlbumArtwork (AlbumKey, ArtworkID, IsManuallySet)
-                     VALUES (?1, ?2, 0)",
-                    params![album_key, artwork_id],
-                )?;
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn remove_missing_tracks(&self, tracks: &[(i64, String, String)]) -> DbResult<()> {

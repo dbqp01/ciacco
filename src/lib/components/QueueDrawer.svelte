@@ -1,6 +1,9 @@
 <script lang="ts">
+    import { createVirtualizer } from '@tanstack/svelte-virtual';
     import { ChevronDown, ChevronUp, ListPlus, Trash2, X } from 'lucide-svelte';
+    import { untrack } from 'svelte';
     import { formatDuration, formatTrackArtist } from '../api';
+    import { isMobile } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import CoverArt from './CoverArt.svelte';
     import PlayingBars from './PlayingBars.svelte';
@@ -8,6 +11,29 @@
     let savingPlaylist = $state(false);
     let playlistName = $state('');
     let isPaused = $derived(!appStore.playback.isPlaying || appStore.playback.isPaused);
+
+    // "Reproducir todo" queues the whole library; render only the visible rows.
+    let listEl = $state<HTMLDivElement | null>(null);
+    const rowHeight = () => (isMobile() ? 56 : 50);
+    const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
+        count: 0,
+        getScrollElement: () => listEl,
+        estimateSize: rowHeight,
+        overscan: 8,
+    });
+    let lastCount = -1;
+    let lastListEl: HTMLDivElement | null = null;
+    $effect(() => {
+        const count = appStore.playback.queue.length;
+        const el = listEl;
+        if (count === lastCount && el === lastListEl) return;
+        lastCount = count;
+        lastListEl = el;
+        untrack(() => {
+            $virtualizer.setOptions({ count, estimateSize: rowHeight });
+            $virtualizer.measure();
+        });
+    });
 
     function handleSaveQueue(e: Event) {
         e.preventDefault();
@@ -80,16 +106,21 @@
             </form>
         {/if}
 
-        <div class="queue-list" role="list">
+        <div bind:this={listEl} class="queue-list">
             {#if appStore.playback.queue.length === 0}
                 <div class="empty">La cola está vacía. Reproduce cualquier canción o álbum para llenarla.</div>
             {:else}
-                {#each appStore.playback.queue as track, i (`${track.id}-${i}`)}
+                <div class="virtual-inner" role="list" style="height: {$virtualizer.getTotalSize()}px;">
+                {#each $virtualizer.getVirtualItems() as row (row.key)}
+                    {@const i = row.index}
+                    {@const track = appStore.playback.queue[i]}
+                    {#if track}
                     {@const isCurrent = appStore.playback.queueIndex === i}
                     <div
                         class="queue-item"
                         class:current={isCurrent}
                         role="listitem"
+                        style="height: {row.size - 2}px; transform: translate3d(0, {row.start}px, 0);"
                         oncontextmenu={(e) =>
                             appStore.openTrackContextMenu(e, track, appStore.playback.queue)}
                     >
@@ -140,7 +171,9 @@
                             </button>
                         </div>
                     </div>
+                    {/if}
                 {/each}
+                </div>
             {/if}
         </div>
     </aside>
@@ -249,9 +282,11 @@
         flex: 1;
         overflow-y: auto;
         padding: 8px;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
+    }
+
+    .virtual-inner {
+        position: relative;
+        width: 100%;
     }
 
     .empty {
@@ -262,13 +297,16 @@
     }
 
     .queue-item {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
         display: flex;
         align-items: center;
         gap: 2px;
         border-radius: var(--radius-sm);
         padding-right: 4px;
-        content-visibility: auto;
-        contain-intrinsic-size: auto 48px;
+        margin-bottom: 2px;
     }
 
     .queue-item:hover {

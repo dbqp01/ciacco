@@ -36,12 +36,6 @@
         { value: 'system', label: 'Sistema' },
     ];
 
-    const replayGainItems = [
-        { value: 'off', label: 'Desactivado' },
-        { value: 'track', label: 'Por canción' },
-        { value: 'album', label: 'Por álbum' },
-    ];
-
     const backdropItems: { value: NowPlayingBackdropMode; label: string }[] = [
         { value: 'blurred', label: 'Portada difuminada' },
         { value: 'gradient', label: 'Color ambiente' },
@@ -53,9 +47,6 @@
         { value: 'square', label: 'Cuadradas' },
     ];
 
-    let replayGainLabel = $derived(
-        replayGainItems.find((i) => i.value === appStore.settings.replayGainMode)?.label ?? 'Desactivado',
-    );
     let backdropLabel = $derived(
         backdropItems.find((i) => i.value === appStore.nowPlayingBackdrop)?.label ?? 'Portada difuminada',
     );
@@ -273,26 +264,6 @@
                     )}
                 </div>
 
-                <div class="row">
-                    <div class="row-text">
-                        <span class="row-label">Normalizar volumen</span>
-                        <span class="row-hint">ReplayGain</span>
-                    </div>
-                    {@render picker(
-                        appStore.settings.replayGainMode,
-                        replayGainItems,
-                        replayGainLabel,
-                        'Normalizar volumen',
-                        (v) => void appStore.updateSettings({ replayGainMode: v as 'off' | 'track' | 'album' }),
-                    )}
-                </div>
-
-                <div class="row">
-                    <span class="row-label">Visualizador</span>
-                    {@render toggle(appStore.settings.showVisualizer, 'Visualizador', (v) =>
-                        void appStore.updateSettings({ showVisualizer: v }),
-                    )}
-                </div>
             </div>
         </section>
 
@@ -305,7 +276,8 @@
                         <button
                             class="icon-btn danger"
                             aria-label={`Quitar ${folder.path}`}
-                            title="Quitar carpeta"
+                            title={appStore.isIndexing ? 'No se puede quitar mientras se escanea' : 'Quitar carpeta'}
+                            disabled={appStore.isIndexing}
                             onclick={() => void appStore.removeMusicFolder(folder.id)}
                         >
                             <Trash2 size={16} />

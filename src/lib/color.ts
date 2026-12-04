@@ -40,26 +40,8 @@ export interface ThemePreset {
     primaryColor: string;
     secondaryColor: string;
     accentColor: string;
-    dark: ThemeSurfacePalette;
     light: ThemeSurfacePalette;
 }
-
-const CLASSIC_DARK_SURFACES: ThemeSurfacePalette = {
-    bgPrimary: '#1b1b1b',
-    bgSidePane: '#171717',
-    bgHeader: '#121212',
-    bgFooter: '#121212',
-    bgElevated: '#252525',
-    bgInput: '#212121',
-    bgCover: '#222222',
-    bgHover: 'rgba(255, 255, 255, 0.048)',
-    bgActive: 'rgba(255, 255, 255, 0.095)',
-    textPrimary: '#f3f3f4',
-    textSecondary: 'rgba(255, 255, 255, 0.58)',
-    textMuted: 'rgba(255, 255, 255, 0.46)',
-    borderSubtle: 'rgba(255, 255, 255, 0.06)',
-    borderStrong: 'rgba(255, 255, 255, 0.13)',
-};
 
 const CLASSIC_LIGHT_SURFACES: ThemeSurfacePalette = {
     bgPrimary: '#f7f7f8',
@@ -86,7 +68,6 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
         primaryColor: '#f2f2f2',
         secondaryColor: '#8a8a8a',
         accentColor: '#ededed',
-        dark: CLASSIC_DARK_SURFACES,
         light: CLASSIC_LIGHT_SURFACES,
     },
     {
@@ -96,7 +77,6 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
         primaryColor: '#f78f1e',
         secondaryColor: '#ed008c',
         accentColor: '#f0266f',
-        dark: CLASSIC_DARK_SURFACES,
         light: CLASSIC_LIGHT_SURFACES,
     },
     {
@@ -106,7 +86,6 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
         primaryColor: '#f5004a',
         secondaryColor: '#9300ef',
         accentColor: '#f5004a',
-        dark: CLASSIC_DARK_SURFACES,
         light: CLASSIC_LIGHT_SURFACES,
     },
     {
@@ -116,22 +95,6 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
         primaryColor: '#5e81ac',
         secondaryColor: '#88c0d0',
         accentColor: '#88c0d0',
-        dark: {
-            bgPrimary: '#242933',
-            bgSidePane: '#20242d',
-            bgHeader: '#1b1f27',
-            bgFooter: '#1b1f27',
-            bgElevated: '#2e3440',
-            bgInput: '#2b303b',
-            bgCover: '#2e3440',
-            bgHover: 'rgba(216, 222, 233, 0.055)',
-            bgActive: 'rgba(216, 222, 233, 0.11)',
-            textPrimary: '#eceff4',
-            textSecondary: 'rgba(229, 233, 240, 0.64)',
-            textMuted: 'rgba(216, 222, 233, 0.42)',
-            borderSubtle: 'rgba(216, 222, 233, 0.07)',
-            borderStrong: 'rgba(216, 222, 233, 0.15)',
-        },
         light: {
             bgPrimary: '#eceff4',
             bgSidePane: '#e5e9f0',
@@ -156,22 +119,6 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
         primaryColor: '#c792ea',
         secondaryColor: '#82aaff',
         accentColor: '#a682ff',
-        dark: {
-            bgPrimary: '#24273a',
-            bgSidePane: '#1e2030',
-            bgHeader: '#181a27',
-            bgFooter: '#181a27',
-            bgElevated: '#2c3046',
-            bgInput: '#292d42',
-            bgCover: '#2c3046',
-            bgHover: 'rgba(199, 209, 255, 0.055)',
-            bgActive: 'rgba(199, 209, 255, 0.11)',
-            textPrimary: '#eef1ff',
-            textSecondary: 'rgba(220, 226, 255, 0.64)',
-            textMuted: 'rgba(195, 204, 240, 0.44)',
-            borderSubtle: 'rgba(199, 209, 255, 0.07)',
-            borderStrong: 'rgba(199, 209, 255, 0.15)',
-        },
         light: {
             bgPrimary: '#f4f4fa',
             bgSidePane: '#ebecf5',
@@ -196,22 +143,6 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
         primaryColor: '#ff7b54',
         secondaryColor: '#ffb26b',
         accentColor: '#f26a4b',
-        dark: {
-            bgPrimary: '#1f1918',
-            bgSidePane: '#1a1514',
-            bgHeader: '#14100f',
-            bgFooter: '#14100f',
-            bgElevated: '#2a2220',
-            bgInput: '#261f1d',
-            bgCover: '#29211f',
-            bgHover: 'rgba(255, 228, 214, 0.055)',
-            bgActive: 'rgba(255, 228, 214, 0.105)',
-            textPrimary: '#faf3ef',
-            textSecondary: 'rgba(250, 236, 228, 0.62)',
-            textMuted: 'rgba(240, 220, 210, 0.42)',
-            borderSubtle: 'rgba(255, 228, 214, 0.07)',
-            borderStrong: 'rgba(255, 228, 214, 0.15)',
-        },
         light: {
             bgPrimary: '#faf6f3',
             bgSidePane: '#f3ece7',
@@ -236,22 +167,6 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
         primaryColor: '#10b981',
         secondaryColor: '#34d399',
         accentColor: '#10b981',
-        dark: {
-            bgPrimary: '#171d1b',
-            bgSidePane: '#131816',
-            bgHeader: '#0e1211',
-            bgFooter: '#0e1211',
-            bgElevated: '#202825',
-            bgInput: '#1d2422',
-            bgCover: '#1f2724',
-            bgHover: 'rgba(214, 245, 233, 0.055)',
-            bgActive: 'rgba(214, 245, 233, 0.105)',
-            textPrimary: '#eff8f4',
-            textSecondary: 'rgba(226, 245, 237, 0.62)',
-            textMuted: 'rgba(204, 230, 219, 0.42)',
-            borderSubtle: 'rgba(214, 245, 233, 0.07)',
-            borderStrong: 'rgba(214, 245, 233, 0.14)',
-        },
         light: {
             bgPrimary: '#f3f8f6',
             bgSidePane: '#eaf2ef',
@@ -276,22 +191,6 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
         primaryColor: '#ebbcba',
         secondaryColor: '#c4a7e7',
         accentColor: '#e0869a',
-        dark: {
-            bgPrimary: '#191724',
-            bgSidePane: '#1f1d2e',
-            bgHeader: '#13111c',
-            bgFooter: '#13111c',
-            bgElevated: '#26233a',
-            bgInput: '#232035',
-            bgCover: '#26233a',
-            bgHover: 'rgba(224, 222, 244, 0.055)',
-            bgActive: 'rgba(224, 222, 244, 0.11)',
-            textPrimary: '#e0def4',
-            textSecondary: 'rgba(224, 222, 244, 0.66)',
-            textMuted: 'rgba(144, 140, 170, 0.78)',
-            borderSubtle: 'rgba(224, 222, 244, 0.07)',
-            borderStrong: 'rgba(224, 222, 244, 0.15)',
-        },
         light: {
             bgPrimary: '#faf4ed',
             bgSidePane: '#f2e9e1',

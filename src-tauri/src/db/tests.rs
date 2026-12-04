@@ -10,7 +10,7 @@ use crate::db::schema::{
     compute_album_key, format_delimited, is_path_under_folder, parse_delimited, safe_path,
     LEGACY_SCHEMA_VERSION,
 };
-use crate::db::{Database, Indexer, QueuedTrackEntry};
+use crate::db::{Database, Indexer};
 
 fn unique_temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -203,38 +203,28 @@ fn queries_legacy_dopamine_db_tracks_albums_artists_genres_and_search() {
     assert_eq!(db.get_albums(Some("nonexistent")).unwrap().len(), 0);
     assert_eq!(db.get_artists(Some("daft")).unwrap().len(), 1);
 
-    // Ratings & Love
+    // Ratings & Love (UI scale is half-stars 0..10)
     db.set_track_rating(1, 5).expect("set rating");
     db.set_track_love(1, -1).expect("set love");
     let updated = db.get_track_by_id(1).expect("by id").expect("exists");
     assert_eq!(updated.rating, 5);
     assert_eq!(updated.love, -1);
 
+    db.set_track_rating(1, 9).expect("set half-star rating");
+    let updated = db.get_track_by_id(1).expect("by id").expect("exists");
+    assert_eq!(updated.rating, 9, "ratings above 5 must survive a read-back");
+
+    db.set_track_rating(1, 10).expect("set full-star rating");
+    let updated = db.get_track_by_id(1).expect("by id").expect("exists");
+    assert_eq!(updated.rating, 10, "a 5-star rating must survive a read-back");
+
     let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
-fn persists_and_restores_queue_and_settings() {
-    let tmp = unique_temp_dir("queue_settings");
+fn persists_and_restores_settings() {
+    let tmp = unique_temp_dir("settings");
     let db = Database::open_at(tmp.clone()).expect("open db");
-
-    let queue = vec![
-        QueuedTrackEntry {
-            path: "C:\\Music\\a.flac".into(),
-            is_playing: false,
-            progress_seconds: 0,
-            order_id: 1,
-        },
-        QueuedTrackEntry {
-            path: "C:\\Music\\b.mp3".into(),
-            is_playing: true,
-            progress_seconds: 42,
-            order_id: 2,
-        },
-    ];
-    db.save_queue(&queue).expect("save_queue");
-    let restored = db.restore_queue().expect("restore_queue");
-    assert_eq!(restored, queue);
 
     // Settings defaults + round-trip
     let defaults = db.load_settings().expect("load defaults");
@@ -250,46 +240,6 @@ fn persists_and_restores_queue_and_settings() {
     assert_eq!(reloaded.theme, "light");
     assert_eq!(reloaded.accent_color, "#ff5500");
     assert!(reloaded.follow_album_cover_color);
-
-    let _ = fs::remove_dir_all(&tmp);
-}
-
-#[test]
-fn manages_m3u8_playlists_end_to_end() {
-    let tmp = unique_temp_dir("playlists");
-    let playlists_dir = tmp.join("Playlists");
-    let db = Database::open_at_with_playlists(tmp.clone(), playlists_dir.clone()).expect("open db");
-
-    let pl = db
-        .create_playlist("Favorites", Some("Workout"))
-        .expect("create playlist");
-    assert_eq!(pl.name, "Favorites");
-    assert_eq!(pl.folder_name, "Workout");
-    assert_eq!(pl.track_count, 0);
-
-    let count = db
-        .add_tracks_to_playlist(
-            &pl.path,
-            &["C:\\Music\\one.mp3".into(), "C:\\Music\\two.flac".into()],
-        )
-        .expect("add tracks");
-    assert_eq!(count, 2);
-
-    let listed = db.get_playlists().expect("list playlists");
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].track_count, 2);
-
-    let tracks = db.get_playlist_tracks(&pl.path).expect("read tracks");
-    assert_eq!(tracks.len(), 2);
-    assert_eq!(tracks[0].title, "one");
-
-    let remaining = db
-        .remove_tracks_from_playlist(&pl.path, &["c:\\music\\one.mp3".into()])
-        .expect("remove track");
-    assert_eq!(remaining, 1);
-
-    db.delete_playlist(&pl.path).expect("delete playlist");
-    assert!(db.get_playlists().expect("list empty").is_empty());
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -432,13 +382,6 @@ fn coerces_sqlite_real_and_null_values_across_all_queries() {
             [],
         )
         .expect("insert artist art");
-
-        conn.execute(
-            "INSERT INTO QueuedTrack (Path, SafePath, IsPlaying, ProgressSeconds, OrderID)
-             VALUES ('C:\\Music\\Roygbiv.flac', 'c:\\music\\roygbiv.flac', 1.0, 42.6, 1.0)",
-            [],
-        )
-        .expect("insert queued track with REAL progress");
     }
 
     // Folders
@@ -459,7 +402,8 @@ fn coerces_sqlite_real_and_null_values_across_all_queries() {
     assert_eq!(t.disc_number, 1);
     assert_eq!(t.disc_count, 1);
     assert_eq!(t.year, 1998);
-    assert_eq!(t.rating, 5);
+    // Legacy rows store 0..5 stars; the wire format is half-stars 0..10 (4.6 -> 9).
+    assert_eq!(t.rating, 9);
     assert_eq!(t.love, 1);
     assert_eq!(t.play_count, 12);
     assert_eq!(t.skip_count, 3);
@@ -492,13 +436,6 @@ fn coerces_sqlite_real_and_null_values_across_all_queries() {
     assert_eq!(db.get_tracks(Some("roygbiv")).expect("search tracks").len(), 1);
     assert_eq!(db.get_albums(Some("children")).expect("search albums").len(), 1);
     assert_eq!(db.get_artists(Some("canada")).expect("search artists").len(), 1);
-
-    // Queue restore
-    let queue = db.restore_queue().expect("restore_queue with REALs");
-    assert_eq!(queue.len(), 1);
-    assert!(queue[0].is_playing);
-    assert_eq!(queue[0].progress_seconds, 43);
-    assert_eq!(queue[0].order_id, 1);
 
     // Indexer internal helpers
     let index = db.load_existing_track_index().expect("load_existing_track_index");
@@ -628,7 +565,7 @@ fn loads_legacy_v2_settings_json_without_equalizer_or_crossfade() {
     assert_eq!(loaded.theme, "light");
     assert_eq!(loaded.crossfade_seconds, 0);
     assert!(!loaded.equalizer.enabled);
-    assert_eq!(loaded.equalizer.preset, "flat");
+    assert_eq!(loaded.equalizer.preset, "Flat");
     assert_eq!(loaded.equalizer.bands, [0.0; 10]);
 
     let _ = fs::remove_dir_all(&tmp);

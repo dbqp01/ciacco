@@ -247,6 +247,7 @@
                         oncontextmenu={(e) =>
                             appStore.openTrackContextMenu(e, track, albumTracks)}
                         onkeydown={(e) => {
+                            if (e.target !== e.currentTarget) return;
                             if (e.key === 'Enter') void appStore.playTracks(albumTracks, i);
                         }}
                     >

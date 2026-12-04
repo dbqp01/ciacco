@@ -157,13 +157,6 @@ impl Default for PlaybackState {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct VisualizerData {
-    pub bins: Vec<f32>,
-    pub rms: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
 pub struct LyricsLine {
     pub time_ms: u64,
     pub text: String,
@@ -209,7 +202,7 @@ impl Default for EqSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            preset: "flat".to_string(),
+            preset: "Flat".to_string(),
             bands: [0.0; 10],
         }
     }
@@ -226,11 +219,7 @@ pub struct AppSettings {
     pub download_lyrics_online: bool,
     pub save_lyrics_to_lrc: bool,
     pub download_artist_information: bool,
-    pub show_visualizer: bool,
-    pub minimize_to_tray: bool,
-    pub close_to_tray: bool,
     pub gapless_playback: bool,
-    pub replay_gain_mode: String,
     #[serde(default)]
     pub equalizer: EqSettings,
     #[serde(default)]
@@ -241,18 +230,14 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: "dark".to_string(),
-            accent_color: "#1d7dd4".to_string(),
-            follow_album_cover_color: false,
+            accent_color: "#ededed".to_string(),
+            follow_album_cover_color: true,
             volume: 0.75,
             enable_discord_rich_presence: true,
             download_lyrics_online: true,
             save_lyrics_to_lrc: true,
             download_artist_information: true,
-            show_visualizer: true,
-            minimize_to_tray: false,
-            close_to_tray: false,
             gapless_playback: true,
-            replay_gain_mode: "off".to_string(),
             equalizer: EqSettings::default(),
             crossfade_seconds: 0,
         }

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { createVirtualizer } from '@tanstack/svelte-virtual';
     import {
         ArrowLeft,
         ChevronRight,
@@ -12,6 +13,7 @@
         Shuffle,
         Trash2,
     } from 'lucide-svelte';
+    import { untrack } from 'svelte';
     import { formatDuration, formatTrackArtist, pickNativeFolder } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import EmptyState from '../components/EmptyState.svelte';
@@ -113,6 +115,18 @@
         return crumbs;
     });
 
+    // A watched root can hold the whole library; render only the visible rows.
+    let trackListEl = $state<HTMLDivElement | null>(null);
+    const trackRowHeight = () => (isMobile() ? 54 : 46);
+    const trackVirtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
+        count: 0,
+        getScrollElement: () => trackListEl,
+        estimateSize: trackRowHeight,
+        overscan: 8,
+    });
+    let lastTrackCount = -1;
+    let lastTrackListEl: HTMLDivElement | null = null;
+
     // Tracks matching the currently browsed folder/subfolder
     let activeTracks = $derived.by<Track[]>(() => {
         if (!activeRoot) return [];
@@ -130,6 +144,18 @@
                 return !remainder.includes('/');
             })
             .sort((a, b) => a.path.localeCompare(b.path));
+    });
+
+    $effect(() => {
+        const count = activeTracks.length;
+        const el = trackListEl;
+        if (count === lastTrackCount && el === lastTrackListEl) return;
+        lastTrackCount = count;
+        lastTrackListEl = el;
+        untrack(() => {
+            $trackVirtualizer.setOptions({ count, estimateSize: trackRowHeight });
+            $trackVirtualizer.measure();
+        });
     });
 
     function selectRoot(folder: Folder) {
@@ -403,14 +429,19 @@
                     No hay canciones en esta carpeta{includeSubfolders ? '' : ' (prueba activar Subcarpetas)'}.
                 </div>
             {:else}
-                <div class="track-list">
-                    {#each activeTracks as track, i (`${track.id}-${i}`)}
+                <div bind:this={trackListEl} class="track-list">
+                    <div class="virtual-inner" style="height: {$trackVirtualizer.getTotalSize()}px;">
+                    {#each $trackVirtualizer.getVirtualItems() as row (row.key)}
+                        {@const i = row.index}
+                        {@const track = activeTracks[i]}
+                        {#if track}
                         {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
                         <div
                             class="track-row"
                             class:current={isCurrent}
                             role="button"
                             tabindex="0"
+                            style="height: {row.size - 2}px; transform: translate3d(0, {row.start}px, 0);"
                             onclick={() => void appStore.playTracks(activeTracks, i)}
                             oncontextmenu={(e) =>
                                 appStore.openTrackContextMenu(e, track, activeTracks)}
@@ -459,7 +490,9 @@
                                 <MoreVertical size={16} />
                             </button>
                         </div>
+                        {/if}
                     {/each}
+                    </div>
                 </div>
             {/if}
         {/if}
@@ -829,16 +862,23 @@
         flex: 1;
         overflow-y: auto;
         padding: 8px 14px 16px;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
+    }
+
+    .virtual-inner {
+        position: relative;
+        width: 100%;
     }
 
     .track-row {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
         display: flex;
         align-items: center;
         gap: 10px;
         padding: 6px 8px;
+        margin-bottom: 2px;
         border-radius: var(--radius-sm);
         cursor: pointer;
     }

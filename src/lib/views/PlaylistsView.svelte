@@ -8,6 +8,7 @@
 
     let newPlaylistName = $state('');
     let trackPickerQuery = $state('');
+    let pickerQueryDebounced = $state('');
     let showTrackPicker = $state(false);
     let mobileDetailOpen = $state(false);
 
@@ -31,8 +32,30 @@
             : [],
     );
 
+    // Same count as the detail header: only ids that still resolve to a library track.
+    let playlistCounts = $derived.by(() => {
+        const counts = new Map<string, number>();
+        for (const pl of appStore.customPlaylists) {
+            let resolved = 0;
+            for (const id of pl.trackIds) {
+                if (trackMap.has(id)) resolved++;
+            }
+            counts.set(pl.id, resolved);
+        }
+        return counts;
+    });
+
+    // Debounce the picker filter so typing does not refilter the whole library per keystroke.
+    $effect(() => {
+        const query = trackPickerQuery;
+        const id = setTimeout(() => {
+            pickerQueryDebounced = query;
+        }, 120);
+        return () => clearTimeout(id);
+    });
+
     let pickerTracks = $derived.by(() => {
-        const q = trackPickerQuery.trim().toLowerCase();
+        const q = pickerQueryDebounced.trim().toLowerCase();
         const existing = new Set(selectedCustom?.trackIds ?? []);
         const filtered = appStore.tracks.filter((t) => {
             if (existing.has(t.id)) return false;
@@ -87,6 +110,7 @@
 
         <div class="pl-list">
             {#each appStore.customPlaylists as pl (pl.id)}
+                {@const playCount = playlistCounts.get(pl.id) ?? 0}
                 <div
                     class="pl-item"
                     class:active={selectedCustom?.id === pl.id}
@@ -113,7 +137,7 @@
                     <ListMusic size={15} />
                     <div class="pl-meta">
                         <div class="pl-name truncate">{pl.name}</div>
-                        <div class="pl-count">{pl.trackIds.length} {pl.trackIds.length === 1 ? 'canción' : 'canciones'}</div>
+                        <div class="pl-count">{playCount} {playCount === 1 ? 'canción' : 'canciones'}</div>
                     </div>
                     <button
                         class="del-btn"

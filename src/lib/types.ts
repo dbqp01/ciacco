@@ -14,7 +14,7 @@ export type NavSection =
     | 'now-playing'
     | 'settings';
 
-export type NowPlayingTab = 'cover' | 'lyrics' | 'artist' | 'visualizer';
+export type NowPlayingTab = 'cover' | 'lyrics' | 'artist';
 
 export type NowPlayingBackdropMode = 'blurred' | 'gradient' | 'solid';
 
@@ -135,11 +135,6 @@ export interface PlaybackState {
     queueIndex: number | null;
 }
 
-export interface VisualizerData {
-    bins: number[];
-    rms: number;
-}
-
 export interface LyricsLine {
     timeMs: number;
     text: string;
@@ -176,11 +171,7 @@ export interface AppSettings {
     downloadLyricsOnline: boolean;
     saveLyricsToLrc: boolean;
     downloadArtistInformation: boolean;
-    showVisualizer: boolean;
-    minimizeToTray: boolean;
-    closeToTray: boolean;
     gaplessPlayback: boolean;
-    replayGainMode: 'off' | 'track' | 'album';
     equalizer?: EqSettings;
     crossfadeSeconds?: number;
 }

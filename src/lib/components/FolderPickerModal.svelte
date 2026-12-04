@@ -85,6 +85,17 @@
     }
 </script>
 
+<svelte:window
+    onkeydowncapture={(e) => {
+        if (!open) return;
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            onClose();
+        }
+    }}
+/>
+
 {#if open}
     <div
         class="fp-backdrop"

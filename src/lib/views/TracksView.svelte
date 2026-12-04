@@ -3,7 +3,6 @@
     import { DropdownMenu } from 'bits-ui';
     import {
         ArrowDown,
-        ArrowLeft,
         ArrowUp,
         Heart,
         MoreHorizontal,
@@ -19,18 +18,8 @@
     import PlayingBars from '../components/PlayingBars.svelte';
     import { isMobileViewport } from '../mobile';
     import { appStore } from '../stores/app.svelte';
-    import type { Track } from '../types';
-
-    interface Props {
-        tracks?: Track[];
-        title?: string;
-        subtitle?: string;
-        onBack?: () => void;
-    }
 
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-
-    let { tracks, title = 'Canciones', subtitle, onBack }: Props = $props();
 
     type SortKey = 'title' | 'artist' | 'album' | 'year' | 'duration';
     let sortKey = $state<SortKey>('title');
@@ -52,10 +41,8 @@
         return () => mq.removeEventListener('change', handler);
     });
 
-    let sourceTracks = $derived(tracks ?? appStore.filteredTracks);
-
     let sortedTracks = $derived.by(() => {
-        const list = [...sourceTracks];
+        const list = [...appStore.filteredTracks];
         const mul = sortDir === 'asc' ? 1 : -1;
         list.sort((a, b) => {
             switch (sortKey) {
@@ -77,7 +64,7 @@
     // One pass over the source list, not per row.
     let totalLabel = $derived.by(() => {
         let ms = 0;
-        for (const t of sourceTracks) ms += t.durationMs > 0 ? t.durationMs : 0;
+        for (const t of appStore.filteredTracks) ms += t.durationMs > 0 ? t.durationMs : 0;
         const min = Math.round(ms / 60000);
         if (min < 60) return `${min} min`;
         const h = Math.floor(min / 60);
@@ -152,16 +139,7 @@
 
 <section class="tracks-view">
     <header class="hero">
-        {#if onBack}
-            <button class="back-btn" onclick={onBack}>
-                <ArrowLeft size={16} />
-                <span>Volver</span>
-            </button>
-        {/if}
-        <h1>{title}</h1>
-        {#if subtitle}
-            <p class="sub">{subtitle}</p>
-        {/if}
+        <h1>Canciones</h1>
         <div class="hero-row">
             {#if sortedTracks.length > 0}
                 <button
@@ -229,6 +207,7 @@
                         oncontextmenu={(e) =>
                             appStore.openTrackContextMenu(e, track, sortedTracks)}
                         onkeydown={(e) => {
+                            if (e.target !== e.currentTarget) return;
                             if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
                                 void appStore.playTracks(sortedTracks, row.index);
@@ -353,25 +332,6 @@
         );
     }
 
-    .back-btn {
-        align-self: flex-start;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        min-height: 32px;
-        margin: -6px 0 6px -8px;
-        padding: 0 10px 0 8px;
-        border-radius: 999px;
-        color: var(--text-secondary);
-        font-size: 13.5px;
-        transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease;
-    }
-
-    .back-btn:hover {
-        color: var(--text-primary);
-        background: var(--bg-hover);
-    }
-
     h1 {
         margin: 0;
         font-size: 44px;
@@ -381,12 +341,6 @@
         color: var(--text-primary);
         overflow-wrap: break-word;
         min-width: 0;
-    }
-
-    .sub {
-        margin: 0;
-        font-size: 15px;
-        color: var(--text-secondary);
     }
 
     .hero-row {

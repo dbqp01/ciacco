@@ -97,19 +97,29 @@
                 appStore.shortcutsModalOpen = false;
             } else if (appStore.eqModalOpen) {
                 appStore.eqModalOpen = false;
+            } else if (appStore.queueDrawerOpen) {
+                appStore.queueDrawerOpen = false;
             } else if (appStore.miniPlayerMode) {
                 appStore.miniPlayerMode = false;
             } else if (appStore.activeSection === 'now-playing') {
                 exitNowPlaying();
             } else if (appStore.activeSection === 'settings') {
                 appStore.setSection(lastCollectionSection);
-            } else if (appStore.queueDrawerOpen) {
-                appStore.queueDrawerOpen = false;
             }
             return;
         }
 
         if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            // A focused control keeps Space: its own keydown/click owns the key.
+            if (
+                e.repeat ||
+                e.defaultPrevented ||
+                target?.closest(
+                    'button, [role="button"], [role="slider"], [role="switch"], [role="menuitem"], [role="tab"]',
+                )
+            ) {
+                return;
+            }
             e.preventDefault();
             void appStore.togglePlayPause();
             return;
