@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "dopamine"
-version = "2.3.4"
+version = "2.3.5"
 dependencies = [
  "cpal",
  "dirs 6.0.0",
