@@ -7,6 +7,8 @@
  *  2. Generates `PlaybackForegroundService.kt` (minimal foreground media playback service).
  *  3. Updates `MainActivity.kt` to request `READ_MEDIA_AUDIO` (API 33+) /
  *     `READ_EXTERNAL_STORAGE` (API <= 32) at launch and start the foreground service.
+ *  4. Copies the launcher icons from `src-tauri/icons/android` into the generated
+ *     project; `tauri android init` otherwise ships the template's default icons.
  */
 
 import fs from 'node:fs';
@@ -19,6 +21,8 @@ const repoRoot = path.resolve(__dirname, '..');
 const androidMainDir = path.join(repoRoot, 'src-tauri', 'gen', 'android', 'app', 'src', 'main');
 const manifestPath = path.join(androidMainDir, 'AndroidManifest.xml');
 const javaRootDir = path.join(androidMainDir, 'java');
+const androidResDir = path.join(androidMainDir, 'res');
+const androidIconsDir = path.join(repoRoot, 'src-tauri', 'icons', 'android');
 
 function findMainActivity(dir) {
     if (!fs.existsSync(dir)) return null;
@@ -33,6 +37,14 @@ function findMainActivity(dir) {
         }
     }
     return null;
+}
+
+function patchIcons() {
+    if (!fs.existsSync(androidIconsDir)) {
+        throw new Error(`Android icons not found at ${androidIconsDir}; run \`npm run tauri icon\` first.`);
+    }
+    fs.cpSync(androidIconsDir, androidResDir, { recursive: true, force: true });
+    console.log(`[patch-android] Copied launcher icons into ${path.relative(repoRoot, androidResDir)}`);
 }
 
 function patchManifest() {
@@ -818,5 +830,6 @@ class MainActivity : TauriActivity() {
     console.log(`[patch-android] Updated ${path.relative(repoRoot, mainActivityPath)}`);
 }
 
+patchIcons();
 patchManifest();
 patchKotlinSources();
