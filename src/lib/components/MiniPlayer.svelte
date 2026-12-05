@@ -98,14 +98,14 @@
         <div class="mini-controls">
             <button
                 class="ctrl-btn"
-                class:loved={track?.love === 1}
+                class:loved={appStore.trackLove(track) === 1}
                 disabled={!track}
                 aria-label="Alternar Me gusta"
                 onclick={() => {
                     if (track) void appStore.toggleTrackLove(track);
                 }}
             >
-                <Heart size={16} fill={track?.love === 1 ? 'currentColor' : 'none'} />
+                <Heart size={16} fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'} />
             </button>
 
             <button

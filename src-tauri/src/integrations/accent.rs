@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn extracts_color_from_saved_png_file() {
         let mut path = std::env::temp_dir();
-        path.push(format!("dopamine_accent_test_{}.png", std::process::id()));
+        path.push(format!("dafhi_accent_test_{}.png", std::process::id()));
 
         let img = ImageBuffer::from_pixel(32, 32, Rgb([230u8, 57u8, 70u8])); // #e63946
         img.save(&path).expect("failed to save synthetic png");

@@ -78,6 +78,19 @@ jobs:
       - name: Patch Android manifest and Kotlin sources
         run: node scripts/patch-android-project.mjs
 
+      - name: Restore stable Android signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
+            echo "Using stable Android debug keystore."
+          else
+            echo "::warning::ANDROID_DEBUG_KEYSTORE_BASE64 is not set; APK updates will require uninstalling."
+          fi
+
       - name: Bundle libc++_shared.so for Android aarch64
         run: |
           LIBCXX="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"

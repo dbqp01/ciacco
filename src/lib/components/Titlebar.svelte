@@ -247,8 +247,19 @@
         padding: 0 10px 12px;
         /* Glass over the app-wide ambient wash, so the rail never reads as a separate slab. */
         background: color-mix(in oklab, var(--bg-side-pane) 72%, transparent);
-        backdrop-filter: blur(20px) saturate(1.1);
         z-index: 40;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+        .rail {
+            backdrop-filter: blur(20px) saturate(1.1);
+        }
+    }
+
+    @media (hover: none) {
+        .rail {
+            background: color-mix(in oklab, var(--bg-side-pane) 94%, transparent);
+        }
     }
 
     .brand-mark {

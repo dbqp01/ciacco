@@ -160,7 +160,7 @@
         <span class="col-actions"></span>
     </div>
 
-    {#if appStore.isLoadingLibrary}
+    {#if appStore.libraryBusy && appStore.tracks.length === 0}
         <div class="skeleton-list">
             {#each Array(10) as _, idx (idx)}
                 <div class="skeleton-row"></div>
@@ -239,13 +239,13 @@
                         >
                             <button
                                 class="row-icon desktop-action love-btn"
-                                class:loved={track.love === 1}
-                                aria-label={track.love === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}
+                                class:loved={appStore.trackLove(track) === 1}
+                                aria-label={appStore.trackLove(track) === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}
                                 onclick={() => void appStore.toggleTrackLove(track)}
                             >
                                 <Heart
                                     size={15}
-                                    fill={track.love === 1 ? 'currentColor' : 'none'}
+                                    fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'}
                                 />
                             </button>
                             {#if appStore.customPlaylists.length > 0}
@@ -258,13 +258,13 @@
                                     </DropdownMenu.Trigger>
                                     <DropdownMenu.Portal>
                                         <DropdownMenu.Content
-                                            class="dopamine-menu-content"
+                                            class="dafhi-menu-content"
                                             sideOffset={6}
                                             align="end"
                                         >
                                             {#each appStore.customPlaylists as pl (pl.id)}
                                                 <DropdownMenu.Item
-                                                    class="dopamine-menu-item truncate"
+                                                    class="dafhi-menu-item truncate"
                                                     onSelect={() => {
                                                         appStore.addTrackToCustomPlaylist(
                                                             pl.id,

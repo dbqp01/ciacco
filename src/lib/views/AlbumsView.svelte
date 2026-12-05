@@ -76,17 +76,17 @@
                     sortBy = v as AlbumSort;
                 }}
             >
-                <Select.Trigger class="dopamine-select-trigger" aria-label="Ordenar álbumes">
+                <Select.Trigger class="dafhi-select-trigger" aria-label="Ordenar álbumes">
                     <span>{sortLabel}</span>
                     <ChevronDown size={13} />
                 </Select.Trigger>
                 <Select.Portal>
-                    <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
+                    <Select.Content class="dafhi-menu-content" sideOffset={4} align="end">
                         {#each sortItems as item (item.value)}
                             <Select.Item
                                 value={item.value}
                                 label={item.label}
-                                class="dopamine-menu-item"
+                                class="dafhi-menu-item"
                             >
                                 {#snippet children({ selected })}
                                     <span>{item.label}</span>
@@ -101,7 +101,7 @@
             </Select.Root>
         </div>
 
-        {#if appStore.isLoadingLibrary}
+        {#if appStore.libraryBusy && albums.length === 0}
             <div class="skeleton-grid">
                 {#each Array(12) as _, idx (idx)}
                     <div class="skeleton-card"></div>

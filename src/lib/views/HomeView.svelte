@@ -154,7 +154,7 @@
                     <div class="card-cover">
                         <CoverArt artworkId={track.artworkId} alt={track.albumTitle || track.title} rounded="md" />
                         {#if showCount}
-                            <span class="play-count-badge tabular-num">{track.playCount}×</span>
+                            <span class="play-count-badge tabular-num">{appStore.trackPlayCount(track)}×</span>
                         {/if}
                         <button
                             class="card-play accent-transition"
@@ -307,7 +307,7 @@
                     {/if}
                 {/if}
             </div>
-        {:else if appStore.tracks.length === 0 && !appStore.isLoadingLibrary}
+        {:else if appStore.tracks.length === 0 && !appStore.libraryBusy}
             <div class="empty-home">
                 <div class="empty-copy">
                     <h2 class="empty-title">Tu música, tu biblioteca</h2>

@@ -96,14 +96,14 @@
     {:else}
         <button
             class="action-btn love-btn"
-            class:loved={track.love === 1}
-            aria-label={track.love === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}
+            class:loved={appStore.trackLove(track) === 1}
+            aria-label={appStore.trackLove(track) === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}
             onclick={(e) => {
                 e.stopPropagation();
                 void appStore.toggleTrackLove(track);
             }}
         >
-            <Heart size={13} fill={track.love === 1 ? 'currentColor' : 'none'} />
+            <Heart size={13} fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'} />
         </button>
     {/if}
     <span class="t-dur tabular-num">{formatDuration(track.durationMs)}</span>

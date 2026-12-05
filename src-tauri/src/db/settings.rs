@@ -1,4 +1,4 @@
-//! Lightweight JSON persistence for Dopamine v2 settings (`<appData>/Dopamine/v2-settings.json`).
+//! Lightweight JSON persistence for Dafhi v2 settings (`<appData>/Dafhi/v2-settings.json`).
 //! Legacy Electron settings files are left completely untouched.
 
 use std::fs;

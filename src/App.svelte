@@ -261,6 +261,13 @@
     <ShortcutsModal />
     <TrackContextMenu />
 
+    {#if appStore.isIndexing}
+        <div class="index-banner" role="status" aria-live="polite">
+            <span class="index-spinner" aria-hidden="true"></span>
+            <span class="truncate">{appStore.statusMessage ?? 'Escaneando la biblioteca…'}</span>
+        </div>
+    {/if}
+
     {#if appStore.toastMessage}
         <div class="toast-pill" role="status" aria-live="polite">
             {appStore.toastMessage}
@@ -468,6 +475,48 @@
             );
             max-width: calc(100vw - 32px);
             text-align: center;
+        }
+    }
+
+    .index-banner {
+        position: fixed;
+        top: calc(env(safe-area-inset-top, 0px) + 12px);
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 260;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        max-width: min(420px, calc(100vw - 32px));
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-strong);
+        color: var(--text-secondary);
+        font-size: 12.5px;
+        box-shadow: var(--shadow-md);
+        pointer-events: none;
+    }
+
+    .index-spinner {
+        width: 12px;
+        height: 12px;
+        flex-shrink: 0;
+        border: 2px solid color-mix(in srgb, var(--accent-color) 26%, transparent);
+        border-top-color: var(--accent-color);
+        border-radius: 50%;
+        animation: index-spin 800ms linear infinite;
+    }
+
+    @keyframes index-spin {
+        to {
+            transform: rotate(360deg);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .index-spinner {
+            animation-duration: 2400ms;
         }
     }
 </style>

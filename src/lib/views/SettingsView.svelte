@@ -92,9 +92,9 @@
             <ChevronDown size={14} />
         </Select.Trigger>
         <Select.Portal>
-            <Select.Content class="dopamine-menu-content" sideOffset={4} align="end">
+            <Select.Content class="dafhi-menu-content" sideOffset={4} align="end">
                 {#each items as item (item.value)}
-                    <Select.Item value={item.value} label={item.label} class="dopamine-menu-item">
+                    <Select.Item value={item.value} label={item.label} class="dafhi-menu-item">
                         {#snippet children({ selected })}
                             <span>{item.label}</span>
                             {#if selected}

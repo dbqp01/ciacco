@@ -9,7 +9,7 @@
 :root[data-theme='dark'] {
     color-scheme: dark;
 
-    /* Dopamine 3 signature cobalt accent & 2-stop gradient */
+    /* Signature accent & 2-stop gradient */
     --accent-color: #ededed;
     --accent-color-hover: #ffffff;
     --accent-soft: rgba(72, 131, 224, 0.11);
@@ -24,7 +24,7 @@
         var(--accent-gradient-end) 100%
     );
 
-    /* Authentic Dopamine 3 velvety charcoal hierarchy:
+    /* Velvety charcoal hierarchy:
        Darker #121212 chrome framing #171717 side rails & #1b1b1b primary canvas */
     --bg-primary: #000000;
     --bg-secondary: #0a0a0a;
@@ -150,7 +150,7 @@
     --accent-color-muted: rgba(54, 111, 201, 0.15);
     --accent-ring: rgba(54, 111, 201, 0.38);
 
-    /* Crisp Dopamine light layers: pure #fdfdfd chrome framing #f0f0f2 rails & #f7f7f8 canvas */
+    /* Crisp light layers: pure #fdfdfd chrome framing #f0f0f2 rails & #f7f7f8 canvas */
     --bg-primary: #f7f7f8;
     --bg-secondary: #fdfdfe;
     --bg-side-pane: #f0f0f2;
@@ -288,7 +288,7 @@ a {
 }
 
 /* Shared bits-ui portaled menus / selects / tooltips */
-.dopamine-menu-content {
+.dafhi-menu-content {
     min-width: 164px;
     max-width: 240px;
     background: var(--bg-elevated);
@@ -300,7 +300,7 @@ a {
     color: var(--text-primary);
 }
 
-.dopamine-menu-item {
+.dafhi-menu-item {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -314,18 +314,18 @@ a {
     outline: none;
 }
 
-.dopamine-menu-item[data-highlighted],
-.dopamine-menu-item:hover {
+.dafhi-menu-item[data-highlighted],
+.dafhi-menu-item:hover {
     background: var(--accent-soft);
     color: var(--accent-text);
 }
 
-.dopamine-menu-item[data-selected] {
+.dafhi-menu-item[data-selected] {
     font-weight: 500;
     color: var(--accent-text);
 }
 
-.dopamine-select-trigger {
+.dafhi-select-trigger {
     display: inline-flex;
     align-items: center;
     justify-content: space-between;
@@ -340,12 +340,12 @@ a {
     font-size: 12.5px;
 }
 
-.dopamine-select-trigger:hover {
+.dafhi-select-trigger:hover {
     background: var(--bg-elevated);
     border-color: var(--border-subtle);
 }
 
-.dopamine-tooltip {
+.dafhi-tooltip {
     background: var(--bg-elevated);
     color: var(--text-primary);
     border: 1px solid var(--border-subtle);
@@ -376,7 +376,7 @@ a {
     }
 }
 
-/* Dopamine subtle custom scrollbars */
+/* Subtle custom scrollbars */
 ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -491,19 +491,19 @@ a {
         -webkit-touch-callout: none;
     }
 
-    .dopamine-menu-item {
+    .dafhi-menu-item {
         min-height: 44px;
         padding: 10px 12px;
         font-size: 14px;
     }
 
-    .dopamine-select-trigger {
+    .dafhi-select-trigger {
         min-height: 40px;
         padding: 0 12px;
         font-size: 13.5px;
     }
 
-    .dopamine-tooltip {
+    .dafhi-tooltip {
         display: none !important;
     }
 

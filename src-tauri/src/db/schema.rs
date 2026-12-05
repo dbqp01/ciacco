@@ -1,4 +1,4 @@
-//! Legacy `Dopamine.db` SQLite schema (Migrations 1–14, `PRAGMA user_version = 14`)
+//! Legacy SQLite schema (Migrations 1–14, `PRAGMA user_version = 14`)
 //! and multi-value column helpers.
 
 use std::collections::HashSet;
@@ -10,7 +10,7 @@ use crate::db::DbResult;
 pub const LEGACY_SCHEMA_VERSION: i32 = 14;
 pub const COLUMN_VALUE_DELIMITER: char = ';';
 
-/// Initializes a new or existing `Dopamine.db` SQLite connection with WAL mode,
+/// Initializes a new or existing SQLite connection with WAL mode,
 /// foreign keys, busy timeout, and the full Migration 1–14 schema if not yet created.
 pub fn initialize_database(conn: &Connection) -> DbResult<()> {
     conn.execute_batch(
@@ -187,6 +187,10 @@ CREATE TABLE IF NOT EXISTS FolderTrack (
     TrackID INTEGER
 );
 
+-- The indexer checks links with (FolderID, TrackID); without these the commit degrades to O(N²).
+CREATE INDEX IF NOT EXISTS FolderTrackFolderTrackIndex ON FolderTrack (FolderID, TrackID);
+CREATE INDEX IF NOT EXISTS FolderTrackTrackIndex ON FolderTrack (TrackID);
+
 CREATE TABLE IF NOT EXISTS RemovedTrack (
     TrackID INTEGER PRIMARY KEY,
     Path TEXT,
@@ -241,7 +245,7 @@ pub fn trim_trailing_path_separators(path: &str) -> &str {
     trimmed
 }
 
-/// Normalizes a filesystem path into legacy Dopamine's `SafePath` (lowercased,
+/// Normalizes a filesystem path into legacy `SafePath` (lowercased,
 /// with trailing path separators trimmed while preserving filesystem roots).
 pub fn safe_path(path: &str) -> String {
     trim_trailing_path_separators(path).to_lowercase()
@@ -292,7 +296,7 @@ pub fn parse_delimited(raw: Option<&str>) -> Vec<String> {
     out
 }
 
-/// Formats values into legacy Dopamine's `;value1;;value2;` column representation.
+/// Formats values into legacy `;value1;;value2;` column representation.
 pub fn format_delimited(values: &[String]) -> String {
     let cleaned: Vec<&str> = values
         .iter()
@@ -316,7 +320,7 @@ pub fn format_delimited(values: &[String]) -> String {
 pub const PER_TRACK_ART_PREFIX: &str = "!track!";
 
 /// Computes a deterministic legacy-compatible `AlbumKey` from album title and album artists.
-/// Format mirrors legacy Dopamine: `;AlbumTitle;;AlbumArtist1;;AlbumArtist2;`.
+/// Format mirrors the legacy schema: `;AlbumTitle;;AlbumArtist1;;AlbumArtist2;`.
 pub fn compute_album_key(
     album_title: &str,
     album_artists: &[String],

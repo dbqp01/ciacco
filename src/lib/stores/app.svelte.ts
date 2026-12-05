@@ -14,6 +14,7 @@ import {
     getLovedTracksCmd,
     getLyricsCmd,
     getMostPlayedCmd,
+    getPlaybackProgressCmd,
     getPlaybackStateCmd,
     getPlaylists,
     getRecentlyPlayedCmd,
@@ -222,12 +223,17 @@ class AppStore {
     isIndexing = $state(false);
     statusMessage = $state<string | null>(null);
     errorMessage = $state<string | null>(null);
+    // Bumped when a track's love/rating/playCount is mutated in place, so components
+    // can re-read it without rebuilding the library array (which invalidates every sort).
+    metaVersion = $state(0);
+    libraryBusy = $derived(this.isLoadingLibrary || this.isIndexing);
 
     // Playback
     playback = new ReactivePlaybackState();
     private preMuteVolume = 0.75;
     private originalQueue: Track[] = [];
     private pollTimer: ReturnType<typeof setInterval> | null = null;
+    private autoIndexTimer: ReturnType<typeof setTimeout> | null = null;
     private lastTickMs = 0;
     private lastDiscordSyncMs = 0;
     private advancingTrack = false;
@@ -256,7 +262,7 @@ class AppStore {
         equalizer: { ...DEFAULT_EQ, bands: [...DEFAULT_EQ.bands] },
     });
     themePresetId = $state<ThemePresetId>(
-        loadStoredJson<ThemePresetId>(THEME_PRESET_STORAGE_KEY, 'dopamine'),
+        loadStoredJson<ThemePresetId>(THEME_PRESET_STORAGE_KEY, 'dafhi'),
     );
     nowPlayingBackdrop = $state<NowPlayingBackdropMode>(
         loadStoredJson<NowPlayingBackdropMode>(BACKDROP_MODE_KEY, 'blurred'),
@@ -471,6 +477,7 @@ class AppStore {
         this.applyThemeToDom();
 
         await this.loadLibrary();
+        this.scheduleAutoIndex();
         this.restorePlaybackSession();
         // Android can recreate the WebView while the engine keeps playing: adopt the live
         // state instead of the saved session, or the next Play restarts the song.
@@ -767,6 +774,7 @@ class AppStore {
         const clamped = Math.max(0, Math.min(10, Math.round(seconds)));
         this.settings = { ...this.settings, crossfadeSeconds: clamped };
         saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
+        this.preloadNextIfNeeded();
         try {
             await updateSettingsCmd(this.settings);
         } catch {
@@ -818,6 +826,8 @@ class AppStore {
     }
 
     async refreshHomeData(): Promise<void> {
+        // Home's aggregates are only visible there; don't hit SQLite on every love/play.
+        if (this.activeSection !== 'home') return;
         if (isTauriRuntime()) {
             try {
                 const [recent, most, loved] = await Promise.all([
@@ -938,6 +948,17 @@ class AppStore {
         }
     }
 
+    // First launch on Android inserts the default folder without indexing; desktop misses
+    // files added outside the app. Scan once, idle, and never while a track is playing.
+    private scheduleAutoIndex(): void {
+        if (!isTauriRuntime() || this.folders.length === 0 || this.autoIndexTimer !== null) return;
+        this.autoIndexTimer = setTimeout(() => {
+            this.autoIndexTimer = null;
+            if (this.isIndexing || this.isLoadingLibrary || this.playback.isPlaying) return;
+            void this.reindexLibrary();
+        }, 4000);
+    }
+
     async reindexLibrary(): Promise<void> {
         if (this.isIndexing) {
             this.pendingRescan = true;
@@ -988,6 +1009,7 @@ class AppStore {
         if (section === this.activeSection) return;
         this.navigate(() => {
             this.activeSection = section;
+            if (section === 'home') void this.refreshHomeData();
         });
     }
 
@@ -1309,18 +1331,6 @@ class AppStore {
         }
         this.playRecordedForTrackId = null;
 
-        if (this.sleepTimerMode === 'track') {
-            this.clearSleepTimerSilent();
-            this.playback.isPlaying = false;
-            this.playback.isPaused = true;
-            if (isTauriRuntime()) {
-                void pausePlaybackCmd().catch(() => {});
-            }
-            this.stopPolling();
-            this.showToast('Temporizador terminado, pausa al final de la canción');
-            return;
-        }
-
         const queue = this.playback.queue;
         const curIdx = this.playback.queueIndex;
         let matchedIndex = -1;
@@ -1360,6 +1370,20 @@ class AppStore {
             this.playback.durationMs = state.durationMs;
         } else if (resolvedTrack.durationMs > 0) {
             this.playback.durationMs = resolvedTrack.durationMs;
+        }
+
+        // Sleep-at-track-end: adopt the incoming track/index before pausing so the UI
+        // doesn't stay on the previous song while the engine is already on the next one.
+        if (this.sleepTimerMode === 'track') {
+            this.clearSleepTimerSilent();
+            this.playback.isPlaying = false;
+            this.playback.isPaused = true;
+            if (isTauriRuntime()) {
+                void pausePlaybackCmd().catch(() => {});
+            }
+            this.stopPolling();
+            this.showToast('Temporizador terminado, pausa al final de la canción');
+            return;
         }
 
         this.preloadNextIfNeeded();
@@ -1445,9 +1469,17 @@ class AppStore {
         if (!track || track.id <= 0 || this.playRecordedForTrackId === track.id) return;
         this.playRecordedForTrackId = track.id;
         const nowSec = Math.floor(Date.now() / 1000);
-        this.tracks = this.tracks.map((t) =>
-            t.id === track.id ? { ...t, playCount: (t.playCount || 0) + 1, dateLastPlayed: nowSec } : t,
-        );
+        const seen = new Set<Track>();
+        const bump = (t: Track | null | undefined) => {
+            if (!t || seen.has(t) || t.id !== track.id) return;
+            seen.add(t);
+            t.playCount = (t.playCount || 0) + 1;
+            t.dateLastPlayed = nowSec;
+        };
+        bump(this.tracks.find((t) => t.id === track.id));
+        bump(track);
+        bump(this.playback.currentTrack);
+        this.metaVersion += 1;
         try {
             await recordTrackPlayCmd(track.id);
         } catch {
@@ -1463,9 +1495,6 @@ class AppStore {
         if (manual && currentTrack && currentTrack.id > 0) {
             const thresholdMs = durationMs > 0 ? durationMs * 0.3 : 30_000;
             if (this.playRecordedForTrackId !== currentTrack.id && positionMs < thresholdMs) {
-                this.tracks = this.tracks.map((t) =>
-                    t.id === currentTrack.id ? { ...t, skipCount: (t.skipCount || 0) + 1 } : t,
-                );
                 void recordTrackSkipCmd(currentTrack.id).catch(() => {});
             }
         } else if (!manual && currentTrack && currentTrack.id > 0) {
@@ -1536,21 +1565,21 @@ class AppStore {
     }
 
     // Slider drag: apply to the engine only, no settings write per tick.
-    setVolumeLive(volume: number): number | null {
+    setVolumeLive(volume: number, persist = false): number | null {
         if (!Number.isFinite(volume)) return null;
         const clamped = Math.max(0, Math.min(1, volume));
         this.playback.volume = clamped;
         this.playback.isMuted = clamped === 0;
         if (clamped > 0) this.preMuteVolume = clamped;
         if (isTauriRuntime()) {
-            setVolumeCmd(clamped).catch(() => {});
+            setVolumeCmd(clamped, persist).catch(() => {});
         }
         return clamped;
     }
 
     // Slider commit: same as live, plus one persisted settings write.
     async setVolume(volume: number): Promise<void> {
-        const clamped = this.setVolumeLive(volume);
+        const clamped = this.setVolumeLive(volume, true);
         if (clamped === null) return;
         this.settings.volume = clamped;
         saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
@@ -1609,7 +1638,12 @@ class AppStore {
     }
 
     private preloadNextIfNeeded(): void {
-        if (!this.settings.gaplessPlayback || !isTauriRuntime()) return;
+        if (!isTauriRuntime()) return;
+        // Crossfade also needs the next track in the engine; gapless-off must not disarm it.
+        if (!this.settings.gaplessPlayback && this.crossfadeSeconds <= 0) {
+            void preloadNextTrackCmd(null).catch(() => {});
+            return;
+        }
         if (this.sleepTimerMode === 'track') {
             void preloadNextTrackCmd(null).catch(() => {});
             return;
@@ -1654,26 +1688,47 @@ class AppStore {
         if (isTauriRuntime()) {
             try {
                 const epoch = this.playEpoch;
-                const state = await getPlaybackStateCmd();
+                // Light poll: position + level only. The full PlaybackState (with the
+                // 29-field Track) is fetched only when the track or play state changes.
+                const progress = await getPlaybackProgressCmd();
                 if (epoch !== this.playEpoch) return; // stale: issued before a new track started
                 const wasPlaying = this.playback.isPlaying;
-                this.mergeBackendPlaybackState(state, epoch);
+                const trackChanged =
+                    (progress.trackId ?? null) !== (this.playback.currentTrack?.id ?? null);
+                const playbackChanged =
+                    progress.isPlaying !== this.playback.isPlaying ||
+                    progress.isPaused !== this.playback.isPaused;
 
-                // Detect natural end-of-track
-                if (
-                    wasPlaying &&
-                    !state.isPlaying &&
-                    !state.isPaused &&
-                    !this.advancingTrack &&
-                    this.playback.currentTrack
-                ) {
-                    this.advancingTrack = true;
-                    try {
-                        await this.nextTrack();
-                    } finally {
-                        this.advancingTrack = false;
+                this.playback.positionMs =
+                    progress.durationMs > 0
+                        ? Math.min(progress.positionMs, progress.durationMs)
+                        : progress.positionMs;
+                if (progress.durationMs > 0) this.playback.durationMs = progress.durationMs;
+                this.playback.level = Number.isFinite(progress.level) ? progress.level : 0;
+                this.playback.isPlaying = progress.isPlaying;
+                this.playback.isPaused = progress.isPaused;
+
+                if (trackChanged || playbackChanged) {
+                    const state = await getPlaybackStateCmd();
+                    if (epoch !== this.playEpoch) return;
+                    this.mergeBackendPlaybackState(state, epoch);
+
+                    // Detect natural end-of-track
+                    if (
+                        wasPlaying &&
+                        !state.isPlaying &&
+                        !state.isPaused &&
+                        !this.advancingTrack &&
+                        this.playback.currentTrack
+                    ) {
+                        this.advancingTrack = true;
+                        try {
+                            await this.nextTrack();
+                        } finally {
+                            this.advancingTrack = false;
+                        }
+                        return;
                     }
-                    return;
                 }
                 this.maybeSavePlaybackSession();
             } catch {
@@ -1711,8 +1766,8 @@ class AppStore {
         ) {
             const playThreshold = Math.min(this.playback.durationMs * 0.3, 30_000);
             if (this.playback.positionMs >= playThreshold) {
-                // shortcut: Home refresh is skipped for poll-recorded plays; the tracks array
-                // is still rebuilt on each play/love. Upgrade to an overlay map if it hitches.
+                // Home refresh is skipped for poll-recorded plays; metadata is mutated
+                // in place and fanned out through metaVersion.
                 void this.markCurrentTrackPlayed(curTrack, false);
             }
         }
@@ -1940,15 +1995,38 @@ class AppStore {
 
     // --- Track metadata actions ---
 
+    // Metadata is mutated in place so the raw library array keeps its identity and the
+    // album grouping / view sorts don't recompute on every play or love. These helpers
+    // read metaVersion, which makes the calling component re-render after a mutation.
+    trackLove(track: Track | null | undefined): number {
+        void this.metaVersion;
+        return track?.love ?? 0;
+    }
+
+    trackRating(track: Track | null | undefined): number {
+        void this.metaVersion;
+        return track?.rating ?? 0;
+    }
+
+    trackPlayCount(track: Track | null | undefined): number {
+        void this.metaVersion;
+        return track?.playCount ?? 0;
+    }
+
     async toggleTrackLove(track: Track): Promise<void> {
-        const nextLove = track.love === 1 ? 0 : 1;
-        this.tracks = this.tracks.map((t) => (t.id === track.id ? { ...t, love: nextLove } : t));
-        if (this.playback.currentTrack?.id === track.id) {
-            this.playback.currentTrack = { ...this.playback.currentTrack, love: nextLove };
-        }
-        this.playback.queue = this.playback.queue.map((t) =>
-            t.id === track.id ? { ...t, love: nextLove } : t,
-        );
+        const source = this.tracks.find((t) => t.id === track.id) ?? track;
+        const nextLove = source.love === 1 ? 0 : 1;
+        const seen = new Set<Track>();
+        const apply = (t: Track | null | undefined) => {
+            if (!t || seen.has(t) || t.id !== track.id) return;
+            seen.add(t);
+            t.love = nextLove;
+        };
+        apply(source);
+        apply(track);
+        apply(this.playback.currentTrack);
+        for (const t of this.playback.queue) apply(t);
+        this.metaVersion += 1;
         try {
             await setTrackLove(track.id, nextLove);
         } catch {
@@ -1959,10 +2037,16 @@ class AppStore {
 
     async setTrackRatingValue(track: Track, rating: number): Promise<void> {
         const clamped = Math.max(0, Math.min(10, rating));
-        this.tracks = this.tracks.map((t) => (t.id === track.id ? { ...t, rating: clamped } : t));
-        if (this.playback.currentTrack?.id === track.id) {
-            this.playback.currentTrack = { ...this.playback.currentTrack, rating: clamped };
-        }
+        const seen = new Set<Track>();
+        const apply = (t: Track | null | undefined) => {
+            if (!t || seen.has(t) || t.id !== track.id) return;
+            seen.add(t);
+            t.rating = clamped;
+        };
+        apply(this.tracks.find((t) => t.id === track.id));
+        apply(track);
+        apply(this.playback.currentTrack);
+        this.metaVersion += 1;
         try {
             await setTrackRating(track.id, clamped);
         } catch {
@@ -2022,9 +2106,15 @@ class AppStore {
     async updateSettings(patch: Partial<AppSettings>): Promise<void> {
         const prevDiscord = this.settings.enableDiscordRichPresence;
         const prevFollowCover = this.settings.followAlbumCoverColor;
+        const prevGapless = this.settings.gaplessPlayback;
+        const prevCrossfade = this.settings.crossfadeSeconds;
         this.settings = { ...this.settings, ...patch };
         saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
         this.applyThemeToDom();
+
+        if (prevGapless !== this.settings.gaplessPlayback || prevCrossfade !== this.settings.crossfadeSeconds) {
+            this.preloadNextIfNeeded();
+        }
 
         if (prevFollowCover !== this.settings.followAlbumCoverColor) {
             if (this.settings.followAlbumCoverColor) {
@@ -2055,6 +2145,10 @@ class AppStore {
         this.unlistenMediaControl?.();
         this.unlistenMediaControl = null;
         this.stopPolling();
+        if (this.autoIndexTimer) {
+            clearTimeout(this.autoIndexTimer);
+            this.autoIndexTimer = null;
+        }
         if (this.sleepTimerInterval) {
             clearInterval(this.sleepTimerInterval);
             this.sleepTimerInterval = null;

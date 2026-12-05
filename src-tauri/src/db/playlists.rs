@@ -1,4 +1,4 @@
-//! `.m3u` / `.m3u8` playlist management in `<Music>/Dopamine/Playlists`.
+//! `.m3u` / `.m3u8` playlist management in `<Music>/Dafhi/Playlists`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,10 +10,10 @@ use crate::models::Playlist;
 
 const PLAYLIST_EXTENSIONS: &[&str] = &["m3u", "m3u8"];
 
-/// Resolves the default legacy-compatible playlists directory (`<Music>/Dopamine/Playlists`).
+/// Resolves the default playlists directory (`<Music>/Dafhi/Playlists`).
 pub fn default_playlists_dir(app_data_dir: &Path) -> PathBuf {
     if let Some(music_dir) = dirs::audio_dir() {
-        music_dir.join("Dopamine").join("Playlists")
+        music_dir.join("Dafhi").join("Playlists")
     } else {
         app_data_dir.join("Playlists")
     }

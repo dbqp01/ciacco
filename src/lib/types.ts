@@ -132,6 +132,16 @@ export interface PlaybackState {
     level: number;
 }
 
+/** Light polling payload: no Track clone/serialization on every tick. */
+export interface PlaybackProgress {
+    isPlaying: boolean;
+    isPaused: boolean;
+    trackId: number | null;
+    positionMs: number;
+    durationMs: number;
+    level: number;
+}
+
 export interface LyricsLine {
     timeMs: number;
     text: string;

@@ -18,7 +18,7 @@ Solo runas y eventos modernos (`onclick`, nunca `on:click` ni `export let`). Lis
 
 ## Release
 
-Usar la skill `release`. La versión vive en 3 archivos (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`). El remoto de publicación es `v2` (dbqp01/dopamine-v2); `origin` es el upstream digimezzo/dopamine — pasar siempre `-R dbqp01/dopamine-v2` a `gh release` / `gh run`.
+Usar la skill `release`. La versión vive en 3 archivos (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`). El remoto de publicación es `v2` (dbqp01/dafhi); `origin` es el upstream, no el repo de publicación — pasar siempre `-R dbqp01/dafhi` a `gh release` / `gh run`.
 
 ## Archivos locales (no commitear)
 

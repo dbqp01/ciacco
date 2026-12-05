@@ -248,7 +248,7 @@
             </form>
         {/if}
 
-        {#if folders.length === 0}
+        {#if folders.length === 0 && !appStore.libraryBusy}
             <div class="empty-pane empty-folders">
                 <EmptyState
                     title="Todavía no hay carpetas de música"

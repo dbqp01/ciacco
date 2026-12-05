@@ -11,7 +11,7 @@
         plays: number;
     }
 
-    // Legacy Dopamine's fixed 94 x 58 unit collage: twelve slots, alternating halves.
+    // Legacy fixed 94 x 58 unit collage: twelve slots, alternating halves.
     const SLOTS = [
         { w: 24, t: 10, side: 'left', off: 'right', o: 0 },
         { w: 22, t: 25, side: 'right', off: 'left', o: 0 },
@@ -28,6 +28,7 @@
     ] as const;
 
     let entries = $derived.by<Entry[]>(() => {
+        void appStore.metaVersion;
         const plays = new Map<string, number>();
         for (const t of appStore.tracks) {
             if (!t.albumKey) continue;
@@ -78,7 +79,7 @@
         </p>
     </header>
 
-    {#if entries.length === 0}
+    {#if entries.length === 0 && !appStore.libraryBusy}
         <div class="hl-empty">
             <Sparkles size={40} strokeWidth={1.2} />
             <h2>Todavía no hay nada aquí</h2>
@@ -268,14 +269,14 @@
         overflow: hidden;
         opacity: 0;
         cursor: pointer;
-        filter: drop-shadow(0 5px 10px rgba(0, 0, 0, 0.32));
+        box-shadow: 0 5px 10px rgba(0, 0, 0, 0.32);
         animation: hl-in 1.2s var(--ease-out-quart) both;
         animation-delay: var(--d);
-        transition: filter 220ms var(--ease-out-quart);
+        transition: box-shadow 220ms var(--ease-out-quart);
     }
 
     .hl-tile:hover {
-        filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.46));
+        box-shadow: 0 10px 20px rgba(0, 0, 0, 0.46);
     }
 
     @keyframes hl-in {

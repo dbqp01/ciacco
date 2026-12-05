@@ -167,8 +167,8 @@ fn convert_channels(input: &[f32], src_ch: usize, dst_ch: usize, out: &mut Vec<f
                 r += 0.5 * frame[3];
             } else {
                 // 5.1/7.1: FC at -3 dB to both, LFE skipped, surrounds alternate L/R at -6 dB.
-                l += 0.7071 * frame[2];
-                r += 0.7071 * frame[2];
+                l += std::f32::consts::FRAC_1_SQRT_2 * frame[2];
+                r += std::f32::consts::FRAC_1_SQRT_2 * frame[2];
                 for (c, &s) in frame.iter().enumerate().skip(4) {
                     if (c - 4) % 2 == 0 {
                         l += 0.5 * s;
@@ -266,8 +266,11 @@ mod tests {
         let mut out = Vec::new();
         r.process(&frame, &mut out);
 
-        let expected_l = (0.1_f32 + 0.7071 * 0.4 + 0.5 * 0.3 + 0.5 * 0.2).clamp(-1.0, 1.0);
-        let expected_r = (0.2_f32 + 0.7071 * 0.4 + 0.5 * 0.25 + 0.5 * 0.15).clamp(-1.0, 1.0);
+        let expected_l = (0.1_f32 + std::f32::consts::FRAC_1_SQRT_2 * 0.4 + 0.5 * 0.3 + 0.5 * 0.2)
+            .clamp(-1.0, 1.0);
+        let expected_r =
+            (0.2_f32 + std::f32::consts::FRAC_1_SQRT_2 * 0.4 + 0.5 * 0.25 + 0.5 * 0.15)
+                .clamp(-1.0, 1.0);
         assert_eq!(out.len(), 2);
         assert!((out[0] - expected_l).abs() < 1e-5, "left = {}", out[0]);
         assert!((out[1] - expected_r).abs() < 1e-5, "right = {}", out[1]);

@@ -128,7 +128,7 @@
         }}
     >
         <div
-            class="ctx-menu dopamine-menu-content"
+            class="ctx-menu dafhi-menu-content"
             role="menu"
             tabindex="-1"
             style="left: {clampedPos.left}px; top: {clampedPos.top}px; --ctx-max-h: calc(100vh - {clampedPos.top}px - 8px);"
@@ -144,20 +144,20 @@
 
             <div class="ctx-sep"></div>
 
-            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handlePlayNow}>
+            <button class="dafhi-menu-item ctx-item" role="menuitem" onclick={handlePlayNow}>
                 <span class="item-left"><Play size={13} /><span>Reproducir ahora</span></span>
             </button>
-            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handlePlayNext}>
+            <button class="dafhi-menu-item ctx-item" role="menuitem" onclick={handlePlayNext}>
                 <span class="item-left"><ListStart size={13} /><span>Reproducir a continuación</span></span>
             </button>
-            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleAddToQueue}>
+            <button class="dafhi-menu-item ctx-item" role="menuitem" onclick={handleAddToQueue}>
                 <span class="item-left"><ListEnd size={13} /><span>Agregar a la cola</span></span>
             </button>
 
             <div class="ctx-sep"></div>
 
             <button
-                class="dopamine-menu-item ctx-item"
+                class="dafhi-menu-item ctx-item"
                 role="menuitem"
                 onclick={() => {
                     playlistSubOpen = !playlistSubOpen;
@@ -174,7 +174,7 @@
                     {:else}
                         {#each appStore.customPlaylists as pl (pl.id)}
                             <button
-                                class="dopamine-menu-item ctx-sub-item truncate"
+                                class="dafhi-menu-item ctx-sub-item truncate"
                                 role="menuitem"
                                 onclick={() => handleAddToPlaylist(pl.id, pl.name)}
                             >
@@ -185,33 +185,33 @@
                 </div>
             {/if}
 
-            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleToggleLove}>
+            <button class="dafhi-menu-item ctx-item" role="menuitem" onclick={handleToggleLove}>
                 <span class="item-left">
-                    <Heart size={13} fill={track.love === 1 ? 'currentColor' : 'none'} />
-                    <span>{track.love === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}</span>
+                    <Heart size={13} fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'} />
+                    <span>{appStore.trackLove(track) === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}</span>
                 </span>
             </button>
 
             <div class="ctx-sep"></div>
 
-            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleGoToArtist}>
+            <button class="dafhi-menu-item ctx-item" role="menuitem" onclick={handleGoToArtist}>
                 <span class="item-left"><UserRound size={13} /><span>Ir al artista</span></span>
             </button>
-            <button class="dopamine-menu-item ctx-item" role="menuitem" onclick={handleGoToAlbum}>
+            <button class="dafhi-menu-item ctx-item" role="menuitem" onclick={handleGoToAlbum}>
                 <span class="item-left"><Disc3 size={13} /><span>Ir al álbum</span></span>
             </button>
 
             <div class="ctx-sep"></div>
 
             <button
-                class="dopamine-menu-item ctx-item"
+                class="dafhi-menu-item ctx-item"
                 role="menuitem"
                 onclick={() => void handleShowInExplorer()}
             >
                 <span class="item-left"><FolderOpen size={13} /><span>Mostrar en el Explorador</span></span>
             </button>
             <button
-                class="dopamine-menu-item ctx-item"
+                class="dafhi-menu-item ctx-item"
                 role="menuitem"
                 onclick={() => void handleCopyInfo()}
             >

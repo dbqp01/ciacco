@@ -10,7 +10,9 @@ use crate::db::schema::{
     compute_album_key, format_delimited, is_path_under_folder, parse_delimited, safe_path,
     LEGACY_SCHEMA_VERSION,
 };
-use crate::db::{Database, Indexer};
+use crate::db::{
+    migrate_legacy_layout_with_music, Database, Indexer, LEGACY_APP_DIR, LEGACY_DB_FILE,
+};
 
 fn unique_temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -18,7 +20,7 @@ fn unique_temp_dir(label: &str) -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let dir = std::env::temp_dir().join(format!(
-        "dopamine_db_test_{label}_{}_{nanos}",
+        "dafhi_db_test_{label}_{}_{nanos}",
         std::process::id()
     ));
     fs::create_dir_all(&dir).expect("create temp test dir");
@@ -71,7 +73,7 @@ fn opens_legacy_v12_database_adds_columns_keeps_rows_and_bumps_version() {
     // Real pre-v14 shape: Track lacks the migration 4-12 columns and the artwork
     // tables lack IsManuallySet. One row must survive the schema upgrade.
     {
-        let conn = rusqlite::Connection::open(tmp.join("Dopamine.db")).expect("create legacy db");
+        let conn = rusqlite::Connection::open(tmp.join("Dafhi.db")).expect("create legacy db");
         conn.execute_batch(
             r#"
             CREATE TABLE Track (
@@ -175,11 +177,11 @@ fn parses_and_formats_semicolon_delimited_columns() {
 }
 
 #[test]
-fn queries_legacy_dopamine_db_tracks_albums_artists_genres_and_search() {
+fn queries_legacy_db_tracks_albums_artists_genres_and_search() {
     let tmp = unique_temp_dir("legacy_queries");
     let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).expect("open mem db");
 
-    // Seed rows in exact legacy Dopamine.db format (including NULLs & ;...; delimiters).
+    // Seed rows in exact legacy format (including NULLs & ;...; delimiters).
     {
         let conn = db.lock_conn().expect("lock");
         conn.execute(
@@ -1016,4 +1018,37 @@ fn write_minimal_wav(path: &PathBuf) {
     bytes.resize((44 + data_size) as usize, 0u8);
 
     fs::write(path, bytes).expect("write wav");
+}
+
+#[test]
+fn migrates_legacy_app_data_layout() {
+    let root = unique_temp_dir("migrate_legacy");
+    let legacy = root.join(LEGACY_APP_DIR);
+    fs::create_dir_all(&legacy).expect("create legacy dir");
+    fs::write(legacy.join(LEGACY_DB_FILE), b"legacy-db").expect("legacy db");
+    fs::write(legacy.join(format!("{LEGACY_DB_FILE}-wal")), b"wal").expect("legacy wal");
+    fs::write(legacy.join("v2-settings.json"), b"{}").expect("legacy settings");
+
+    let music = root.join("Music");
+    let legacy_playlists = music.join(LEGACY_APP_DIR).join("Playlists");
+    fs::create_dir_all(&legacy_playlists).expect("create legacy playlists");
+    fs::write(legacy_playlists.join("mix.m3u"), b"#EXTM3U\n").expect("playlist");
+
+    let app_data = root.join("Dafhi");
+    migrate_legacy_layout_with_music(&app_data, Some(&music));
+
+    assert_eq!(
+        fs::read(app_data.join("Dafhi.db")).expect("migrated db"),
+        b"legacy-db"
+    );
+    assert!(app_data.join("Dafhi.db-wal").is_file());
+    assert!(app_data.join("v2-settings.json").is_file());
+    assert!(music
+        .join("Dafhi")
+        .join("Playlists")
+        .join("mix.m3u")
+        .is_file());
+    // The legacy install must stay usable by the original upstream app.
+    assert!(legacy.join(LEGACY_DB_FILE).is_file());
+    assert!(legacy_playlists.join("mix.m3u").is_file());
 }

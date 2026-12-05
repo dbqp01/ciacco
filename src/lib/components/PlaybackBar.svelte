@@ -145,15 +145,15 @@
 
                 <Tooltip.Root>
                     <Tooltip.Trigger
-                        class="icon-btn love-btn {track.love === 1 ? 'loved' : ''}"
-                        aria-label={track.love === 1 ? 'Quitar de Me gusta' : 'Me gusta'}
+                        class="icon-btn love-btn {appStore.trackLove(track) === 1 ? 'loved' : ''}"
+                        aria-label={appStore.trackLove(track) === 1 ? 'Quitar de Me gusta' : 'Me gusta'}
                         onclick={() => void appStore.toggleTrackLove(track)}
                     >
-                        <Heart size={16} fill={track.love === 1 ? 'currentColor' : 'none'} />
+                        <Heart size={16} fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'} />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
-                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
-                            {track.love === 1 ? 'Quitar de Me gusta' : 'Me gusta'}
+                        <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
+                            {appStore.trackLove(track) === 1 ? 'Quitar de Me gusta' : 'Me gusta'}
                         </Tooltip.Content>
                     </Tooltip.Portal>
                 </Tooltip.Root>
@@ -181,7 +181,7 @@
                         <Shuffle size={16} />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
-                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
                             Shuffle
                         </Tooltip.Content>
                     </Tooltip.Portal>
@@ -197,7 +197,7 @@
                         <SkipBack size={18} fill="currentColor" />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
-                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
                             Previous (Ctrl+←)
                         </Tooltip.Content>
                     </Tooltip.Portal>
@@ -222,7 +222,7 @@
                         <SkipForward size={18} fill="currentColor" />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
-                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
                             Next (Ctrl+→)
                         </Tooltip.Content>
                     </Tooltip.Portal>
@@ -241,7 +241,7 @@
                         {/if}
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
-                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
                             Repeat: {appStore.playback.loopMode}
                         </Tooltip.Content>
                     </Tooltip.Portal>
@@ -276,11 +276,11 @@
                     {/if}
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Portal>
-                    <DropdownMenu.Content class="dopamine-menu-content" side="top" sideOffset={8} align="end">
+                    <DropdownMenu.Content class="dafhi-menu-content" side="top" sideOffset={8} align="end">
                         <div class="menu-caption">Temporizador</div>
                         {#each sleepOptions as opt (opt.mode)}
                             <DropdownMenu.Item
-                                class="dopamine-menu-item"
+                                class="dafhi-menu-item"
                                 onSelect={() => appStore.setSleepTimer(opt.mode)}
                             >
                                 <span>{opt.label}</span>
@@ -306,7 +306,7 @@
                     <ListMusic size={17} />
                 </Tooltip.Trigger>
                 <Tooltip.Portal>
-                    <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                    <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
                         Playback queue
                     </Tooltip.Content>
                 </Tooltip.Portal>
@@ -328,7 +328,7 @@
                         {/if}
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
-                        <Tooltip.Content class="dopamine-tooltip" side="top" sideOffset={8}>
+                        <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
                             {appStore.playback.isMuted || volume === 0
                                 ? 'Activar sonido (M)'
                                 : `Volumen ${Math.round(volume * 100)}% (M)`}
@@ -365,11 +365,24 @@
         flex-direction: column;
         /* Glass over the app-wide ambient wash; the cover colour no longer stops at the footer edge. */
         background: color-mix(in srgb, var(--bg-footer) 66%, transparent);
-        backdrop-filter: blur(22px) saturate(1.15);
         border-top: 1px solid var(--border-subtle);
         flex-shrink: 0;
         position: relative;
         z-index: 30;
+    }
+
+    /* Blur re-samples the animated bloom every frame. Desktop keeps the glass; touch
+       gets a near-opaque footer instead, where the WebView can least afford it. */
+    @media (hover: hover) and (pointer: fine) {
+        .playback-pane {
+            backdrop-filter: blur(22px) saturate(1.15);
+        }
+    }
+
+    @media (hover: none) {
+        .playback-pane {
+            background: color-mix(in srgb, var(--bg-footer) 94%, transparent);
+        }
     }
 
     .controls-row {

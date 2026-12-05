@@ -1,5 +1,5 @@
 /**
- * Perceptual OKLCH colorimetry & authentic Dopamine 3 theme presets.
+ * Perceptual OKLCH colorimetry & Dafhi theme presets.
  *
  * Uses Björn Ottosson's sRGB <-> Linear sRGB <-> OKLab <-> OKLCH transforms
  * with chroma-preserving sRGB gamut mapping so dynamic album-cover accents
@@ -7,7 +7,7 @@
  */
 
 export type ThemePresetId =
-    | 'dopamine'
+    | 'dafhi'
     | 'zune'
     | 'naughty'
     | 'nord'
@@ -17,10 +17,10 @@ export type ThemePresetId =
     | 'rose-pine';
 
 interface ThemeSurfacePalette {
-    bgPrimary: string; // Main collection canvas (Dopamine: #1b1b1b dark / #f7f7f7 light)
-    bgSidePane: string; // Subtle flanking rail (Dopamine: #181818 dark / #f0f0f0 light)
-    bgHeader: string; // Top chrome bar (Dopamine: #121212 dark / #fefefe light)
-    bgFooter: string; // Bottom playback bar (Dopamine: #121212 dark / #fefefe light)
+    bgPrimary: string; // Main collection canvas (#1b1b1b dark / #f7f7f7 light)
+    bgSidePane: string; // Subtle flanking rail (#181818 dark / #f0f0f0 light)
+    bgHeader: string; // Top chrome bar (#121212 dark / #fefefe light)
+    bgFooter: string; // Bottom playback bar (#121212 dark / #fefefe light)
     bgElevated: string; // Menus, popovers, subtle controls (#242424 dark / #ececf0 light)
     bgInput: string; // Search & form inputs (#212121 dark / #efefef light)
     bgCover: string; // Album art placeholder (#212121 dark / #e4e4e7 light)
@@ -62,8 +62,8 @@ const CLASSIC_LIGHT_SURFACES: ThemeSurfacePalette = {
 
 export const THEME_PRESETS: readonly ThemePreset[] = [
     {
-        id: 'dopamine',
-        name: 'Dopamine',
+        id: 'dafhi',
+        name: 'Dafhi',
         description: 'Blanco neutro sobre negro puro',
         primaryColor: '#f2f2f2',
         secondaryColor: '#8a8a8a',

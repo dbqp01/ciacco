@@ -13,6 +13,7 @@ import type {
     Folder,
     Genre,
     LyricsResult,
+    PlaybackProgress,
     PlaybackState,
     Playlist,
     Track,
@@ -234,8 +235,11 @@ export async function seekPlaybackCmd(positionMs: number): Promise<PlaybackState
     return invoke<PlaybackState>('seek_playback', { positionMs: Math.max(0, Math.round(positionMs)) });
 }
 
-export async function setVolumeCmd(volume: number): Promise<PlaybackState> {
-    return invoke<PlaybackState>('set_volume', { volume: Math.max(0, Math.min(1, volume)) });
+export async function setVolumeCmd(volume: number, persist = true): Promise<PlaybackState> {
+    return invoke<PlaybackState>('set_volume', {
+        volume: Math.max(0, Math.min(1, volume)),
+        persist,
+    });
 }
 
 export async function preloadNextTrackCmd(track: Track | null): Promise<void> {
@@ -245,6 +249,10 @@ export async function preloadNextTrackCmd(track: Track | null): Promise<void> {
 
 export async function getPlaybackStateCmd(): Promise<PlaybackState> {
     return invoke<PlaybackState>('get_playback_state');
+}
+
+export async function getPlaybackProgressCmd(): Promise<PlaybackProgress> {
+    return invoke<PlaybackProgress>('get_playback_progress');
 }
 
 // --- Integrations IPC ---
@@ -290,9 +298,12 @@ export async function getSettingsCmd(): Promise<AppSettings> {
     return invoke<AppSettings>('get_settings');
 }
 
-export async function updateSettingsCmd(settings: AppSettings): Promise<AppSettings> {
+export async function updateSettingsCmd(
+    settings: AppSettings,
+    persist = true,
+): Promise<AppSettings> {
     if (!isTauriRuntime()) return settings;
-    return invoke<AppSettings>('update_settings', { settings });
+    return invoke<AppSettings>('update_settings', { settings, persist });
 }
 
 // --- Equalizer, History & OS Integration IPC ---
@@ -305,10 +316,10 @@ export async function getEqualizerCmd(): Promise<EqSettings> {
 }
 
 // Live EQ preview: the dedicated set_equalizer command is gone; update_settings applies it.
-export async function setEqualizerCmd(eq: EqSettings): Promise<void> {
+export async function setEqualizerCmd(eq: EqSettings, persist = true): Promise<void> {
     if (!isTauriRuntime()) return;
     const settings = await getSettingsCmd();
-    await updateSettingsCmd({ ...settings, equalizer: eq });
+    await updateSettingsCmd({ ...settings, equalizer: eq }, persist);
 }
 
 export async function recordTrackPlayCmd(trackId: number): Promise<void> {

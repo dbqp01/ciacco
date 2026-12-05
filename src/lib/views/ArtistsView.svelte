@@ -331,7 +331,7 @@
             </nav>
         {/if}
 
-        {#if artists.length === 0}
+        {#if artists.length === 0 && !appStore.libraryBusy}
             <EmptyState
                 title="Todavía no hay artistas"
                 description="Agrega una carpeta de música para explorar tus artistas."

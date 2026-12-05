@@ -100,7 +100,7 @@
         next[index] = value;
         bands = next;
         // Live audio preview only; the disk write happens in commitBands.
-        void setEqualizerCmd({ enabled: true, preset: 'Custom', bands: next });
+        void setEqualizerCmd({ enabled: true, preset: 'Custom', bands: next }, false);
     }
 
     function commitBands() {
@@ -182,17 +182,17 @@
                         items={presetItems}
                         onValueChange={(v) => applyPreset(v)}
                     >
-                        <Select.Trigger class="dopamine-select-trigger" aria-label="Ajuste del ecualizador">
+                        <Select.Trigger class="dafhi-select-trigger" aria-label="Ajuste del ecualizador">
                             <span>{PRESET_LABELS[eq.preset] ?? eq.preset}</span>
                             <ChevronDown size={13} />
                         </Select.Trigger>
                         <Select.Portal>
-                            <Select.Content class="dopamine-menu-content" sideOffset={4} align="start">
+                            <Select.Content class="dafhi-menu-content" sideOffset={4} align="start">
                                 {#each presetItems as item (item.value)}
                                     <Select.Item
                                         value={item.value}
                                         label={item.label}
-                                        class="dopamine-menu-item"
+                                        class="dafhi-menu-item"
                                     >
                                         {#snippet children({ selected })}
                                             <span>{item.label}</span>

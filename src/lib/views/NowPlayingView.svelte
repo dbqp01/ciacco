@@ -98,11 +98,11 @@
         const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
         const half = event.clientX < rect.left + rect.width / 2;
         const value = (star - 1) * 2 + (half ? 1 : 2);
-        void appStore.setTrackRatingValue(track, value === track.rating ? 0 : value);
+        void appStore.setTrackRatingValue(track, value === appStore.trackRating(track) ? 0 : value);
     }
 
     function starFill(star: number): number {
-        const rating = track?.rating ?? 0;
+        const rating = appStore.trackRating(track);
         if (rating >= star * 2) return 100;
         if (rating >= star * 2 - 1) return 50;
         return 0;
@@ -458,15 +458,15 @@
                             </div>
                             <button
                                 class="love-btn"
-                                class:loved={track.love === 1}
+                                class:loved={appStore.trackLove(track) === 1}
                                 aria-label="Me gusta"
                                 title="Me gusta"
-                                aria-pressed={track.love === 1}
+                                aria-pressed={appStore.trackLove(track) === 1}
                                 onclick={() => void appStore.toggleTrackLove(track)}
                             >
                                 <Heart
                                     size={20}
-                                    fill={track.love === 1 ? 'currentColor' : 'none'}
+                                    fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'}
                                 />
                             </button>
                         </div>

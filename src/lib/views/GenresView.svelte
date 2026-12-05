@@ -132,7 +132,7 @@
                 </span>
             </button>
 
-            {#if genres.length === 0}
+            {#if genres.length === 0 && !appStore.libraryBusy}
                 <div class="empty-inline">No se encontraron géneros.</div>
             {:else}
                 {#each genres as genre (genre.name)}

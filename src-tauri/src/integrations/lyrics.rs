@@ -15,7 +15,7 @@ use crate::models::{LyricsLine, LyricsResult, LyricsSource, Track};
 pub const LRCLIB_CLIENT_HEADER: &str = concat!(
     "Dafhi/",
     env!("CARGO_PKG_VERSION"),
-    " (https://github.com/dbqp01/dopamine-v2)"
+    " (https://github.com/dbqp01)"
 );
 
 /// HTTP timeout for LRCLIB requests.
@@ -528,7 +528,7 @@ mod tests {
 
     #[tokio::test]
     async fn loads_local_lrc_sidecar_offline() {
-        let dir = std::env::temp_dir().join(format!("dopamine_lrc_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dafhi_lrc_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let audio_path = dir.join("song.flac");
         let lrc_path = dir.join("song.lrc");
@@ -565,8 +565,7 @@ mod tests {
 
     #[test]
     fn reads_utf16_le_lrc_sidecar() {
-        let path =
-            std::env::temp_dir().join(format!("dopamine_lrc_utf16_{}.lrc", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dafhi_lrc_utf16_{}.lrc", std::process::id()));
         let mut bytes = vec![0xFF, 0xFE];
         for unit in "[00:01.00]Hola\n".encode_utf16() {
             bytes.extend_from_slice(&unit.to_le_bytes());

@@ -149,6 +149,19 @@ impl Default for PlaybackState {
     }
 }
 
+/// Cheap polling payload: position and output level without cloning/serializing the
+/// full `Track` on every tick. The full state is only fetched on track/play changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackProgress {
+    pub is_playing: bool,
+    pub is_paused: bool,
+    pub track_id: Option<i64>,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub level: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LyricsLine {

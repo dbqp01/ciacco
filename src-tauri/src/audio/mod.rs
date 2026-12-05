@@ -22,7 +22,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use thiserror::Error;
 
-use crate::models::{EqSettings, PlaybackState, Track};
+use crate::models::{EqSettings, PlaybackProgress, PlaybackState, Track};
 
 use decoder::SymphoniaDecoder;
 use eq::{clamp_bands, soft_clip, TenBandEq, EQ_BAND_COUNT};
@@ -308,6 +308,33 @@ impl AudioEngine {
 
     pub fn get_state(&self) -> AudioResult<PlaybackState> {
         live_state(&self.state, &self.shared)
+    }
+
+    /// Lightweight progress snapshot for the 250 ms UI poll (no `Track` clone).
+    pub fn get_progress(&self) -> AudioResult<PlaybackProgress> {
+        let snapshot = self
+            .state
+            .lock()
+            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
+        let is_playing = snapshot.is_playing;
+        let position_ms = if is_playing && self.shared.stream_active.load(Ordering::Acquire) {
+            let live = self.shared.position_ms();
+            if snapshot.duration_ms > 0 {
+                live.min(snapshot.duration_ms)
+            } else {
+                live
+            }
+        } else {
+            snapshot.position_ms
+        };
+        Ok(PlaybackProgress {
+            is_playing,
+            is_paused: snapshot.is_paused,
+            track_id: snapshot.current_track.as_ref().map(|t| t.id),
+            position_ms,
+            duration_ms: snapshot.duration_ms,
+            level: if is_playing { self.shared.level() } else { 0.0 },
+        })
     }
 }
 
@@ -847,6 +874,7 @@ impl WorkerContext {
     fn handle_stop(&mut self) -> AudioResult<PlaybackState> {
         self.shared.is_playing.store(false, Ordering::Release);
         self.flush_buffers();
+        self.preloaded = None;
         self.shared.played_frames.store(0, Ordering::Release);
         self.written_frames_in_track = 0;
         self.decoded_frames_in_track = 0;

@@ -37,7 +37,7 @@
         </div>
     {:else if artistInfo}
         <div class="artist-layout">
-            <!-- Left column: Large rounded artist photo + real artist name (Dopamine style) -->
+            <!-- Left column: Large rounded artist photo + real artist name (Dafhi style) -->
             <div class="artist-left">
                 <div class="artist-picture">
                     {#if artistInfo.imageUrl && !heroImgFailed}

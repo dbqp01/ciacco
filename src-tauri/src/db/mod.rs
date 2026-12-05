@@ -1,6 +1,6 @@
 //! SQLite database and audio file indexer module (owned by `db-indexer` worker).
 //!
-//! 100% compatible with legacy `Dopamine.db` (Migrations 1–14, `PRAGMA user_version = 14`).
+//! 100% compatible with the legacy schema (Migrations 1–14, `PRAGMA user_version = 14`).
 
 pub mod indexer;
 pub mod playlists;
@@ -48,15 +48,94 @@ pub(crate) struct ExistingTrackIndex {
     pub album_key: String,
 }
 
-/// Resolves the legacy-compatible Dopamine application data directory:
-/// - Windows: `%APPDATA%\Dopamine`
-/// - Linux:   `$XDG_CONFIG_HOME/Dopamine` (fallback `~/.config/Dopamine`)
+/// Resolves the Dafhi application data directory:
+/// - Windows: `%APPDATA%\Dafhi`
+/// - Linux:   `$XDG_CONFIG_HOME/Dafhi` (fallback `~/.config/Dafhi`)
 /// - Android: Tauri `app.path().app_data_dir()` is preferred via `Database::open_at`
 pub fn default_app_data_dir() -> PathBuf {
     dirs::config_dir()
         .or_else(dirs::data_dir)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("Dopamine")
+        .join("Dafhi")
+}
+
+/// Old on-disk names, kept only to migrate existing installs; never used for new data.
+/// The legacy directory may also belong to the original upstream app, so it is read,
+/// never moved or deleted.
+const LEGACY_APP_DIR: &str = "Dopamine";
+const LEGACY_DB_FILE: &str = "Dopamine.db";
+const DB_FILE: &str = "Dafhi.db";
+
+/// One-time copy from the legacy directory/file names into the `Dafhi` layout.
+/// A no-op once `Dafhi.db` exists or when no legacy install is found.
+pub fn migrate_legacy_layout(app_data_dir: &Path) {
+    migrate_legacy_layout_with_music(app_data_dir, default_music_dir().as_deref());
+}
+
+fn migrate_legacy_layout_with_music(app_data_dir: &Path, music_dir: Option<&Path>) {
+    if app_data_dir.join(DB_FILE).exists() {
+        return;
+    }
+
+    if let Some(parent) = app_data_dir.parent() {
+        let legacy_dir = parent.join(LEGACY_APP_DIR);
+        let legacy_db = legacy_dir.join(LEGACY_DB_FILE);
+        if legacy_db.is_file() {
+            let _ = fs::create_dir_all(app_data_dir);
+            let new_db = app_data_dir.join(DB_FILE);
+            // A consistent snapshot even if the legacy app is running and writing its WAL.
+            let snapshot =
+                Connection::open_with_flags(&legacy_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .and_then(|conn| {
+                        conn.execute("VACUUM INTO ?1", [new_db.to_string_lossy().as_ref()])?;
+                        Ok(())
+                    });
+            if snapshot.is_err() {
+                let _ = fs::copy(&legacy_db, &new_db);
+                for suffix in ["-wal", "-shm"] {
+                    let _ = fs::copy(
+                        legacy_dir.join(format!("{LEGACY_DB_FILE}{suffix}")),
+                        app_data_dir.join(format!("{DB_FILE}{suffix}")),
+                    );
+                }
+            }
+            let _ = fs::copy(
+                legacy_dir.join("v2-settings.json"),
+                app_data_dir.join("v2-settings.json"),
+            );
+            for folder in ["CoverArt", "ArtistArt"] {
+                copy_dir(
+                    &legacy_dir.join("Cache").join(folder),
+                    &app_data_dir.join("Cache").join(folder),
+                );
+            }
+        }
+    }
+
+    if let Some(music_dir) = music_dir {
+        let legacy_playlists = music_dir.join(LEGACY_APP_DIR).join("Playlists");
+        let new_playlists = music_dir.join("Dafhi").join("Playlists");
+        if !new_playlists.exists() && legacy_playlists.is_dir() {
+            copy_dir(&legacy_playlists, &new_playlists);
+        }
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    if !from.is_dir() {
+        return;
+    }
+    let _ = fs::create_dir_all(to);
+    if let Ok(entries) = fs::read_dir(from) {
+        for entry in entries.flatten() {
+            let dest = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_dir(&entry.path(), &dest);
+            } else {
+                let _ = fs::copy(entry.path(), dest);
+            }
+        }
+    }
 }
 
 /// Resolves the default user music folder, checking `/storage/emulated/0/Music` on Android
@@ -74,7 +153,7 @@ pub fn default_music_dir() -> Option<PathBuf> {
     })
 }
 
-/// Manages the SQLite `Dopamine.db` connection, queries, playlists, and v2
+/// Manages the SQLite `Dafhi.db` connection, queries, playlists, and v2
 /// settings JSON.
 #[derive(Clone)]
 pub struct Database {
@@ -84,16 +163,16 @@ pub struct Database {
 }
 
 impl Database {
-    /// Opens `<app_data_dir>/Dopamine.db` with default playlists dir.
+    /// Opens `<app_data_dir>/Dafhi.db` with default playlists dir.
     pub fn open_at(app_data_dir: PathBuf) -> DbResult<Self> {
         let playlists_dir = default_playlists_dir(&app_data_dir);
         Self::open_at_with_playlists(app_data_dir, playlists_dir)
     }
 
-    /// Opens `<app_data_dir>/Dopamine.db` with an explicit playlists directory.
+    /// Opens `<app_data_dir>/Dafhi.db` with an explicit playlists directory.
     pub fn open_at_with_playlists(app_data_dir: PathBuf, playlists_dir: PathBuf) -> DbResult<Self> {
         fs::create_dir_all(&app_data_dir)?;
-        let db_path = app_data_dir.join("Dopamine.db");
+        let db_path = app_data_dir.join("Dafhi.db");
         let conn = Connection::open(&db_path)?;
         initialize_database(&conn)?;
         Ok(Self {
@@ -103,7 +182,7 @@ impl Database {
         })
     }
 
-    /// Opens an in-memory SQLite database initialized with the legacy `Dopamine.db` schema.
+    /// Opens an in-memory SQLite database initialized with the legacy schema.
     pub fn open_in_memory(app_data_dir: PathBuf, playlists_dir: PathBuf) -> DbResult<Self> {
         let conn = Connection::open_in_memory()?;
         initialize_database(&conn)?;

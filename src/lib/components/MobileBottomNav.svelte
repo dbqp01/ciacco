@@ -48,10 +48,21 @@
             height: calc(var(--mobile-nav-height) + var(--safe-bottom));
             padding-bottom: var(--safe-bottom);
             background: color-mix(in srgb, var(--bg-footer) 72%, transparent);
-            backdrop-filter: blur(18px) saturate(1.15);
             border-top: 1px solid var(--border-subtle);
             flex-shrink: 0;
             z-index: 50;
+        }
+
+        @media (hover: hover) and (pointer: fine) {
+            .mobile-bottom-nav {
+                backdrop-filter: blur(18px) saturate(1.15);
+            }
+        }
+
+        @media (hover: none) {
+            .mobile-bottom-nav {
+                background: color-mix(in srgb, var(--bg-footer) 94%, transparent);
+            }
         }
 
         .m-nav-indicator {

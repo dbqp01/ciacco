@@ -1,10 +1,10 @@
 //! External integrations module (owned by `integrations` worker).
 //!
 //! Responsibilities:
-//! - Discord Rich Presence (`discord-rich-presence` with legacy Client ID `826521040275636325`)
+//! - Discord Rich Presence (`discord-rich-presence`)
 //!   plus Deezer album cover URL lookup with in-memory LRU/TTL cache.
 //! - Synced lyrics via local `.lrc` sidecar + LRCLIB (`https://lrclib.net/api`, header
-//!   `Lrclib-Client: Dafhi/<version> (https://github.com/dbqp01/dopamine-v2)`) + `.lrc` auto-save.
+//!   `Lrclib-Client: Dafhi/<version> (https://github.com/dbqp01)`) + `.lrc` auto-save.
 //! - Artist Info via Deezer profile/related artists + Wikipedia biography + 14-day local JSON cache.
 //! - Album cover dominant accent color extraction (`image`).
 
@@ -22,9 +22,8 @@ use crate::integrations::artist_info::ArtistInfoCache;
 use crate::integrations::discord::DiscordPresence;
 use crate::models::{ArtistInfo, LyricsResult, Track};
 
-/// Legacy Discord Application Client ID (Dopamine's; Discord shows that app
-/// name until a Dafhi app ID is registered).
-pub const DISCORD_CLIENT_ID: &str = "826521040275636325";
+/// Dafhi's Discord Application Client ID (registered app name: Dafhi).
+pub const DISCORD_CLIENT_ID: &str = "1578858998046785639";
 
 /// LRCLIB API base URL.
 pub const LRCLIB_BASE_URL: &str = "https://lrclib.net/api";

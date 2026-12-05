@@ -17,7 +17,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const USER_AGENT: &str = concat!(
     "Dafhi/",
     env!("CARGO_PKG_VERSION"),
-    " (https://github.com/dbqp01/dopamine-v2)"
+    " (https://github.com/dbqp01)"
 );
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,7 +31,7 @@ struct ArtistCacheFile {
     entries: HashMap<String, CachedArtistEntry>,
 }
 
-/// Persistent JSON cache for artist info (`<appData>/Dopamine/Cache/artist-info-cache.json`).
+/// Persistent JSON cache for artist info (`<appData>/Dafhi/Cache/artist-info-cache.json`).
 pub struct ArtistInfoCache {
     path: PathBuf,
     max_entries: usize,
@@ -530,7 +530,7 @@ mod tests {
 
     fn temp_cache_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
-            "dopamine_artist_cache_{}_{}.json",
+            "dafhi_artist_cache_{}_{}.json",
             name,
             std::process::id()
         ))

@@ -54,7 +54,7 @@ use crate::db::{Database, Indexer};
 use crate::integrations::Integrations;
 use crate::models::{
     Album, AppSettings, Artist, ArtistInfo, DirectoryEntry, DirectoryListing, EqSettings, Folder,
-    Genre, LyricsResult, PlaybackState, Playlist, Track,
+    Genre, LyricsResult, PlaybackProgress, PlaybackState, Playlist, Track,
 };
 
 pub struct AppState {
@@ -173,22 +173,34 @@ fn record_track_skip(state: State<'_, AppState>, track_id: i64) -> Result<(), St
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn get_recently_played(state: State<'_, AppState>, limit: usize) -> Result<Vec<Track>, String> {
-    state
-        .db
-        .get_recently_played(limit)
+#[tauri::command(async)]
+async fn get_recently_played(
+    state: State<'_, AppState>,
+    limit: usize,
+) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_recently_played(limit))
+        .await
+        .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn get_most_played(state: State<'_, AppState>, limit: usize) -> Result<Vec<Track>, String> {
-    state.db.get_most_played(limit).map_err(|e| e.to_string())
+#[tauri::command(async)]
+async fn get_most_played(state: State<'_, AppState>, limit: usize) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_most_played(limit))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn get_loved_tracks(state: State<'_, AppState>) -> Result<Vec<Track>, String> {
-    state.db.get_loved_tracks().map_err(|e| e.to_string())
+#[tauri::command(async)]
+async fn get_loved_tracks(state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_loved_tracks())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 // --- Audio Engine IPC commands ---
@@ -219,7 +231,11 @@ fn seek_playback(state: State<'_, AppState>, position_ms: u64) -> Result<Playbac
 }
 
 #[tauri::command]
-fn set_volume(state: State<'_, AppState>, volume: f32) -> Result<PlaybackState, String> {
+fn set_volume(
+    state: State<'_, AppState>,
+    volume: f32,
+    persist: Option<bool>,
+) -> Result<PlaybackState, String> {
     let clamped = crate::audio::sanitize_volume(volume);
     let playback = state.audio.set_volume(clamped).map_err(|e| e.to_string())?;
 
@@ -229,8 +245,10 @@ fn set_volume(state: State<'_, AppState>, volume: f32) -> Result<PlaybackState, 
         .map_err(|_| "Settings lock poisoned".to_string())?;
     if (guard.volume - clamped).abs() > f32::EPSILON {
         guard.volume = clamped;
-        if let Err(err) = state.db.save_settings(&guard) {
-            log::warn!("Failed to persist volume setting: {err}");
+        if persist.unwrap_or(true) {
+            if let Err(err) = state.db.save_settings(&guard) {
+                log::warn!("Failed to persist volume setting: {err}");
+            }
         }
     }
 
@@ -245,6 +263,11 @@ fn preload_next_track(state: State<'_, AppState>, track: Option<Track>) -> Resul
 #[tauri::command]
 fn get_playback_state(state: State<'_, AppState>) -> Result<PlaybackState, String> {
     state.audio.get_state().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_playback_progress(state: State<'_, AppState>) -> Result<PlaybackProgress, String> {
+    state.audio.get_progress().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -348,6 +371,7 @@ fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 fn update_settings(
     state: State<'_, AppState>,
     mut settings: AppSettings,
+    persist: Option<bool>,
 ) -> Result<AppSettings, String> {
     settings.volume = crate::audio::sanitize_volume(settings.volume);
     settings.crossfade_seconds = settings.crossfade_seconds.min(10);
@@ -361,10 +385,12 @@ fn update_settings(
         (guard.volume - settings.volume).abs() > f32::EPSILON
     };
 
-    state
-        .db
-        .save_settings(&settings)
-        .map_err(|e| e.to_string())?;
+    if persist.unwrap_or(true) {
+        state
+            .db
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+    }
 
     state.audio.set_equalizer(settings.equalizer.clone());
     state.audio.set_crossfade(settings.crossfade_seconds);
@@ -809,6 +835,7 @@ pub fn run() {
             let _ = APP_HANDLE.set(app.handle().clone());
             let app_data_dir = resolve_app_data_dir(app);
             let _ = APP_DATA_DIR.set(app_data_dir.clone());
+            crate::db::migrate_legacy_layout(&app_data_dir);
             let db = Database::open_at(app_data_dir.clone()).map_err(|err| {
                 log::error!("Failed to initialize Dafhi database handle: {err}");
                 err
@@ -894,6 +921,7 @@ pub fn run() {
             set_volume,
             preload_next_track,
             get_playback_state,
+            get_playback_progress,
             get_equalizer,
             get_lyrics,
             get_artist_info,
