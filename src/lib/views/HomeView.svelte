@@ -81,13 +81,6 @@
         return out;
     });
 
-    function shuffleAll() {
-        if (appStore.tracks.length === 0) return;
-        const idx = Math.floor(Math.random() * appStore.tracks.length);
-        if (!appStore.playback.isShuffled) appStore.toggleShuffle();
-        void appStore.playTracks(appStore.tracks, idx);
-    }
-
     function playFavorites() {
         if (lovedTracks.length === 0) return;
         void appStore.playTracks(lovedTracks, 0);
@@ -96,11 +89,6 @@
     function playLead() {
         if (currentTrack) void appStore.togglePlayPause();
         else void appStore.playTracks(recentTracks, 0);
-    }
-
-    function playAlbum(album: Album) {
-        const list = appStore.tracksByAlbumKey.get(album.albumKey) ?? [];
-        if (list.length > 0) void appStore.playTracks(list, 0);
     }
 
     function scrollRail(e: MouseEvent, dir: -1 | 1) {
@@ -134,6 +122,7 @@
                     onclick={() => void appStore.playTracks(list, i)}
                     oncontextmenu={(e) => appStore.openTrackContextMenu(e, track, list)}
                     onkeydown={(e) => {
+                        if (e.target !== e.currentTarget) return;
                         if (e.key === 'Enter') void appStore.playTracks(list, i);
                     }}
                 >
@@ -202,7 +191,7 @@
                 <div class="empty-copy">
                     <h2 class="empty-title">Tu música, tu biblioteca</h2>
                     <p class="empty-lede">
-                        Indícale a Dopamine las carpetas donde vive tu música. Lee las etiquetas que
+                        Indícale a Dafhi las carpetas donde vive tu música. Lee las etiquetas que
                         ya tienes, arma las portadas y guarda la cola donde la dejaste.
                     </p>
                     <button class="btn-primary accent-transition" onclick={() => appStore.setSection('folders')}>
@@ -267,7 +256,11 @@
                                 {/if}
                             </button>
                         {/if}
-                        <button class="btn-ghost" disabled={appStore.tracks.length === 0} onclick={shuffleAll}>
+                        <button
+                            class="btn-ghost"
+                            disabled={appStore.tracks.length === 0}
+                            onclick={() => appStore.shufflePlay(appStore.tracks)}
+                        >
                             <Shuffle size={16} />
                             <span>Todo aleatorio</span>
                         </button>
@@ -284,7 +277,7 @@
                 <section class="quick-grid" aria-label="Selección rápida">
                     {#each quickAlbums as album (album.albumKey)}
                         {@const isCurrent = currentTrack?.albumKey === album.albumKey}
-                        <button class="quick-tile" class:current={isCurrent} onclick={() => playAlbum(album)}>
+                        <button class="quick-tile" class:current={isCurrent} onclick={() => appStore.playAlbum(album)}>
                             <CoverArt artworkId={album.artworkId} alt={album.title} size={56} rounded="sm" />
                             <span class="quick-title">{album.title}</span>
                             {#if isCurrent}
@@ -329,6 +322,7 @@
                                 onclick={() => void appStore.playTracks(lovedTracks, i)}
                                 oncontextmenu={(e) => appStore.openTrackContextMenu(e, track, lovedTracks)}
                                 onkeydown={(e) => {
+                                    if (e.target !== e.currentTarget) return;
                                     if (e.key === 'Enter') void appStore.playTracks(lovedTracks, i);
                                 }}
                             >
@@ -1007,6 +1001,13 @@
         }
     }
 
+    @media (max-width: 1000px) {
+        .head-tools {
+            display: flex;
+            flex-shrink: 0;
+        }
+    }
+
     @media (max-width: 768px) {
         .home-view {
             padding: 12px 16px 28px;
@@ -1038,11 +1039,6 @@
         .library-summary {
             font-size: 12px;
             gap: 2px 12px;
-        }
-
-        .head-tools {
-            display: flex;
-            flex-shrink: 0;
         }
 
         .lead {

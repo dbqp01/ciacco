@@ -26,16 +26,17 @@ pub fn emit_media_control_action(action: &str) {
     }
 }
 
-/// Logs to stderr in dev; in release (no console) also to `<app data>/logs/dopamine-v2.log`,
-/// keeping the previous run as `dopamine-v2.old.log`.
+/// Logs to stderr in dev; in release (no console) also to `<app data>/logs/dafhi.log`,
+/// keeping the previous run as `dafhi.old.log`.
 fn init_logging() {
-    let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    let mut builder =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
     #[cfg(all(not(debug_assertions), not(target_os = "android")))]
     {
         let dir = crate::db::default_app_data_dir().join("logs");
-        let path = dir.join("dopamine-v2.log");
+        let path = dir.join("dafhi.log");
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::rename(&path, dir.join("dopamine-v2.old.log"));
+        let _ = std::fs::rename(&path, dir.join("dafhi.old.log"));
         if let Ok(file) = std::fs::File::create(&path) {
             builder.target(env_logger::Target::Pipe(Box::new(file)));
         }
@@ -91,7 +92,10 @@ async fn index_library(state: State<'_, AppState>) -> Result<usize, String> {
 }
 
 #[tauri::command]
-async fn get_tracks(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Track>, String> {
+async fn get_tracks(
+    state: State<'_, AppState>,
+    search: Option<String>,
+) -> Result<Vec<Track>, String> {
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || db.get_tracks(search.as_deref()))
         .await
@@ -100,7 +104,10 @@ async fn get_tracks(state: State<'_, AppState>, search: Option<String>) -> Resul
 }
 
 #[tauri::command]
-async fn get_albums(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Album>, String> {
+async fn get_albums(
+    state: State<'_, AppState>,
+    search: Option<String>,
+) -> Result<Vec<Album>, String> {
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || db.get_albums(search.as_deref()))
         .await
@@ -109,7 +116,10 @@ async fn get_albums(state: State<'_, AppState>, search: Option<String>) -> Resul
 }
 
 #[tauri::command]
-async fn get_artists(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Artist>, String> {
+async fn get_artists(
+    state: State<'_, AppState>,
+    search: Option<String>,
+) -> Result<Vec<Artist>, String> {
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || db.get_artists(search.as_deref()))
         .await
@@ -132,11 +142,7 @@ async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, Stri
 }
 
 #[tauri::command]
-fn set_track_rating(
-    state: State<'_, AppState>,
-    track_id: i64,
-    rating: i32,
-) -> Result<(), String> {
+fn set_track_rating(state: State<'_, AppState>, track_id: i64, rating: i32) -> Result<(), String> {
     state
         .db
         .set_track_rating(track_id, rating)
@@ -177,10 +183,7 @@ fn get_recently_played(state: State<'_, AppState>, limit: usize) -> Result<Vec<T
 
 #[tauri::command]
 fn get_most_played(state: State<'_, AppState>, limit: usize) -> Result<Vec<Track>, String> {
-    state
-        .db
-        .get_most_played(limit)
-        .map_err(|e| e.to_string())
+    state.db.get_most_played(limit).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -293,12 +296,11 @@ fn extract_accent_color(
 ) -> Result<Option<String>, String> {
     let cover_art_dir = state.db.cover_art_dir();
     let folders = state.db.get_folders().map_err(|e| e.to_string())?;
-    let allowed = crate::db::schema::is_path_under_folder(
-        &artwork_path,
-        &cover_art_dir.to_string_lossy(),
-    ) || folders
-        .iter()
-        .any(|folder| crate::db::schema::is_path_under_folder(&artwork_path, &folder.path));
+    let allowed =
+        crate::db::schema::is_path_under_folder(&artwork_path, &cover_art_dir.to_string_lossy())
+            || folders
+                .iter()
+                .any(|folder| crate::db::schema::is_path_under_folder(&artwork_path, &folder.path));
     if !allowed {
         return Err("Artwork path is outside the cover art cache and library folders".to_string());
     }
@@ -653,7 +655,12 @@ struct TrayItems {
 
 /// Called by the frontend on every track/play-state change.
 #[tauri::command]
-fn update_tray(app: tauri::AppHandle, title: Option<String>, artist: Option<String>, playing: bool) {
+fn update_tray(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    artist: Option<String>,
+    playing: bool,
+) {
     #[cfg(not(target_os = "android"))]
     {
         let label = match (&title, &artist) {
@@ -669,11 +676,19 @@ fn update_tray(app: tauri::AppHandle, title: Option<String>, artist: Option<Stri
                 label.clone()
             };
             let _ = items.now_playing.set_text(short);
-            let _ = items.play_pause.set_text(if playing { "Pausar" } else { "Reproducir" });
+            let _ = items
+                .play_pause
+                .set_text(if playing { "Pausar" } else { "Reproducir" });
         }
         if let Some(tray) = app.tray_by_id("main") {
-            let tip = if title.is_some() { format!("Dopamine
-{label}") } else { "Dopamine".into() };
+            let tip = if title.is_some() {
+                format!(
+                    "Dafhi
+{label}"
+                )
+            } else {
+                "Dafhi".into()
+            };
             // Windows caps tray tooltips at 127 chars.
             let _ = tray.set_tooltip(Some(tip.chars().take(127).collect::<String>()));
         }
@@ -697,7 +712,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let prev_item = MenuItem::with_id(app, "prev", "Anterior", true, None::<&str>)?;
     let play_pause = MenuItem::with_id(app, "toggle", "Reproducir", true, None::<&str>)?;
     let next_item = MenuItem::with_id(app, "next", "Siguiente", true, None::<&str>)?;
-    let show_item = MenuItem::with_id(app, "show", "Mostrar Dopamine", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", "Mostrar Dafhi", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -712,12 +727,15 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             &quit_item,
         ],
     )?;
-    app.manage(TrayItems { now_playing, play_pause });
+    app.manage(TrayItems {
+        now_playing,
+        play_pause,
+    });
 
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("Dopamine")
+        .tooltip("Dafhi")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
             // The frontend owns the queue; "ui-toggle" runs its full play/pause (incl. restored sessions).
@@ -792,7 +810,7 @@ pub fn run() {
             let app_data_dir = resolve_app_data_dir(app);
             let _ = APP_DATA_DIR.set(app_data_dir.clone());
             let db = Database::open_at(app_data_dir.clone()).map_err(|err| {
-                log::error!("Failed to initialize Dopamine database handle: {err}");
+                log::error!("Failed to initialize Dafhi database handle: {err}");
                 err
             })?;
 
@@ -891,7 +909,7 @@ pub fn run() {
             update_tray,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Dopamine");
+        .expect("error while running Dafhi");
 }
 
 #[cfg(test)]
@@ -900,10 +918,8 @@ mod tests {
 
     #[test]
     fn list_directory_entries_sorts_subdirs_skips_hidden_and_files() {
-        let base = std::env::temp_dir().join(format!(
-            "dopamine-folder-picker-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("dafhi-folder-picker-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("Syncthing").join("Lossless")).unwrap();
         std::fs::create_dir_all(base.join("ambient")).unwrap();

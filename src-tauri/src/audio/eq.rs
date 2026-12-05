@@ -192,7 +192,8 @@ impl TenBandEq {
     fn recompute_coeffs(&mut self) {
         let mut all_flat = true;
         for i in 0..EQ_BAND_COUNT {
-            let c = BiquadCoeffs::peaking(EQ_FREQUENCIES[i], self.sample_rate, EQ_Q, self.bands_db[i]);
+            let c =
+                BiquadCoeffs::peaking(EQ_FREQUENCIES[i], self.sample_rate, EQ_Q, self.bands_db[i]);
             if !c.bypass {
                 all_flat = false;
             }
@@ -361,9 +362,19 @@ mod tests {
         eq.process_interleaved(&mut sine, 2);
         let tail = &sine[sine.len() / 2..];
         let left_peak = tail.iter().step_by(2).fold(0.0_f32, |m, s| m.max(s.abs()));
-        let right_peak = tail.iter().skip(1).step_by(2).fold(0.0_f32, |m, s| m.max(s.abs()));
-        assert!(left_peak > 0.01, "left channel muted after NaN: peak {left_peak}");
-        assert!(right_peak > 0.01, "right channel muted after NaN: peak {right_peak}");
+        let right_peak = tail
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(
+            left_peak > 0.01,
+            "left channel muted after NaN: peak {left_peak}"
+        );
+        assert!(
+            right_peak > 0.01,
+            "right channel muted after NaN: peak {right_peak}"
+        );
     }
 
     #[test]

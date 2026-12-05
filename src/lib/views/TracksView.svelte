@@ -11,12 +11,12 @@
         Plus,
         Shuffle,
     } from 'lucide-svelte';
-    import { onMount, untrack } from 'svelte';
+    import { untrack } from 'svelte';
     import { formatDuration, formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import EmptyState from '../components/EmptyState.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
-    import { isMobileViewport } from '../mobile';
+    import { mobileViewport } from '../mobile.svelte';
     import { appStore } from '../stores/app.svelte';
 
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -25,21 +25,10 @@
     let sortKey = $state<SortKey>('title');
     let sortDir = $state<'asc' | 'desc'>('asc');
     let scrollEl = $state<HTMLDivElement | null>(null);
-    let isMobile = $state(isMobileViewport());
+    let isMobile = $derived(mobileViewport.current);
 
     const ROW_DESKTOP = 56;
     const ROW_MOBILE = 64;
-
-    onMount(() => {
-        if (typeof window === 'undefined' || !window.matchMedia) return;
-        const mq = window.matchMedia('(max-width: 768px)');
-        isMobile = mq.matches;
-        const handler = (e: MediaQueryListEvent) => {
-            isMobile = e.matches;
-        };
-        mq.addEventListener('change', handler);
-        return () => mq.removeEventListener('change', handler);
-    });
 
     let sortedTracks = $derived.by(() => {
         const list = [...appStore.filteredTracks];
@@ -114,12 +103,6 @@
         }
     }
 
-    function playShuffled() {
-        if (sortedTracks.length === 0) return;
-        const idx = Math.floor(Math.random() * sortedTracks.length);
-        if (!appStore.playback.isShuffled) appStore.toggleShuffle();
-        void appStore.playTracks(sortedTracks, idx);
-    }
 </script>
 
 {#snippet sortBtn(key: SortKey, label: string, right = false)}
@@ -149,7 +132,11 @@
                 >
                     <Play size={20} fill="currentColor" />
                 </button>
-                <button class="shuffle-btn" title="Todo aleatorio" onclick={playShuffled}>
+                <button
+                    class="shuffle-btn"
+                    title="Todo aleatorio"
+                    onclick={() => appStore.shufflePlay(sortedTracks)}
+                >
                     <Shuffle size={16} />
                     <span>Aleatorio</span>
                 </button>
@@ -203,6 +190,7 @@
                         style="height: {row.size}px; transform: translate3d(0, {row.start}px, 0);"
                         role="button"
                         tabindex="0"
+                        aria-current={isCurrent ? 'true' : undefined}
                         onclick={() => void appStore.playTracks(sortedTracks, row.index)}
                         oncontextmenu={(e) =>
                             appStore.openTrackContextMenu(e, track, sortedTracks)}

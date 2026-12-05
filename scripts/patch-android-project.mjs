@@ -120,7 +120,7 @@ function patchKotlinSources() {
 
     const existingMain = fs.readFileSync(mainActivityPath, 'utf8');
     const pkgMatch = existingMain.match(/^\s*package\s+([A-Za-z0-9_.]+)/m);
-    const packageName = pkgMatch ? pkgMatch[1] : 'com.digimezzo.dopamine';
+    const packageName = pkgMatch ? pkgMatch[1] : 'com.dbqp01.dafhi';
     const packageDir = path.dirname(mainActivityPath);
 
     const servicePath = path.join(packageDir, 'PlaybackForegroundService.kt');
@@ -153,7 +153,7 @@ import java.io.File
 
 class PlaybackForegroundService : Service() {
     companion object {
-        const val CHANNEL_ID = "dopamine_playback_channel"
+        const val CHANNEL_ID = "dafhi_playback_channel"
         const val NOTIFICATION_ID = 1001
 
         const val ACTION_UPDATE = "${packageName}.ACTION_UPDATE_PLAYBACK"
@@ -255,7 +255,7 @@ class PlaybackForegroundService : Service() {
     private var hasAudioFocus = false
     private var noisyReceiverRegistered = false
 
-    private var currentTitle = "Dopamine"
+    private var currentTitle = "Dafhi"
     private var currentArtist = ""
     private var currentAlbum = ""
     private var currentArtworkPath = ""
@@ -313,7 +313,7 @@ class PlaybackForegroundService : Service() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
         try {
-            val session = MediaSession(this, "DopamineMediaSession")
+            val session = MediaSession(this, "DafhiMediaSession")
             session.setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
                     pausedByTransientFocusLoss = false
@@ -382,7 +382,7 @@ class PlaybackForegroundService : Service() {
         }
 
         if (intent != null && intent.hasExtra(EXTRA_IS_PLAYING)) {
-            currentTitle = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Dopamine"
+            currentTitle = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Dafhi"
             currentArtist = intent.getStringExtra(EXTRA_ARTIST) ?: ""
             currentAlbum = intent.getStringExtra(EXTRA_ALBUM) ?: ""
             currentArtworkPath = intent.getStringExtra(EXTRA_ARTWORK_PATH) ?: ""
@@ -616,7 +616,7 @@ class PlaybackForegroundService : Service() {
 
         builder
             .setContentTitle(currentTitle)
-            .setContentText(currentArtist.ifBlank { currentAlbum.ifBlank { "Dopamine" } })
+            .setContentText(currentArtist.ifBlank { currentAlbum.ifBlank { "Dafhi" } })
             .setSubText(currentAlbum.takeIf { it.isNotBlank() && currentArtist.isNotBlank() })
             .setSmallIcon(applicationInfo.icon)
             .setContentIntent(contentIntent)
@@ -686,7 +686,7 @@ class PlaybackForegroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Dopamine Playback",
+                "Dafhi Playback",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "Media playback controls and background audio persistence"

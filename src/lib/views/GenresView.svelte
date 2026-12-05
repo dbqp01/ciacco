@@ -1,11 +1,11 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
-    import { ArrowLeft, ChevronRight, Heart, MoreVertical, Play, Shuffle } from 'lucide-svelte';
-    import { onMount, untrack } from 'svelte';
-    import { formatAlbumArtist, formatDuration, formatTrackArtist } from '../api';
+    import { ArrowLeft, ChevronRight, Play, Shuffle } from 'lucide-svelte';
+    import { untrack } from 'svelte';
+    import { formatAlbumArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
-    import PlayingBars from '../components/PlayingBars.svelte';
-    import { isMobileViewport } from '../mobile';
+    import TrackRow from '../components/TrackRow.svelte';
+    import { mobileViewport } from '../mobile.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Album, Track } from '../types';
 
@@ -13,19 +13,8 @@
 
     let selectedAlbumKey = $state<string | null>(null);
     let mobileDetailOpen = $state(Boolean(appStore.selectedGenreName));
-    let isMobile = $state(isMobileViewport());
+    let isMobile = $derived(mobileViewport.current);
     let trackScrollEl = $state<HTMLDivElement | null>(null);
-
-    onMount(() => {
-        if (typeof window === 'undefined' || !window.matchMedia) return;
-        const mq = window.matchMedia('(max-width: 768px)');
-        isMobile = mq.matches;
-        const handler = (e: MediaQueryListEvent) => {
-            isMobile = e.matches;
-        };
-        mq.addEventListener('change', handler);
-        return () => mq.removeEventListener('change', handler);
-    });
 
     let genres = $derived(appStore.filteredGenres);
 
@@ -119,13 +108,6 @@
         appStore.selectedGenreName = name;
         selectedAlbumKey = null;
         if (openDetail) mobileDetailOpen = true;
-    }
-
-    function playShuffled(list: Track[]) {
-        if (list.length === 0) return;
-        const idx = Math.floor(Math.random() * list.length);
-        if (!appStore.playback.isShuffled) appStore.toggleShuffle();
-        void appStore.playTracks(list, idx);
     }
 </script>
 
@@ -270,7 +252,7 @@
                         class="mini-icon"
                         title="Aleatorio"
                         aria-label="Reproducir canciones en aleatorio"
-                        onclick={() => playShuffled(visibleTracks)}
+                        onclick={() => appStore.shufflePlay(visibleTracks)}
                     >
                         <Shuffle size={13} />
                     </button>
@@ -288,60 +270,16 @@
                 >
                     {#each $trackVirtualizer.getVirtualItems().filter((r) => r.index < visibleTracks.length) as row (row.key)}
                         {@const track = visibleTracks[row.index]}
-                        {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
-                        <div
-                            class="track-row"
-                            class:current={isCurrent}
+                        <TrackRow
+                            virtualized
+                            {track}
+                            index={row.index}
+                            list={visibleTracks}
+                            number={track.trackNumber > 0 ? track.trackNumber : row.index + 1}
+                            isCurrent={appStore.playback.currentTrack?.id === track.id}
+                            paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
                             style="height: {row.size}px; transform: translate3d(0, {row.start}px, 0);"
-                            role="button"
-                            tabindex="0"
-                            onclick={() => void appStore.playTracks(visibleTracks, row.index)}
-                            oncontextmenu={(e) =>
-                                appStore.openTrackContextMenu(e, track, visibleTracks)}
-                            onkeydown={(e) => {
-                                if (e.target !== e.currentTarget) return;
-                                if (e.key === 'Enter') {
-                                    void appStore.playTracks(visibleTracks, row.index);
-                                }
-                            }}
-                        >
-                            <span class="t-num tabular-num">
-                                {#if isCurrent}
-                                    <PlayingBars
-                                        paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
-                                    />
-                                {:else}
-                                    {track.trackNumber > 0 ? track.trackNumber : row.index + 1}
-                                {/if}
-                            </span>
-                            <div class="t-info">
-                                <div class="t-title truncate">{track.title || track.fileName}</div>
-                                <div class="t-sub truncate">{formatTrackArtist(track)}</div>
-                            </div>
-                            <button
-                                class="love-btn"
-                                class:loved={track.love === 1}
-                                aria-label={track.love === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}
-                                onclick={(e) => {
-                                    e.stopPropagation();
-                                    void appStore.toggleTrackLove(track);
-                                }}
-                            >
-                                <Heart
-                                    size={13}
-                                    fill={track.love === 1 ? 'currentColor' : 'none'}
-                                />
-                            </button>
-                            <span class="t-dur tabular-num">{formatDuration(track.durationMs)}</span>
-                            <button
-                                class="mobile-more-btn"
-                                aria-label="Opciones de la canción"
-                                onclick={(e) =>
-                                    appStore.openTrackContextMenu(e, track, visibleTracks)}
-                            >
-                                <MoreVertical size={16} />
-                            </button>
-                        </div>
+                        />
                     {/each}
                 </div>
             </div>
@@ -545,86 +483,6 @@
         width: 100%;
     }
 
-    .track-row {
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 100%;
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 0 8px;
-        border-radius: var(--radius-sm);
-        cursor: pointer;
-        contain: layout style paint;
-        will-change: transform;
-    }
-
-    .track-row:hover {
-        background: var(--bg-hover);
-    }
-
-    .track-row.current {
-        background: var(--accent-color-subtle);
-    }
-
-    .track-row.current .t-title,
-    .track-row.current .t-num {
-        color: var(--accent-text);
-        font-weight: 600;
-    }
-
-    .t-num {
-        width: 24px;
-        text-align: right;
-        font-size: 11.5px;
-        color: var(--text-muted);
-        flex-shrink: 0;
-    }
-
-    .t-info {
-        flex: 1;
-        min-width: 0;
-    }
-
-    .t-title {
-        font-size: 13px;
-        font-weight: 500;
-        color: var(--text-primary);
-    }
-
-    .t-sub {
-        font-size: 11.5px;
-        color: var(--text-muted);
-    }
-
-    .love-btn {
-        width: 24px;
-        height: 24px;
-        border-radius: var(--radius-sm);
-        display: grid;
-        place-items: center;
-        color: var(--text-muted);
-        opacity: 0;
-        flex-shrink: 0;
-    }
-
-    .track-row:hover .love-btn,
-    .track-row:focus-within .love-btn,
-    .love-btn.loved {
-        opacity: 1;
-    }
-
-    .love-btn.loved {
-        color: var(--color-love, #f43f5e);
-    }
-
-    .t-dur {
-        font-size: 11.5px;
-        color: var(--text-muted);
-        flex-shrink: 0;
-    }
-
     .empty-inline {
         padding: 28px 12px;
         text-align: center;
@@ -640,7 +498,6 @@
     }
 
     .mobile-back-bar,
-    .mobile-more-btn,
     :global(.mobile-chevron) {
         display: none;
     }
@@ -751,21 +608,6 @@
         .mini-icon {
             width: 36px;
             height: 36px;
-        }
-
-        .t-num,
-        .love-btn {
-            display: none;
-        }
-
-        .mobile-more-btn {
-            display: grid;
-            place-items: center;
-            width: 44px;
-            height: 44px;
-            border-radius: 50%;
-            color: var(--text-muted);
-            flex-shrink: 0;
         }
     }
 </style>

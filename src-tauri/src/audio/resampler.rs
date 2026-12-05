@@ -282,8 +282,16 @@ mod tests {
         r.process(&frame, &mut out);
 
         assert_eq!(out.len(), 2);
-        assert!((out[0] - (0.1 + 0.5 * 0.4)).abs() < 1e-6, "left = {}", out[0]);
-        assert!((out[1] - (0.2 + 0.5 * 0.5)).abs() < 1e-6, "right = {}", out[1]);
+        assert!(
+            (out[0] - (0.1 + 0.5 * 0.4)).abs() < 1e-6,
+            "left = {}",
+            out[0]
+        );
+        assert!(
+            (out[1] - (0.2 + 0.5 * 0.5)).abs() < 1e-6,
+            "right = {}",
+            out[1]
+        );
     }
 
     #[test]

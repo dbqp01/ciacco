@@ -7,18 +7,15 @@
         Folder as FolderIcon,
         FolderOpen,
         FolderPlus,
-        Heart,
-        MoreVertical,
         Play,
         Shuffle,
         Trash2,
     } from 'lucide-svelte';
     import { untrack } from 'svelte';
-    import { formatDuration, formatTrackArtist, pickNativeFolder } from '../api';
-    import CoverArt from '../components/CoverArt.svelte';
+    import { formatTrackArtist, pickFolder } from '../api';
     import EmptyState from '../components/EmptyState.svelte';
     import FolderPickerModal from '../components/FolderPickerModal.svelte';
-    import PlayingBars from '../components/PlayingBars.svelte';
+    import TrackRow from '../components/TrackRow.svelte';
     import { isMobile } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { Folder, Track } from '../types';
@@ -42,6 +39,18 @@
         return p.replace(/\\/g, '/').replace(/\/+$/, '');
     }
 
+    // Every derived below needs each track's normalized path; compute it once per track.
+    const trackPathCache = new WeakMap<Track, { norm: string; lower: string }>();
+    function trackPathInfo(track: Track): { norm: string; lower: string } {
+        let hit = trackPathCache.get(track);
+        if (!hit) {
+            const norm = normalizePath(track.path);
+            hit = { norm, lower: norm.toLowerCase() };
+            trackPathCache.set(track, hit);
+        }
+        return hit;
+    }
+
     function folderDisplayName(p: string): string {
         const norm = normalizePath(p);
         const idx = norm.lastIndexOf('/');
@@ -54,7 +63,7 @@
         const rootNorm = normalizePath(activeRoot.path).toLowerCase();
         const rootPrefix = rootNorm + '/';
         return appStore.filteredTracks.filter((t) => {
-            const norm = normalizePath(t.path).toLowerCase();
+            const norm = trackPathInfo(t).lower;
             return norm.startsWith(rootPrefix) || norm === rootNorm;
         });
     });
@@ -75,8 +84,7 @@
         const counts = new Map<string, { name: string; relPath: string; count: number }>();
 
         for (const t of rootTracks) {
-            const fullNorm = normalizePath(t.path);
-            const fullLower = fullNorm.toLowerCase();
+            const { norm: fullNorm, lower: fullLower } = trackPathInfo(t);
             if (!fullLower.startsWith(baseLower)) continue;
 
             const remainder = fullNorm.slice(baseNorm.length + 1);
@@ -136,8 +144,7 @@
 
         return rootTracks
             .filter((t) => {
-                const fullNorm = normalizePath(t.path);
-                const fullLower = fullNorm.toLowerCase();
+                const { norm: fullNorm, lower: fullLower } = trackPathInfo(t);
                 if (!fullLower.startsWith(baseLower)) return false;
                 if (includeSubfolders) return true;
                 const remainder = fullNorm.slice(baseNorm.length + 1);
@@ -188,23 +195,12 @@
     }
 
     async function handleBrowseFolder() {
-        if (!isMobile()) {
-            const selected = await pickNativeFolder();
-            if (selected !== undefined) {
-                if (selected) {
-                    await addAndSelectFolder(selected);
-                }
-                return;
-            }
+        const picked = await pickFolder();
+        if (picked.useModal) {
+            pickerOpen = true;
+            return;
         }
-        pickerOpen = true;
-    }
-
-    function playShuffled() {
-        if (activeTracks.length === 0) return;
-        const idx = Math.floor(Math.random() * activeTracks.length);
-        if (!appStore.playback.isShuffled) appStore.toggleShuffle();
-        void appStore.playTracks(activeTracks, idx);
+        if (picked.path) await addAndSelectFolder(picked.path);
     }
 </script>
 
@@ -287,6 +283,7 @@
                         title={folder.path}
                         onclick={() => selectRoot(folder)}
                         onkeydown={(e) => {
+                            if (e.target !== e.currentTarget) return;
                             if (e.key === 'Enter') selectRoot(folder);
                         }}
                     >
@@ -296,6 +293,7 @@
                             class="rm-root-btn"
                             title="Quitar carpeta raíz"
                             aria-label={`Quitar ${folder.path}`}
+                            disabled={appStore.isIndexing}
                             onclick={(e) => {
                                 e.stopPropagation();
                                 void appStore.removeMusicFolder(folder.id);
@@ -399,7 +397,7 @@
                             class="shuffle-icon"
                             title="Reproducir carpeta en aleatorio"
                             aria-label="Reproducir carpeta en aleatorio"
-                            onclick={playShuffled}
+                            onclick={() => appStore.shufflePlay(activeTracks)}
                         >
                             <Shuffle size={14} />
                         </button>
@@ -431,67 +429,23 @@
             {:else}
                 <div bind:this={trackListEl} class="track-list">
                     <div class="virtual-inner" style="height: {$trackVirtualizer.getTotalSize()}px;">
-                    {#each $trackVirtualizer.getVirtualItems() as row (row.key)}
-                        {@const i = row.index}
-                        {@const track = activeTracks[i]}
-                        {#if track}
-                        {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
-                        <div
-                            class="track-row"
-                            class:current={isCurrent}
-                            role="button"
-                            tabindex="0"
-                            style="height: {row.size - 2}px; transform: translate3d(0, {row.start}px, 0);"
-                            onclick={() => void appStore.playTracks(activeTracks, i)}
-                            oncontextmenu={(e) =>
-                                appStore.openTrackContextMenu(e, track, activeTracks)}
-                            onkeydown={(e) => {
-                                if (e.key === 'Enter') void appStore.playTracks(activeTracks, i);
-                            }}
-                        >
-                            <span class="t-num">
-                                {#if isCurrent}
-                                    <PlayingBars
-                                        paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
-                                    />
-                                {:else}
-                                    {i + 1}
-                                {/if}
-                            </span>
-                            <CoverArt artworkId={track.artworkId} size={32} rounded="sm" />
-                            <div class="t-info">
-                                <div class="t-title truncate">{track.title || track.fileName}</div>
-                                <div class="t-sub truncate">
-                                    {formatTrackArtist(track)}
-                                    {#if track.albumTitle}
-                                        · {track.albumTitle}
-                                    {/if}
-                                </div>
-                            </div>
-                            <button
-                                class="love-btn"
-                                class:loved={track.love === 1}
-                                title={track.love === 1 ? 'Quitar de Me gusta' : 'Me gusta'}
-                                aria-label="Alternar Me gusta"
-                                onclick={(e) => {
-                                    e.stopPropagation();
-                                    void appStore.toggleTrackLove(track);
-                                }}
-                            >
-                                <Heart size={13} fill={track.love === 1 ? 'currentColor' : 'none'} />
-                            </button>
-                            <span class="t-dur">{formatDuration(track.durationMs)}</span>
-                            <button
-                                class="mobile-more-btn"
-                                aria-label="Opciones de la canción"
-                                onclick={(e) =>
-                                    appStore.openTrackContextMenu(e, track, activeTracks)}
-                            >
-                                <MoreVertical size={16} />
-                            </button>
-                        </div>
-                        {/if}
-                    {/each}
+                        {#each $trackVirtualizer.getVirtualItems() as row (row.key)}
+                            {@const track = activeTracks[row.index]}
+                            {#if track}
+                                <TrackRow
+                                    virtualized
+                                    {track}
+                                    index={row.index}
+                                    list={activeTracks}
+                                    isCurrent={appStore.playback.currentTrack?.id === track.id}
+                                    paused={!appStore.playback.isPlaying ||
+                                        appStore.playback.isPaused}
+                                    cover="always"
+                                    artistLine={`${formatTrackArtist(track)}${track.albumTitle ? ` · ${track.albumTitle}` : ''}`}
+                                    style="height: {row.size}px; transform: translate3d(0, {row.start}px, 0);"
+                                />
+                            {/if}
+                        {/each}
                     </div>
                 </div>
             {/if}
@@ -869,86 +823,6 @@
         width: 100%;
     }
 
-    .track-row {
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 100%;
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 6px 8px;
-        margin-bottom: 2px;
-        border-radius: var(--radius-sm);
-        cursor: pointer;
-    }
-
-    .track-row:hover {
-        background: var(--bg-hover);
-    }
-
-    .track-row.current {
-        background: var(--accent-color-subtle);
-    }
-
-    .track-row.current .t-title,
-    .track-row.current .t-num {
-        color: var(--accent-text);
-        font-weight: 600;
-    }
-
-    .t-num {
-        width: 26px;
-        text-align: right;
-        font-size: 11.5px;
-        color: var(--text-muted);
-        font-variant-numeric: tabular-nums;
-        flex-shrink: 0;
-    }
-
-    .t-info {
-        flex: 1;
-        min-width: 0;
-    }
-
-    .t-title {
-        font-size: 13px;
-        font-weight: 500;
-    }
-
-    .t-sub {
-        font-size: 11.5px;
-        color: var(--text-muted);
-    }
-
-    .love-btn {
-        width: 24px;
-        height: 24px;
-        border-radius: var(--radius-sm);
-        display: grid;
-        place-items: center;
-        color: var(--text-muted);
-        opacity: 0;
-        flex-shrink: 0;
-    }
-
-    .track-row:hover .love-btn,
-    .track-row:focus-within .love-btn,
-    .love-btn.loved {
-        opacity: 1;
-    }
-
-    .love-btn.loved {
-        color: var(--color-love);
-    }
-
-    .t-dur {
-        font-size: 11.5px;
-        color: var(--text-muted);
-        font-variant-numeric: tabular-nums;
-        flex-shrink: 0;
-    }
-
     .empty-pane {
         flex: 1;
         display: flex;
@@ -963,8 +837,7 @@
     }
 
     .mobile-back-bar,
-    .mobile-subfolders-strip,
-    .mobile-more-btn {
+    .mobile-subfolders-strip {
         display: none;
     }
 
@@ -1079,26 +952,6 @@
 
         .track-list {
             padding: 6px 8px 18px;
-        }
-
-        .track-row {
-            min-height: 52px;
-            padding: 6px 4px 6px 8px;
-        }
-
-        .t-num,
-        .love-btn {
-            display: none;
-        }
-
-        .mobile-more-btn {
-            display: grid;
-            place-items: center;
-            width: 44px;
-            height: 44px;
-            border-radius: 50%;
-            color: var(--text-muted);
-            flex-shrink: 0;
         }
     }
 </style>

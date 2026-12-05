@@ -115,4 +115,3 @@ fn is_playlist_file(path: &Path) -> bool {
         })
         .unwrap_or(false)
 }
-

@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount, untrack } from 'svelte';
+    import { MediaQuery } from 'svelte/reactivity';
     import { appStore } from '../stores/app.svelte';
 
     interface Props {
@@ -16,7 +17,8 @@
     let isDragging = $state(false);
     let isHovering = $state(false);
     let dragRatio = $state(0);
-    let reducedMotion = $state(false);
+    const reducedMotionQuery = new MediaQuery('(prefers-reduced-motion: reduce)');
+    let reducedMotion = $derived(reducedMotionQuery.current);
     let pageVisible = $state(true);
     let inView = $state(true);
     let phase = 0;
@@ -137,16 +139,6 @@
             ro.observe(containerEl);
         }
 
-        let mq: MediaQueryList | null = null;
-        const onMotionChange = (e: MediaQueryListEvent) => {
-            reducedMotion = e.matches;
-        };
-        if (window.matchMedia) {
-            mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-            reducedMotion = mq.matches;
-            mq.addEventListener('change', onMotionChange);
-        }
-
         const onVisibility = () => {
             pageVisible = document.visibilityState === 'visible';
         };
@@ -164,7 +156,6 @@
         return () => {
             ro?.disconnect();
             io?.disconnect();
-            mq?.removeEventListener('change', onMotionChange);
             document.removeEventListener('visibilitychange', onVisibility);
         };
     });

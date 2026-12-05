@@ -1,12 +1,12 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
-    import { ArrowLeft, Heart, MoreVertical, Play, Shuffle, UserRound } from 'lucide-svelte';
-    import { onMount, untrack } from 'svelte';
-    import { formatAlbumArtist, formatDuration, formatTrackArtist } from '../api';
+    import { ArrowLeft, Play, Shuffle, UserRound } from 'lucide-svelte';
+    import { untrack } from 'svelte';
+    import { formatAlbumArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import EmptyState from '../components/EmptyState.svelte';
-    import PlayingBars from '../components/PlayingBars.svelte';
-    import { isMobileViewport } from '../mobile';
+    import TrackRow from '../components/TrackRow.svelte';
+    import { mobileViewport } from '../mobile.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Album, Artist, Track } from '../types';
 
@@ -26,26 +26,12 @@
 
     let selectedAlbumKey = $state<string | null>(null);
     let mobileDetailOpen = $state(Boolean(appStore.selectedArtistName));
-    let isMobile = $state(isMobileViewport());
+    let isMobile = $derived(mobileViewport.current);
     let artistListEl = $state<HTMLDivElement | null>(null);
     let detailScrollEl = $state<HTMLDivElement | null>(null);
     let detailTopHeight = $state(0);
     let failedSrc = $state<string | null>(null);
-
-    onMount(() => {
-        const initial = appStore.selectedArtistName;
-        if (initial && appStore.settings.downloadArtistInformation && !appStore.artistImage(initial)) {
-            void appStore.fetchArtistInfo(initial);
-        }
-        if (typeof window === 'undefined' || !window.matchMedia) return;
-        const mq = window.matchMedia('(max-width: 768px)');
-        isMobile = mq.matches;
-        const handler = (e: MediaQueryListEvent) => {
-            isMobile = e.matches;
-        };
-        mq.addEventListener('change', handler);
-        return () => mq.removeEventListener('change', handler);
-    });
+    let syncedArtistName: string | null = null;
 
     let artists = $derived(appStore.filteredArtists);
 
@@ -114,9 +100,13 @@
     });
 
     let visibleTracks = $derived.by<Track[]>(() => {
-        const target = selectedArtist ? lc(selectedArtist) : null;
+        // "Todos los artistas" must not sort or build a row for the whole library: the
+        // shelves are the browse affordance, and only a picked album expands into tracks.
+        if (!selectedArtist) {
+            return selectedAlbumKey ? (appStore.tracksByAlbumKey.get(selectedAlbumKey) ?? []) : [];
+        }
+        const target = lc(selectedArtist);
         const byArtist = (t: Track) =>
-            !target ||
             t.artists.some((ar) => lc(ar) === target) ||
             t.albumArtists.some((ar) => lc(ar) === target);
 
@@ -219,6 +209,7 @@
     );
 
     function selectArtist(name: string | null, openDetail = true) {
+        syncedArtistName = name;
         appStore.selectedArtistName = name;
         selectedAlbumKey = null;
         detailScrollEl?.scrollTo({ top: 0 });
@@ -228,6 +219,16 @@
         }
     }
 
+    // External selection ("Ir al artista" in the player) must also reset scroll and fetch.
+    $effect(() => {
+        const name = appStore.selectedArtistName;
+        if (!name || name === syncedArtistName) return;
+        syncedArtistName = name;
+        selectedAlbumKey = null;
+        detailScrollEl?.scrollTo({ top: 0 });
+        if (appStore.settings.downloadArtistInformation) void appStore.fetchArtistInfo(name);
+    });
+
     function jumpToLetter(letter: string) {
         const idx = artistIndex.letterRow.get(letter);
         if (idx !== undefined) $artistVirtualizer.scrollToIndex(idx, { align: 'start' });
@@ -235,13 +236,6 @@
 
     function toggleAlbum(album: Album) {
         selectedAlbumKey = selectedAlbumKey === album.albumKey ? null : album.albumKey;
-    }
-
-    function playShuffled(list: Track[]) {
-        if (list.length === 0) return;
-        const idx = Math.floor(Math.random() * list.length);
-        if (!appStore.playback.isShuffled) appStore.toggleShuffle();
-        void appStore.playTracks(list, idx);
     }
 
     function playArtist(name: string) {
@@ -472,7 +466,13 @@
                             {/if}
                         {:else}
                             <span>{plural(albumSplit.main.length, 'álbum', 'álbumes')}</span>
-                            <span>{plural(visibleTracks.length, 'canción', 'canciones')}</span>
+                            <span
+                                >{plural(
+                                    appStore.filteredTracks.length,
+                                    'canción',
+                                    'canciones',
+                                )}</span
+                            >
                         {/if}
                     </div>
                     {#if primaryList.length > 0}
@@ -484,7 +484,10 @@
                                 <Play size={18} fill="currentColor" />
                                 <span>Reproducir</span>
                             </button>
-                            <button class="btn-shuffle" onclick={() => playShuffled(primaryList)}>
+                            <button
+                                class="btn-shuffle"
+                                onclick={() => appStore.shufflePlay(primaryList)}
+                            >
                                 <Shuffle size={17} />
                                 <span>Aleatorio</span>
                             </button>
@@ -512,7 +515,7 @@
                 </div>
             {/if}
 
-            {#if trackRows.length === 0}
+            {#if selectedArtist && trackRows.length === 0}
                 <div class="empty-inline">No se encontraron canciones.</div>
             {/if}
         </div>
@@ -544,60 +547,19 @@
                     </div>
                 {:else}
                     {@const track = row.track}
-                    {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
-                    <div
-                        class="vrow track-row"
-                        class:current={isCurrent}
+                    <TrackRow
+                        virtualized
+                        {track}
+                        index={row.index}
+                        list={row.list}
+                        number={track.trackNumber > 0 ? track.trackNumber : row.index + 1}
+                        isCurrent={appStore.playback.currentTrack?.id === track.id}
+                        paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
+                        cover="mobile"
+                        coverSize={36}
+                        albumColumn={track.albumTitle}
                         style="height: {vrow.size}px; transform: translate3d(0, {vrow.start - detailTopHeight}px, 0);"
-                        role="button"
-                        tabindex="0"
-                        onclick={() => void appStore.playTracks(row.list, row.index)}
-                        oncontextmenu={(e) => appStore.openTrackContextMenu(e, track, row.list)}
-                        onkeydown={(e) => {
-                            if (e.target !== e.currentTarget) return;
-                            if (e.key === 'Enter') void appStore.playTracks(row.list, row.index);
-                        }}
-                    >
-                        <span class="t-num tabular-num">
-                            {#if isCurrent}
-                                <PlayingBars
-                                    paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
-                                />
-                            {:else}
-                                {track.trackNumber > 0 ? track.trackNumber : row.index + 1}
-                            {/if}
-                        </span>
-                        <span class="t-cover">
-                            <CoverArt artworkId={track.artworkId} alt="" size={36} rounded="sm" />
-                        </span>
-                        <div class="t-info">
-                            <div class="t-title truncate">{track.title || track.fileName}</div>
-                            <div class="t-sub truncate">{formatTrackArtist(track)}</div>
-                        </div>
-                        <span class="t-album truncate">{track.albumTitle}</span>
-                        <button
-                            class="love-btn"
-                            class:loved={track.love === 1}
-                            aria-label={track.love === 1 ? 'Quitar de Me gusta' : 'Agregar a Me gusta'}
-                            onclick={(e) => {
-                                e.stopPropagation();
-                                void appStore.toggleTrackLove(track);
-                            }}
-                        >
-                            <Heart size={14} fill={track.love === 1 ? 'currentColor' : 'none'} />
-                        </button>
-                        <span class="t-dur tabular-num">{formatDuration(track.durationMs)}</span>
-                        <button
-                            class="mobile-more-btn"
-                            aria-label="Opciones de la canción"
-                            onclick={(e) => {
-                                e.stopPropagation();
-                                appStore.openTrackContextMenu(e, track, row.list);
-                            }}
-                        >
-                            <MoreVertical size={18} />
-                        </button>
-                    </div>
+                    />
                 {/if}
             {/each}
         </div>
@@ -1072,111 +1034,11 @@
         background: var(--accent-soft);
     }
 
-    .track-row {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 0 12px;
-        border-radius: var(--radius-sm);
-        cursor: pointer;
-        transition: background-color var(--dur-fast) var(--ease-out-quart);
-    }
-
-    .track-row:hover {
-        background: var(--bg-hover);
-    }
-
-    .track-row.current {
-        background: var(--accent-soft);
-    }
-
-    .track-row.current .t-title,
-    .track-row.current .t-num {
-        color: var(--accent-text);
-    }
-
-    .t-num {
-        width: 24px;
-        text-align: right;
-        font-size: 13.5px;
-        color: var(--text-muted);
-        flex-shrink: 0;
-    }
-
-    .t-cover {
-        flex-shrink: 0;
-        display: none;
-    }
-
-    .t-info {
-        flex: 1 1 0;
-        min-width: 0;
-    }
-
-    .t-title {
-        font-size: 15px;
-        font-weight: 500;
-        color: var(--text-primary);
-    }
-
-    .t-sub {
-        font-size: 12px;
-        color: var(--text-muted);
-    }
-
-    .t-album {
-        flex: 0 1 30%;
-        min-width: 0;
-        font-size: 13.5px;
-        color: var(--text-muted);
-    }
-
-    .love-btn {
-        width: 32px;
-        height: 32px;
-        border-radius: 999px;
-        display: grid;
-        place-items: center;
-        flex-shrink: 0;
-        color: var(--text-muted);
-        opacity: 0;
-        transition: opacity var(--dur-fast) var(--ease-out-quart);
-    }
-
-    .track-row:hover .love-btn,
-    .track-row:focus-within .love-btn,
-    .love-btn.loved,
-    .love-btn:focus-visible {
-        opacity: 1;
-    }
-
-    .love-btn.loved {
-        color: var(--color-love);
-    }
-
-    .t-dur {
-        width: 44px;
-        text-align: right;
-        font-size: 13.5px;
-        color: var(--text-muted);
-        flex-shrink: 0;
-    }
-
-    .mobile-more-btn {
-        display: none;
-    }
-
     .empty-inline {
         padding: 32px;
         text-align: center;
         font-size: 13.5px;
         color: var(--text-muted);
-    }
-
-    @media (max-width: 1100px) {
-        .t-album {
-            display: none;
-        }
     }
 
     /* Pane width, not window width — shrinks when the queue drawer opens. */
@@ -1360,31 +1222,6 @@
         .mini-play {
             width: 44px;
             height: 44px;
-        }
-
-        .track-row {
-            gap: 12px;
-            padding: 0 0 0 10px;
-        }
-
-        .t-num,
-        .love-btn,
-        .t-dur {
-            display: none;
-        }
-
-        .t-cover {
-            display: block;
-        }
-
-        .mobile-more-btn {
-            display: grid;
-            place-items: center;
-            width: 44px;
-            height: 44px;
-            border-radius: 999px;
-            color: var(--text-muted);
-            flex-shrink: 0;
         }
     }
 </style>

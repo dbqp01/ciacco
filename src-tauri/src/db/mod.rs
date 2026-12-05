@@ -74,8 +74,8 @@ pub fn default_music_dir() -> Option<PathBuf> {
     })
 }
 
-/// Manages the SQLite `Dopamine.db` connection, queries, queue persistence,
-/// playlists, and v2 settings JSON.
+/// Manages the SQLite `Dopamine.db` connection, queries, playlists, and v2
+/// settings JSON.
 #[derive(Clone)]
 pub struct Database {
     app_data_dir: PathBuf,
@@ -91,10 +91,7 @@ impl Database {
     }
 
     /// Opens `<app_data_dir>/Dopamine.db` with an explicit playlists directory.
-    pub fn open_at_with_playlists(
-        app_data_dir: PathBuf,
-        playlists_dir: PathBuf,
-    ) -> DbResult<Self> {
+    pub fn open_at_with_playlists(app_data_dir: PathBuf, playlists_dir: PathBuf) -> DbResult<Self> {
         fs::create_dir_all(&app_data_dir)?;
         let db_path = app_data_dir.join("Dopamine.db");
         let conn = Connection::open(&db_path)?;
@@ -140,7 +137,12 @@ impl Database {
         } else {
             format!("{id}.jpg")
         };
-        Some(self.cover_art_dir().join(file_name).to_string_lossy().to_string())
+        Some(
+            self.cover_art_dir()
+                .join(file_name)
+                .to_string_lossy()
+                .to_string(),
+        )
     }
 
     /// Resolves a raw `ArtistArtwork.ArtworkID` into `<appData>/Cache/ArtistArt/<ArtworkID>.jpg`.
@@ -158,7 +160,12 @@ impl Database {
         } else {
             format!("{id}.jpg")
         };
-        Some(self.artist_art_dir().join(file_name).to_string_lossy().to_string())
+        Some(
+            self.artist_art_dir()
+                .join(file_name)
+                .to_string_lossy()
+                .to_string(),
+        )
     }
 
     fn lock_conn(&self) -> DbResult<MutexGuard<'_, Connection>> {
@@ -720,21 +727,23 @@ impl Database {
                 track.album_key.clone()
             };
 
-            let acc = grouped.entry(key.clone()).or_insert_with(|| AlbumAccumulator {
-                album_key: key,
-                title: track.album_title.clone(),
-                album_artists: Vec::new(),
-                album_artists_seen: HashSet::new(),
-                artists: Vec::new(),
-                artists_seen: HashSet::new(),
-                genres: Vec::new(),
-                genres_seen: HashSet::new(),
-                year: track.year,
-                track_count: 0,
-                duration_ms: 0,
-                date_added: track.date_added,
-                artwork_id: track.artwork_id.clone(),
-            });
+            let acc = grouped
+                .entry(key.clone())
+                .or_insert_with(|| AlbumAccumulator {
+                    album_key: key,
+                    title: track.album_title.clone(),
+                    album_artists: Vec::new(),
+                    album_artists_seen: HashSet::new(),
+                    artists: Vec::new(),
+                    artists_seen: HashSet::new(),
+                    genres: Vec::new(),
+                    genres_seen: HashSet::new(),
+                    year: track.year,
+                    track_count: 0,
+                    duration_ms: 0,
+                    date_added: track.date_added,
+                    artwork_id: track.artwork_id.clone(),
+                });
 
             if acc.title.is_empty() && !track.album_title.is_empty() {
                 acc.title = track.album_title.clone();
@@ -769,7 +778,10 @@ impl Database {
             acc.duration_ms += track.duration_ms;
         }
 
-        let mut albums: Vec<Album> = grouped.into_values().map(AlbumAccumulator::into_album).collect();
+        let mut albums: Vec<Album> = grouped
+            .into_values()
+            .map(AlbumAccumulator::into_album)
+            .collect();
         albums.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
 
         if let Some(query) = normalize_search(search) {
@@ -810,13 +822,15 @@ impl Database {
                 if !track_artist_keys.insert(lower.clone()) {
                     continue;
                 }
-                let entry = acc_map.entry(lower.clone()).or_insert_with(|| ArtistAccumulator {
-                    name: name.clone(),
-                    albums: HashSet::new(),
-                    track_count: 0,
-                    artwork_id: artist_artwork_map.get(&lower).cloned(),
-                    fallback_artwork: None,
-                });
+                let entry = acc_map
+                    .entry(lower.clone())
+                    .or_insert_with(|| ArtistAccumulator {
+                        name: name.clone(),
+                        albums: HashSet::new(),
+                        track_count: 0,
+                        artwork_id: artist_artwork_map.get(&lower).cloned(),
+                        fallback_artwork: None,
+                    });
                 entry.track_count += 1;
                 if entry.fallback_artwork.is_none() {
                     entry.fallback_artwork = track.artwork_id.clone();
@@ -851,13 +865,10 @@ impl Database {
 
     fn load_artist_artwork_map(&self) -> DbResult<HashMap<String, String>> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT COALESCE(Artist, ''), COALESCE(ArtworkID, '') FROM ArtistArtwork",
-        )?;
+        let mut stmt = conn
+            .prepare("SELECT COALESCE(Artist, ''), COALESCE(ArtworkID, '') FROM ArtistArtwork")?;
         let mut map = HashMap::new();
-        let rows = stmt.query_map([], |row| {
-            Ok((col_string(row, 0)?, col_string(row, 1)?))
-        })?;
+        let rows = stmt.query_map([], |row| Ok((col_string(row, 0)?, col_string(row, 1)?)))?;
         for row in rows.flatten() {
             let artist = row.0.trim();
             if artist.is_empty() {
@@ -928,7 +939,9 @@ impl Database {
 
     // --- Internal Indexer Helpers ---
 
-    pub(crate) fn load_existing_track_index(&self) -> DbResult<HashMap<String, ExistingTrackIndex>> {
+    pub(crate) fn load_existing_track_index(
+        &self,
+    ) -> DbResult<HashMap<String, ExistingTrackIndex>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT TrackID, COALESCE(Path, ''), COALESCE(SafePath, ''),
@@ -1254,8 +1267,7 @@ impl Database {
                     params![album_key],
                 )?;
                 if !artwork_id.is_empty() {
-                    stale_cover_paths
-                        .push(self.cover_art_dir().join(format!("{artwork_id}.jpg")));
+                    stale_cover_paths.push(self.cover_art_dir().join(format!("{artwork_id}.jpg")));
                 }
             }
         }

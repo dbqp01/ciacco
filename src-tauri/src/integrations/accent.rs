@@ -26,7 +26,11 @@ pub fn extract_accent_color(artwork_path: &str) -> IntegrationsResult<Option<Str
     let img = match image::open(path) {
         Ok(img) => img,
         Err(err) => {
-            log::debug!("Could not open artwork '{}' for accent extraction: {}", trimmed, err);
+            log::debug!(
+                "Could not open artwork '{}' for accent extraction: {}",
+                trimmed,
+                err
+            );
             return Ok(None);
         }
     };
@@ -78,8 +82,7 @@ pub fn extract_accent_color_from_image(img: &DynamicImage) -> Option<String> {
 
         let (_h, s, l) = rgb_to_hsl(avg_r, avg_g, avg_b);
         let lightness_balance = (1.0 - (l - 0.52).abs() * 1.4).clamp(0.15, 1.0);
-        let score =
-            (count as f64).powf(0.65) * (s as f64).powf(1.6) * (lightness_balance as f64);
+        let score = (count as f64).powf(0.65) * (s as f64).powf(1.6) * (lightness_balance as f64);
 
         if score > best_score {
             best_score = score;
@@ -150,8 +153,7 @@ mod tests {
         }
 
         let dyn_img = DynamicImage::ImageRgb8(img);
-        let hex = extract_accent_color_from_image(&dyn_img)
-            .expect("expected vibrant accent color");
+        let hex = extract_accent_color_from_image(&dyn_img).expect("expected vibrant accent color");
         assert!(hex.starts_with('#') && hex.len() == 7, "invalid hex: {hex}");
 
         let r = u8::from_str_radix(&hex[1..3], 16).unwrap();

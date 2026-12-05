@@ -1,7 +1,9 @@
 {
-    "name": "dopamine",
+    "name": "dafhi",
     "private": true,
     "version": "2.3.6",
+    "author": "dbqp01",
+    "license": "MIT",
     "type": "module",
     "scripts": {
         "dev": "vite",

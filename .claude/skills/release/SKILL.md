@@ -1,9 +1,9 @@
 ---
 name: release
-description: Publica una release de Dopamine v2 (bump en 3 archivos, build Windows, tag v* que dispara el APK Android). Usar cuando se pida release, bump o publicar versión.
+description: Publica una release de Dafhi (bump en 3 archivos, build Windows, tag v* que dispara el APK Android). Usar cuando se pida release, bump o publicar versión.
 ---
 
-# Release Dopamine v2
+# Release Dafhi
 
 Precondición: rama `master`, árbol limpio, `npm run check` y `cargo test --manifest-path src-tauri/Cargo.toml` en verde.
 

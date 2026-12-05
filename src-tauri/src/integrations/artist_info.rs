@@ -14,7 +14,11 @@ use crate::models::{ArtistInfo, SimilarArtist};
 const MAX_CACHE_ENTRIES: usize = 150;
 const CACHE_TTL_SECS: u64 = ARTIST_INFO_CACHE_TTL_DAYS * 24 * 60 * 60;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
-const USER_AGENT: &str = "Dopamine/4.0 (https://github.com/digimezzo/dopamine)";
+const USER_AGENT: &str = concat!(
+    "Dafhi/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/dbqp01/dopamine-v2)"
+);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedArtistEntry {
@@ -284,7 +288,10 @@ impl DeezerArtistItem {
     }
 }
 
-async fn fetch_deezer_artist(http: &reqwest::Client, artist_name: &str) -> Option<DeezerArtistData> {
+async fn fetch_deezer_artist(
+    http: &reqwest::Client,
+    artist_name: &str,
+) -> Option<DeezerArtistData> {
     let resp = http
         .get("https://api.deezer.com/search/artist")
         .header("User-Agent", USER_AGENT)
@@ -582,7 +589,10 @@ mod tests {
         cache.insert("Artist B", make("Artist B"), 200);
         cache.insert("Artist C", make("Artist C"), 300);
 
-        assert!(cache.get("Artist A", 350).is_none(), "oldest should be evicted");
+        assert!(
+            cache.get("Artist A", 350).is_none(),
+            "oldest should be evicted"
+        );
         assert!(cache.get("Artist B", 350).is_some());
         assert!(cache.get("Artist C", 350).is_some());
 

@@ -4,7 +4,7 @@ description: Revisa cambios en src-tauri/src/audio/** contra las invariantes de 
 tools: Read, Grep, Glob, Bash
 ---
 
-Eres el revisor del motor de audio de Dopamine (cpal + ring buffer SPSC). No edites archivos: revisa y reporta.
+Eres el revisor del motor de audio de Dafhi (cpal + ring buffer SPSC). No edites archivos: revisa y reporta.
 
 Checklist sobre el diff y su contexto:
 

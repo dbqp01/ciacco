@@ -1,6 +1,7 @@
 <script lang="ts">
     import { RefreshCw } from 'lucide-svelte';
     import { onMount } from 'svelte';
+    import { MediaQuery } from 'svelte/reactivity';
     import type { LyricsResult } from '../types';
 
     interface Props {
@@ -15,7 +16,8 @@
 
     let scrollContainer = $state<HTMLDivElement | null>(null);
     let manualScrollPaused = $state(false);
-    let reducedMotion = $state(false);
+    const reducedMotionQuery = new MediaQuery('(prefers-reduced-motion: reduce)');
+    let reducedMotion = $derived(reducedMotionQuery.current);
     let manualResumeTimer: ReturnType<typeof setTimeout> | null = null;
     let lastAutoScrolledIndex = -1;
 
@@ -33,22 +35,8 @@
         return active;
     });
 
-    onMount(() => {
-        if (window.matchMedia) {
-            const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-            reducedMotion = mq.matches;
-            const listener = (e: MediaQueryListEvent) => {
-                reducedMotion = e.matches;
-            };
-            mq.addEventListener('change', listener);
-            return () => {
-                mq.removeEventListener('change', listener);
-                if (manualResumeTimer) clearTimeout(manualResumeTimer);
-            };
-        }
-        return () => {
-            if (manualResumeTimer) clearTimeout(manualResumeTimer);
-        };
+    onMount(() => () => {
+        if (manualResumeTimer) clearTimeout(manualResumeTimer);
     });
 
     function pauseAutoScrollFor3s() {

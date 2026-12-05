@@ -69,7 +69,10 @@ fn ensure_legacy_columns(conn: &Connection) -> DbResult<()> {
             "ReplayGainAlbumPeak",
             "ALTER TABLE Track ADD COLUMN ReplayGainAlbumPeak REAL;",
         ),
-        ("ArtistsKey", "ALTER TABLE Track ADD COLUMN ArtistsKey TEXT;"),
+        (
+            "ArtistsKey",
+            "ALTER TABLE Track ADD COLUMN ArtistsKey TEXT;",
+        ),
     ];
 
     for (col, sql) in track_migrations {
@@ -80,9 +83,7 @@ fn ensure_legacy_columns(conn: &Connection) -> DbResult<()> {
 
     let existing_album_art_cols = get_table_columns(conn, "AlbumArtwork")?;
     if !existing_album_art_cols.contains("IsManuallySet") {
-        conn.execute_batch(
-            "ALTER TABLE AlbumArtwork ADD COLUMN IsManuallySet INTEGER DEFAULT 0;",
-        )?;
+        conn.execute_batch("ALTER TABLE AlbumArtwork ADD COLUMN IsManuallySet INTEGER DEFAULT 0;")?;
     }
 
     let existing_artist_art_cols = get_table_columns(conn, "ArtistArtwork")?;
@@ -191,15 +192,6 @@ CREATE TABLE IF NOT EXISTS RemovedTrack (
     Path TEXT,
     SafePath TEXT,
     DateRemoved INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS QueuedTrack (
-    QueuedTrackID INTEGER PRIMARY KEY,
-    Path TEXT,
-    SafePath TEXT,
-    IsPlaying INTEGER,
-    ProgressSeconds INTEGER,
-    OrderID INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS TrackStatistic (
@@ -325,7 +317,11 @@ pub const PER_TRACK_ART_PREFIX: &str = "!track!";
 
 /// Computes a deterministic legacy-compatible `AlbumKey` from album title and album artists.
 /// Format mirrors legacy Dopamine: `;AlbumTitle;;AlbumArtist1;;AlbumArtist2;`.
-pub fn compute_album_key(album_title: &str, album_artists: &[String], artists: &[String]) -> String {
+pub fn compute_album_key(
+    album_title: &str,
+    album_artists: &[String],
+    artists: &[String],
+) -> String {
     let title = album_title.trim();
     if title.is_empty() {
         return String::new();

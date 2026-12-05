@@ -75,7 +75,9 @@ impl SymphoniaDecoder {
                     .iter()
                     .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
             })
-            .ok_or_else(|| AudioError::Message(format!("No supported audio track in '{}'", path)))?;
+            .ok_or_else(|| {
+                AudioError::Message(format!("No supported audio track in '{}'", path))
+            })?;
 
         let track_id = track.id;
         let codec_params = track.codec_params.clone();
@@ -83,11 +85,7 @@ impl SymphoniaDecoder {
             .sample_rate
             .filter(|rate| *rate > 0)
             .unwrap_or(44_100);
-        let channels = codec_params
-            .channels
-            .map(|c| c.count())
-            .unwrap_or(2)
-            .max(1);
+        let channels = codec_params.channels.map(|c| c.count()).unwrap_or(2).max(1);
         let time_base = codec_params.time_base;
 
         let duration_ms = match (codec_params.n_frames, codec_params.time_base) {

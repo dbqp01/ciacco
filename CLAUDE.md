@@ -1,4 +1,4 @@
-# Dopamine v2 (Tauri 2 + Svelte 5 + Rust)
+# Dafhi (Tauri 2 + Svelte 5 + Rust)
 
 ## Comandos (Windows, Git Bash)
 

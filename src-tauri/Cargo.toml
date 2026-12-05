@@ -1,13 +1,13 @@
 [package]
-name = "dopamine"
+name = "dafhi"
 version = "2.3.6"
-description = "Dopamine v2 audio player (Tauri 2 + Rust + Svelte 5)"
-authors = ["Digimezzo"]
-license = "GPL-3.0"
+description = "Dafhi audio player (Tauri 2 + Rust + Svelte 5)"
+authors = ["dbqp01"]
+license = "MIT"
 edition = "2021"
 
 [lib]
-name = "dopamine_lib"
+name = "dafhi_lib"
 # Desktop-only for Phase 1 (avoids MinGW PE 65,535 export limit on cdylib); cdylib/staticlib are added back for Android in Phase 3.
 crate-type = ["rlib"]
 

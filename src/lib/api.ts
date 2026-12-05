@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { isMobile } from './mobile';
 import type {
     Album,
     AppSettings,
@@ -157,6 +158,18 @@ export async function pickNativeFolder(): Promise<string | null | undefined> {
     } catch {
         return undefined;
     }
+}
+
+/**
+ * One folder-picking flow for every view: native desktop dialog when available,
+ * otherwise signal the caller to fall back to FolderPickerModal.
+ */
+export async function pickFolder(): Promise<{ path: string | null; useModal: boolean }> {
+    if (!isMobile()) {
+        const selected = await pickNativeFolder();
+        if (selected !== undefined) return { path: selected, useModal: false };
+    }
+    return { path: null, useModal: true };
 }
 
 export async function indexLibrary(): Promise<number> {

@@ -98,8 +98,7 @@ impl SharedAudio {
 
     fn set_volume(&self, volume: f32) {
         let clamped = sanitize_volume(volume);
-        self.volume_bits
-            .store(clamped.to_bits(), Ordering::Release);
+        self.volume_bits.store(clamped.to_bits(), Ordering::Release);
     }
 
     fn apply_equalizer(&self, enabled: bool, bands: &[f32; EQ_BAND_COUNT]) {
@@ -195,11 +194,11 @@ impl AudioEngine {
         let worker_shared = Arc::clone(&shared);
 
         let handle = thread::Builder::new()
-            .name("dopamine-audio-engine".to_string())
+            .name("dafhi-audio-engine".to_string())
             .spawn(move || {
                 run_audio_worker(cmd_rx, worker_state, worker_shared);
             })
-            .expect("failed to spawn Dopamine audio engine thread");
+            .expect("failed to spawn Dafhi audio engine thread");
 
         Self {
             state,
@@ -326,7 +325,10 @@ fn open_output_stream(shared: Arc<SharedAudio>) -> Option<(Stream, u32, usize)> 
     let supported = match device.default_output_config() {
         Ok(cfg) => cfg,
         Err(err) => {
-            log::warn!("[AudioEngine] Failed to query default output config: {}", err);
+            log::warn!(
+                "[AudioEngine] Failed to query default output config: {}",
+                err
+            );
             return None;
         }
     };
@@ -581,8 +583,10 @@ impl ActiveCrossfade {
             self.next_raw_buf.clear();
             match self.next_decoder.decode_next(&mut self.next_raw_buf) {
                 Ok(true) => {
-                    let (rate, channels) =
-                        (self.next_decoder.sample_rate(), self.next_decoder.channels());
+                    let (rate, channels) = (
+                        self.next_decoder.sample_rate(),
+                        self.next_decoder.channels(),
+                    );
                     if rate != self.next_resampler.src_rate()
                         || channels != self.next_resampler.src_channels()
                     {
@@ -622,7 +626,11 @@ impl ActiveCrossfade {
                 };
                 let next_s = if has_next {
                     let s = self.next_resampled_buf[self.next_offset + c];
-                    if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 }
+                    if s.is_finite() {
+                        s.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    }
                 } else {
                     0.0
                 };
@@ -714,7 +722,8 @@ impl WorkerContext {
         self.current_track_duration_ms = track.duration_ms;
         self.decoder_eof = false;
 
-        self.resampler.reconfigure(dec.sample_rate(), dec.channels());
+        self.resampler
+            .reconfigure(dec.sample_rate(), dec.channels());
         self.decoder = Some(dec);
 
         // Pre-fill ring buffer slightly so playback starts immediately without underrun.
@@ -1041,8 +1050,14 @@ impl WorkerContext {
 
     fn promote_crossfade_track(&mut self, cf: ActiveCrossfade) {
         let ch = self.output_channels.max(1);
-        let old_pending_frames = (self.pending_samples.len().saturating_sub(self.pending_offset) / ch) as u64;
-        let boundary = self.written_frames_in_track.saturating_add(old_pending_frames);
+        let old_pending_frames = (self
+            .pending_samples
+            .len()
+            .saturating_sub(self.pending_offset)
+            / ch) as u64;
+        let boundary = self
+            .written_frames_in_track
+            .saturating_add(old_pending_frames);
 
         // Preserve any already-decoded samples of the incoming track so nothing is dropped.
         let leftover_samples = cf.next_resampled_buf.len().saturating_sub(cf.next_offset);
@@ -1184,21 +1199,25 @@ impl WorkerContext {
 
                 // Trigger smooth crossfade when enabled (> 0s) and within the final N seconds.
                 if self.active_crossfade.is_none() {
-                    let cf_secs = self.shared.crossfade_seconds.load(Ordering::Acquire).min(10);
-                    if cf_secs > 0
-                        && self.preloaded.is_some()
-                        && self.current_track_duration_ms > 0
+                    let cf_secs = self
+                        .shared
+                        .crossfade_seconds
+                        .load(Ordering::Acquire)
+                        .min(10);
+                    if cf_secs > 0 && self.preloaded.is_some() && self.current_track_duration_ms > 0
                     {
                         let total_frames = self
                             .current_track_duration_ms
                             .saturating_mul(self.output_rate as u64)
                             / 1000;
-                        let requested_fade = (cf_secs as u64).saturating_mul(self.output_rate as u64);
+                        let requested_fade =
+                            (cf_secs as u64).saturating_mul(self.output_rate as u64);
                         let effective_fade = requested_fade.min(total_frames / 2);
                         let fade_start = total_frames.saturating_sub(effective_fade);
 
                         if effective_fade > 0
-                            && self.decoded_frames_in_track.saturating_add(chunk_frames) > fade_start
+                            && self.decoded_frames_in_track.saturating_add(chunk_frames)
+                                > fade_start
                         {
                             if let Some((next_dec, next_track)) = self.preloaded.take() {
                                 let mut cf = ActiveCrossfade::new(
@@ -1211,7 +1230,8 @@ impl WorkerContext {
                                 let start_in_chunk = fade_start
                                     .saturating_sub(self.decoded_frames_in_track)
                                     as usize;
-                                let start_sample = (start_in_chunk * ch).min(self.resampled_buf.len());
+                                let start_sample =
+                                    (start_in_chunk * ch).min(self.resampled_buf.len());
                                 cf.mix_in_place(&mut self.resampled_buf[start_sample..], ch);
                                 self.active_crossfade = Some(cf);
                             }
@@ -1221,7 +1241,8 @@ impl WorkerContext {
                     cf.mix_in_place(&mut self.resampled_buf, ch);
                 }
 
-                self.decoded_frames_in_track = self.decoded_frames_in_track.saturating_add(chunk_frames);
+                self.decoded_frames_in_track =
+                    self.decoded_frames_in_track.saturating_add(chunk_frames);
                 self.push_resampled_to_ring();
 
                 if self
@@ -1444,12 +1465,15 @@ mod tests {
     use std::path::PathBuf;
 
     /// Generates a valid 16-bit PCM WAV file containing a sine wave for real symphonia tests.
-    fn write_test_wav(name: &str, sample_rate: u32, channels: u16, duration_secs: f32, freq: f32) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "dopamine_test_{}_{}.wav",
-            std::process::id(),
-            name
-        ));
+    fn write_test_wav(
+        name: &str,
+        sample_rate: u32,
+        channels: u16,
+        duration_secs: f32,
+        freq: f32,
+    ) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("dafhi_test_{}_{}.wav", std::process::id(), name));
         let num_frames = (sample_rate as f32 * duration_secs) as u32;
         let bits_per_sample: u16 = 16;
         let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
@@ -1549,9 +1573,7 @@ mod tests {
         let engine = AudioEngine::new();
 
         assert!(engine.init_media_controls(None).is_ok());
-        assert!(engine
-            .preload_next(Some(preload_track(&wav_path)))
-            .is_ok());
+        assert!(engine.preload_next(Some(preload_track(&wav_path))).is_ok());
         assert!(engine.preload_next(None).is_ok());
 
         let _ = fs::remove_file(wav_path);
@@ -1784,7 +1806,14 @@ mod tests {
             .collect();
         shared.pcm_ring.push_slice(&full_scale, 2);
         let mut out = vec![0.0_f32; 1024];
-        fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
+        fill_audio_callback(
+            &mut out,
+            &shared,
+            2,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
         for &s in &out {
             assert!(
                 s.abs() <= volume + 1e-6,
@@ -1806,7 +1835,14 @@ mod tests {
         }
         shared.pcm_ring.push_slice(&mixed, 2);
         out.fill(0.0);
-        fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
+        fill_audio_callback(
+            &mut out,
+            &shared,
+            2,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
         for &s in &out {
             assert!(
                 s.abs() <= volume + 1e-6,
@@ -1822,7 +1858,14 @@ mod tests {
             .collect();
         shared.pcm_ring.push_slice(&sine, 2);
         out.fill(0.0);
-        fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
+        fill_audio_callback(
+            &mut out,
+            &shared,
+            2,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
         for &s in &out {
             assert!(
                 s.is_finite() && s.abs() <= volume + 1e-6,
@@ -1833,7 +1876,14 @@ mod tests {
         shared.set_volume(1.0);
         shared.pcm_ring.push_slice(&sine, 2);
         out.fill(0.0);
-        fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
+        fill_audio_callback(
+            &mut out,
+            &shared,
+            2,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
         for &s in &out {
             assert!(
                 s.is_finite() && (-1.0..=1.0).contains(&s),
@@ -1845,7 +1895,14 @@ mod tests {
         shared.is_playing.store(false, Ordering::Release);
         shared.pcm_ring.push_slice(&full_scale, 2);
         out.fill(0.5);
-        fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
+        fill_audio_callback(
+            &mut out,
+            &shared,
+            2,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
         assert!(
             out.iter().all(|&s| s == 0.0),
             "Paused callback must output exact silence"
@@ -1861,7 +1918,10 @@ mod tests {
         engine.stop().expect("stop");
 
         let state = engine.resume().expect("resume");
-        assert!(!state.is_playing, "resume with no decoder must not report playing");
+        assert!(
+            !state.is_playing,
+            "resume with no decoder must not report playing"
+        );
         assert!(
             state.current_track.is_none(),
             "resume with no decoder must clear the track so the UI replays it"

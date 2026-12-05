@@ -2,6 +2,46 @@
     import { Keyboard, X } from 'lucide-svelte';
     import { appStore } from '../stores/app.svelte';
 
+    let panelEl = $state<HTMLDivElement | null>(null);
+    let restoreFocus: HTMLElement | null = null;
+
+    $effect(() => {
+        if (appStore.shortcutsModalOpen) {
+            restoreFocus =
+                document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            panelEl?.focus();
+        } else {
+            restoreFocus?.focus();
+            restoreFocus = null;
+        }
+    });
+
+    function trapTab(node: HTMLElement) {
+        const onKeydown = (e: KeyboardEvent) => {
+            if (e.key !== 'Tab') return;
+            const items = Array.from(
+                node.querySelectorAll<HTMLElement>(
+                    'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                ),
+            ).filter((el) => el.getClientRects().length > 0);
+            if (items.length === 0) {
+                e.preventDefault();
+                return;
+            }
+            const first = items[0];
+            const last = items[items.length - 1];
+            if (e.shiftKey && (document.activeElement === first || document.activeElement === node)) {
+                e.preventDefault();
+                last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+                e.preventDefault();
+                first.focus();
+            }
+        };
+        node.addEventListener('keydown', onKeydown);
+        return { destroy: () => node.removeEventListener('keydown', onKeydown) };
+    }
+
     const shortcutGroups = [
         {
             title: 'Reproducción',
@@ -38,6 +78,8 @@
     >
         <div
             class="sc-modal"
+            bind:this={panelEl}
+            use:trapTab
             role="dialog"
             aria-modal="true"
             aria-label="Atajos de teclado"

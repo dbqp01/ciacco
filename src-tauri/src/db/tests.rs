@@ -44,7 +44,6 @@ fn initializes_legacy_schema_version_14_and_all_tables() {
             "ArtistArtwork",
             "FolderTrack",
             "RemovedTrack",
-            "QueuedTrack",
             "TrackStatistic",
             "PlaylistSession",
             "PlaylistSessionTrack",
@@ -135,9 +134,11 @@ fn opens_legacy_v12_database_adds_columns_keeps_rows_and_bumps_version() {
         assert!(table_has_column(&conn, "ArtistArtwork", "IsManuallySet"));
 
         let title: String = conn
-            .query_row("SELECT TrackTitle FROM Track WHERE TrackID = 1", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT TrackTitle FROM Track WHERE TrackID = 1",
+                [],
+                |row| row.get(0),
+            )
             .expect("legacy row survived the migration");
         assert_eq!(title, "One More Time");
     }
@@ -243,7 +244,10 @@ fn queries_legacy_dopamine_db_tracks_albums_artists_genres_and_search() {
         .join("album-ram-1234.jpg")
         .to_string_lossy()
         .to_string();
-    assert_eq!(tracks[1].artwork_id.as_deref(), Some(expected_cover.as_str()));
+    assert_eq!(
+        tracks[1].artwork_id.as_deref(),
+        Some(expected_cover.as_str())
+    );
 
     // Albums grouped by AlbumKey
     let albums = db.get_albums(None).expect("get_albums");
@@ -251,12 +255,18 @@ fn queries_legacy_dopamine_db_tracks_albums_artists_genres_and_search() {
     assert_eq!(albums[0].title, "Random Access Memories");
     assert_eq!(albums[0].track_count, 2);
     assert_eq!(albums[0].duration_ms, 369000 + 337000);
-    assert_eq!(albums[0].artwork_id.as_deref(), Some(expected_cover.as_str()));
+    assert_eq!(
+        albums[0].artwork_id.as_deref(),
+        Some(expected_cover.as_str())
+    );
 
     // Artists with semicolon splitting + ArtistArtwork lookup
     let artists = db.get_artists(None).expect("get_artists");
     assert_eq!(artists.len(), 2);
-    let dp = artists.iter().find(|a| a.name == "Daft Punk").expect("Daft Punk");
+    let dp = artists
+        .iter()
+        .find(|a| a.name == "Daft Punk")
+        .expect("Daft Punk");
     assert_eq!(dp.track_count, 2);
     assert_eq!(dp.album_count, 1);
     let expected_artist_art = tmp
@@ -273,11 +283,19 @@ fn queries_legacy_dopamine_db_tracks_albums_artists_genres_and_search() {
         .expect("Pharrell");
     assert_eq!(pharrell.track_count, 1);
     assert_eq!(pharrell.album_count, 1);
+    assert_eq!(
+        pharrell.artwork_id.as_deref(),
+        Some(expected_cover.as_str()),
+        "artist without ArtistArtwork falls back to the album cover"
+    );
 
     // Genres
     let genres = db.get_genres().expect("get_genres");
     assert_eq!(genres.len(), 2);
-    let electronic = genres.iter().find(|g| g.name == "Electronic").expect("Electronic");
+    let electronic = genres
+        .iter()
+        .find(|g| g.name == "Electronic")
+        .expect("Electronic");
     assert_eq!(electronic.track_count, 2);
     assert_eq!(electronic.album_count, 1);
 
@@ -297,11 +315,17 @@ fn queries_legacy_dopamine_db_tracks_albums_artists_genres_and_search() {
 
     db.set_track_rating(1, 9).expect("set half-star rating");
     let updated = db.get_track_by_id(1).expect("by id").expect("exists");
-    assert_eq!(updated.rating, 9, "ratings above 5 must survive a read-back");
+    assert_eq!(
+        updated.rating, 9,
+        "ratings above 5 must survive a read-back"
+    );
 
     db.set_track_rating(1, 10).expect("set full-star rating");
     let updated = db.get_track_by_id(1).expect("by id").expect("exists");
-    assert_eq!(updated.rating, 10, "a 5-star rating must survive a read-back");
+    assert_eq!(
+        updated.rating, 10,
+        "a 5-star rating must survive a read-back"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -360,7 +384,8 @@ fn incremental_indexer_scans_skips_unchanged_and_prunes_deleted() {
 
     // Write a 600x400 cover.png to verify resizing to <= 360px JPEG.
     let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(600, 400, Rgb([20, 120, 220]));
-    img.save(album_dir.join("cover.png")).expect("save cover.png");
+    img.save(album_dir.join("cover.png"))
+        .expect("save cover.png");
 
     let db = Database::open_at(tmp.clone()).expect("open db");
     let folder = db
@@ -431,16 +456,15 @@ fn extracts_and_resizes_folder_cover_art_to_max_360px_jpeg() {
     img.save(album_dir.join("folder.png"))
         .expect("save folder.png");
 
-    let artwork_id = extract_and_save_cover_art(
-        &dummy_audio,
-        ";My Album;;My Artist;",
-        &cover_dir,
-        None,
-    )
-    .expect("expected artwork id");
+    let artwork_id =
+        extract_and_save_cover_art(&dummy_audio, ";My Album;;My Artist;", &cover_dir, None)
+            .expect("expected artwork id");
 
     let saved_path = cover_dir.join(format!("{artwork_id}.jpg"));
-    assert!(saved_path.exists(), "expected cached JPEG at {saved_path:?}");
+    assert!(
+        saved_path.exists(),
+        "expected cached JPEG at {saved_path:?}"
+    );
 
     let decoded = image::open(&saved_path).expect("decode cached jpeg");
     assert!(decoded.width() <= 360 && decoded.height() <= 360);
@@ -465,7 +489,8 @@ fn parallel_scan_indexes_eight_tracks_and_both_album_covers() {
         write_minimal_wav(&album_a.join(format!("a{i}.wav")));
         write_minimal_wav(&album_b.join(format!("b{i}.wav")));
     }
-    let cover: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(300, 300, Rgb([10, 200, 30]));
+    let cover: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(300, 300, Rgb([10, 200, 30]));
     cover.save(album_a.join("cover.png")).expect("save cover a");
     cover.save(album_b.join("cover.png")).expect("save cover b");
 
@@ -594,12 +619,27 @@ fn coerces_sqlite_real_and_null_values_across_all_queries() {
     let genres = db.get_genres().expect("get_genres");
     assert_eq!(genres.len(), 2);
 
-    assert_eq!(db.get_tracks(Some("roygbiv")).expect("search tracks").len(), 1);
-    assert_eq!(db.get_albums(Some("children")).expect("search albums").len(), 1);
-    assert_eq!(db.get_artists(Some("canada")).expect("search artists").len(), 1);
+    assert_eq!(
+        db.get_tracks(Some("roygbiv")).expect("search tracks").len(),
+        1
+    );
+    assert_eq!(
+        db.get_albums(Some("children"))
+            .expect("search albums")
+            .len(),
+        1
+    );
+    assert_eq!(
+        db.get_artists(Some("canada"))
+            .expect("search artists")
+            .len(),
+        1
+    );
 
     // Indexer internal helpers
-    let index = db.load_existing_track_index().expect("load_existing_track_index");
+    let index = db
+        .load_existing_track_index()
+        .expect("load_existing_track_index");
     let entry = index
         .get("c:\\music\\roygbiv.flac")
         .expect("indexed entry exists");
@@ -617,10 +657,34 @@ fn records_plays_skips_and_queries_recently_played_most_played_and_loved() {
     {
         let conn = db.lock_conn().expect("lock");
         let seed_tracks = [
-            (1, "Zebra Song", "C:\\Music\\zebra.flac", "c:\\music\\zebra.flac", 1),
-            (2, "alpha song", "C:\\Music\\alpha.flac", "c:\\music\\alpha.flac", 1),
-            (3, "Middle Track", "C:\\Music\\middle.flac", "c:\\music\\middle.flac", -1),
-            (4, "Unplayed Track", "C:\\Music\\unplayed.flac", "c:\\music\\unplayed.flac", 0),
+            (
+                1,
+                "Zebra Song",
+                "C:\\Music\\zebra.flac",
+                "c:\\music\\zebra.flac",
+                1,
+            ),
+            (
+                2,
+                "alpha song",
+                "C:\\Music\\alpha.flac",
+                "c:\\music\\alpha.flac",
+                1,
+            ),
+            (
+                3,
+                "Middle Track",
+                "C:\\Music\\middle.flac",
+                "c:\\music\\middle.flac",
+                -1,
+            ),
+            (
+                4,
+                "Unplayed Track",
+                "C:\\Music\\unplayed.flac",
+                "c:\\music\\unplayed.flac",
+                0,
+            ),
         ];
         for (id, title, path, safe_path, love) in seed_tracks {
             conn.execute(
@@ -750,7 +814,11 @@ fn parent_and_child_folder_indexing_and_removal_preserves_covered_tracks() {
     let indexer = Indexer::new();
 
     // 1. Add child folder `Music/idk` with a trailing slash and index.
-    let child_with_slash = format!("{}{}", child_dir.to_string_lossy(), std::path::MAIN_SEPARATOR);
+    let child_with_slash = format!(
+        "{}{}",
+        child_dir.to_string_lossy(),
+        std::path::MAIN_SEPARATOR
+    );
     let child_folder = db.add_folder(&child_with_slash).expect("add child folder");
     assert_eq!(child_folder.path, child_dir.to_string_lossy());
     // Re-adding without trailing slash returns the same folder ID.
@@ -795,14 +863,20 @@ fn parent_and_child_folder_indexing_and_removal_preserves_covered_tracks() {
     // 4. Remove parent folder `Music`: now all tracks should be deleted.
     db.remove_folder(parent_folder.id)
         .expect("remove parent folder");
-    assert!(db.get_tracks(None).expect("tracks after removing parent").is_empty());
+    assert!(db
+        .get_tracks(None)
+        .expect("tracks after removing parent")
+        .is_empty());
 
     let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn sibling_folders_are_strictly_isolated_by_path_boundary() {
-    assert_eq!(safe_path("C:\\Users\\You\\Music\\"), "c:\\users\\you\\music");
+    assert_eq!(
+        safe_path("C:\\Users\\You\\Music\\"),
+        "c:\\users\\you\\music"
+    );
     assert_eq!(safe_path("C:\\"), "c:\\");
     assert_eq!(safe_path("/"), "/");
     assert!(is_path_under_folder(
@@ -874,7 +948,8 @@ fn keeps_tracks_of_missing_folder_and_restores_stats_on_reinsert() {
     write_minimal_wav(&wav_path);
 
     let db = Database::open_at(tmp.clone()).expect("open db");
-    db.add_folder(&music_dir.to_string_lossy()).expect("add folder");
+    db.add_folder(&music_dir.to_string_lossy())
+        .expect("add folder");
     let indexer = Indexer::new();
     indexer.index_all_sync(&db).expect("first index");
     let id = db.get_tracks(None).unwrap()[0].id;

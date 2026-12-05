@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Dafhi
+Comment=Dafhi music player
+Icon=dafhi
+Exec=dafhi
+Categories=AudioVideo;Audio;Player;

@@ -10,8 +10,8 @@
 <span
     class="playing-bars size-{size}"
     class:paused
+    role="img"
     aria-label={paused ? 'Paused' : 'Playing'}
-    aria-hidden="true"
 >
     <span class="bar b1"></span>
     <span class="bar b2"></span>

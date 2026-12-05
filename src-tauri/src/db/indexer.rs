@@ -597,11 +597,7 @@ fn has_adjacent_lrc(audio_path: &Path) -> bool {
 
 /// Tries every candidate track of an album until one yields embedded art, then falls
 /// back to the folder cover next to the first existing candidate.
-fn extract_album_cover(
-    album_key: &str,
-    paths: &[PathBuf],
-    cover_art_dir: &Path,
-) -> Option<String> {
+fn extract_album_cover(album_key: &str, paths: &[PathBuf], cover_art_dir: &Path) -> Option<String> {
     for path in paths {
         if let Some(bytes) = read_embedded_art_from_file(path) {
             if let Some(id) = save_cover_bytes(&bytes, album_key, cover_art_dir) {

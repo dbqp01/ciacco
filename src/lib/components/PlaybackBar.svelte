@@ -343,7 +343,8 @@
                     max={1}
                     step={0.01}
                     value={volume}
-                    onValueChange={(v) => void appStore.setVolume(v)}
+                    onValueChange={(v) => appStore.setVolumeLive(v)}
+                    onValueCommit={(v) => void appStore.setVolume(v)}
                 >
                     {#snippet children()}
                         <span class="vol-track">

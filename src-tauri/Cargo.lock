@@ -906,6 +906,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "dafhi"
+version = "2.3.6"
+dependencies = [
+ "cpal",
+ "dirs 6.0.0",
+ "discord-rich-presence",
+ "env_logger",
+ "image",
+ "jni",
+ "lofty",
+ "log",
+ "ndk-context",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "souvlaki",
+ "symphonia",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "thiserror 2.0.21",
+ "tokio",
+ "walkdir",
+]
+
+[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1122,34 +1150,6 @@ dependencies = [
  "precomputed-hash",
  "selectors",
  "tendril",
-]
-
-[[package]]
-name = "dopamine"
-version = "2.3.6"
-dependencies = [
- "cpal",
- "dirs 6.0.0",
- "discord-rich-presence",
- "env_logger",
- "image",
- "jni",
- "lofty",
- "log",
- "ndk-context",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "souvlaki",
- "symphonia",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "thiserror 2.0.21",
- "tokio",
- "walkdir",
 ]
 
 [[package]]

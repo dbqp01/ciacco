@@ -12,7 +12,11 @@ use crate::integrations::{json_body, IntegrationsResult, LRCLIB_BASE_URL};
 use crate::models::{LyricsLine, LyricsResult, LyricsSource, Track};
 
 /// Required `Lrclib-Client` header value.
-pub const LRCLIB_CLIENT_HEADER: &str = "Dopamine/2.0 (https://github.com/digimezzo/dopamine)";
+pub const LRCLIB_CLIENT_HEADER: &str = concat!(
+    "Dafhi/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/dbqp01/dopamine-v2)"
+);
 
 /// HTTP timeout for LRCLIB requests.
 const LRCLIB_TIMEOUT: Duration = Duration::from_secs(4);
@@ -98,7 +102,10 @@ pub fn parse_lrc(content: &str) -> Vec<LyricsLine> {
         }
 
         // Check for [offset:...] metadata tag.
-        if let Some(rest) = line.strip_prefix("[offset:").and_then(|s| s.strip_suffix(']')) {
+        if let Some(rest) = line
+            .strip_prefix("[offset:")
+            .and_then(|s| s.strip_suffix(']'))
+        {
             if let Ok(val) = rest.trim().parse::<i64>() {
                 offset_ms = val;
             }
@@ -276,17 +283,23 @@ pub async fn get_lyrics(
     }
 
     // 3. Query LRCLIB (/api/get then /api/search fallback)
-    let lrclib_hit = match fetch_lrclib_get(http, title, artist, &track.album_title, track.duration_ms).await {
-        Some(hit) => Some(hit),
-        None => fetch_lrclib_search(http, title, artist, track.duration_ms).await,
-    };
+    let lrclib_hit =
+        match fetch_lrclib_get(http, title, artist, &track.album_title, track.duration_ms).await {
+            Some(hit) => Some(hit),
+            None => fetch_lrclib_search(http, title, artist, track.duration_ms).await,
+        };
 
     let Some(hit) = lrclib_hit else {
         return Ok(LyricsResult::default());
     };
 
     // 4. Prefer synced lyrics; auto-save .lrc if enabled and no non-empty sidecar exists.
-    if let Some(synced) = hit.synced_lyrics.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(synced) = hit
+        .synced_lyrics
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let lines = parse_lrc(synced);
         if !lines.is_empty() {
             let mut saved_path: Option<String> = None;
@@ -318,7 +331,12 @@ pub async fn get_lyrics(
     }
 
     // 4. Plain lyrics fallback
-    if let Some(plain) = hit.plain_lyrics.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(plain) = hit
+        .plain_lyrics
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return Ok(LyricsResult {
             source: LyricsSource::Lrclib,
             text: plain.to_string(),
@@ -459,14 +477,8 @@ async fn fetch_lrclib_search(
                 (false, true) => std::cmp::Ordering::Greater,
                 _ => {
                     if let Some(target) = target_secs {
-                        let da = a
-                            .duration
-                            .map(|d| (d - target).abs())
-                            .unwrap_or(f64::MAX);
-                        let db = b
-                            .duration
-                            .map(|d| (d - target).abs())
-                            .unwrap_or(f64::MAX);
+                        let da = a.duration.map(|d| (d - target).abs()).unwrap_or(f64::MAX);
+                        let db = b.duration.map(|d| (d - target).abs()).unwrap_or(f64::MAX);
                         da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
                     } else {
                         std::cmp::Ordering::Equal
@@ -553,10 +565,8 @@ mod tests {
 
     #[test]
     fn reads_utf16_le_lrc_sidecar() {
-        let path = std::env::temp_dir().join(format!(
-            "dopamine_lrc_utf16_{}.lrc",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("dopamine_lrc_utf16_{}.lrc", std::process::id()));
         let mut bytes = vec![0xFF, 0xFE];
         for unit in "[00:01.00]Hola\n".encode_utf16() {
             bytes.extend_from_slice(&unit.to_le_bytes());

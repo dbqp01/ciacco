@@ -73,8 +73,13 @@
     function handleKeydown(e: KeyboardEvent) {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
             e.preventDefault();
-            searchInput?.focus();
-            searchInput?.select();
+            // The rail search box is hidden at ≤1000px; the overlay bar is the visible input there.
+            if (searchInput && searchInput.getClientRects().length > 0) {
+                searchInput.focus();
+                searchInput.select();
+            } else {
+                appStore.searchOpen = true;
+            }
         }
     }
 
@@ -89,8 +94,18 @@
 <aside class="rail" aria-label="Biblioteca">
     <div class="brand" data-tauri-drag-region>
         <Headphones size={18} strokeWidth={2} />
-        <span class="brand-name" data-tauri-drag-region>Dopamine</span>
+        <span class="brand-name" data-tauri-drag-region>Dafhi</span>
     </div>
+
+    <!-- Compact widths hide the search box, so the rail keeps a search entry point. -->
+    <button
+        class="rail-search-btn"
+        aria-label="Buscar en la biblioteca"
+        title="Buscar (Ctrl+K)"
+        onclick={() => (appStore.searchOpen = true)}
+    >
+        <Search size={18} />
+    </button>
 
     <label class="search-box">
         <Search size={14} class="search-icon" />
@@ -386,6 +401,22 @@
         color: var(--color-on-danger);
     }
 
+    .rail-search-btn {
+        display: none;
+        width: 44px;
+        height: 40px;
+        margin: 0 auto;
+        place-items: center;
+        border-radius: var(--radius-sm);
+        color: var(--text-secondary);
+        flex-shrink: 0;
+    }
+
+    .rail-search-btn:hover {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+    }
+
     .mobile-search-bar {
         display: none;
     }
@@ -405,6 +436,9 @@
         .search-box {
             display: none;
         }
+        .rail-search-btn {
+            display: grid;
+        }
         .nav-item {
             width: 44px;
             height: 44px;
@@ -417,14 +451,6 @@
         }
         .drag-strip {
             left: 64px;
-        }
-    }
-
-    @media (max-width: 768px) {
-        .rail,
-        .drag-strip,
-        .win-controls {
-            display: none;
         }
 
         .mobile-search-bar {
@@ -459,6 +485,14 @@
             place-items: center;
             border-radius: 999px;
             color: var(--text-secondary);
+        }
+    }
+
+    @media (max-width: 768px) {
+        .rail,
+        .drag-strip,
+        .win-controls {
+            display: none;
         }
     }
 </style>

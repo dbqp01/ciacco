@@ -103,23 +103,23 @@ jobs:
             exit 1
           fi
           echo "Found APK: $APK_PATH"
-          cp "$APK_PATH" dist-android/dopamine-android-aarch64-debug.apk
+          cp "$APK_PATH" dist-android/dafhi-android-aarch64-debug.apk
           ls -lh dist-android/
 
       - name: Verify libc++_shared.so is linked and packaged in APK
         run: |
-          unzip -l dist-android/dopamine-android-aarch64-debug.apk | grep "lib/arm64-v8a/libc++_shared.so"
-          "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libdopamine_lib.so | grep "libc++_shared.so"
+          unzip -l dist-android/dafhi-android-aarch64-debug.apk | grep "lib/arm64-v8a/libc++_shared.so"
+          "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libdafhi_lib.so | grep "libc++_shared.so"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dopamine-android-aarch64-apk
-          path: dist-android/dopamine-android-aarch64-debug.apk
+          name: dafhi-android-aarch64-apk
+          path: dist-android/dafhi-android-aarch64-debug.apk
           if-no-files-found: error
 
       - name: Attach APK to GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist-android/dopamine-android-aarch64-debug.apk
+          files: dist-android/dafhi-android-aarch64-debug.apk

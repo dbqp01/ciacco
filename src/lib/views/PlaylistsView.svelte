@@ -1,8 +1,11 @@
 <script lang="ts">
-    import { ArrowLeft, ChevronRight, ListMusic, MoreVertical, Play, Plus, Shuffle, Trash2, X } from 'lucide-svelte';
-    import { formatDuration, formatTrackArtist } from '../api';
+    import { createVirtualizer } from '@tanstack/svelte-virtual';
+    import { ArrowLeft, ChevronRight, ListMusic, Play, Plus, Shuffle, Trash2 } from 'lucide-svelte';
+    import { untrack } from 'svelte';
+    import { formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
-    import PlayingBars from '../components/PlayingBars.svelte';
+    import TrackRow from '../components/TrackRow.svelte';
+    import { isMobile } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { CustomPlaylist, Track } from '../types';
 
@@ -76,12 +79,29 @@
         newPlaylistName = '';
     }
 
-    function playShuffled() {
-        if (selectedTracks.length === 0) return;
-        const idx = Math.floor(Math.random() * selectedTracks.length);
-        if (!appStore.playback.isShuffled) appStore.toggleShuffle();
-        void appStore.playTracks(selectedTracks, idx);
-    }
+    // A saved queue can hold thousands of tracks: render only the visible rows.
+    let trackListEl = $state<HTMLDivElement | null>(null);
+    const trackRowHeight = () => (isMobile() ? 54 : 46);
+    const trackVirtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
+        count: 0,
+        getScrollElement: () => trackListEl,
+        estimateSize: trackRowHeight,
+        overscan: 8,
+    });
+    let lastTrackCount = -1;
+    let lastTrackListEl: HTMLDivElement | null = null;
+
+    $effect(() => {
+        const count = selectedTracks.length;
+        const el = trackListEl;
+        if (count === lastTrackCount && el === lastTrackListEl) return;
+        lastTrackCount = count;
+        lastTrackListEl = el;
+        untrack(() => {
+            $trackVirtualizer.setOptions({ count, estimateSize: trackRowHeight });
+            $trackVirtualizer.measure();
+        });
+    });
 </script>
 
 <section class="playlists-split" class:mobile-detail={mobileDetailOpen && Boolean(selectedCustom)}>
@@ -128,6 +148,7 @@
                         if (list.length > 0) void appStore.playTracks(list, 0);
                     }}
                     onkeydown={(e) => {
+                        if (e.target !== e.currentTarget) return;
                         if (e.key === 'Enter') {
                             appStore.selectedPlaylistId = pl.id;
                             mobileDetailOpen = true;
@@ -211,7 +232,7 @@
                             class="shuffle-icon"
                             title="Reproducir lista en aleatorio"
                             aria-label="Reproducir lista en aleatorio"
-                            onclick={playShuffled}
+                            onclick={() => appStore.shufflePlay(selectedTracks)}
                         >
                             <Shuffle size={14} />
                         </button>
@@ -263,60 +284,30 @@
                     Esta lista está vacía. Toca "Agregar canciones" arriba o usa el ícono + en Canciones.
                 </div>
             {:else}
-                <div class="track-list">
-                    {#each selectedTracks as track, i (`${track.id}-${i}`)}
-                        {@const isCurrent = appStore.playback.currentTrack?.id === track.id}
-                        <div
-                            class="track-row"
-                            class:current={isCurrent}
-                            role="button"
-                            tabindex="0"
-                            onclick={() => void appStore.playTracks(selectedTracks, i)}
-                            oncontextmenu={(e) =>
-                                appStore.openTrackContextMenu(e, track, selectedTracks)}
-                            onkeydown={(e) => {
-                                if (e.key === 'Enter') void appStore.playTracks(selectedTracks, i);
-                            }}
-                        >
-                            <span class="num">
-                                {#if isCurrent}
-                                    <PlayingBars
-                                        paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
-                                    />
-                                {:else}
-                                    {i + 1}
-                                {/if}
-                            </span>
-                            <CoverArt artworkId={track.artworkId} size={32} rounded="sm" />
-                            <div class="t-meta">
-                                <div class="t-title truncate">{track.title || track.fileName}</div>
-                                <div class="t-artist truncate">{formatTrackArtist(track)}</div>
-                            </div>
-                            <span class="t-dur">{formatDuration(track.durationMs)}</span>
-                            <button
-                                class="rm-btn"
-                                title="Quitar de la lista"
-                                aria-label="Quitar de la lista"
-                                onclick={(e) => {
-                                    e.stopPropagation();
-                                    appStore.removeTrackFromCustomPlaylist(
-                                        selectedCustom.id,
-                                        track.id,
-                                    );
-                                }}
-                            >
-                                <X size={13} />
-                            </button>
-                            <button
-                                class="mobile-more-btn"
-                                aria-label="Opciones de la canción"
-                                onclick={(e) =>
-                                    appStore.openTrackContextMenu(e, track, selectedTracks)}
-                            >
-                                <MoreVertical size={16} />
-                            </button>
-                        </div>
-                    {/each}
+                <div bind:this={trackListEl} class="track-list">
+                    <div class="virtual-inner" style="height: {$trackVirtualizer.getTotalSize()}px;">
+                        {#each $trackVirtualizer.getVirtualItems() as row (row.key)}
+                            {@const track = selectedTracks[row.index]}
+                            {#if track}
+                                <TrackRow
+                                    virtualized
+                                    {track}
+                                    index={row.index}
+                                    list={selectedTracks}
+                                    isCurrent={appStore.playback.currentTrack?.id === track.id}
+                                    paused={!appStore.playback.isPlaying ||
+                                        appStore.playback.isPaused}
+                                    cover="always"
+                                    onRemove={() =>
+                                        appStore.removeTrackFromCustomPlaylist(
+                                            selectedCustom.id,
+                                            track.id,
+                                        )}
+                                    style="height: {row.size}px; transform: translate3d(0, {row.start}px, 0);"
+                                />
+                            {/if}
+                        {/each}
+                    </div>
                 </div>
             {/if}
         {:else}
@@ -614,81 +605,13 @@
     .track-list {
         flex: 1;
         overflow-y: auto;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
+        overflow-anchor: none;
+        contain: strict;
     }
 
-    .track-row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 6px 8px;
-        border-radius: var(--radius-sm);
-        cursor: pointer;
-    }
-
-    .track-row:hover {
-        background: var(--bg-hover);
-    }
-
-    .track-row.current {
-        background: var(--accent-color-subtle);
-    }
-
-    .track-row.current .t-title,
-    .track-row.current .num {
-        color: var(--accent-text);
-        font-weight: 600;
-    }
-
-    .num {
-        width: 24px;
-        text-align: right;
-        font-size: 11.5px;
-        color: var(--text-muted);
-        font-variant-numeric: tabular-nums;
-    }
-
-    .t-meta {
-        flex: 1;
-        min-width: 0;
-    }
-
-    .t-title {
-        font-size: 13px;
-        font-weight: 500;
-    }
-
-    .t-artist {
-        font-size: 11.5px;
-        color: var(--text-muted);
-    }
-
-    .t-dur {
-        font-size: 11.5px;
-        color: var(--text-muted);
-        font-variant-numeric: tabular-nums;
-    }
-
-    .rm-btn {
-        width: 24px;
-        height: 24px;
-        border-radius: var(--radius-sm);
-        display: grid;
-        place-items: center;
-        color: var(--text-muted);
-        opacity: 0;
-    }
-
-    .track-row:hover .rm-btn,
-    .track-row:focus-within .rm-btn {
-        opacity: 1;
-    }
-
-    .rm-btn:hover {
-        background: var(--bg-active);
-        color: var(--color-danger);
+    .virtual-inner {
+        position: relative;
+        width: 100%;
     }
 
     .empty {
@@ -701,7 +624,6 @@
     }
 
     .mobile-back-bar,
-    .mobile-more-btn,
     :global(.mobile-chevron) {
         display: none;
     }
@@ -796,31 +718,6 @@
         .shuffle-icon {
             width: 38px;
             height: 38px;
-        }
-
-        .track-row {
-            min-height: 52px;
-            padding: 6px 2px 6px 6px;
-        }
-
-        .num {
-            display: none;
-        }
-
-        .rm-btn {
-            opacity: 1;
-            width: 36px;
-            height: 36px;
-        }
-
-        .mobile-more-btn {
-            display: grid;
-            place-items: center;
-            width: 40px;
-            height: 40px;
-            border-radius: 50%;
-            color: var(--text-muted);
-            flex-shrink: 0;
         }
     }
 </style>

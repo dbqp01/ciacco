@@ -20,7 +20,10 @@ impl PcmRingBuffer {
     /// Creates a new ring buffer. `capacity` is rounded up to the next power of two (min 1024).
     pub fn new(capacity: usize) -> Self {
         let cap = capacity.max(1024).next_power_of_two();
-        let buf = (0..cap).map(|_| AtomicU32::new(0)).collect::<Vec<_>>().into_boxed_slice();
+        let buf = (0..cap)
+            .map(|_| AtomicU32::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Self {
             buf,
             capacity: cap,

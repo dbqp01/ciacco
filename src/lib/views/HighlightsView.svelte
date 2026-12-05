@@ -1,7 +1,7 @@
 <script lang="ts">
     import BlurredArt from '../components/BlurredArt.svelte';
     import { Play, Sparkles } from 'lucide-svelte';
-    import { resolveArtworkUrl } from '../api';
+    import { formatAlbumArtist, resolveArtworkUrl } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Album } from '../types';
@@ -54,14 +54,6 @@
         ),
     );
 
-    function playAlbum(entry: Entry) {
-        const list = appStore.tracksByAlbumKey.get(entry.album.albumKey) ?? [];
-        if (list.length > 0) void appStore.playTracks(list, 0);
-    }
-
-    function artistLine(album: Album): string {
-        return (album.artists.length > 0 ? album.artists : album.albumArtists).join(', ');
-    }
 </script>
 
 <section class="highlights-view">
@@ -101,8 +93,8 @@
                             class="hl-tile"
                             class:on={entry.album.albumKey === currentAlbumKey}
                             style="--w:{slot.w};--t:{slot.t};--d:{i * 45}ms;{slot.off}:calc(var(--u) * {slot.o});"
-                            aria-label={`Reproducir ${entry.album.title} de ${artistLine(entry.album)}`}
-                            onclick={() => playAlbum(entry)}
+                            aria-label={`Reproducir ${entry.album.title} de ${formatAlbumArtist(entry.album)}`}
+                            onclick={() => appStore.playAlbum(entry.album)}
                         >
                             <span class="hl-art">
                                 <CoverArt
@@ -126,8 +118,8 @@
                             class="hl-tile"
                             class:on={entry.album.albumKey === currentAlbumKey}
                             style="--w:{slot.w};--t:{slot.t};--d:{i * 45}ms;{slot.off}:calc(var(--u) * {slot.o});"
-                            aria-label={`Reproducir ${entry.album.title} de ${artistLine(entry.album)}`}
-                            onclick={() => playAlbum(entry)}
+                            aria-label={`Reproducir ${entry.album.title} de ${formatAlbumArtist(entry.album)}`}
+                            onclick={() => appStore.playAlbum(entry.album)}
                         >
                             <span class="hl-art">
                                 <CoverArt

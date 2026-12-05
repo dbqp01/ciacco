@@ -1,6 +1,6 @@
 //! Native OS media controls integration:
 //! - Desktop (Windows SMTC / Linux MPRIS / macOS) via `souvlaki`.
-//! - Android via JNI bridge to `com.digimezzo.dopamine.PlaybackForegroundService`
+//! - Android via JNI bridge to `com.dbqp01.dafhi.PlaybackForegroundService`
 //!   (`MediaSession` + `Notification.MediaStyle` + Bluetooth/lockscreen controls).
 //!
 //! Gracefully degrades with a warning log when running headless or when no platform
@@ -59,7 +59,9 @@ fn media_cover_url(raw: Option<&str>) -> Option<String> {
     if raw.contains("://") || raw.starts_with("data:") {
         return Some(raw.to_string());
     }
-    tauri::Url::from_file_path(raw).ok().map(|url| url.to_string())
+    tauri::Url::from_file_path(raw)
+        .ok()
+        .map(|url| url.to_string())
 }
 
 #[cfg(not(target_os = "android"))]
@@ -82,8 +84,8 @@ impl OsMediaControls {
         }
 
         let config = PlatformConfig {
-            dbus_name: "dopamine",
-            display_name: "Dopamine",
+            dbus_name: "dafhi",
+            display_name: "Dafhi",
             hwnd,
         };
 
@@ -210,7 +212,7 @@ mod android_impl {
     static ANDROID_EVENT_TX: OnceLock<Mutex<Option<Sender<MediaEvent>>>> = OnceLock::new();
     static SERVICE_CLASS_REF: OnceLock<GlobalRef> = OnceLock::new();
 
-    const SERVICE_CLASS_DOT: &str = "com.digimezzo.dopamine.PlaybackForegroundService";
+    const SERVICE_CLASS_DOT: &str = "com.dbqp01.dafhi.PlaybackForegroundService";
     const UPDATE_METHOD_SIG: &str =
         "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZJJ)V";
 
@@ -357,12 +359,12 @@ mod android_impl {
             return id.to_string();
         }
         if let Some(app_dir) = crate::app_data_dir_cached() {
-            let file_name =
-                if id.ends_with(".jpg") || id.ends_with(".jpeg") || id.ends_with(".png") {
-                    id.to_string()
-                } else {
-                    format!("{id}.jpg")
-                };
+            let file_name = if id.ends_with(".jpg") || id.ends_with(".jpeg") || id.ends_with(".png")
+            {
+                id.to_string()
+            } else {
+                format!("{id}.jpg")
+            };
             return app_dir
                 .join("Cache")
                 .join("CoverArt")
@@ -385,7 +387,12 @@ mod android_impl {
         }
 
         let class_loader = env
-            .call_method(context_obj, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .call_method(
+                context_obj,
+                "getClassLoader",
+                "()Ljava/lang/ClassLoader;",
+                &[],
+            )
             .and_then(|v| v.l())
             .map_err(|e| format!("getClassLoader failed: {e}"))?;
 
@@ -431,7 +438,7 @@ mod android_impl {
     /// - `6` = Previous
     /// - `7` = Seek (`seek_ms`)
     #[no_mangle]
-    pub extern "system" fn Java_com_digimezzo_dopamine_PlaybackForegroundService_nativeOnMediaAction(
+    pub extern "system" fn Java_com_dbqp01_dafhi_PlaybackForegroundService_nativeOnMediaAction(
         _env: JNIEnv,
         _class: JClass,
         action: jint,
@@ -467,5 +474,5 @@ mod android_impl {
 
 #[cfg(target_os = "android")]
 pub use android_impl::{
-    Java_com_digimezzo_dopamine_PlaybackForegroundService_nativeOnMediaAction, OsMediaControls,
+    Java_com_dbqp01_dafhi_PlaybackForegroundService_nativeOnMediaAction, OsMediaControls,
 };

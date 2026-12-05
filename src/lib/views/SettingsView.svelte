@@ -1,10 +1,9 @@
 <script lang="ts">
     import { Select, Slider, Switch } from 'bits-ui';
     import { ArrowLeft, Check, ChevronDown, ChevronRight, FolderPlus, Trash2 } from 'lucide-svelte';
-    import { pickNativeFolder } from '../api';
+    import { pickFolder } from '../api';
     import { THEME_PRESETS } from '../color';
     import FolderPickerModal from '../components/FolderPickerModal.svelte';
-    import { isMobile } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { CoverStyle, NowPlayingBackdropMode } from '../types';
 
@@ -65,16 +64,12 @@
     }
 
     async function handleBrowseFolder() {
-        if (!isMobile()) {
-            const selected = await pickNativeFolder();
-            if (selected !== undefined) {
-                if (selected) {
-                    await appStore.addMusicFolder(selected);
-                }
-                return;
-            }
+        const picked = await pickFolder();
+        if (picked.useModal) {
+            pickerOpen = true;
+            return;
         }
-        pickerOpen = true;
+        if (picked.path) await appStore.addMusicFolder(picked.path);
     }
 </script>
 
