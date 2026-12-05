@@ -66,6 +66,91 @@ fn initializes_legacy_schema_version_14_and_all_tables() {
 }
 
 #[test]
+fn opens_legacy_v12_database_adds_columns_keeps_rows_and_bumps_version() {
+    let tmp = unique_temp_dir("legacy_v12");
+
+    // Real pre-v14 shape: Track lacks the migration 4-12 columns and the artwork
+    // tables lack IsManuallySet. One row must survive the schema upgrade.
+    {
+        let conn = rusqlite::Connection::open(tmp.join("Dopamine.db")).expect("create legacy db");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE Track (
+                TrackID INTEGER PRIMARY KEY, Artists TEXT, Genres TEXT, AlbumTitle TEXT,
+                AlbumArtists TEXT, AlbumKey TEXT, Path TEXT, SafePath TEXT, FileName TEXT,
+                MimeType TEXT, FileSize INTEGER, BitRate INTEGER, SampleRate INTEGER,
+                TrackTitle TEXT, TrackNumber INTEGER, TrackCount INTEGER, DiscNumber INTEGER,
+                DiscCount INTEGER, Duration INTEGER, Year INTEGER, HasLyrics INTEGER,
+                DateAdded INTEGER, DateFileCreated INTEGER, DateLastSynced INTEGER,
+                DateFileModified INTEGER, NeedsIndexing INTEGER,
+                NeedsAlbumArtworkIndexing INTEGER, IndexingSuccess INTEGER,
+                IndexingFailureReason TEXT, Rating INTEGER, Love INTEGER, PlayCount INTEGER,
+                SkipCount INTEGER, DateLastPlayed INTEGER
+            );
+            CREATE TABLE AlbumArtwork (
+                AlbumArtworkID INTEGER PRIMARY KEY, AlbumKey TEXT, ArtworkID TEXT
+            );
+            CREATE TABLE ArtistArtwork (
+                ArtistArtworkID INTEGER PRIMARY KEY, Artist TEXT, ArtworkID TEXT
+            );
+            INSERT INTO Track (
+                TrackID, Artists, AlbumTitle, AlbumKey, Path, SafePath, FileName,
+                TrackTitle, IndexingSuccess
+            ) VALUES (
+                1, ';Daft Punk;', 'Discovery', ';Discovery;;Daft Punk;',
+                'C:\Music\One More Time.flac', 'c:\music\one more time.flac',
+                'One More Time.flac', 'One More Time', 1
+            );
+            "#,
+        )
+        .expect("create legacy schema and row");
+        conn.pragma_update(None, "user_version", 12)
+            .expect("set legacy user_version");
+    }
+
+    let db = Database::open_at(tmp.clone()).expect("open legacy db");
+
+    {
+        let conn = db.lock_conn().expect("lock");
+        let version: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(version, LEGACY_SCHEMA_VERSION);
+
+        for column in [
+            "AlbumKey2",
+            "NewRating",
+            "ReplayGainTrackGain",
+            "ReplayGainTrackPeak",
+            "ReplayGainAlbumGain",
+            "ReplayGainAlbumPeak",
+            "ArtistsKey",
+        ] {
+            assert!(
+                table_has_column(&conn, "Track", column),
+                "Track.{column} was not added"
+            );
+        }
+        assert!(table_has_column(&conn, "AlbumArtwork", "IsManuallySet"));
+        assert!(table_has_column(&conn, "ArtistArtwork", "IsManuallySet"));
+
+        let title: String = conn
+            .query_row("SELECT TrackTitle FROM Track WHERE TrackID = 1", [], |row| {
+                row.get(0)
+            })
+            .expect("legacy row survived the migration");
+        assert_eq!(title, "One More Time");
+    }
+
+    // The migrated columns are now readable through the normal track query.
+    let tracks = db.get_tracks(None).expect("query migrated tracks");
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].title, "One More Time");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn parses_and_formats_semicolon_delimited_columns() {
     assert_eq!(
         parse_delimited(Some(";Daft Punk;;Pharrell Williams;")),
@@ -222,6 +307,24 @@ fn queries_legacy_dopamine_db_tracks_albums_artists_genres_and_search() {
 }
 
 #[test]
+fn reads_ansi_encoded_playlist_entries_instead_of_returning_empty() {
+    let tmp = unique_temp_dir("ansi_playlist");
+    let playlist_path = tmp.join("legacy.m3u");
+    // 0xE9 ("é" in Windows-1252) is not valid UTF-8; the entries must still be listed.
+    fs::write(
+        &playlist_path,
+        b"C:\\Music\\Caf\xe9.mp3\r\nC:\\Music\\Plain.mp3\r\n",
+    )
+    .expect("write ANSI playlist");
+
+    let entries =
+        crate::db::playlists::read_playlist_entries(&playlist_path).expect("read playlist");
+    assert_eq!(entries.len(), 2);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn persists_and_restores_settings() {
     let tmp = unique_temp_dir("settings");
     let db = Database::open_at(tmp.clone()).expect("open db");
@@ -271,6 +374,12 @@ fn incremental_indexer_scans_skips_unchanged_and_prunes_deleted() {
         .expect("dup add");
     assert_eq!(dup.id, folder.id);
 
+    // A separator-variant spelling of the same path must also return the same folder.
+    let sep_dup = db
+        .add_folder(&music_dir.to_string_lossy().replace('\\', "/"))
+        .expect("separator-variant add");
+    assert_eq!(sep_dup.id, folder.id);
+
     let indexer = Indexer::new();
     let first_count = indexer.index_all_sync(&db).expect("first index");
     assert_eq!(first_count, 1);
@@ -279,6 +388,10 @@ fn incremental_indexer_scans_skips_unchanged_and_prunes_deleted() {
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0].title, "01 - Silence");
     assert_eq!(tracks[0].mime_type, "audio/wav");
+
+    // The folder cover was cached for the track's per-track album key.
+    let cover_dir = tmp.join("Cache").join("CoverArt");
+    assert_eq!(fs::read_dir(&cover_dir).expect("cover dir").count(), 1);
 
     // Second run should skip the unchanged file.
     let second_count = indexer.index_all_sync(&db).expect("second index");
@@ -289,6 +402,16 @@ fn incremental_indexer_scans_skips_unchanged_and_prunes_deleted() {
     let third_count = indexer.index_all_sync(&db).expect("third index");
     assert_eq!(third_count, 0);
     assert!(db.get_tracks(None).expect("empty tracks").is_empty());
+
+    // Pruning the last track also prunes its AlbumArtwork row and cached JPEG.
+    {
+        let conn = db.lock_conn().expect("lock");
+        let art_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM AlbumArtwork", [], |row| row.get(0))
+            .expect("art count");
+        assert_eq!(art_count, 0);
+    }
+    assert_eq!(fs::read_dir(&cover_dir).expect("cover dir").count(), 0);
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -323,6 +446,44 @@ fn extracts_and_resizes_folder_cover_art_to_max_360px_jpeg() {
     assert!(decoded.width() <= 360 && decoded.height() <= 360);
     assert_eq!(decoded.width(), 360);
     assert_eq!(decoded.height(), 240);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn parallel_scan_indexes_eight_tracks_and_both_album_covers() {
+    let tmp = unique_temp_dir("parallel_scan");
+    let music_dir = tmp.join("Music");
+    let album_a = music_dir.join("Album A");
+    let album_b = music_dir.join("Album B");
+    fs::create_dir_all(&album_a).expect("create album a");
+    fs::create_dir_all(&album_b).expect("create album b");
+
+    // 8 files force the scoped-thread scan branch; two albums force the parallel
+    // artwork branch.
+    for i in 1..=4 {
+        write_minimal_wav(&album_a.join(format!("a{i}.wav")));
+        write_minimal_wav(&album_b.join(format!("b{i}.wav")));
+    }
+    let cover: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(300, 300, Rgb([10, 200, 30]));
+    cover.save(album_a.join("cover.png")).expect("save cover a");
+    cover.save(album_b.join("cover.png")).expect("save cover b");
+
+    let db = Database::open_at(tmp.clone()).expect("open db");
+    db.add_folder(&music_dir.to_string_lossy())
+        .expect("add folder");
+    let indexer = Indexer::new();
+
+    assert_eq!(indexer.index_all_sync(&db).expect("parallel index"), 8);
+    let tracks = db.get_tracks(None).expect("get_tracks");
+    assert_eq!(tracks.len(), 8);
+    for track in &tracks {
+        let artwork = track.artwork_id.as_deref().expect("artwork resolved");
+        assert!(
+            std::path::Path::new(artwork).is_file(),
+            "expected cached cover at {artwork}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -680,8 +841,14 @@ fn sibling_folders_are_strictly_isolated_by_path_boundary() {
     assert_eq!(db.get_tracks(None).expect("2 tracks").len(), 2);
 
     // Hide Music2 (ShowInCollection = 0): scanning Music must NOT prune Music2's track!
-    db.set_folder_visibility(f_music2.id, false)
+    {
+        let conn = db.lock_conn().expect("lock");
+        conn.execute(
+            "UPDATE Folder SET ShowInCollection = 0 WHERE FolderID = ?1",
+            params![f_music2.id],
+        )
         .expect("hide Music2");
+    }
     assert_eq!(indexer.index_all_sync(&db).expect("reindex Music only"), 0);
     assert_eq!(db.get_tracks(None).expect("still 2 tracks").len(), 2);
 
@@ -733,6 +900,18 @@ fn keeps_tracks_of_missing_folder_and_restores_stats_on_reinsert() {
     assert_eq!(tracks[0].play_count, 1);
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+fn table_has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> bool {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .expect("table_info");
+    let names: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .expect("column names")
+        .filter_map(Result::ok)
+        .collect();
+    names.iter().any(|name| name == column)
 }
 
 fn write_minimal_wav(path: &PathBuf) {

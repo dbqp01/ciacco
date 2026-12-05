@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::integrations::{IntegrationsResult, ARTIST_INFO_CACHE_TTL_DAYS};
+use crate::integrations::{json_body, IntegrationsResult, ARTIST_INFO_CACHE_TTL_DAYS};
 use crate::models::{ArtistInfo, SimilarArtist};
 
 const MAX_CACHE_ENTRIES: usize = 150;
@@ -36,17 +36,6 @@ pub struct ArtistInfoCache {
 }
 
 impl ArtistInfoCache {
-    pub fn new_default() -> Self {
-        let base = dirs::data_dir()
-            .or_else(dirs::config_dir)
-            .unwrap_or_else(std::env::temp_dir);
-        let path = base
-            .join("Dopamine")
-            .join("Cache")
-            .join("artist-info-cache.json");
-        Self::with_config(path, MAX_CACHE_ENTRIES, CACHE_TTL_SECS)
-    }
-
     pub fn in_app_data_dir(app_data_dir: &Path) -> Self {
         let path = app_data_dir.join("Cache").join("artist-info-cache.json");
         Self::with_config(path, MAX_CACHE_ENTRIES, CACHE_TTL_SECS)
@@ -76,13 +65,30 @@ impl ArtistInfoCache {
     }
 
     fn save_to_disk(path: &Path, data: &ArtistCacheFile) {
-        if let Some(parent) = path.parent() {
-            if std::fs::create_dir_all(parent).is_err() {
-                return;
-            }
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if let Err(error) = std::fs::create_dir_all(parent) {
+            log::warn!("[ArtistInfo] Failed to create cache directory: {error}");
+            return;
         }
-        if let Ok(json) = serde_json::to_string_pretty(data) {
-            let _ = std::fs::write(path, json);
+        let Ok(json) = serde_json::to_string_pretty(data) else {
+            return;
+        };
+        // Write a sibling temp file and rename it into place so a crash mid-write
+        // cannot leave a truncated cache that resets to default on next launch.
+        let tmp_path = path.with_extension("json.tmp");
+        if let Err(error) = std::fs::write(&tmp_path, json) {
+            log::warn!("[ArtistInfo] Failed to write artist cache: {error}");
+            return;
+        }
+        if path.exists() {
+            // Windows rename does not replace an existing file.
+            let _ = std::fs::remove_file(path);
+        }
+        if let Err(error) = std::fs::rename(&tmp_path, path) {
+            log::warn!("[ArtistInfo] Failed to replace artist cache: {error}");
+            let _ = std::fs::remove_file(&tmp_path);
         }
     }
 
@@ -292,7 +298,7 @@ async fn fetch_deezer_artist(http: &reqwest::Client, artist_name: &str) -> Optio
         return None;
     }
 
-    let search: DeezerArtistSearchResponse = resp.json().await.ok()?;
+    let search: DeezerArtistSearchResponse = json_body(resp).await?;
     let target_lower = artist_name.to_lowercase();
     let artist = search
         .data
@@ -314,20 +320,22 @@ async fn fetch_deezer_artist(http: &reqwest::Client, artist_name: &str) -> Optio
         .send()
         .await
     {
-        Ok(r) if r.status().is_success() => match r.json::<DeezerArtistSearchResponse>().await {
-            Ok(rel) => rel
-                .data
-                .into_iter()
-                .take(6)
-                .filter(|a| !a.name.trim().is_empty())
-                .map(|a| SimilarArtist {
-                    image_url: a.best_image(),
-                    name: a.name,
-                    url: a.link,
-                })
-                .collect(),
-            Err(_) => Vec::new(),
-        },
+        Ok(r) if r.status().is_success() => {
+            match json_body::<DeezerArtistSearchResponse>(r).await {
+                Some(rel) => rel
+                    .data
+                    .into_iter()
+                    .take(6)
+                    .filter(|a| !a.name.trim().is_empty())
+                    .map(|a| SimilarArtist {
+                        image_url: a.best_image(),
+                        name: a.name,
+                        url: a.link,
+                    })
+                    .collect(),
+                None => Vec::new(),
+            }
+        }
         _ => Vec::new(),
     };
 
@@ -413,14 +421,8 @@ async fn fetch_wikipedia_for_lang(
     artist_name: &str,
     lang: &str,
 ) -> Option<WikiArtistData> {
-    // 1. Direct REST summary lookup
-    if let Some(summary) = fetch_wiki_rest_page(http, lang, artist_name).await {
-        if summary.page_type != "disambiguation" && !summary.extract.trim().is_empty() {
-            return Some(summary_to_wiki_data(summary));
-        }
-    }
-
-    // 2. Fallback: MediaWiki music-focused search
+    // Only the music-focused search is trusted: a direct summary of a common band
+    // name can resolve to an unrelated article (Queen, Placebo, Bush...).
     let search_url = format!("https://{}.wikipedia.org/w/api.php", lang);
     let query = format!("{} musician OR band OR singer", artist_name);
     let resp = http
@@ -442,7 +444,7 @@ async fn fetch_wikipedia_for_lang(
         return None;
     }
 
-    let search_data: MediaWikiSearchResponse = resp.json().await.ok()?;
+    let search_data: MediaWikiSearchResponse = json_body(resp).await?;
     let hits = search_data.query?.search;
     for hit in hits {
         if hit.title.trim().is_empty() {
@@ -481,7 +483,7 @@ async fn fetch_wiki_rest_page(
         return None;
     }
 
-    resp.json::<WikiSummaryResponse>().await.ok()
+    json_body(resp).await
 }
 
 fn summary_to_wiki_data(summary: WikiSummaryResponse) -> WikiArtistData {

@@ -18,27 +18,27 @@
             : appStore.customPlaylists[0] ?? null,
     );
 
-    let trackMap = $derived.by(() => {
-        const m = new Map<number, Track>();
-        for (const t of appStore.tracks) m.set(t.id, t);
+    let trackByPath = $derived.by(() => {
+        const m = new Map<string, Track>();
+        for (const t of appStore.tracks) m.set(t.path, t);
         return m;
     });
 
     let selectedTracks = $derived<Track[]>(
         selectedCustom
-            ? selectedCustom.trackIds
-                  .map((id) => trackMap.get(id))
+            ? selectedCustom.trackPaths
+                  .map((path) => trackByPath.get(path))
                   .filter((t): t is Track => t !== undefined)
             : [],
     );
 
-    // Same count as the detail header: only ids that still resolve to a library track.
+    // Same count as the detail header: only paths that still resolve to a library track.
     let playlistCounts = $derived.by(() => {
         const counts = new Map<string, number>();
         for (const pl of appStore.customPlaylists) {
             let resolved = 0;
-            for (const id of pl.trackIds) {
-                if (trackMap.has(id)) resolved++;
+            for (const path of pl.trackPaths) {
+                if (trackByPath.has(path)) resolved++;
             }
             counts.set(pl.id, resolved);
         }
@@ -56,9 +56,9 @@
 
     let pickerTracks = $derived.by(() => {
         const q = pickerQueryDebounced.trim().toLowerCase();
-        const existing = new Set(selectedCustom?.trackIds ?? []);
+        const existing = new Set(selectedCustom?.trackPaths ?? []);
         const filtered = appStore.tracks.filter((t) => {
-            if (existing.has(t.id)) return false;
+            if (existing.has(t.path)) return false;
             if (!q) return true;
             return (
                 t.title.toLowerCase().includes(q) ||
@@ -122,8 +122,8 @@
                         mobileDetailOpen = true;
                     }}
                     ondblclick={() => {
-                        const list = pl.trackIds
-                            .map((id) => trackMap.get(id))
+                        const list = pl.trackPaths
+                            .map((path) => trackByPath.get(path))
                             .filter((t): t is Track => t !== undefined);
                         if (list.length > 0) void appStore.playTracks(list, 0);
                     }}

@@ -70,12 +70,6 @@ pub struct OsMediaControls {
 
 #[cfg(not(target_os = "android"))]
 impl OsMediaControls {
-    /// Attempts to initialize OS media controls without a platform window handle.
-    /// Never panics; degrades gracefully with a warning log when unavailable.
-    pub fn try_new(event_tx: Sender<MediaEvent>) -> Self {
-        Self::try_new_with_hwnd(event_tx, None)
-    }
-
     /// Attempts to initialize OS media controls with an optional native window handle (`HWND` on Windows).
     /// Never panics; degrades gracefully if headless or platform handle is unavailable.
     pub fn try_new_with_hwnd(event_tx: Sender<MediaEvent>, hwnd: Option<*mut c_void>) -> Self {
@@ -140,10 +134,6 @@ impl OsMediaControls {
         Self {
             controls: Some(controls),
         }
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.controls.is_some()
     }
 
     pub fn update_metadata(&mut self, track: &Track) {
@@ -238,10 +228,6 @@ mod android_impl {
     }
 
     impl OsMediaControls {
-        pub fn try_new(event_tx: Sender<MediaEvent>) -> Self {
-            Self::try_new_with_hwnd(event_tx, None)
-        }
-
         pub fn try_new_with_hwnd(event_tx: Sender<MediaEvent>, _hwnd: Option<*mut c_void>) -> Self {
             let lock = ANDROID_EVENT_TX.get_or_init(|| Mutex::new(None));
             if let Ok(mut guard) = lock.lock() {
@@ -258,10 +244,6 @@ mod android_impl {
                 is_paused: false,
                 position_ms: 0,
             }
-        }
-
-        pub fn is_active(&self) -> bool {
-            true
         }
 
         pub fn update_metadata(&mut self, track: &Track) {

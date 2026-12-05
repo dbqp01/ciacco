@@ -28,8 +28,6 @@ import {
     removeFolder,
     resumePlaybackCmd,
     seekPlaybackCmd,
-    setCrossfadeCmd,
-    setEqualizerCmd,
     setTrackLove,
     setTrackRating,
     setVolumeCmd,
@@ -45,6 +43,13 @@ import {
     getThemePreset,
     type ThemePresetId,
 } from '../color';
+import {
+    MAX_STORED_QUEUE,
+    moveQueueIndex,
+    queueWindow,
+    removeQueueIndex,
+    restoredQueueIndex,
+} from '../queue-math';
 import type {
     Album,
     AppSettings,
@@ -74,7 +79,6 @@ const COVER_STYLE_KEY = 'dopamine.coverStyle.v1';
 // Musicolet-style playback session: queue, order, shuffle state and position survive
 // app death (Android WebView may be killed without a beforeunload), always restored paused.
 const PLAYBACK_SESSION_KEY = '{{SECRET_8nq2wz3r}}';
-const MAX_STORED_QUEUE = 4000;
 
 interface StoredPlaybackSession {
     queuePaths: string[];
@@ -148,10 +152,13 @@ function clampVolume(value: unknown, fallback = DEFAULT_SETTINGS.volume): number
 // Fold accents and case so "cancion" matches "Canción". Memoized: the same
 // artist/album strings repeat across a big library and every keystroke refilters.
 const foldCache = new Map<string, string>();
+function foldText(value: string): string {
+    return value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+}
 function foldSearchText(value: string): string {
     const hit = foldCache.get(value);
     if (hit !== undefined) return hit;
-    const folded = value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+    const folded = foldText(value);
     setCapped(foldCache, value, folded, 20_000);
     return folded;
 }
@@ -233,6 +240,8 @@ class AppStore {
     private lastSessionSaveMs = 0;
     // A rescan requested while one is already running runs once the current scan finishes.
     private pendingRescan = false;
+    // Folded "title album file artists genres" per track, built once when the library loads.
+    private trackSearchText = new Map<number, string>();
 
     // Sleep Timer
     sleepTimerMode = $state<SleepTimerMode>('off');
@@ -332,14 +341,7 @@ class AppStore {
     filteredTracks = $derived.by(() => {
         const q = foldSearchText(this.searchQuery.trim());
         if (!q) return this.tracks;
-        return this.tracks.filter(
-            (t) =>
-                foldSearchText(t.title).includes(q) ||
-                foldSearchText(t.albumTitle).includes(q) ||
-                t.artists.some((ar) => foldSearchText(ar).includes(q)) ||
-                t.genres.some((g) => foldSearchText(g).includes(q)) ||
-                foldSearchText(t.fileName).includes(q),
-        );
+        return this.tracks.filter((t) => (this.trackSearchText.get(t.id) ?? '').includes(q));
     });
 
     filteredGenres = $derived.by(() => {
@@ -444,14 +446,9 @@ class AppStore {
                 const backendEq = await getEqualizerCmd();
                 if (!storedSettings?.equalizer) {
                     this.settings = { ...this.settings, equalizer: backendEq };
-                } else {
-                    await setEqualizerCmd(this.equalizer);
                 }
             } catch {
                 // Backend may not have EQ state yet; ignore gracefully
-            }
-            if ((this.settings.crossfadeSeconds ?? 0) > 0) {
-                void setCrossfadeCmd(this.settings.crossfadeSeconds ?? 0).catch(() => {});
             }
             try {
                 this.unlistenMediaControl?.();
@@ -489,10 +486,12 @@ class AppStore {
         // Prefer the pending restore offset: after a restore the backend may briefly
         // report position 0 while the UI already shows the saved spot.
         const positionMs = this.restorePositionMs > 0 ? this.restorePositionMs : this.playback.positionMs;
+        // Window around the current item: a plain slice would drop the playing track.
+        const storedQueue = queueWindow(queue, queueIndex ?? 0);
         const session: StoredPlaybackSession = {
-            queuePaths: queue.slice(0, MAX_STORED_QUEUE).map((t) => t.path),
+            queuePaths: storedQueue.items.map((t) => t.path),
             originalPaths: this.originalQueue.slice(0, MAX_STORED_QUEUE).map((t) => t.path),
-            queueIndex: queueIndex ?? 0,
+            queueIndex: storedQueue.index,
             trackPath: currentTrack.path,
             isShuffled,
             loopMode,
@@ -528,7 +527,7 @@ class AppStore {
         const matchIdx = queue.findIndex(
             (t) => this.normalizeTrackPath(t.path) === currentPathNorm,
         );
-        this.playback.queueIndex = matchIdx >= 0 ? matchIdx : Math.min(stored.queueIndex, queue.length - 1);
+        this.playback.queueIndex = restoredQueueIndex(queue.length, matchIdx, stored.queueIndex);
         this.originalQueue = resolve(stored.originalPaths);
         this.playback.isShuffled = stored.isShuffled;
         this.playback.loopMode = stored.loopMode;
@@ -750,11 +749,6 @@ class AppStore {
         this.settings = { ...this.settings, equalizer: normalized };
         saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
         try {
-            await setEqualizerCmd(normalized);
-        } catch {
-            // ignore in preview / non-tauri
-        }
-        try {
             await updateSettingsCmd(this.settings);
         } catch {
             // ignore
@@ -765,11 +759,6 @@ class AppStore {
         const clamped = Math.max(0, Math.min(10, Math.round(seconds)));
         this.settings = { ...this.settings, crossfadeSeconds: clamped };
         saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
-        try {
-            await setCrossfadeCmd(clamped);
-        } catch {
-            // ignore
-        }
         try {
             await updateSettingsCmd(this.settings);
         } catch {
@@ -861,6 +850,8 @@ class AppStore {
             ]);
             this.folders = folders;
             this.tracks = tracks;
+            this.rebuildTrackSearchIndex();
+            if (tracks.length > 0) this.migrateCustomPlaylists();
             this.albums = albums;
             this.artists = artists;
             this.genres = genres;
@@ -871,6 +862,37 @@ class AppStore {
         } finally {
             this.isLoadingLibrary = false;
         }
+    }
+
+    private rebuildTrackSearchIndex(): void {
+        const index = new Map<number, string>();
+        for (const t of this.tracks) {
+            index.set(
+                t.id,
+                foldText(
+                    `${t.title} ${t.albumTitle} ${t.fileName} ${t.artists.join(' ')} ${t.genres.join(' ')}`,
+                ),
+            );
+        }
+        this.trackSearchText = index;
+    }
+
+    // Older builds stored volatile TrackIDs, which a rescan can renumber. Resolve them to
+    // stable paths now that the library is loaded, dropping only files that are really gone.
+    private migrateCustomPlaylists(): void {
+        if (!this.customPlaylists.some((p) => !Array.isArray(p.trackPaths))) return;
+        const pathById = new Map(this.tracks.map((t) => [t.id, t.path]));
+        this.customPlaylists = this.customPlaylists.map((p) => {
+            if (Array.isArray(p.trackPaths)) return p;
+            const legacyIds = (p as CustomPlaylist & { trackIds?: number[] }).trackIds ?? [];
+            const trackPaths: string[] = [];
+            for (const id of legacyIds) {
+                const path = pathById.get(id);
+                if (path) trackPaths.push(path);
+            }
+            return { id: p.id, name: p.name, trackPaths, createdAt: p.createdAt };
+        });
+        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
     }
 
     async addMusicFolder(path: string): Promise<Folder | null> {
@@ -894,6 +916,10 @@ class AppStore {
     }
 
     async removeMusicFolder(folderId: number): Promise<void> {
+        if (this.isIndexing) {
+            this.showToast('Espera a que termine el escaneo para quitar carpetas');
+            return;
+        }
         this.errorMessage = null;
         try {
             await removeFolder(folderId);
@@ -990,6 +1016,22 @@ class AppStore {
         }
     }
 
+    // One entry point for the "shuffle play" buttons in every view.
+    shufflePlay(tracks: Track[]): void {
+        if (tracks.length === 0) return;
+        const start = Math.floor(Math.random() * tracks.length);
+        if (!this.playback.isShuffled) this.toggleShuffle();
+        void this.playTracks(tracks, start);
+    }
+
+    playAlbum(album: Album, shuffle = false): void {
+        const list = this.tracksByAlbumKey.get(album.albumKey) ?? [];
+        if (list.length === 0) return;
+        if (shuffle && !this.playback.isShuffled) this.toggleShuffle();
+        const start = shuffle ? Math.floor(Math.random() * list.length) : 0;
+        void this.playTracks(list, start);
+    }
+
     async playFromQueue(index: number): Promise<void> {
         if (index < 0 || index >= this.playback.queue.length) return;
         this.playback.queueIndex = index;
@@ -997,7 +1039,8 @@ class AppStore {
     }
 
     removeFromQueue(index: number): void {
-        if (index < 0 || index >= this.playback.queue.length) return;
+        const result = removeQueueIndex(this.playback.queue, this.playback.queueIndex, index);
+        if (!result.changed) return;
         const removed = this.playback.queue[index];
         // Mirror the edit into the unshuffled snapshot so turning shuffle off keeps it.
         // First occurrence only: the queue may hold the same track twice.
@@ -1005,19 +1048,11 @@ class AppStore {
             const mirrorIdx = this.originalQueue.findIndex((t) => sameTrack(t, removed));
             if (mirrorIdx >= 0) this.originalQueue.splice(mirrorIdx, 1);
         }
-        const nextQueue = this.playback.queue.filter((_, i) => i !== index);
-        let nextIdx = this.playback.queueIndex;
-        const removedCurrent = nextIdx === index;
-        if (nextIdx !== null) {
-            if (index < nextIdx) nextIdx -= 1;
-            else if (removedCurrent) nextIdx = nextQueue.length > 0 ? Math.min(nextIdx, nextQueue.length - 1) : null;
-        }
-        this.playback.queue = nextQueue;
-        this.playback.queueIndex = nextIdx;
-        // Removing the playing track moves on to what took its slot; otherwise that track would be skipped.
-        if (removedCurrent) {
-            // Removed the last item: stop instead of jumping back to the previous one.
-            if (nextIdx !== null && index < nextQueue.length) void this.startTrackInternal(nextQueue[nextIdx]);
+        this.playback.queue = result.queue;
+        this.playback.queueIndex = result.queueIndex;
+        // Removing the playing track moves on to what took its slot, or stops at the end.
+        if (result.removedCurrent) {
+            if (result.playIndex !== null) void this.startTrackInternal(result.queue[result.playIndex]);
             else void this.stop();
             return;
         }
@@ -1068,18 +1103,19 @@ class AppStore {
     }
 
     moveQueueItem(fromIndex: number, toIndex: number): void {
-        const len = this.playback.queue.length;
-        if (fromIndex < 0 || fromIndex >= len || toIndex < 0 || toIndex >= len || fromIndex === toIndex) {
-            return;
-        }
-        const nextQueue = [...this.playback.queue];
-        const [moved] = nextQueue.splice(fromIndex, 1);
-        nextQueue.splice(toIndex, 0, moved);
+        const result = moveQueueIndex(
+            this.playback.queue,
+            this.playback.queueIndex,
+            fromIndex,
+            toIndex,
+        );
+        if (!result.changed) return;
+        const moved = result.queue[toIndex];
 
         // Mirror the move into the unshuffled snapshot, next to its new neighbor.
         if (this.originalQueue.length > 0) {
             const without = this.originalQueue.filter((t) => !sameTrack(t, moved));
-            const neighbor = toIndex > 0 ? nextQueue[toIndex - 1] : undefined;
+            const neighbor = toIndex > 0 ? result.queue[toIndex - 1] : undefined;
             const neighborIdx = neighbor ? without.findIndex((t) => sameTrack(t, neighbor)) : -1;
             this.originalQueue =
                 neighborIdx >= 0
@@ -1087,18 +1123,8 @@ class AppStore {
                     : [moved, ...without];
         }
 
-        let curIdx = this.playback.queueIndex;
-        if (curIdx !== null) {
-            if (curIdx === fromIndex) {
-                curIdx = toIndex;
-            } else if (fromIndex < curIdx && toIndex >= curIdx) {
-                curIdx -= 1;
-            } else if (fromIndex > curIdx && toIndex <= curIdx) {
-                curIdx += 1;
-            }
-        }
-        this.playback.queue = nextQueue;
-        this.playback.queueIndex = curIdx;
+        this.playback.queue = result.queue;
+        this.playback.queueIndex = result.queueIndex;
         this.preloadNextIfNeeded();
     }
 
@@ -1107,24 +1133,24 @@ class AppStore {
         const label =
             name?.trim() ||
             `Queue ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
-        const uniqueIds: number[] = [];
-        const seen = new Set<number>();
+        const uniquePaths: string[] = [];
+        const seen = new Set<string>();
         for (const t of this.playback.queue) {
-            if (t.id > 0 && !seen.has(t.id)) {
-                seen.add(t.id);
-                uniqueIds.push(t.id);
+            if (t.path && !seen.has(t.path)) {
+                seen.add(t.path);
+                uniquePaths.push(t.path);
             }
         }
         const created: CustomPlaylist = {
             id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
             name: label,
-            trackIds: uniqueIds,
+            trackPaths: uniquePaths,
             createdAt: Date.now(),
         };
         this.customPlaylists = [created, ...this.customPlaylists];
         saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
         this.selectedPlaylistId = created.id;
-        this.showToast(`Guardada "${label}" (${uniqueIds.length} canciones)`);
+        this.showToast(`Guardada "${label}" (${uniquePaths.length} canciones)`);
         return created;
     }
 
@@ -1377,7 +1403,7 @@ class AppStore {
         }
     }
 
-    private async markCurrentTrackPlayed(track: Track): Promise<void> {
+    private async markCurrentTrackPlayed(track: Track, refreshHome = true): Promise<void> {
         if (!track || track.id <= 0 || this.playRecordedForTrackId === track.id) return;
         this.playRecordedForTrackId = track.id;
         const nowSec = Math.floor(Date.now() / 1000);
@@ -1389,7 +1415,7 @@ class AppStore {
         } catch {
             // ignore
         }
-        void this.refreshHomeData();
+        if (refreshHome) void this.refreshHomeData();
     }
 
     async nextTrack(manual = false): Promise<void> {
@@ -1471,21 +1497,25 @@ class AppStore {
         void this.syncDiscordPresence(true);
     }
 
-    async setVolume(volume: number): Promise<void> {
-        if (!Number.isFinite(volume)) return;
+    // Slider drag: apply to the engine only, no settings write per tick.
+    setVolumeLive(volume: number): number | null {
+        if (!Number.isFinite(volume)) return null;
         const clamped = Math.max(0, Math.min(1, volume));
         this.playback.volume = clamped;
         this.playback.isMuted = clamped === 0;
         if (clamped > 0) this.preMuteVolume = clamped;
+        if (isTauriRuntime()) {
+            setVolumeCmd(clamped).catch(() => {});
+        }
+        return clamped;
+    }
+
+    // Slider commit: same as live, plus one persisted settings write.
+    async setVolume(volume: number): Promise<void> {
+        const clamped = this.setVolumeLive(volume);
+        if (clamped === null) return;
         this.settings.volume = clamped;
         saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
-        if (isTauriRuntime()) {
-            try {
-                await setVolumeCmd(clamped);
-            } catch {
-                // ignore
-            }
-        }
     }
 
     async toggleMute(): Promise<void> {
@@ -1643,7 +1673,9 @@ class AppStore {
         ) {
             const playThreshold = Math.min(this.playback.durationMs * 0.3, 30_000);
             if (this.playback.positionMs >= playThreshold) {
-                void this.markCurrentTrackPlayed(curTrack);
+                // shortcut: Home refresh is skipped for poll-recorded plays; the tracks array
+                // is still rebuilt on each play/love. Upgrade to an overlay map if it hitches.
+                void this.markCurrentTrackPlayed(curTrack, false);
             }
         }
 
@@ -1683,6 +1715,10 @@ class AppStore {
     }
 
     private async refreshTrackSideEffects(track: Track): Promise<void> {
+        // A cache hit returns before the old fetch's finally runs, so reset spinners here.
+        this.lyricsLoading = false;
+        this.artistInfoLoading = false;
+
         // 1. Dynamic accent color from album art
         await this.refreshAccentColor(track.artworkId);
 
@@ -1862,7 +1898,7 @@ class AppStore {
         const created: CustomPlaylist = {
             id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
             name: trimmed,
-            trackIds: [],
+            trackPaths: [],
             createdAt: Date.now(),
         };
         this.customPlaylists = [created, ...this.customPlaylists];
@@ -1880,18 +1916,23 @@ class AppStore {
     }
 
     addTrackToCustomPlaylist(playlistId: string, trackId: number): void {
+        // Callers still pass a TrackID; store the stable path so a rescan cannot orphan it.
+        const trackPath = this.tracks.find((t) => t.id === trackId)?.path;
+        if (!trackPath) return;
         this.customPlaylists = this.customPlaylists.map((p) => {
             if (p.id !== playlistId) return p;
-            if (p.trackIds.includes(trackId)) return p;
-            return { ...p, trackIds: [...p.trackIds, trackId] };
+            if (p.trackPaths.includes(trackPath)) return p;
+            return { ...p, trackPaths: [...p.trackPaths, trackPath] };
         });
         saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
     }
 
     removeTrackFromCustomPlaylist(playlistId: string, trackId: number): void {
+        const trackPath = this.tracks.find((t) => t.id === trackId)?.path;
+        if (!trackPath) return;
         this.customPlaylists = this.customPlaylists.map((p) => {
             if (p.id !== playlistId) return p;
-            return { ...p, trackIds: p.trackIds.filter((id) => id !== trackId) };
+            return { ...p, trackPaths: p.trackPaths.filter((path) => path !== trackPath) };
         });
         saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
     }

@@ -53,16 +53,18 @@ export function formatDuration(ms: number): string {
     return `${minutes}:${secStr}`;
 }
 
-export function formatTrackArtist(track: Pick<Track, 'artists' | 'albumArtists'>): string {
-    if (track.artists.length > 0) return track.artists.join(', ');
-    if (track.albumArtists.length > 0) return track.albumArtists.join(', ');
+function formatArtists(primary: string[], fallback: string[]): string {
+    if (primary.length > 0) return primary.join(', ');
+    if (fallback.length > 0) return fallback.join(', ');
     return 'Artista desconocido';
 }
 
+export function formatTrackArtist(track: Pick<Track, 'artists' | 'albumArtists'>): string {
+    return formatArtists(track.artists, track.albumArtists);
+}
+
 export function formatAlbumArtist(album: Pick<Album, 'albumArtists' | 'artists'>): string {
-    if (album.albumArtists.length > 0) return album.albumArtists.join(', ');
-    if (album.artists.length > 0) return album.artists.join(', ');
-    return 'Artista desconocido';
+    return formatArtists(album.albumArtists, album.artists);
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
@@ -280,12 +282,7 @@ export async function updateSettingsCmd(settings: AppSettings): Promise<AppSetti
     return invoke<AppSettings>('update_settings', { settings });
 }
 
-// --- Equalizer, Crossfade, History & OS Integration IPC ---
-
-export async function setEqualizerCmd(eq: EqSettings): Promise<void> {
-    if (!isTauriRuntime()) return;
-    return invoke<void>('set_equalizer', { eq });
-}
+// --- Equalizer, History & OS Integration IPC ---
 
 export async function getEqualizerCmd(): Promise<EqSettings> {
     if (!isTauriRuntime()) {
@@ -294,9 +291,11 @@ export async function getEqualizerCmd(): Promise<EqSettings> {
     return invoke<EqSettings>('get_equalizer');
 }
 
-export async function setCrossfadeCmd(seconds: number): Promise<void> {
+// Live EQ preview: the dedicated set_equalizer command is gone; update_settings applies it.
+export async function setEqualizerCmd(eq: EqSettings): Promise<void> {
     if (!isTauriRuntime()) return;
-    return invoke<void>('set_crossfade', { seconds: Math.max(0, Math.min(10, seconds)) });
+    const settings = await getSettingsCmd();
+    await updateSettingsCmd({ ...settings, equalizer: eq });
 }
 
 export async function recordTrackPlayCmd(trackId: number): Promise<void> {

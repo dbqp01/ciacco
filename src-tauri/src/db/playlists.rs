@@ -9,7 +9,6 @@ use crate::db::{DbError, DbResult};
 use crate::models::Playlist;
 
 const PLAYLIST_EXTENSIONS: &[&str] = &["m3u", "m3u8"];
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp"];
 
 /// Resolves the default legacy-compatible playlists directory (`<Music>/Dopamine/Playlists`).
 pub fn default_playlists_dir(app_data_dir: &Path) -> PathBuf {
@@ -53,14 +52,13 @@ pub fn list_playlists(playlists_dir: &Path) -> DbResult<Vec<Playlist>> {
             .unwrap_or_default();
 
         let track_paths = read_playlist_entries(path).unwrap_or_default();
-        let image_path = find_playlist_image(path);
 
         playlists.push(Playlist {
             name,
             path: path.to_string_lossy().to_string(),
             folder_name,
             track_count: track_paths.len() as u32,
-            image_path,
+            ..Default::default()
         });
     }
 
@@ -84,7 +82,9 @@ pub fn read_playlist_entries(playlist_path: &Path) -> DbResult<Vec<String>> {
         )));
     }
 
-    let content = fs::read_to_string(playlist_path)?;
+    // Read bytes and decode lossily so ANSI/Windows-1252 playlists still list their tracks.
+    let bytes = fs::read(playlist_path)?;
+    let content = String::from_utf8_lossy(&bytes);
     let parent_dir = playlist_path.parent().unwrap_or_else(|| Path::new("."));
     let mut tracks = Vec::new();
 
@@ -116,14 +116,3 @@ fn is_playlist_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn find_playlist_image(playlist_path: &Path) -> Option<String> {
-    let parent = playlist_path.parent()?;
-    let stem = playlist_path.file_stem()?.to_str()?;
-    for ext in IMAGE_EXTENSIONS {
-        let candidate = parent.join(format!("{stem}.{ext}"));
-        if candidate.exists() {
-            return Some(candidate.to_string_lossy().to_string());
-        }
-    }
-    None
-}

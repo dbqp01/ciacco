@@ -111,13 +111,12 @@ export interface Playlist {
     path: string;
     folderName: string;
     trackCount: number;
-    imagePath: string | null;
 }
 
 export interface CustomPlaylist {
     id: string;
     name: string;
-    trackIds: number[];
+    trackPaths: string[];
     createdAt: number;
 }
 
@@ -129,10 +128,6 @@ export interface PlaybackState {
     durationMs: number;
     volume: number;
     isMuted: boolean;
-    isShuffled: boolean;
-    loopMode: LoopMode;
-    queue: Track[];
-    queueIndex: number | null;
 }
 
 export interface LyricsLine {

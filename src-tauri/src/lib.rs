@@ -92,31 +92,38 @@ async fn index_library(state: State<'_, AppState>) -> Result<usize, String> {
 
 #[tauri::command]
 async fn get_tracks(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Track>, String> {
-    state
-        .db
-        .get_tracks(search.as_deref())
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_tracks(search.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn get_albums(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Album>, String> {
-    state
-        .db
-        .get_albums(search.as_deref())
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_albums(search.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn get_artists(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Artist>, String> {
-    state
-        .db
-        .get_artists(search.as_deref())
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_artists(search.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn get_genres(state: State<'_, AppState>) -> Result<Vec<Genre>, String> {
-    state.db.get_genres().map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_genres())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -238,38 +245,8 @@ fn get_playback_state(state: State<'_, AppState>) -> Result<PlaybackState, Strin
 }
 
 #[tauri::command]
-fn set_equalizer(state: State<'_, AppState>, eq: EqSettings) -> Result<(), String> {
-    state.audio.set_equalizer(eq);
-    let normalized = state.audio.get_equalizer();
-    let mut guard = state
-        .settings
-        .lock()
-        .map_err(|_| "Settings lock poisoned".to_string())?;
-    guard.equalizer = normalized;
-    state
-        .db
-        .save_settings(&guard)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 fn get_equalizer(state: State<'_, AppState>) -> Result<EqSettings, String> {
     Ok(state.audio.get_equalizer())
-}
-
-#[tauri::command]
-fn set_crossfade(state: State<'_, AppState>, seconds: u32) -> Result<(), String> {
-    let clamped = seconds.min(10);
-    state.audio.set_crossfade(clamped);
-    let mut guard = state
-        .settings
-        .lock()
-        .map_err(|_| "Settings lock poisoned".to_string())?;
-    guard.crossfade_seconds = clamped;
-    state
-        .db
-        .save_settings(&guard)
-        .map_err(|e| e.to_string())
 }
 
 // --- Integrations IPC commands ---
@@ -281,6 +258,15 @@ async fn get_lyrics(
     allow_online: bool,
     save_lrc: bool,
 ) -> Result<LyricsResult, String> {
+    // The renderer supplies the path; only trust it inside a configured library folder
+    // so it cannot read or write .lrc files elsewhere on disk.
+    let folders = state.db.get_folders().map_err(|e| e.to_string())?;
+    let in_library = folders
+        .iter()
+        .any(|folder| crate::db::schema::is_path_under_folder(&track.path, &folder.path));
+    if !in_library {
+        return Err("Track path is outside the configured library folders".to_string());
+    }
     state
         .integrations
         .get_lyrics(&track, allow_online, save_lrc)
@@ -305,6 +291,17 @@ fn extract_accent_color(
     state: State<'_, AppState>,
     artwork_path: String,
 ) -> Result<Option<String>, String> {
+    let cover_art_dir = state.db.cover_art_dir();
+    let folders = state.db.get_folders().map_err(|e| e.to_string())?;
+    let allowed = crate::db::schema::is_path_under_folder(
+        &artwork_path,
+        &cover_art_dir.to_string_lossy(),
+    ) || folders
+        .iter()
+        .any(|folder| crate::db::schema::is_path_under_folder(&artwork_path, &folder.path));
+    if !allowed {
+        return Err("Artwork path is outside the cover art cache and library folders".to_string());
+    }
     state
         .integrations
         .extract_accent_color(&artwork_path)
@@ -352,9 +349,7 @@ fn update_settings(
 ) -> Result<AppSettings, String> {
     settings.volume = crate::audio::sanitize_volume(settings.volume);
     settings.crossfade_seconds = settings.crossfade_seconds.min(10);
-    state.audio.set_equalizer(settings.equalizer.clone());
-    settings.equalizer = state.audio.get_equalizer();
-    state.audio.set_crossfade(settings.crossfade_seconds);
+    settings.equalizer.bands = crate::audio::eq::clamp_bands(&settings.equalizer.bands);
 
     let volume_changed = {
         let guard = state
@@ -363,14 +358,21 @@ fn update_settings(
             .map_err(|_| "Settings lock poisoned".to_string())?;
         (guard.volume - settings.volume).abs() > f32::EPSILON
     };
-    if volume_changed {
-        let _ = state.audio.set_volume(settings.volume);
-    }
 
     state
         .db
         .save_settings(&settings)
         .map_err(|e| e.to_string())?;
+
+    state.audio.set_equalizer(settings.equalizer.clone());
+    state.audio.set_crossfade(settings.crossfade_seconds);
+    if volume_changed {
+        state
+            .audio
+            .set_volume(settings.volume)
+            .map_err(|e| e.to_string())?;
+    }
+
     let mut guard = state
         .settings
         .lock()
@@ -529,19 +531,27 @@ fn list_directory_entries(path: Option<String>) -> Result<DirectoryListing, Stri
 }
 
 #[tauri::command]
-fn reveal_in_folder(path: String) -> Result<(), String> {
+fn reveal_in_folder(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Path cannot be empty".to_string());
+    }
+    // Explorer on a UNC path authenticates to the remote host; only reveal library files.
+    let folders = state.db.get_folders().map_err(|e| e.to_string())?;
+    if !folders
+        .iter()
+        .any(|folder| crate::db::schema::is_path_under_folder(trimmed, &folder.path))
+    {
+        return Err("Path is outside the configured library folders".to_string());
+    }
+
     #[cfg(target_os = "android")]
     {
-        let _ = path;
         return Err("Reveal in folder is not supported on Android".to_string());
     }
 
     #[cfg(not(target_os = "android"))]
     {
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
-            return Err("Path cannot be empty".to_string());
-        }
         let target = Path::new(trimmed);
         if !target.exists() {
             return Err(format!("Path does not exist: {trimmed}"));
@@ -781,8 +791,10 @@ pub fn run() {
             let _ = APP_HANDLE.set(app.handle().clone());
             let app_data_dir = resolve_app_data_dir(app);
             let _ = APP_DATA_DIR.set(app_data_dir.clone());
-            let db = Database::open_at(app_data_dir.clone())
-                .expect("failed to initialize Dopamine database handle");
+            let db = Database::open_at(app_data_dir.clone()).map_err(|err| {
+                log::error!("Failed to initialize Dopamine database handle: {err}");
+                err
+            })?;
 
             #[cfg(target_os = "android")]
             {
@@ -864,9 +876,7 @@ pub fn run() {
             set_volume,
             preload_next_track,
             get_playback_state,
-            set_equalizer,
             get_equalizer,
-            set_crossfade,
             get_lyrics,
             get_artist_info,
             extract_accent_color,

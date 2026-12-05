@@ -121,10 +121,6 @@ impl SymphoniaDecoder {
         })
     }
 
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
@@ -135,10 +131,6 @@ impl SymphoniaDecoder {
 
     pub fn duration_ms(&self) -> u64 {
         self.duration_ms
-    }
-
-    pub fn is_eof(&self) -> bool {
-        self.eof
     }
 
     /// Decodes the next audio packet and appends interleaved `f32` samples to `out`.

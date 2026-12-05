@@ -169,15 +169,6 @@ impl TenBandEq {
         }
     }
 
-    pub fn set_sample_rate(&mut self, sample_rate: u32) {
-        let sr = sample_rate.max(1);
-        if self.sample_rate != sr {
-            self.sample_rate = sr;
-            self.recompute_coeffs();
-            self.reset();
-        }
-    }
-
     pub fn set_bands(&mut self, bands: &[f32; EQ_BAND_COUNT]) {
         let clamped = clamp_bands(bands);
         if self.bands_db != clamped {
@@ -226,6 +217,11 @@ impl TenBandEq {
             let base = f * ch;
             for c in 0..active_ch {
                 let mut x = samples[base + c] as f64;
+                // A single NaN/Inf sample would otherwise poison the band delay lines
+                // and mute the channel until the next reset.
+                if !x.is_finite() {
+                    x = 0.0;
+                }
                 for band in 0..EQ_BAND_COUNT {
                     let coeff = &self.coeffs[band];
                     if !coeff.bypass {
@@ -345,6 +341,29 @@ mod tests {
             eq.bands(),
             [-12.0, 12.0, 0.0, 0.0, 0.0, -12.0, 12.0, 3.5, -4.25, 0.0]
         );
+    }
+
+    #[test]
+    fn non_finite_input_does_not_poison_filter_state() {
+        let mut eq = TenBandEq::new(48_000);
+        eq.set_enabled(true);
+        let mut bands = [0.0; 10];
+        bands[5] = 6.0; // 1 kHz
+        eq.set_bands(&bands);
+
+        // One NaN frame on the left channel must be sanitized, not stored in the filter state.
+        let mut bad = vec![f32::NAN, 0.1];
+        eq.process_interleaved(&mut bad, 2);
+        assert!(bad.iter().all(|s| s.is_finite()));
+
+        // Both channels must keep playing afterwards instead of staying muted.
+        let mut sine = generate_stereo_sine(1000.0, 48_000, 4800, 0.2);
+        eq.process_interleaved(&mut sine, 2);
+        let tail = &sine[sine.len() / 2..];
+        let left_peak = tail.iter().step_by(2).fold(0.0_f32, |m, s| m.max(s.abs()));
+        let right_peak = tail.iter().skip(1).step_by(2).fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(left_peak > 0.01, "left channel muted after NaN: peak {left_peak}");
+        assert!(right_peak > 0.01, "right channel muted after NaN: peak {right_peak}");
     }
 
     #[test]

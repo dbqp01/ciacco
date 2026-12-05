@@ -15,6 +15,7 @@ pub mod lyrics;
 
 use std::path::Path;
 
+use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use crate::integrations::artist_info::ArtistInfoCache;
@@ -42,6 +43,28 @@ pub enum IntegrationsError {
 
 pub type IntegrationsResult<T> = Result<T, IntegrationsError>;
 
+/// Maximum accepted JSON response body from a remote integration API (2 MiB).
+const MAX_JSON_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Parse a JSON response body, reading it in chunks so an oversized or
+/// chunked body cannot exhaust memory.
+pub(crate) async fn json_body<T: DeserializeOwned>(mut resp: reqwest::Response) -> Option<T> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_JSON_RESPONSE_BYTES as u64)
+    {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if body.len() + chunk.len() > MAX_JSON_RESPONSE_BYTES {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).ok()
+}
+
 pub struct Integrations {
     http: reqwest::Client,
     discord: DiscordPresence,
@@ -49,20 +72,11 @@ pub struct Integrations {
 }
 
 impl Integrations {
-    pub fn new() -> Self {
-        let http = reqwest::Client::builder()
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-
-        Self {
-            http,
-            discord: DiscordPresence::new(),
-            artist_cache: ArtistInfoCache::new_default(),
-        }
-    }
-
     pub fn with_app_data_dir(app_data_dir: &Path) -> Self {
+        // Fixed API endpoints never redirect; refusing redirects also keeps the
+        // query (title/artist) from being bounced to another host.
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -106,11 +120,5 @@ impl Integrations {
 
     pub fn extract_accent_color(&self, artwork_path: &str) -> IntegrationsResult<Option<String>> {
         accent::extract_accent_color(artwork_path)
-    }
-}
-
-impl Default for Integrations {
-    fn default() -> Self {
-        Self::new()
     }
 }

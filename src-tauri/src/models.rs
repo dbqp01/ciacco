@@ -118,7 +118,6 @@ pub struct Playlist {
     pub path: String,
     pub folder_name: String,
     pub track_count: u32,
-    pub image_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,10 +130,6 @@ pub struct PlaybackState {
     pub duration_ms: u64,
     pub volume: f32,
     pub is_muted: bool,
-    pub is_shuffled: bool,
-    pub loop_mode: LoopMode,
-    pub queue: Vec<Track>,
-    pub queue_index: Option<usize>,
 }
 
 impl Default for PlaybackState {
@@ -147,10 +142,6 @@ impl Default for PlaybackState {
             duration_ms: 0,
             volume: 0.75,
             is_muted: false,
-            is_shuffled: false,
-            loop_mode: LoopMode::None,
-            queue: Vec::new(),
-            queue_index: None,
         }
     }
 }

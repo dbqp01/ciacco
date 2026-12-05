@@ -21,7 +21,7 @@ use crate::db::indexer::IndexedTrackData;
 use crate::db::playlists::default_playlists_dir;
 use crate::db::schema::{
     initialize_database, is_path_under_folder, parse_delimited, safe_path,
-    trim_trailing_path_separators,
+    trim_trailing_path_separators, PER_TRACK_ART_PREFIX,
 };
 use crate::models::{Album, AppSettings, Artist, Folder, Genre, Playlist, Track};
 
@@ -84,12 +84,6 @@ pub struct Database {
 }
 
 impl Database {
-    /// Opens `<appData>/Dopamine/Dopamine.db` (creating the directory and schema if needed).
-    pub fn open_default() -> DbResult<Self> {
-        let app_data_dir = default_app_data_dir();
-        Self::open_at(app_data_dir)
-    }
-
     /// Opens `<app_data_dir>/Dopamine.db` with default playlists dir.
     pub fn open_at(app_data_dir: PathBuf) -> DbResult<Self> {
         let playlists_dir = default_playlists_dir(&app_data_dir);
@@ -121,14 +115,6 @@ impl Database {
             playlists_dir,
             conn: Arc::new(Mutex::new(conn)),
         })
-    }
-
-    pub fn app_data_dir(&self) -> &PathBuf {
-        &self.app_data_dir
-    }
-
-    pub fn playlists_dir(&self) -> &PathBuf {
-        &self.playlists_dir
     }
 
     pub fn cover_art_dir(&self) -> PathBuf {
@@ -210,11 +196,13 @@ impl Database {
         let sp = safe_path(trimmed);
         let conn = self.lock_conn()?;
 
-        // Return existing folder if already present (case-insensitive SafePath match).
+        // Return existing folder if already present (case-insensitive SafePath match,
+        // treating `/` and `\` as the same separator).
         if let Some(existing) = conn
             .query_row(
                 "SELECT FolderID, COALESCE(Path, ''), COALESCE(ShowInCollection, 1)
-                 FROM Folder WHERE SafePath = ?1",
+                 FROM Folder
+                 WHERE REPLACE(SafePath, '\\', '/') = REPLACE(?1, '\\', '/')",
                 params![sp],
                 |row| {
                     Ok(Folder {
@@ -297,15 +285,6 @@ impl Database {
         }
 
         tx.commit()?;
-        Ok(())
-    }
-
-    pub fn set_folder_visibility(&self, folder_id: i64, show_in_collection: bool) -> DbResult<()> {
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "UPDATE Folder SET ShowInCollection = ?1 WHERE FolderID = ?2",
-            params![if show_in_collection { 1 } else { 0 }, folder_id],
-        )?;
         Ok(())
     }
 
@@ -502,77 +481,78 @@ impl Database {
         let new_rating = rating.clamp(0, 10);
         let clamped_legacy = ((new_rating + 1) / 2).min(5);
 
-        let conn = self.lock_conn()?;
-        ensure_track_statistic(&conn, track_id)?;
-        conn.execute(
+        // One transaction so a crash cannot leave Track and TrackStatistic out of sync.
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        ensure_track_statistic(&tx, track_id)?;
+        tx.execute(
             "UPDATE Track SET Rating = ?1, NewRating = ?2 WHERE TrackID = ?3",
             params![clamped_legacy, new_rating, track_id],
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE TrackStatistic SET Rating = ?1
              WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?2)",
             params![clamped_legacy, track_id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn set_track_love(&self, track_id: i64, love: i32) -> DbResult<()> {
         let clamped = love.clamp(-1, 1);
-        let conn = self.lock_conn()?;
-        ensure_track_statistic(&conn, track_id)?;
-        conn.execute(
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        ensure_track_statistic(&tx, track_id)?;
+        tx.execute(
             "UPDATE Track SET Love = ?1 WHERE TrackID = ?2",
             params![clamped, track_id],
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE TrackStatistic SET Love = ?1
              WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?2)",
             params![clamped, track_id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn record_track_play(&self, track_id: i64) -> DbResult<()> {
         let now = now_millis();
-        let conn = self.lock_conn()?;
-        ensure_track_statistic(&conn, track_id)?;
-        conn.execute(
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        ensure_track_statistic(&tx, track_id)?;
+        tx.execute(
             "UPDATE Track
              SET PlayCount = COALESCE(PlayCount, 0) + 1, DateLastPlayed = ?1
              WHERE TrackID = ?2",
             params![now, track_id],
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE TrackStatistic
              SET PlayCount = COALESCE(PlayCount, 0) + 1, DateLastPlayed = ?1
              WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?2)",
             params![now, track_id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn record_track_skip(&self, track_id: i64) -> DbResult<()> {
-        let conn = self.lock_conn()?;
-        ensure_track_statistic(&conn, track_id)?;
-        conn.execute(
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        ensure_track_statistic(&tx, track_id)?;
+        tx.execute(
             "UPDATE Track SET SkipCount = COALESCE(SkipCount, 0) + 1 WHERE TrackID = ?1",
             params![track_id],
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE TrackStatistic
              SET SkipCount = COALESCE(SkipCount, 0) + 1
              WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?1)",
             params![track_id],
         )?;
+        tx.commit()?;
         Ok(())
-    }
-
-    pub fn increment_play_count(&self, track_id: i64) -> DbResult<()> {
-        self.record_track_play(track_id)
-    }
-
-    pub fn increment_skip_count(&self, track_id: i64) -> DbResult<()> {
-        self.record_track_skip(track_id)
     }
 
     pub fn get_recently_played(&self, limit: usize) -> DbResult<Vec<Track>> {
@@ -987,9 +967,14 @@ impl Database {
             .query_map([], |row| Ok((col_string(row, 0)?, col_string(row, 1)?)))?
             .filter_map(Result::ok)
             .filter(|(key, artwork_id)| {
-                // A row whose cached JPEG vanished (cleared cache, moved profile) is not
+                // A row whose cached JPEG vanished or was truncated by a crash is not
                 // "existing": re-extract it on the next scan so covers self-heal.
-                !key.is_empty() && cover_dir.join(format!("{artwork_id}.jpg")).is_file()
+                !key.is_empty()
+                    && cover_dir
+                        .join(format!("{artwork_id}.jpg"))
+                        .metadata()
+                        .map(|m| m.len() > 0)
+                        .unwrap_or(false)
             })
             .map(|(key, _)| key)
             .collect();
@@ -1211,7 +1196,20 @@ impl Database {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
 
+        let mut removed_art_keys: HashSet<String> = HashSet::new();
         for (track_id, path, sp) in tracks {
+            if let Some(art_key) = tx
+                .query_row(
+                    "SELECT CASE WHEN COALESCE(AlbumKey, '') = '' THEN ?1 || COALESCE(SafePath, '')
+                                 ELSE AlbumKey END
+                     FROM Track WHERE TrackID = ?2",
+                    params![PER_TRACK_ART_PREFIX, track_id],
+                    |row| col_string(row, 0),
+                )
+                .optional()?
+            {
+                removed_art_keys.insert(art_key);
+            }
             tx.execute(
                 "DELETE FROM FolderTrack WHERE TrackID = ?1",
                 params![track_id],
@@ -1224,7 +1222,48 @@ impl Database {
             )?;
         }
 
+        // Prune artwork (and its cached JPEG) for albums that lost their last track,
+        // leaving manually chosen artwork alone.
+        let mut stale_cover_paths: Vec<PathBuf> = Vec::new();
+        for album_key in removed_art_keys {
+            let still_used: bool = tx
+                .query_row(
+                    "SELECT 1 FROM Track t
+                     WHERE CASE WHEN COALESCE(t.AlbumKey, '') = '' THEN ?1 || COALESCE(t.SafePath, '')
+                                ELSE t.AlbumKey END = ?2
+                     LIMIT 1",
+                    params![PER_TRACK_ART_PREFIX, album_key],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if still_used {
+                continue;
+            }
+            let artwork_id: Option<String> = tx
+                .query_row(
+                    "SELECT COALESCE(ArtworkID, '') FROM AlbumArtwork
+                     WHERE AlbumKey = ?1 AND COALESCE(IsManuallySet, 0) = 0 LIMIT 1",
+                    params![album_key],
+                    |row| col_string(row, 0),
+                )
+                .optional()?;
+            if let Some(artwork_id) = artwork_id {
+                tx.execute(
+                    "DELETE FROM AlbumArtwork WHERE AlbumKey = ?1 AND COALESCE(IsManuallySet, 0) = 0",
+                    params![album_key],
+                )?;
+                if !artwork_id.is_empty() {
+                    stale_cover_paths
+                        .push(self.cover_art_dir().join(format!("{artwork_id}.jpg")));
+                }
+            }
+        }
+
         tx.commit()?;
+        for cover_path in stale_cover_paths {
+            let _ = fs::remove_file(cover_path);
+        }
         Ok(())
     }
 }

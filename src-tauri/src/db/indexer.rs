@@ -115,12 +115,6 @@ impl Indexer {
     }
 }
 
-impl Default for Indexer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 fn index_all_sync(db: &Database) -> DbResult<usize> {
     let folders = db.get_folders()?;
     let active_folders: Vec<_> = folders
@@ -172,9 +166,16 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
                 continue;
             }
 
-            let path_str = path.to_string_lossy().to_string();
-            let sp = safe_path(&path_str);
-            seen_safe_paths.insert(sp.clone());
+            let Some(path_str) = path.to_str() else {
+                log::warn!("[Indexer] Skipping non-UTF-8 path: {}", path.display());
+                continue;
+            };
+            let sp = safe_path(path_str);
+            // A path already yielded (nested folder) or a case-differing duplicate shares
+            // one SafePath; keep the first deterministically instead of re-scanning it.
+            if !seen_safe_paths.insert(sp.clone()) {
+                continue;
+            }
 
             let metadata = match fs::metadata(path) {
                 Ok(m) => m,
@@ -221,7 +222,7 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
         .clamp(1, MAX_SCAN_THREADS);
 
     // Phase 2: Parallel tag scanning (without reading cover art bytes on every track).
-    let scanned_tracks: Vec<IndexedTrackData> = if scan_jobs.is_empty() {
+    let mut scanned_tracks: Vec<IndexedTrackData> = if scan_jobs.is_empty() {
         Vec::new()
     } else if scan_jobs.len() < 4 || num_workers == 1 {
         scan_jobs
@@ -278,7 +279,7 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
     // Phase 3: Deduplicate unseen albums and extract cover art ONCE per unique album_key.
     // Collect several candidate tracks per album: one file may carry no embedded art while
     // its siblings do, and the folder cover (if any) is found from any path in the folder.
-    const MAX_ART_CANDIDATES: usize = 12;
+    const MAX_ART_CANDIDATES: usize = 4;
     let mut artwork_jobs: HashMap<String, Vec<PathBuf>> = HashMap::new();
     let mut push_candidate = |map: &mut HashMap<String, Vec<PathBuf>>, key: &str, path: PathBuf| {
         if key.is_empty() || existing_artwork.contains(key) {
@@ -351,6 +352,12 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
             all
         })
     };
+
+    // A folder removed while the scan ran must not get its tracks/links resurrected
+    // (FolderTrack has no foreign key): re-read the live IDs and drop stale entries.
+    let live_folder_ids: HashSet<i64> = db.get_folders()?.into_iter().map(|f| f.id).collect();
+    scanned_tracks.retain(|track| live_folder_ids.contains(&track.folder_id));
+    unchanged_links.retain(|(folder_id, _)| live_folder_ids.contains(folder_id));
 
     // Phase 4: Commit all track upserts, folder links, and album artwork in ONE transaction.
     let indexed_count =
@@ -602,7 +609,15 @@ fn extract_album_cover(
             }
         }
     }
+    let mut checked_parents: HashSet<&Path> = HashSet::new();
     for path in paths {
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        // Sibling tracks share a directory: list it once per album, not once per candidate.
+        if !checked_parents.insert(parent) {
+            continue;
+        }
         if let Some(folder_cover) = find_folder_cover(path) {
             if let Ok(bytes) = fs::read(&folder_cover) {
                 if let Some(id) = save_cover_bytes(&bytes, album_key, cover_art_dir) {
@@ -660,7 +675,11 @@ fn save_cover_bytes(raw_bytes: &[u8], album_key: &str, cover_art_dir: &Path) -> 
     fs::create_dir_all(cover_art_dir).ok()?;
     let artwork_id = deterministic_artwork_id("album", album_key);
     let out_path = cover_art_dir.join(format!("{artwork_id}.jpg"));
-    fs::write(&out_path, &jpeg_buf).ok()?;
+    // Write-then-rename so a crash cannot leave a truncated cover that never self-heals.
+    let tmp_path = cover_art_dir.join(format!("{artwork_id}.jpg.tmp"));
+    fs::write(&tmp_path, &jpeg_buf).ok()?;
+    let _ = fs::remove_file(&out_path);
+    fs::rename(&tmp_path, &out_path).ok()?;
 
     Some(artwork_id)
 }

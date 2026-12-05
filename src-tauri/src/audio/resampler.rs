@@ -44,14 +44,6 @@ impl Resampler {
         self.src_channels
     }
 
-    pub fn dst_rate(&self) -> u32 {
-        self.dst_rate
-    }
-
-    pub fn dst_channels(&self) -> usize {
-        self.dst_channels
-    }
-
     /// Reconfigures source format and resets interpolation state.
     pub fn reconfigure(&mut self, src_rate: u32, src_channels: usize) {
         self.src_rate = src_rate.max(1);
@@ -96,6 +88,9 @@ impl Resampler {
             return;
         }
 
+        // shortcut: no anti-alias low-pass before decimation; ultrasonic content of
+        // 96/192 kHz sources folds back into the audible band on 48 kHz output.
+        // Add a low-pass at ~0.45*dst_rate when hi-res playback fidelity matters.
         let step = self.src_rate as f64 / self.dst_rate as f64;
         let dst_ch = self.dst_channels;
         let max_phase = (src_frames - 1) as f64;
@@ -162,12 +157,28 @@ fn convert_channels(input: &[f32], src_ch: usize, dst_ch: usize, out: &mut Vec<f
             // N channels -> Mono: average all channels.
             let sum: f32 = frame.iter().copied().sum();
             out.push(sum / src_ch as f32);
-        } else if dst_ch == 2 && src_ch == 6 {
-            // Standard 5.1 (FL, FR, FC, LFE, RL, RR) -> Stereo downmix.
-            let l = (frame[0] + 0.7071 * frame[2] + 0.5 * frame[4]).clamp(-1.0, 1.0);
-            let r = (frame[1] + 0.7071 * frame[2] + 0.5 * frame[5]).clamp(-1.0, 1.0);
-            out.push(l);
-            out.push(r);
+        } else if dst_ch == 2 && src_ch > 2 {
+            // Multichannel -> stereo downmix: FL/FR direct, then fold the rest in.
+            let mut l = frame[0];
+            let mut r = frame[1];
+            if src_ch == 4 {
+                // Quad (FL, FR, BL, BR): rear channels at -6 dB.
+                l += 0.5 * frame[2];
+                r += 0.5 * frame[3];
+            } else {
+                // 5.1/7.1: FC at -3 dB to both, LFE skipped, surrounds alternate L/R at -6 dB.
+                l += 0.7071 * frame[2];
+                r += 0.7071 * frame[2];
+                for (c, &s) in frame.iter().enumerate().skip(4) {
+                    if (c - 4) % 2 == 0 {
+                        l += 0.5 * s;
+                    } else {
+                        r += 0.5 * s;
+                    }
+                }
+            }
+            out.push(l.clamp(-1.0, 1.0));
+            out.push(r.clamp(-1.0, 1.0));
         } else {
             for c in 0..dst_ch {
                 out.push(frame.get(c).copied().unwrap_or(0.0));
@@ -245,6 +256,34 @@ mod tests {
             "Linear resampler sine error too high: {}",
             max_err
         );
+    }
+
+    #[test]
+    fn seven_one_downmix_folds_center_and_surrounds_into_stereo() {
+        // 7.1: FL, FR, FC, LFE, BL, BR, SL, SR.
+        let mut r = Resampler::new(48_000, 8, 48_000, 2);
+        let frame = [0.1_f32, 0.2, 0.4, 0.5, 0.3, 0.25, 0.2, 0.15];
+        let mut out = Vec::new();
+        r.process(&frame, &mut out);
+
+        let expected_l = (0.1_f32 + 0.7071 * 0.4 + 0.5 * 0.3 + 0.5 * 0.2).clamp(-1.0, 1.0);
+        let expected_r = (0.2_f32 + 0.7071 * 0.4 + 0.5 * 0.25 + 0.5 * 0.15).clamp(-1.0, 1.0);
+        assert_eq!(out.len(), 2);
+        assert!((out[0] - expected_l).abs() < 1e-5, "left = {}", out[0]);
+        assert!((out[1] - expected_r).abs() < 1e-5, "right = {}", out[1]);
+    }
+
+    #[test]
+    fn quad_downmix_folds_rear_channels_into_stereo() {
+        // Quad: FL, FR, BL, BR.
+        let mut r = Resampler::new(48_000, 4, 48_000, 2);
+        let frame = [0.1_f32, 0.2, 0.4, 0.5];
+        let mut out = Vec::new();
+        r.process(&frame, &mut out);
+
+        assert_eq!(out.len(), 2);
+        assert!((out[0] - (0.1 + 0.5 * 0.4)).abs() < 1e-6, "left = {}", out[0]);
+        assert!((out[1] - (0.2 + 0.5 * 0.5)).abs() < 1e-6, "right = {}", out[1]);
     }
 
     #[test]

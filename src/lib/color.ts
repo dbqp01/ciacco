@@ -16,7 +16,7 @@ export type ThemePresetId =
     | 'emerald'
     | 'rose-pine';
 
-export interface ThemeSurfacePalette {
+interface ThemeSurfacePalette {
     bgPrimary: string; // Main collection canvas (Dopamine: #1b1b1b dark / #f7f7f7 light)
     bgSidePane: string; // Subtle flanking rail (Dopamine: #181818 dark / #f0f0f0 light)
     bgHeader: string; // Top chrome bar (Dopamine: #121212 dark / #fefefe light)
@@ -33,7 +33,7 @@ export interface ThemeSurfacePalette {
     borderStrong: string;
 }
 
-export interface ThemePreset {
+interface ThemePreset {
     id: ThemePresetId;
     name: string;
     description: string;
@@ -238,7 +238,7 @@ function linearToSrgb(c: number): number {
     return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
 }
 
-export function parseHex(hex: string): Rgb | null {
+function parseHex(hex: string): Rgb | null {
     const clean = hex.trim().replace(/^#/, '');
     if (clean.length === 3) {
         const r = parseInt(clean[0] + clean[0], 16);
@@ -349,7 +349,7 @@ function rgbaString({ r, g, b }: Rgb, alpha: number): string {
     return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${alpha})`;
 }
 
-export interface CalibratedAccentTokens {
+interface CalibratedAccentTokens {
     accent: string;
     accentHover: string;
     accentSoft: string; // low-alpha tinted surface for active rows/pills

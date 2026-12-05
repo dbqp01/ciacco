@@ -121,6 +121,26 @@ impl SharedAudio {
     }
 }
 
+/// Clones the stored playback state, overriding the position with the live engine
+/// position while audio is actually playing.
+fn live_state(state: &Mutex<PlaybackState>, shared: &SharedAudio) -> AudioResult<PlaybackState> {
+    let mut snapshot = state
+        .lock()
+        .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?
+        .clone();
+
+    if snapshot.is_playing && shared.stream_active.load(Ordering::Acquire) {
+        let live_pos = shared.position_ms();
+        snapshot.position_ms = if snapshot.duration_ms > 0 {
+            live_pos.min(snapshot.duration_ms)
+        } else {
+            live_pos
+        };
+    }
+
+    Ok(snapshot)
+}
+
 enum EngineCommand {
     Play {
         track: Track,
@@ -161,7 +181,7 @@ pub struct AudioEngine {
     state: Arc<Mutex<PlaybackState>>,
     shared: Arc<SharedAudio>,
     eq_settings: Mutex<EqSettings>,
-    cmd_tx: Mutex<Sender<EngineCommand>>,
+    cmd_tx: Sender<EngineCommand>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -185,7 +205,7 @@ impl AudioEngine {
             state,
             shared,
             eq_settings: Mutex::new(EqSettings::default()),
-            cmd_tx: Mutex::new(cmd_tx),
+            cmd_tx,
             worker: Mutex::new(Some(handle)),
         }
     }
@@ -216,117 +236,62 @@ impl AudioEngine {
             .store(seconds.min(10), Ordering::Release);
     }
 
-    /// Returns the configured crossfade duration in seconds (`0..=10`).
-    pub fn get_crossfade(&self) -> u32 {
-        self.shared.crossfade_seconds.load(Ordering::Acquire).min(10)
+    fn send_command(&self, cmd: EngineCommand) -> AudioResult<()> {
+        self.cmd_tx
+            .send(cmd)
+            .map_err(|_| AudioError::Message("Audio worker thread is no longer running".into()))
     }
 
-    fn send_command(&self, cmd: EngineCommand) -> AudioResult<()> {
-        let tx = self
-            .cmd_tx
-            .lock()
-            .map_err(|_| AudioError::Message("Audio command channel lock poisoned".into()))?;
-        tx.send(cmd)
-            .map_err(|_| AudioError::Message("Audio worker thread is no longer running".into()))
+    /// Sends one command with a reply channel and waits for the worker's response.
+    fn request<T>(
+        &self,
+        make: impl FnOnce(Sender<AudioResult<T>>) -> EngineCommand,
+    ) -> AudioResult<T> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_command(make(reply_tx))?;
+        reply_rx
+            .recv()
+            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
     }
 
     /// Initializes OS media controls (Windows SMTC / Linux MPRIS via `souvlaki`).
     /// Never panics; degrades gracefully if headless or unavailable.
     pub fn init_media_controls(&self, hwnd: Option<usize>) -> AudioResult<()> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_command(EngineCommand::InitMediaControls { hwnd, reply: reply_tx })?;
-        reply_rx
-            .recv()
-            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
+        self.request(|reply| EngineCommand::InitMediaControls { hwnd, reply })
     }
 
     pub fn play(&self, track: Track) -> AudioResult<PlaybackState> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_command(EngineCommand::Play {
-            track,
-            reply: reply_tx,
-        })?;
-        reply_rx
-            .recv()
-            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
+        self.request(|reply| EngineCommand::Play { track, reply })
     }
 
     pub fn pause(&self) -> AudioResult<PlaybackState> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_command(EngineCommand::Pause { reply: reply_tx })?;
-        reply_rx
-            .recv()
-            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
+        self.request(|reply| EngineCommand::Pause { reply })
     }
 
     pub fn resume(&self) -> AudioResult<PlaybackState> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_command(EngineCommand::Resume { reply: reply_tx })?;
-        reply_rx
-            .recv()
-            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
+        self.request(|reply| EngineCommand::Resume { reply })
     }
 
     pub fn stop(&self) -> AudioResult<PlaybackState> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_command(EngineCommand::Stop { reply: reply_tx })?;
-        reply_rx
-            .recv()
-            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
+        self.request(|reply| EngineCommand::Stop { reply })
     }
 
     pub fn seek(&self, position_ms: u64) -> AudioResult<PlaybackState> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_command(EngineCommand::Seek {
-            position_ms,
-            reply: reply_tx,
-        })?;
-        reply_rx
-            .recv()
-            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
+        self.request(|reply| EngineCommand::Seek { position_ms, reply })
     }
 
     pub fn set_volume(&self, volume: f32) -> AudioResult<PlaybackState> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_command(EngineCommand::SetVolume {
-            volume: sanitize_volume(volume),
-            reply: reply_tx,
-        })?;
-        reply_rx
-            .recv()
-            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
+        let volume = sanitize_volume(volume);
+        self.request(|reply| EngineCommand::SetVolume { volume, reply })
     }
 
     pub fn preload_next(&self, track: Option<Track>) -> AudioResult<()> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_command(EngineCommand::PreloadNext {
-            track,
-            reply: reply_tx,
-        })?;
-        reply_rx
-            .recv()
-            .map_err(|_| AudioError::Message("Audio worker failed to reply".into()))?
+        self.request(|reply| EngineCommand::PreloadNext { track, reply })
     }
 
     pub fn get_state(&self) -> AudioResult<PlaybackState> {
-        let mut snapshot = self
-            .state
-            .lock()
-            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?
-            .clone();
-
-        if snapshot.is_playing && self.shared.stream_active.load(Ordering::Acquire) {
-            let live_pos = self.shared.position_ms();
-            snapshot.position_ms = if snapshot.duration_ms > 0 {
-                live_pos.min(snapshot.duration_ms)
-            } else {
-                live_pos
-            };
-        }
-
-        Ok(snapshot)
+        live_state(&self.state, &self.shared)
     }
-
 }
 
 impl Default for AudioEngine {
@@ -337,9 +302,7 @@ impl Default for AudioEngine {
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
-        if let Ok(tx) = self.cmd_tx.lock() {
-            let _ = tx.send(EngineCommand::Shutdown);
-        }
+        let _ = self.cmd_tx.send(EngineCommand::Shutdown);
         if let Ok(mut guard) = self.worker.lock() {
             if let Some(handle) = guard.take() {
                 let _ = handle.join();
@@ -509,7 +472,7 @@ fn fill_audio_callback<T>(
 
     for out_chunk in data.chunks_mut(max_chunk) {
         let len = out_chunk.len();
-        let popped = shared.pcm_ring.pop_slice(&mut scratch[..len]);
+        let popped = shared.pcm_ring.pop_slice(&mut scratch[..len], ch);
         let frames_popped = popped / ch;
         total_frames_popped += frames_popped as u64;
 
@@ -702,19 +665,7 @@ struct WorkerContext {
 
 impl WorkerContext {
     fn snapshot_state(&self) -> AudioResult<PlaybackState> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
-        if guard.is_playing && self.shared.stream_active.load(Ordering::Acquire) {
-            let live_pos = self.shared.position_ms();
-            guard.position_ms = if guard.duration_ms > 0 {
-                live_pos.min(guard.duration_ms)
-            } else {
-                live_pos
-            };
-        }
-        Ok(guard.clone())
+        live_state(&self.state, &self.shared)
     }
 
     fn flush_buffers(&mut self) {
@@ -1040,7 +991,8 @@ impl WorkerContext {
                 }
             }
             MediaEvent::Previous => {
-                let _ = self.handle_seek(0);
+                // The frontend's prevTrack decides restart-vs-previous (as on desktop);
+                // seeking to 0 here first would race that decision with the polled position.
             }
             MediaEvent::Seek(pos_ms) => {
                 let _ = self.handle_seek(pos_ms);
@@ -1076,7 +1028,7 @@ impl WorkerContext {
 
     fn push_resampled_to_ring(&mut self) {
         let ch = self.output_channels.max(1);
-        let pushed = self.shared.pcm_ring.push_slice(&self.resampled_buf);
+        let pushed = self.shared.pcm_ring.push_slice(&self.resampled_buf, ch);
         self.written_frames_in_track += (pushed / ch) as u64;
 
         if pushed < self.resampled_buf.len() {
@@ -1149,12 +1101,13 @@ impl WorkerContext {
     fn pump_decoder_once(&mut self) -> bool {
         // First drain any leftover resampled samples from previous packet.
         if self.pending_offset < self.pending_samples.len() {
+            let ch = self.output_channels.max(1);
             let pushed = self
                 .shared
                 .pcm_ring
-                .push_slice(&self.pending_samples[self.pending_offset..]);
+                .push_slice(&self.pending_samples[self.pending_offset..], ch);
             self.pending_offset += pushed;
-            self.written_frames_in_track += (pushed / self.output_channels.max(1)) as u64;
+            self.written_frames_in_track += (pushed / ch) as u64;
             if self.pending_offset >= self.pending_samples.len() {
                 self.pending_samples.clear();
                 self.pending_offset = 0;
@@ -1650,7 +1603,6 @@ mod tests {
     fn equalizer_and_crossfade_controls_clamp_and_roundtrip() {
         let engine = AudioEngine::new();
         assert_eq!(engine.get_equalizer(), EqSettings::default());
-        assert_eq!(engine.get_crossfade(), 0);
 
         engine.set_equalizer(EqSettings {
             enabled: true,
@@ -1666,11 +1618,8 @@ mod tests {
         );
 
         engine.set_crossfade(25);
-        assert_eq!(engine.get_crossfade(), 10);
         engine.set_crossfade(4);
-        assert_eq!(engine.get_crossfade(), 4);
         engine.set_crossfade(0);
-        assert_eq!(engine.get_crossfade(), 0);
     }
 
     #[test]
@@ -1833,7 +1782,7 @@ mod tests {
         let full_scale: Vec<f32> = (0..1024)
             .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
             .collect();
-        shared.pcm_ring.push_slice(&full_scale);
+        shared.pcm_ring.push_slice(&full_scale, 2);
         let mut out = vec![0.0_f32; 1024];
         fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
         for &s in &out {
@@ -1855,7 +1804,7 @@ mod tests {
                 "Crossfade mix sample out of [-1.0, 1.0]: {m}"
             );
         }
-        shared.pcm_ring.push_slice(&mixed);
+        shared.pcm_ring.push_slice(&mixed, 2);
         out.fill(0.0);
         fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
         for &s in &out {
@@ -1871,7 +1820,7 @@ mod tests {
         let sine: Vec<f32> = (0..1024)
             .map(|i| (2.0 * PI * 1000.0 * (i / 2) as f32 / 48_000.0).sin())
             .collect();
-        shared.pcm_ring.push_slice(&sine);
+        shared.pcm_ring.push_slice(&sine, 2);
         out.fill(0.0);
         fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
         for &s in &out {
@@ -1882,7 +1831,7 @@ mod tests {
         }
 
         shared.set_volume(1.0);
-        shared.pcm_ring.push_slice(&sine);
+        shared.pcm_ring.push_slice(&sine, 2);
         out.fill(0.0);
         fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
         for &s in &out {
@@ -1894,7 +1843,7 @@ mod tests {
 
         // 4. Paused state produces exact silence
         shared.is_playing.store(false, Ordering::Release);
-        shared.pcm_ring.push_slice(&full_scale);
+        shared.pcm_ring.push_slice(&full_scale, 2);
         out.fill(0.5);
         fill_audio_callback(&mut out, &shared, 2, &mut eq, &mut eq_gen, &mut eq_reset_gen);
         assert!(
@@ -1922,14 +1871,20 @@ mod tests {
     }
 
     #[test]
-    fn malformed_zero_sample_rate_file_does_not_panic() {
+    fn zero_sample_rate_wav_returns_audio_error() {
         // A corrupt or zeroed WAV header used to panic inside symphonia and kill the worker.
         let wav = write_test_wav("zero_sample_rate", 0, 2, 1.0, 440.0);
         let path = wav.to_string_lossy().into_owned();
-        if let Ok(mut dec) = SymphoniaDecoder::open(&path) {
+
+        let result = SymphoniaDecoder::open(&path).and_then(|mut dec| {
             let mut out = Vec::new();
-            let _ = dec.decode_next(&mut out);
-        }
+            dec.decode_next(&mut out).map(|_| ())
+        });
+        assert!(
+            result.is_err(),
+            "zero sample-rate WAV must surface an AudioError, got {result:?}"
+        );
+
         let _ = fs::remove_file(&wav);
     }
 }

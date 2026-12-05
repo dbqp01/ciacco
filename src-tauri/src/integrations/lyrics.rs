@@ -3,9 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use lofty::config::ParseOptions;
+use lofty::prelude::*;
+use lofty::probe::Probe;
 use serde::Deserialize;
 
-use crate::integrations::{IntegrationsResult, LRCLIB_BASE_URL};
+use crate::integrations::{json_body, IntegrationsResult, LRCLIB_BASE_URL};
 use crate::models::{LyricsLine, LyricsResult, LyricsSource, Track};
 
 /// Required `Lrclib-Client` header value.
@@ -36,6 +39,46 @@ pub fn lrc_path_for_track(track_path: &str) -> Option<PathBuf> {
         return None;
     }
     Some(path.with_extension("lrc"))
+}
+
+/// Read a `.lrc` sidecar as text: honor a UTF-16 LE/BE BOM (Windows Notepad),
+/// otherwise decode as UTF-8 lossily so legacy encodings still yield text.
+fn read_lrc_file(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Read lyrics embedded in the track's tags (`ItemKey::Lyrics`), if any.
+fn read_embedded_lyrics(track_path: &str) -> Option<String> {
+    let parse_opts = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(false);
+    let tagged_file = Probe::open(track_path)
+        .ok()?
+        .options(parse_opts)
+        .read()
+        .ok()?;
+    let tag = tagged_file
+        .primary_tag()
+        .or_else(|| tagged_file.first_tag())?;
+    tag.get_string(&ItemKey::Lyrics)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// Parse LRC content containing `[mm:ss.xx]` (or `[mm:ss.xxx]` / `[mm:ss]`) timestamps
@@ -84,7 +127,7 @@ pub fn parse_lrc(content: &str) -> Vec<LyricsLine> {
 
         let text = cursor.trim().to_string();
         for ts in timestamps {
-            let adjusted = (ts as i64 - offset_ms).max(0) as u64;
+            let adjusted = (ts as i64).saturating_sub(offset_ms).max(0) as u64;
             parsed.push(LyricsLine {
                 time_ms: adjusted,
                 text: text.clone(),
@@ -132,13 +175,22 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
         }
     };
 
-    Some(minutes * 60_000 + seconds * 1_000 + millis)
+    let ts = minutes
+        .checked_mul(60_000)?
+        .checked_add(seconds.checked_mul(1_000)?)?
+        .checked_add(millis)?;
+    // Keep the later `ts as i64` conversion in range so offsets cannot wrap it.
+    if ts > i64::MAX as u64 {
+        return None;
+    }
+    Some(ts)
 }
 
 /// Retrieve lyrics for a track:
 /// 1. Check local `<track_without_ext>.lrc` first.
-/// 2. If not found and `allow_online` is true, query LRCLIB (`/api/get`, fallback `/api/search`).
-/// 3. If LRCLIB returns synced lyrics and `save_lrc` is true, auto-save `.lrc` next to the audio file.
+/// 2. Fall back to lyrics embedded in the file's tags.
+/// 3. If not found and `allow_online` is true, query LRCLIB (`/api/get`, fallback `/api/search`).
+/// 4. If LRCLIB returns synced lyrics and `save_lrc` is true, auto-save `.lrc` next to the audio file.
 pub async fn get_lyrics(
     http: &reqwest::Client,
     track: &Track,
@@ -150,7 +202,7 @@ pub async fn get_lyrics(
     // 1. Local .lrc sidecar lookup
     if let Some(ref path) = lrc_path {
         if path.is_file() {
-            if let Ok(content) = std::fs::read_to_string(path) {
+            if let Some(content) = read_lrc_file(path) {
                 let lines = parse_lrc(&content);
                 if !lines.is_empty() {
                     let text = lines
@@ -181,6 +233,32 @@ pub async fn get_lyrics(
         }
     }
 
+    // 2. Lyrics embedded in the file's tags (no .lrc sidecar required).
+    if let Some(embedded) = read_embedded_lyrics(&track.path) {
+        let lines = parse_lrc(&embedded);
+        if !lines.is_empty() {
+            let text = lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Ok(LyricsResult {
+                source: LyricsSource::Embedded,
+                text,
+                is_synced: true,
+                lines,
+                saved_lrc_path: None,
+            });
+        }
+        return Ok(LyricsResult {
+            source: LyricsSource::Embedded,
+            text: embedded,
+            is_synced: false,
+            lines: Vec::new(),
+            saved_lrc_path: None,
+        });
+    }
+
     if !allow_online {
         return Ok(LyricsResult::default());
     }
@@ -197,7 +275,7 @@ pub async fn get_lyrics(
         return Ok(LyricsResult::default());
     }
 
-    // 2. Query LRCLIB (/api/get then /api/search fallback)
+    // 3. Query LRCLIB (/api/get then /api/search fallback)
     let lrclib_hit = match fetch_lrclib_get(http, title, artist, &track.album_title, track.duration_ms).await {
         Some(hit) => Some(hit),
         None => fetch_lrclib_search(http, title, artist, track.duration_ms).await,
@@ -207,14 +285,14 @@ pub async fn get_lyrics(
         return Ok(LyricsResult::default());
     };
 
-    // 3. Prefer synced lyrics; auto-save .lrc if enabled and not already present.
+    // 4. Prefer synced lyrics; auto-save .lrc if enabled and no non-empty sidecar exists.
     if let Some(synced) = hit.synced_lyrics.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let lines = parse_lrc(synced);
         if !lines.is_empty() {
             let mut saved_path: Option<String> = None;
             if save_lrc {
                 if let Some(ref path) = lrc_path {
-                    if !path.exists()
+                    if path.metadata().map(|m| m.len() == 0).unwrap_or(true)
                         && path.parent().map(|p| p.is_dir()).unwrap_or(false)
                         && std::fs::write(path, synced).is_ok()
                     {
@@ -291,7 +369,7 @@ async fn fetch_lrclib_get(
         return None;
     }
 
-    let data: LrclibResponse = resp.json().await.ok()?;
+    let data: LrclibResponse = json_body(resp).await?;
     let has_synced = data
         .synced_lyrics
         .as_deref()
@@ -343,7 +421,7 @@ async fn fetch_lrclib_search(
         return None;
     }
 
-    let items: Vec<LrclibResponse> = resp.json().await.ok()?;
+    let items: Vec<LrclibResponse> = json_body(resp).await?;
     let target_secs = if duration_ms >= 1000 {
         Some(duration_ms as f64 / 1000.0)
     } else {
@@ -463,5 +541,33 @@ mod tests {
         assert_eq!(res.lines.len(), 2);
         assert_eq!(res.lines[0].time_ms, 1500);
         assert_eq!(res.lines[1].text, "Line two");
+    }
+
+    #[test]
+    fn ignores_overflowing_and_out_of_range_lrc_timestamps() {
+        let sample = "[999999999999999:00]Huge\n[00:01.00]Fine";
+        let lines = parse_lrc(sample);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Fine");
+    }
+
+    #[test]
+    fn reads_utf16_le_lrc_sidecar() {
+        let path = std::env::temp_dir().join(format!(
+            "dopamine_lrc_utf16_{}.lrc",
+            std::process::id()
+        ));
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in "[00:01.00]Hola\n".encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(&path, bytes).expect("failed to write utf16 lrc");
+
+        let content = read_lrc_file(&path).expect("expected utf16 lrc to be read");
+        let _ = std::fs::remove_file(&path);
+
+        let lines = parse_lrc(&content);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Hola");
     }
 }

@@ -17,7 +17,7 @@ use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use crate::integrations::DISCORD_CLIENT_ID;
+use crate::integrations::{json_body, DISCORD_CLIENT_ID};
 use crate::models::Track;
 
 const COVER_CACHE_MAX_ENTRIES: usize = 200;
@@ -48,6 +48,47 @@ struct CoverCacheEntry {
     is_hit: bool,
     inserted_at: Instant,
     last_used: Instant,
+}
+
+/// Return the cached cover URL for `key` when it is still within its TTL,
+/// refreshing its last-used time; drop and report an expired entry as a miss.
+fn cover_cache_lookup(
+    cache: &mut HashMap<String, CoverCacheEntry>,
+    key: &str,
+    now: Instant,
+) -> Option<String> {
+    let entry = cache.get_mut(key)?;
+    let ttl = if entry.is_hit {
+        COVER_HIT_TTL
+    } else {
+        COVER_MISS_TTL
+    };
+    if now.duration_since(entry.inserted_at) < ttl {
+        entry.last_used = now;
+        return Some(entry.url.clone());
+    }
+    cache.remove(key);
+    None
+}
+
+/// Insert a cover cache entry, evicting the least-recently-used entry first
+/// when the cache is at capacity.
+fn cover_cache_store(
+    cache: &mut HashMap<String, CoverCacheEntry>,
+    key: String,
+    entry: CoverCacheEntry,
+) {
+    while cache.len() >= COVER_CACHE_MAX_ENTRIES && !cache.contains_key(&key) {
+        let Some(lru_key) = cache
+            .iter()
+            .min_by_key(|(_, v)| v.last_used)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        cache.remove(&lru_key);
+    }
+    cache.insert(key, entry);
 }
 
 /// Non-blocking Discord Rich Presence controller with a background IPC thread
@@ -134,17 +175,8 @@ impl DiscordPresence {
         let now = Instant::now();
 
         if let Ok(mut cache) = self.cover_cache.lock() {
-            if let Some(entry) = cache.get_mut(&cache_key) {
-                let ttl = if entry.is_hit {
-                    COVER_HIT_TTL
-                } else {
-                    COVER_MISS_TTL
-                };
-                if now.duration_since(entry.inserted_at) < ttl {
-                    entry.last_used = now;
-                    return entry.url.clone();
-                }
-                cache.remove(&cache_key);
+            if let Some(url) = cover_cache_lookup(&mut cache, &cache_key, now) {
+                return url;
             }
         } else {
             log::warn!("[Discord] Cover cache lock is poisoned; bypassing cache");
@@ -158,18 +190,8 @@ impl DiscordPresence {
         };
 
         if let Ok(mut cache) = self.cover_cache.lock() {
-            while cache.len() >= COVER_CACHE_MAX_ENTRIES && !cache.contains_key(&cache_key) {
-                if let Some(lru_key) = cache
-                    .iter()
-                    .min_by_key(|(_, v)| v.last_used)
-                    .map(|(k, _)| k.clone())
-                {
-                    cache.remove(&lru_key);
-                } else {
-                    break;
-                }
-            }
-            cache.insert(
+            cover_cache_store(
+                &mut cache,
                 cache_key,
                 CoverCacheEntry {
                     url: url.clone(),
@@ -235,12 +257,6 @@ impl DiscordPresence {
 
     pub fn clear(&self) -> Result<(), String> {
         self.queue_command(DiscordCommand::Clear, false)
-    }
-}
-
-impl Default for DiscordPresence {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -356,13 +372,10 @@ async fn fetch_deezer_search<T: DeserializeOwned>(
         return None;
     }
 
-    match response.json().await {
-        Ok(parsed) => Some(parsed),
-        Err(error) => {
-            log::warn!(
-                "[Discord] Deezer artwork response could not be parsed: {}",
-                error.without_url()
-            );
+    match json_body(response).await {
+        Some(parsed) => Some(parsed),
+        None => {
+            log::warn!("[Discord] Deezer artwork response was invalid or too large");
             None
         }
     }
@@ -447,6 +460,7 @@ fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
     let mut client: Option<DiscordIpcClient> = None;
     let mut connected = false;
     let mut last_connect_attempt: Option<Instant> = None;
+    let mut last_applied_captured_at: Option<SystemTime> = None;
 
     while let Ok(mut cmd) = rx.recv() {
         // Coalesce rapid updates so only the latest command is sent to Discord.
@@ -475,6 +489,13 @@ fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
                 duration_ms,
                 captured_at,
             } => {
+                // A newer update was already accepted; never let a slower, older
+                // cover lookup overwrite it with a stale track.
+                if last_applied_captured_at.is_some_and(|last| captured_at < last) {
+                    continue;
+                }
+                last_applied_captured_at = Some(captured_at);
+
                 if !connected {
                     let should_try = last_connect_attempt
                         .map(|t| t.elapsed() >= RECONNECT_BACKOFF)
@@ -777,6 +798,74 @@ mod tests {
         let long = "a".repeat(150);
         assert_eq!(clamp_discord_field(&long, "Dopamine").chars().count(), 128);
     }
+
+    fn cache_entry(url: &str, is_hit: bool, inserted_at: Instant) -> CoverCacheEntry {
+        CoverCacheEntry {
+            url: url.to_string(),
+            is_hit,
+            inserted_at,
+            last_used: inserted_at,
+        }
+    }
+
+    #[test]
+    fn cover_cache_lookup_serves_entries_within_ttl_and_drops_expired_ones() {
+        let now = Instant::now();
+        let mut cache = HashMap::new();
+        cache.insert("hit".to_string(), cache_entry("url-hit", true, now));
+
+        let later = now + COVER_HIT_TTL - Duration::from_secs(1);
+        assert_eq!(
+            cover_cache_lookup(&mut cache, "hit", later).as_deref(),
+            Some("url-hit")
+        );
+        assert_eq!(cache["hit"].last_used, later);
+
+        // Exactly at COVER_HIT_TTL the entry is stale: miss and evict.
+        assert_eq!(
+            cover_cache_lookup(&mut cache, "hit", now + COVER_HIT_TTL),
+            None
+        );
+        assert!(!cache.contains_key("hit"));
+
+        // Fallback (miss) entries use the shorter COVER_MISS_TTL.
+        cache.insert("miss".to_string(), cache_entry("icon", false, now));
+        assert_eq!(
+            cover_cache_lookup(&mut cache, "miss", now + COVER_MISS_TTL - Duration::from_secs(1))
+                .as_deref(),
+            Some("icon")
+        );
+        assert_eq!(
+            cover_cache_lookup(&mut cache, "miss", now + COVER_MISS_TTL),
+            None
+        );
+        assert!(!cache.contains_key("miss"));
+    }
+
+    #[test]
+    fn cover_cache_store_evicts_least_recently_used_at_capacity() {
+        let now = Instant::now();
+        let mut cache = HashMap::new();
+        for i in 0..COVER_CACHE_MAX_ENTRIES {
+            let mut entry = cache_entry(&format!("url-{i}"), true, now);
+            entry.last_used = now + Duration::from_secs(i as u64);
+            cache.insert(format!("key-{i}"), entry);
+        }
+
+        cover_cache_store(
+            &mut cache,
+            "new".to_string(),
+            cache_entry("url-new", true, now + COVER_HIT_TTL),
+        );
+
+        assert_eq!(cache.len(), COVER_CACHE_MAX_ENTRIES);
+        assert!(
+            !cache.contains_key("key-0"),
+            "least-recently-used entry should be evicted"
+        );
+        assert!(cache.contains_key("new"));
+        assert!(cache.contains_key(&format!("key-{}", COVER_CACHE_MAX_ENTRIES - 1)));
+    }
 }
 }
 
@@ -820,11 +909,6 @@ mod android {
         }
     }
 
-    impl Default for DiscordPresence {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
 }
 
 #[cfg(target_os = "android")]
