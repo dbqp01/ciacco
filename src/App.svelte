@@ -25,6 +25,12 @@
 
     let lastCollectionSection = $state<NavSection>('home');
 
+    // The ambient wash breathes with the output energy: RMS lifted into 0..1, never harsh.
+    let bloomActive = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
+    let bloomLevel = $derived(
+        Math.min(1, Math.sqrt(Math.max(0, (appStore.playback.level - 0.015) / 0.22))),
+    );
+
     // Android back: close the top-most thing, then step back to Inicio. Returns false at the
     // root so MainActivity sends the app to the background instead of finishing it.
     function handleBack(): boolean {
@@ -187,6 +193,17 @@
         <NowPlayingView onBack={exitNowPlaying} />
     {:else}
         <div class="app-shell" class:android-ua={isAndroidUA}>
+            <!-- Cover-tinted light that drifts and swells with the music; transform/opacity only. -->
+            <div
+                class="ambient-bloom"
+                class:live={bloomActive}
+                style="--bloom: {bloomLevel.toFixed(3)}"
+                aria-hidden="true"
+            >
+                <span class="bloom bloom-a"></span>
+                <span class="bloom bloom-b"></span>
+                <span class="bloom bloom-c"></span>
+            </div>
 
             {#if appStore.errorMessage}
                 <div class="error-banner" role="alert">
@@ -253,6 +270,8 @@
 
 <style>
     .app-shell {
+        position: relative;
+        isolation: isolate;
         width: 100%;
         max-width: 100%;
         min-width: 0;
@@ -261,7 +280,97 @@
         flex-direction: column;
         overflow: hidden;
         overflow-x: clip;
-        background: var(--bg-primary);
+        /* One ambient wash behind every pane; the rail and players sit on it as glass. */
+        background:
+            radial-gradient(90% 55% at 15% 0%, var(--ambient-soft), transparent 70%),
+            radial-gradient(70% 45% at 95% 5%, color-mix(in oklab, var(--ambient-2) 45%, transparent), transparent 70%),
+            var(--bg-primary);
+        transition: background-color var(--dur-slow) var(--ease-out-quart);
+    }
+
+    /* Cover-tinted auroras: always drifting, swelling with the output RMS. */
+    .ambient-bloom {
+        --bloom: 0;
+        position: absolute;
+        inset: -16%;
+        z-index: -1;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 900ms var(--ease-out-soft);
+    }
+
+    .ambient-bloom.live {
+        opacity: 1;
+    }
+
+    .bloom {
+        position: absolute;
+        border-radius: 50%;
+        background: radial-gradient(
+            circle,
+            color-mix(in oklab, var(--ambient) 68%, white 32%) 0%,
+            color-mix(in oklab, var(--ambient) 52%, transparent) 40%,
+            transparent 86%
+        );
+        opacity: calc(0.16 + var(--bloom) * 0.32);
+        scale: calc(0.94 + var(--bloom) * 0.24);
+        transition:
+            opacity 480ms linear,
+            scale 650ms var(--ease-out-soft);
+        animation: bloom-drift 32s ease-in-out infinite alternate;
+        animation-play-state: paused;
+    }
+
+    .ambient-bloom.live .bloom {
+        animation-play-state: running;
+    }
+
+    .bloom-a {
+        top: -22%;
+        left: -12%;
+        /* Cap the layer size so a 4K window does not rasterize huge gradients. */
+        width: min(66vmax, 1200px);
+        height: min(66vmax, 1200px);
+    }
+
+    .bloom-b {
+        top: -8%;
+        right: -16%;
+        width: min(52vmax, 950px);
+        height: min(52vmax, 950px);
+        background: radial-gradient(
+            circle,
+            color-mix(in oklab, var(--ambient-2) 68%, white 32%) 0%,
+            color-mix(in oklab, var(--ambient-2) 52%, transparent) 40%,
+            transparent 86%
+        );
+        animation-duration: 41s;
+        animation-delay: -14s;
+    }
+
+    .bloom-c {
+        bottom: -30%;
+        left: 26%;
+        width: min(60vmax, 1100px);
+        height: min(60vmax, 1100px);
+        animation-duration: 47s;
+        animation-delay: -26s;
+        animation-direction: alternate-reverse;
+    }
+
+    @keyframes bloom-drift {
+        from {
+            transform: translate3d(-10%, -5%, 0);
+        }
+        to {
+            transform: translate3d(10%, 6%, 0);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .ambient-bloom {
+            display: none;
+        }
     }
 
     .workspace {
@@ -289,11 +398,7 @@
         overflow: hidden;
         overflow-x: clip;
         padding-top: var(--chrome-top);
-        background:
-            radial-gradient(90% 55% at 15% 0%, var(--ambient-soft), transparent 70%),
-            radial-gradient(70% 45% at 95% 5%, color-mix(in oklab, var(--ambient-2) 45%, transparent), transparent 70%),
-            var(--bg-primary);
-        transition: background-color var(--dur-slow) var(--ease-out-quart);
+        background: transparent;
     }
 
     @media (max-width: 768px) {

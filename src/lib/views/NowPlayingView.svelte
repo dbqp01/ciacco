@@ -111,6 +111,9 @@
     let track = $derived(appStore.playback.currentTrack);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
     let primaryArtist = $derived(track ? track.artists[0] ?? track.albumArtists[0] ?? '' : '');
+    let artistNames = $derived(
+        track ? (track.artists.length > 0 ? track.artists : track.albumArtists) : [],
+    );
     let backdropUrl = $derived(resolveArtworkUrl(track?.artworkId));
 
     let currentTab = $derived<Section>(appStore.nowPlayingTab);
@@ -308,7 +311,12 @@
         {#if !wide.current && track}
             <div class="np-context">
                 <span class="np-context-label">Reproduciendo</span>
-                <span class="np-context-name truncate">{track.albumTitle || 'Álbum desconocido'}</span>
+                <button
+                    class="np-context-name truncate np-link"
+                    title="Ir al álbum"
+                    onclick={() => appStore.goToAlbum(track.albumKey)}
+                    >{track.albumTitle || 'Álbum desconocido'}</button
+                >
             </div>
         {/if}
 
@@ -399,10 +407,28 @@
                             <h1 class="sc-title">{track.title || track.fileName}</h1>
                             <div class="sc-artist-row">
                                 <PlayingBars paused={!isPlaying} size="md" />
-                                <span class="sc-artist">{formatTrackArtist(track)}</span>
+                                <span class="sc-artist">
+                                    {#if artistNames.length > 0}
+                                        {#each artistNames as name, i (name)}
+                                            <button
+                                                class="np-link"
+                                                title={`Ir a ${name}`}
+                                                onclick={() => appStore.goToArtist(name)}
+                                                >{name}</button
+                                            >{i < artistNames.length - 1 ? ', ' : ''}
+                                        {/each}
+                                    {:else}
+                                        {formatTrackArtist(track)}
+                                    {/if}
+                                </span>
                             </div>
                             <div class="sc-album">
-                                <span>{track.albumTitle || 'Álbum desconocido'}</span>
+                                <button
+                                    class="np-link"
+                                    title="Ir al álbum"
+                                    onclick={() => appStore.goToAlbum(track.albumKey)}
+                                    >{track.albumTitle || 'Álbum desconocido'}</button
+                                >
                                 {#if track.year > 0}
                                     <span class="tabular-num">{track.year}</span>
                                 {/if}
@@ -928,6 +954,21 @@
         column-gap: 14px;
         font-size: 13.5px;
         color: var(--text-secondary);
+    }
+
+    /* Artist and album names navigate like the mini player's do. */
+    .np-link {
+        font: inherit;
+        color: inherit;
+        padding: 0;
+        max-width: 100%;
+        text-align: inherit;
+    }
+
+    .np-link:hover {
+        color: var(--accent-text);
+        text-decoration: underline;
+        text-underline-offset: 3px;
     }
 
     .sc-actions {

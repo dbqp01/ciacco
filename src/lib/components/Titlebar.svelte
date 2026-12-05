@@ -2,7 +2,6 @@
     import {
         Disc3,
         Folder,
-        Headphones,
         House,
         Keyboard,
         ListMusic,
@@ -93,7 +92,22 @@
 <!-- Desktop: a quiet left rail. Mobile: hidden; nav lives at the bottom, search is an overlay. -->
 <aside class="rail" aria-label="Biblioteca">
     <div class="brand" data-tauri-drag-region>
-        <Headphones size={18} strokeWidth={2} />
+        <svg
+            class="brand-mark"
+            viewBox="0 0 32 32"
+            width="22"
+            height="22"
+            aria-hidden="true"
+        >
+            <path
+                d="M5 20 H8 C10.7 8.67 14.3 8.67 17 20 H18.75 C20.7 12 23.3 12 25.25 20 H27"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="3.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+            />
+        </svg>
         <span class="brand-name" data-tauri-drag-region>Dafhi</span>
     </div>
 
@@ -231,8 +245,14 @@
         flex-direction: column;
         gap: 4px;
         padding: 0 10px 12px;
-        background: var(--bg-side-pane);
+        /* Glass over the app-wide ambient wash, so the rail never reads as a separate slab. */
+        background: color-mix(in oklab, var(--bg-side-pane) 72%, transparent);
+        backdrop-filter: blur(20px) saturate(1.1);
         z-index: 40;
+    }
+
+    .brand-mark {
+        flex-shrink: 0;
     }
 
     .brand {

@@ -110,6 +110,30 @@
     --dur-slow: 320ms;
 }
 
+/* Registered so the ambient wash can crossfade between covers instead of snapping. */
+@property --ambient {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: #1f2a44;
+}
+@property --ambient-2 {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: #22233a;
+}
+@property --ambient-soft {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: rgba(31, 42, 68, 0.55);
+}
+
+:root {
+    transition:
+        --ambient 620ms var(--ease-out-soft),
+        --ambient-2 620ms var(--ease-out-soft),
+        --ambient-soft 620ms var(--ease-out-soft);
+}
+
 :root[data-cover-style='square'] {
     --cover-radius-sm: 0px;
     --cover-radius-md: 0px;
@@ -489,6 +513,33 @@ a {
     }
 }
 
+/* Screen swaps run as a root crossfade (startViewTransition in the store). */
+::view-transition-old(root),
+::view-transition-new(root) {
+    animation-duration: 230ms;
+    animation-timing-function: var(--ease-out-quart);
+}
+
+::view-transition-old(root) {
+    animation-name: dp-vt-out;
+}
+
+::view-transition-new(root) {
+    animation-name: dp-vt-in;
+}
+
+@keyframes dp-vt-out {
+    to {
+        opacity: 0;
+    }
+}
+
+@keyframes dp-vt-in {
+    from {
+        opacity: 0;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -497,5 +548,11 @@ a {
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
         scroll-behavior: auto !important;
+    }
+
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
+        animation: none !important;
     }
 }

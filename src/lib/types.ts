@@ -128,6 +128,8 @@ export interface PlaybackState {
     durationMs: number;
     volume: number;
     isMuted: boolean;
+    /** Smoothed output RMS (0..1) for the reactive background. */
+    level: number;
 }
 
 export interface LyricsLine {

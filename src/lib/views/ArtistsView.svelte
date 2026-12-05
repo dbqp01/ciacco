@@ -229,6 +229,18 @@
         if (appStore.settings.downloadArtistInformation) void appStore.fetchArtistInfo(name);
     });
 
+    // Real portraits for the rows in view; fills in as the list scrolls, two at a time.
+    $effect(() => {
+        const range = $artistVirtualizer.range;
+        if (!range) return;
+        const names: string[] = [];
+        for (let i = range.startIndex; i <= range.endIndex; i++) {
+            const row = artistIndex.rows[i];
+            if (row?.kind === 'artist') names.push(row.artist.name);
+        }
+        if (names.length > 0) appStore.prefetchArtistPhotos(names);
+    });
+
     function jumpToLetter(letter: string) {
         const idx = artistIndex.letterRow.get(letter);
         if (idx !== undefined) $artistVirtualizer.scrollToIndex(idx, { align: 'start' });

@@ -1,4 +1,5 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { flushSync } from 'svelte';
 import {
     addFolder,
     clearDiscordPresenceCmd,
@@ -118,6 +119,7 @@ class ReactivePlaybackState implements PlaybackState {
     durationMs = $state(0);
     volume = $state(0.75);
     isMuted = $state(false);
+    level = $state(0);
     isShuffled = $state(false);
     loopMode = $state<LoopMode>('none');
     queue = $state.raw<Track[]>([]);
@@ -279,6 +281,12 @@ class AppStore {
     private lastLyricsTrackPath: string | null = null;
     private lastArtistInfoName: string | null = null;
     private lastAccentArtwork: string | null = null;
+    // Bumped when a background photo fetch lands so list rows re-read the cache.
+    private artistInfoVersion = $state(0);
+    private artistPrefetchQueue: string[] = [];
+    private artistPrefetchInFlight = new Set<string>();
+    private artistPrefetchFailed = new Set<string>();
+    private artistPrefetchActive = 0;
 
     // Derived values
     effectiveTheme = $derived<'dark' | 'light'>(
@@ -956,28 +964,57 @@ class AppStore {
 
     // --- Navigation helpers ---
 
+    /** Swaps the visible screen inside a crossfade when the platform supports it. */
+    private navigate(update: () => void): void {
+        if (typeof document === 'undefined') {
+            update();
+            return;
+        }
+        const doc = document as Document & {
+            startViewTransition?: (callback: () => void) => { finished: Promise<void> };
+        };
+        const reduceMotion =
+            typeof window !== 'undefined' &&
+            window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        if (!doc.startViewTransition || reduceMotion) {
+            update();
+            return;
+        }
+        // Rapid navigation skips the running transition; that rejection is expected.
+        doc.startViewTransition(() => flushSync(update)).finished.catch(() => {});
+    }
+
     setSection(section: NavSection): void {
-        this.activeSection = section;
+        if (section === this.activeSection) return;
+        this.navigate(() => {
+            this.activeSection = section;
+        });
     }
 
     openNowPlaying(tab?: NowPlayingTab): void {
-        if (tab) this.nowPlayingTab = tab;
-        this.miniPlayerMode = false;
-        this.activeSection = 'now-playing';
+        this.navigate(() => {
+            if (tab) this.nowPlayingTab = tab;
+            this.miniPlayerMode = false;
+            this.activeSection = 'now-playing';
+        });
     }
 
     goToArtist(artistName: string): void {
         if (!artistName) return;
-        this.selectedArtistName = artistName;
-        this.miniPlayerMode = false;
-        this.activeSection = 'artists';
+        this.navigate(() => {
+            this.selectedArtistName = artistName;
+            this.miniPlayerMode = false;
+            this.activeSection = 'artists';
+        });
     }
 
     goToAlbum(albumKey: string): void {
         if (!albumKey) return;
-        this.selectedAlbumKey = albumKey;
-        this.miniPlayerMode = false;
-        this.activeSection = 'albums';
+        this.navigate(() => {
+            this.selectedAlbumKey = albumKey;
+            this.miniPlayerMode = false;
+            this.activeSection = 'albums';
+        });
     }
 
     // --- Playback & Queue ---
@@ -1240,6 +1277,7 @@ class AppStore {
         if (state.durationMs > 0) {
             this.playback.durationMs = state.durationMs;
         }
+        this.playback.level = Number.isFinite(state.level) ? state.level : 0;
 
         const incoming = state.currentTrack;
         if (!incoming) return;
@@ -1834,6 +1872,7 @@ class AppStore {
         try {
             const info = await getArtistInfoCmd(normalized);
             setCapped(this.artistInfoCache, key, info, MAX_ARTIST_INFO_CACHE);
+            this.artistInfoVersion += 1;
             if (this.lastArtistInfoName === key) {
                 this.artistInfo = info;
             }
@@ -1848,10 +1887,51 @@ class AppStore {
         }
     }
 
-    // Reads the $state field unconditionally so $derived callers re-run when the fetch lands,
+    // Fills the cache for list rows without touching the selected artist panel; two at a time.
+    prefetchArtistPhotos(names: string[]): void {
+        if (!this.settings.downloadArtistInformation || !isTauriRuntime()) return;
+        for (const raw of names) {
+            const key = raw.trim().toLowerCase();
+            if (
+                !key ||
+                this.artistInfoCache.has(key) ||
+                this.artistPrefetchInFlight.has(key) ||
+                this.artistPrefetchFailed.has(key)
+            ) {
+                continue;
+            }
+            this.artistPrefetchInFlight.add(key);
+            this.artistPrefetchQueue.push(raw.trim());
+        }
+        this.drainArtistPrefetch();
+    }
+
+    private drainArtistPrefetch(): void {
+        while (this.artistPrefetchActive < 2 && this.artistPrefetchQueue.length > 0) {
+            const name = this.artistPrefetchQueue.shift()!;
+            const key = name.toLowerCase();
+            this.artistPrefetchActive += 1;
+            void getArtistInfoCmd(name)
+                .then((info) => {
+                    this.artistInfoCache.set(key, info);
+                    this.artistInfoVersion += 1;
+                })
+                .catch(() => {
+                    this.artistPrefetchFailed.add(key);
+                })
+                .finally(() => {
+                    this.artistPrefetchInFlight.delete(key);
+                    this.artistPrefetchActive -= 1;
+                    this.drainArtistPrefetch();
+                });
+        }
+    }
+
+    // Reads the $state fields unconditionally so $derived callers re-run when a fetch lands,
     // and matches by name so a pending fetch never shows the previous artist's photo.
     artistImage(artistName: string | null): string | null {
         if (!artistName) return null;
+        void this.artistInfoVersion;
         const key = artistName.trim().toLowerCase();
         const info = this.artistInfo;
         if (info && info.name.trim().toLowerCase() === key) return info.imageUrl || null;

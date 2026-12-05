@@ -130,6 +130,8 @@ pub struct PlaybackState {
     pub duration_ms: u64,
     pub volume: f32,
     pub is_muted: bool,
+    /// Smoothed RMS of the audio actually leaving the mixer (0..1), for reactive UI.
+    pub level: f32,
 }
 
 impl Default for PlaybackState {
@@ -142,6 +144,7 @@ impl Default for PlaybackState {
             duration_ms: 0,
             volume: 0.75,
             is_muted: false,
+            level: 0.0,
         }
     }
 }

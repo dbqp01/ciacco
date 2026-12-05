@@ -57,6 +57,31 @@
     let currentTrack = $derived(appStore.playback.currentTrack);
     let leadTrack = $derived(currentTrack ?? recentTracks[0] ?? null);
 
+    // Search turns the dashboard into results: artists, albums and songs, each one a way in.
+    let searchTerm = $derived(appStore.searchQuery.trim());
+    let searchArtists = $derived(appStore.filteredArtists.slice(0, 10));
+    let searchAlbums = $derived(appStore.filteredAlbums.slice(0, 8));
+    let searchTracks = $derived(appStore.filteredTracks.slice(0, 12));
+
+    function openSearchArtist(name: string) {
+        appStore.searchOpen = false;
+        appStore.goToArtist(name);
+    }
+
+    function openSearchAlbum(albumKey: string) {
+        appStore.searchOpen = false;
+        appStore.goToAlbum(albumKey);
+    }
+
+    function playSearchTrack(index: number) {
+        appStore.searchOpen = false;
+        void appStore.playTracks(appStore.filteredTracks, index);
+    }
+
+    $effect(() => {
+        if (searchTerm) appStore.prefetchArtistPhotos(searchArtists.map((a) => a.name));
+    });
+
     // Quick picks: albums of recent listening first, topped up with newest albums
     let quickAlbums = $derived.by<Album[]>(() => {
         const byKey = new Map(appStore.albums.map((a) => [a.albumKey, a]));
@@ -178,15 +203,111 @@
             </div>
         </header>
 
-        <!-- Mobile only: the sections the bottom nav no longer carries -->
-        <nav class="more-links" aria-label="Más secciones">
-            <button onclick={() => appStore.setSection('tracks')}>Canciones</button>
-            <button onclick={() => appStore.setSection('playlists')}>Listas</button>
-            <button onclick={() => appStore.setSection('highlights')}>Destacados</button>
-            <button onclick={() => appStore.setSection('folders')}>Carpetas</button>
-        </nav>
+        {#if !searchTerm}
+            <!-- Mobile only: the sections the bottom nav no longer carries -->
+            <nav class="more-links" aria-label="Más secciones">
+                <button onclick={() => appStore.setSection('tracks')}>Canciones</button>
+                <button onclick={() => appStore.setSection('playlists')}>Listas</button>
+                <button onclick={() => appStore.setSection('highlights')}>Destacados</button>
+                <button onclick={() => appStore.setSection('folders')}>Carpetas</button>
+            </nav>
+        {/if}
 
-        {#if appStore.tracks.length === 0 && !appStore.isLoadingLibrary}
+        {#if searchTerm}
+            <div class="search-groups">
+                {#if searchArtists.length === 0 && searchAlbums.length === 0 && searchTracks.length === 0}
+                    <p class="loved-empty">Sin resultados para «{searchTerm}».</p>
+                {:else}
+                    {#if searchArtists.length > 0}
+                        <section class="home-section">
+                            <div class="section-head">
+                                <h2>Artistas</h2>
+                                <span class="result-count tabular-num">{appStore.filteredArtists.length}</span>
+                            </div>
+                            <div class="artist-chips">
+                                {#each searchArtists as artist (artist.name)}
+                                    {@const photo = appStore.artistImage(artist.name)}
+                                    <button class="artist-chip" onclick={() => openSearchArtist(artist.name)}>
+                                        <span class="artist-avatar">
+                                            {#if photo}
+                                                <img src={photo} alt="" loading="lazy" />
+                                            {:else}
+                                                {artist.name.charAt(0).toUpperCase()}
+                                            {/if}
+                                        </span>
+                                        <span class="artist-name truncate">{artist.name}</span>
+                                    </button>
+                                {/each}
+                            </div>
+                        </section>
+                    {/if}
+
+                    {#if searchAlbums.length > 0}
+                        <section class="home-section">
+                            <div class="section-head">
+                                <h2>Álbumes</h2>
+                                <span class="result-count tabular-num">{appStore.filteredAlbums.length}</span>
+                            </div>
+                            <div class="quick-grid">
+                                {#each searchAlbums as album (album.albumKey)}
+                                    <button class="quick-tile" onclick={() => openSearchAlbum(album.albumKey)}>
+                                        <CoverArt
+                                            artworkId={album.artworkId}
+                                            alt={album.title}
+                                            size={56}
+                                            rounded="sm"
+                                        />
+                                        <span class="quick-title">{album.title}</span>
+                                    </button>
+                                {/each}
+                            </div>
+                        </section>
+                    {/if}
+
+                    {#if searchTracks.length > 0}
+                        <section class="home-section">
+                            <div class="section-head">
+                                <h2>Canciones</h2>
+                                <span class="result-count tabular-num">{appStore.filteredTracks.length}</span>
+                            </div>
+                            <div class="loved-list">
+                                {#each searchTracks as track, i (`search-${track.id}`)}
+                                    <div
+                                        class="loved-row"
+                                        role="button"
+                                        tabindex="0"
+                                        onclick={() => playSearchTrack(i)}
+                                        oncontextmenu={(e) =>
+                                            appStore.openTrackContextMenu(e, track, appStore.filteredTracks)}
+                                        onkeydown={(e) => {
+                                            if (e.target !== e.currentTarget) return;
+                                            if (e.key === 'Enter') playSearchTrack(i);
+                                        }}
+                                    >
+                                        <span class="loved-idx tabular-num">{i + 1}</span>
+                                        <CoverArt artworkId={track.artworkId} size={40} rounded="sm" />
+                                        <div class="loved-meta">
+                                            <div class="loved-title truncate">
+                                                {track.title || track.fileName}
+                                            </div>
+                                            <div class="loved-sub">
+                                                <span class="truncate">{formatTrackArtist(track)}</span>
+                                                {#if track.albumTitle}
+                                                    <span class="loved-album truncate">{track.albumTitle}</span>
+                                                {/if}
+                                            </div>
+                                        </div>
+                                        <span class="loved-dur tabular-num"
+                                            >{formatDuration(track.durationMs)}</span
+                                        >
+                                    </div>
+                                {/each}
+                            </div>
+                        </section>
+                    {/if}
+                {/if}
+            </div>
+        {:else if appStore.tracks.length === 0 && !appStore.isLoadingLibrary}
             <div class="empty-home">
                 <div class="empty-copy">
                     <h2 class="empty-title">Tu música, tu biblioteca</h2>
@@ -680,6 +801,66 @@
     .quick-mark {
         flex-shrink: 0;
         color: var(--accent-text);
+    }
+
+    /* Search results: the dashboard turns into a way to reach what was typed */
+    .search-groups {
+        display: flex;
+        flex-direction: column;
+        gap: 28px;
+    }
+
+    .result-count {
+        font-size: 12.5px;
+        color: var(--text-muted);
+    }
+
+    .artist-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .artist-chip {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        max-width: 240px;
+        height: 56px;
+        padding: 0 16px 0 6px;
+        border-radius: 999px;
+        border: 1px solid var(--border-subtle);
+        background: color-mix(in oklab, var(--bg-elevated) 60%, transparent);
+        transition: background-color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .artist-chip:hover {
+        background: var(--bg-hover);
+    }
+
+    .artist-avatar {
+        width: 44px;
+        height: 44px;
+        border-radius: 50%;
+        overflow: hidden;
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        background: var(--bg-active);
+        color: var(--text-secondary);
+        font-size: 16px;
+        font-weight: 600;
+    }
+
+    .artist-avatar img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+    }
+
+    .artist-name {
+        font-size: 14px;
+        font-weight: 600;
     }
 
     /* Sections and shelves */

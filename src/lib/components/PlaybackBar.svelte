@@ -363,14 +363,9 @@
         height: var(--footer-height);
         display: flex;
         flex-direction: column;
-        /* Cover colour bleeds in from behind the artwork, fading into the footer surface */
-        background:
-            linear-gradient(
-                90deg,
-                color-mix(in srgb, var(--ambient) 80%, var(--bg-footer)) 0,
-                color-mix(in srgb, var(--ambient) 28%, var(--bg-footer)) 22%,
-                var(--bg-footer) 46%
-            );
+        /* Glass over the app-wide ambient wash; the cover colour no longer stops at the footer edge. */
+        background: color-mix(in srgb, var(--bg-footer) 66%, transparent);
+        backdrop-filter: blur(22px) saturate(1.15);
         border-top: 1px solid var(--border-subtle);
         flex-shrink: 0;
         position: relative;

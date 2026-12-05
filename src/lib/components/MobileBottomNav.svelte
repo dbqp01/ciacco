@@ -47,7 +47,8 @@
             grid-template-columns: repeat(4, minmax(0, 1fr));
             height: calc(var(--mobile-nav-height) + var(--safe-bottom));
             padding-bottom: var(--safe-bottom);
-            background: var(--bg-footer);
+            background: color-mix(in srgb, var(--bg-footer) 72%, transparent);
+            backdrop-filter: blur(18px) saturate(1.15);
             border-top: 1px solid var(--border-subtle);
             flex-shrink: 0;
             z-index: 50;

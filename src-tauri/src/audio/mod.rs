@@ -72,6 +72,8 @@ struct SharedAudio {
     eq_generation: AtomicU64,
     eq_reset_generation: AtomicU64,
     crossfade_seconds: AtomicU32,
+    /// Smoothed post-gain RMS (f32 bits): written by the audio callback, read by the UI poll.
+    level_bits: AtomicU32,
 }
 
 impl SharedAudio {
@@ -93,6 +95,16 @@ impl SharedAudio {
             eq_generation: AtomicU64::new(0),
             eq_reset_generation: AtomicU64::new(0),
             crossfade_seconds: AtomicU32::new(0),
+            level_bits: AtomicU32::new(0.0_f32.to_bits()),
+        }
+    }
+
+    fn level(&self) -> f32 {
+        let raw = f32::from_bits(self.level_bits.load(Ordering::Relaxed));
+        if raw.is_finite() {
+            raw.clamp(0.0, 1.0)
+        } else {
+            0.0
         }
     }
 
@@ -136,6 +148,12 @@ fn live_state(state: &Mutex<PlaybackState>, shared: &SharedAudio) -> AudioResult
             live_pos
         };
     }
+
+    snapshot.level = if snapshot.is_playing {
+        shared.level()
+    } else {
+        0.0
+    };
 
     Ok(snapshot)
 }
@@ -471,6 +489,7 @@ fn fill_audio_callback<T>(
     let max_chunk = (512 / ch).max(1) * ch;
     let mut scratch = [0.0_f32; 512];
     let mut total_frames_popped = 0u64;
+    let mut sum_sq = 0.0_f32;
 
     for out_chunk in data.chunks_mut(max_chunk) {
         let len = out_chunk.len();
@@ -492,6 +511,7 @@ fn fill_audio_callback<T>(
                     0.0
                 };
                 let s = (bounded * gain).clamp(-1.0, 1.0);
+                sum_sq += s * s;
                 out_chunk[base + c] = T::from_sample(s);
             }
         }
@@ -500,6 +520,20 @@ fn fill_audio_callback<T>(
         for sample in &mut out_chunk[frames_popped * ch..] {
             *sample = T::EQUILIBRIUM;
         }
+    }
+
+    // Smooth the output energy for the UI: quick swell, slow fade. One atomic store per
+    // callback keeps this off the UI thread and out of the allocator.
+    if total_frames_popped > 0 {
+        let rms = (sum_sq / (total_frames_popped as f32 * ch as f32)).sqrt();
+        let previous = shared.level();
+        let tau = if rms > previous { 0.12 } else { 0.7 };
+        let rate = shared.output_sample_rate.load(Ordering::Relaxed).max(1) as f32;
+        let alpha = 1.0 - (-(total_frames_popped as f32) / (rate * tau)).exp();
+        let smoothed = (previous + (rms - previous) * alpha).clamp(0.0, 1.0);
+        shared
+            .level_bits
+            .store(smoothed.to_bits(), Ordering::Relaxed);
     }
 
     if total_frames_popped > 0 {
@@ -694,6 +728,9 @@ impl WorkerContext {
         self.shared
             .gapless_next_start_frames
             .store(0, Ordering::Release);
+        self.shared
+            .level_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
         self.pending_gapless_track = None;
     }
 
@@ -1946,5 +1983,50 @@ mod tests {
         );
 
         let _ = fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn callback_level_tracks_output_and_decays_on_silence() {
+        let shared = SharedAudio::new();
+        let mut eq = TenBandEq::new(48_000);
+        let mut eq_gen = 0u64;
+        let mut eq_reset_gen = 0u64;
+        let mut out = vec![0.0_f32; 2048];
+
+        shared.set_volume(1.0);
+        shared.is_playing.store(true, Ordering::Release);
+
+        let tone: Vec<f32> = (0..2048)
+            .map(|i| if i % 2 == 0 { 0.8 } else { -0.8 })
+            .collect();
+        for _ in 0..6 {
+            shared.pcm_ring.push_slice(&tone, 2);
+            fill_audio_callback(
+                &mut out,
+                &shared,
+                2,
+                &mut eq,
+                &mut eq_gen,
+                &mut eq_reset_gen,
+            );
+        }
+        let loud = shared.level();
+        assert!(loud > 0.4, "loud output should raise the level, got {loud}");
+
+        let silence = vec![0.0_f32; 2048];
+        shared.pcm_ring.push_slice(&silence, 2);
+        fill_audio_callback(
+            &mut out,
+            &shared,
+            2,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
+        let after = shared.level();
+        assert!(
+            after < loud,
+            "silence should decay the level ({loud} -> {after})"
+        );
     }
 }
