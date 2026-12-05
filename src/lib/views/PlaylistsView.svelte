@@ -3,12 +3,13 @@
     import { ArrowLeft, ChevronRight, ListMusic, Play, Plus, Shuffle, Trash2 } from 'lucide-svelte';
     import { untrack } from 'svelte';
     import { onDestroy } from 'svelte';
-    import { formatTrackArtist } from '../api';
+    import { formatTrackArtist, getPlaylistEntries } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import TrackRow from '../components/TrackRow.svelte';
     import { isMobile, isMobileViewport } from '../mobile';
+    import { playlistTracks } from '../playlist-match';
     import { appStore } from '../stores/app.svelte';
-    import type { CustomPlaylist, Track } from '../types';
+    import type { CustomPlaylist, Playlist, Track } from '../types';
 
     let newPlaylistName = $state('');
     let trackPickerQuery = $state('');
@@ -16,15 +17,28 @@
     let showTrackPicker = $state(false);
     let mobileDetailOpen = $state(false);
 
+    // Backend (.m3u) playlists are read on demand and never edited in place.
+    let backendPath = $state<string | null>(null);
+    let backendTracks = $state.raw<Track[]>([]);
+    let backendLoading = $state(false);
+    let backendRequest = 0; // plain token: stale responses from an earlier click are dropped
+
     let selectedCustom = $derived<CustomPlaylist | null>(
         appStore.selectedPlaylistId
             ? appStore.customPlaylists.find((p) => p.id === appStore.selectedPlaylistId) ?? null
             : appStore.customPlaylists[0] ?? null,
     );
 
+    let selectedBackend = $derived<Playlist | null>(
+        backendPath
+            ? appStore.backendPlaylists.find((p) => p.path === backendPath) ?? null
+            : null,
+    );
+
     // Android back: close the mobile playlist detail before leaving the section.
     const viewBack = (): boolean => {
-        if (!mobileDetailOpen || !selectedCustom || !isMobileViewport()) return false;
+        if (!mobileDetailOpen || (!selectedCustom && !selectedBackend) || !isMobileViewport())
+            return false;
         mobileDetailOpen = false;
         return true;
     };
@@ -44,6 +58,38 @@
                   .filter((t): t is Track => t !== undefined)
             : [],
     );
+
+    let displayedTracks = $derived<Track[]>(selectedBackend ? backendTracks : selectedTracks);
+
+    async function openBackend(playlist: Playlist): Promise<void> {
+        backendPath = playlist.path;
+        mobileDetailOpen = true;
+        showTrackPicker = false;
+        backendLoading = true;
+        const request = ++backendRequest;
+        try {
+            const entries = await getPlaylistEntries(playlist.path);
+            if (request !== backendRequest) return;
+            backendTracks = playlistTracks(entries, appStore.tracks);
+        } catch {
+            if (request !== backendRequest) return;
+            backendTracks = [];
+            appStore.showToast('No se pudo abrir la lista');
+        } finally {
+            if (request === backendRequest) backendLoading = false;
+        }
+    }
+
+    function importBackend(): void {
+        if (!selectedBackend) return;
+        const created = appStore.createCustomPlaylistFromPaths(
+            selectedBackend.name,
+            backendTracks.map((t) => t.path),
+        );
+        if (!created) return;
+        backendPath = null;
+        backendTracks = [];
+    }
 
     // Same count as the detail header: only paths that still resolve to a library track.
     let playlistCounts = $derived.by(() => {
@@ -89,6 +135,18 @@
         newPlaylistName = '';
     }
 
+    function handleDeletePlaylist(pl: CustomPlaylist): void {
+        const index = appStore.customPlaylists.findIndex((p) => p.id === pl.id);
+        if (index < 0) return;
+        const wasSelected = appStore.selectedPlaylistId === pl.id;
+        appStore.deleteCustomPlaylist(pl.id);
+        appStore.showToast(
+            `Lista "${pl.name}" eliminada`,
+            { label: 'Deshacer', run: () => appStore.restoreCustomPlaylist(pl, index, wasSelected) },
+            5000,
+        );
+    }
+
     // A saved queue can hold thousands of tracks: render only the visible rows.
     let trackListEl = $state<HTMLDivElement | null>(null);
     const trackRowHeight = () => (isMobile() ? 54 : 46);
@@ -102,7 +160,7 @@
     let lastTrackListEl: HTMLDivElement | null = null;
 
     $effect(() => {
-        const count = selectedTracks.length;
+        const count = displayedTracks.length;
         const el = trackListEl;
         if (count === lastTrackCount && el === lastTrackListEl) return;
         lastTrackCount = count;
@@ -114,7 +172,10 @@
     });
 </script>
 
-<section class="playlists-split" class:mobile-detail={mobileDetailOpen && Boolean(selectedCustom)}>
+<section
+    class="playlists-split"
+    class:mobile-detail={mobileDetailOpen && Boolean(selectedCustom || selectedBackend)}
+>
     <aside class="sidebar-col">
         <div class="pane-head">
             <h1 class="pane-title">Listas</h1>
@@ -143,11 +204,13 @@
                 {@const playCount = playlistCounts.get(pl.id) ?? 0}
                 <div
                     class="pl-item"
-                    class:active={selectedCustom?.id === pl.id}
+                    class:active={!selectedBackend && selectedCustom?.id === pl.id}
                     role="button"
                     tabindex="0"
                     onclick={() => {
                         appStore.selectedPlaylistId = pl.id;
+                        backendPath = null;
+                        backendTracks = [];
                         showTrackPicker = false;
                         mobileDetailOpen = true;
                     }}
@@ -161,6 +224,8 @@
                         if (e.target !== e.currentTarget) return;
                         if (e.key === 'Enter') {
                             appStore.selectedPlaylistId = pl.id;
+                            backendPath = null;
+                            backendTracks = [];
                             mobileDetailOpen = true;
                         }
                     }}
@@ -176,7 +241,7 @@
                         aria-label={`Eliminar ${pl.name}`}
                         onclick={(e) => {
                             e.stopPropagation();
-                            appStore.deleteCustomPlaylist(pl.id);
+                            handleDeletePlaylist(pl);
                         }}
                     >
                         <Trash2 size={13} />
@@ -188,12 +253,23 @@
             {#if appStore.backendPlaylists.length > 0}
                 <div class="section-divider">Listas de la biblioteca</div>
                 {#each appStore.backendPlaylists as bpl (bpl.path)}
-                    <div class="pl-item readonly">
+                    <div
+                        class="pl-item"
+                        class:active={selectedBackend?.path === bpl.path}
+                        role="button"
+                        tabindex="0"
+                        onclick={() => void openBackend(bpl)}
+                        onkeydown={(e) => {
+                            if (e.target !== e.currentTarget) return;
+                            if (e.key === 'Enter') void openBackend(bpl);
+                        }}
+                    >
                         <ListMusic size={15} />
                         <div class="pl-meta">
                             <div class="pl-name truncate">{bpl.name}</div>
                             <div class="pl-count">{bpl.trackCount} {bpl.trackCount === 1 ? 'canción' : 'canciones'} · {bpl.folderName}</div>
                         </div>
+                        <ChevronRight size={15} class="mobile-chevron" />
                     </div>
                 {/each}
             {/if}
@@ -201,7 +277,7 @@
     </aside>
 
     <div class="detail-col">
-        {#if selectedCustom}
+        {#if selectedCustom || selectedBackend}
             <div class="mobile-back-bar">
                 <button
                     class="mobile-back-btn"
@@ -215,42 +291,73 @@
             </div>
             <div class="detail-header">
                 <div>
-                    <h2>{selectedCustom.name}</h2>
+                    <h2>{selectedBackend?.name ?? selectedCustom?.name}</h2>
                     <p class="sub">
-                        {selectedTracks.length} {selectedTracks.length === 1 ? 'canción' : 'canciones'}
+                        {#if selectedBackend}
+                            {backendTracks.length}
+                            {backendTracks.length === 1 ? 'canción' : 'canciones'} · {selectedBackend
+                                .folderName}
+                        {:else}
+                            {selectedTracks.length}
+                            {selectedTracks.length === 1 ? 'canción' : 'canciones'}
+                        {/if}
                     </p>
                 </div>
                 <div class="detail-actions">
-                    <button
-                        class="secondary-btn"
-                        onclick={() => {
-                            showTrackPicker = !showTrackPicker;
-                        }}
-                    >
-                        <Plus size={13} />
-                        <span>{showTrackPicker ? 'Listo' : 'Agregar canciones'}</span>
-                    </button>
-                    {#if selectedTracks.length > 0}
+                    {#if selectedBackend}
+                        {#if backendTracks.length > 0}
+                            <button class="secondary-btn" onclick={importBackend}>
+                                <Plus size={13} />
+                                <span>Importar</span>
+                            </button>
+                            <button
+                                class="play-btn accent-transition"
+                                onclick={() => void appStore.playTracks(backendTracks, 0)}
+                            >
+                                <Play size={13} fill="currentColor" />
+                                <span>Reproducir</span>
+                            </button>
+                            <button
+                                class="shuffle-icon"
+                                title="Reproducir lista en aleatorio"
+                                aria-label="Reproducir lista en aleatorio"
+                                onclick={() => appStore.shufflePlay(backendTracks)}
+                            >
+                                <Shuffle size={14} />
+                            </button>
+                        {/if}
+                    {:else if selectedCustom}
                         <button
-                            class="play-btn accent-transition"
-                            onclick={() => void appStore.playTracks(selectedTracks, 0)}
+                            class="secondary-btn"
+                            onclick={() => {
+                                showTrackPicker = !showTrackPicker;
+                            }}
                         >
-                            <Play size={13} fill="currentColor" />
-                            <span>Reproducir</span>
+                            <Plus size={13} />
+                            <span>{showTrackPicker ? 'Listo' : 'Agregar canciones'}</span>
                         </button>
-                        <button
-                            class="shuffle-icon"
-                            title="Reproducir lista en aleatorio"
-                            aria-label="Reproducir lista en aleatorio"
-                            onclick={() => appStore.shufflePlay(selectedTracks)}
-                        >
-                            <Shuffle size={14} />
-                        </button>
+                        {#if selectedTracks.length > 0}
+                            <button
+                                class="play-btn accent-transition"
+                                onclick={() => void appStore.playTracks(selectedTracks, 0)}
+                            >
+                                <Play size={13} fill="currentColor" />
+                                <span>Reproducir</span>
+                            </button>
+                            <button
+                                class="shuffle-icon"
+                                title="Reproducir lista en aleatorio"
+                                aria-label="Reproducir lista en aleatorio"
+                                onclick={() => appStore.shufflePlay(selectedTracks)}
+                            >
+                                <Shuffle size={14} />
+                            </button>
+                        {/if}
                     {/if}
                 </div>
             </div>
 
-            {#if showTrackPicker}
+            {#if !selectedBackend && selectedCustom && showTrackPicker}
                 <div class="picker-panel">
                     <input
                         type="text"
@@ -289,30 +396,38 @@
                 </div>
             {/if}
 
-            {#if selectedTracks.length === 0}
+            {#if selectedBackend && backendLoading}
+                <div class="empty">Cargando…</div>
+            {:else if displayedTracks.length === 0}
                 <div class="empty">
-                    Esta lista está vacía. Toca "Agregar canciones" arriba o usa el ícono + en Canciones.
+                    {#if selectedBackend}
+                        Esta lista no tiene canciones que existan en tu biblioteca.
+                    {:else}
+                        Esta lista está vacía. Toca "Agregar canciones" arriba o usa el ícono + en Canciones.
+                    {/if}
                 </div>
             {:else}
                 <div bind:this={trackListEl} class="track-list">
                     <div class="virtual-inner" style="height: {$trackVirtualizer.getTotalSize()}px;">
                         {#each $trackVirtualizer.getVirtualItems() as row (row.key)}
-                            {@const track = selectedTracks[row.index]}
+                            {@const track = displayedTracks[row.index]}
                             {#if track}
                                 <TrackRow
                                     virtualized
                                     {track}
                                     index={row.index}
-                                    list={selectedTracks}
+                                    list={displayedTracks}
                                     isCurrent={appStore.playback.currentTrack?.id === track.id}
                                     paused={!appStore.playback.isPlaying ||
                                         appStore.playback.isPaused}
                                     cover="always"
-                                    onRemove={() =>
-                                        appStore.removeTrackFromCustomPlaylist(
-                                            selectedCustom.id,
-                                            track.id,
-                                        )}
+                                    onRemove={selectedBackend
+                                        ? undefined
+                                        : () =>
+                                              appStore.removeTrackFromCustomPlaylist(
+                                                  selectedCustom!.id,
+                                                  track.id,
+                                              )}
                                     style="height: {row.size}px; transform: translate3d(0, {row.start}px, 0);"
                                 />
                             {/if}

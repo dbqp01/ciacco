@@ -46,8 +46,20 @@
         { id: 'playlists', label: 'Listas', icon: ListMusic },
     ] satisfies { id: NavSection; label: string; icon: unknown }[];
 
+    // searchOpen can be raised from outside the rail (Ctrl/Cmd+K in Now Playing / mini):
+    // focus whichever search input is visible once the collection shell remounts.
     $effect(() => {
-        if (appStore.searchOpen) queueMicrotask(() => mobileSearchInput?.focus());
+        if (!appStore.searchOpen) return;
+        queueMicrotask(() => {
+            if (searchInput && searchInput.getClientRects().length > 0) {
+                searchInput.focus();
+                searchInput.select();
+                // Wide windows use the rail box; there is no overlay to keep open.
+                appStore.searchOpen = false;
+            } else {
+                mobileSearchInput?.focus();
+            }
+        });
     });
 
     function closeMobileSearch() {

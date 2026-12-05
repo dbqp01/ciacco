@@ -1,7 +1,6 @@
 <script lang="ts">
-    import { DropdownMenu, Slider, Tooltip } from 'bits-ui';
+    import { Slider, Tooltip } from 'bits-ui';
     import {
-        Check,
         Heart,
         ListMusic,
         Repeat,
@@ -9,7 +8,6 @@
         Shuffle,
         SkipBack,
         SkipForward,
-        Timer,
         UserRound,
         Volume1,
         Volume2,
@@ -18,8 +16,8 @@
     import { formatDuration, formatTrackArtist } from '../api';
     import PlayGlyph from './PlayGlyph.svelte';
     import { appStore } from '../stores/app.svelte';
-    import type { SleepTimerMode } from '../types';
     import CoverArt from './CoverArt.svelte';
+    import SleepTimerMenu from './SleepTimerMenu.svelte';
     import WavyProgressBar from './WavyProgressBar.svelte';
 
     interface Props {
@@ -31,7 +29,6 @@
     let track = $derived(appStore.playback.currentTrack);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
     let volume = $derived(appStore.playback.volume);
-    let sleepBadge = $derived(appStore.sleepTimerBadge);
     let progressRatio = $derived(
         appStore.playback.durationMs > 0
             ? Math.max(0, Math.min(1, appStore.playback.positionMs / appStore.playback.durationMs))
@@ -40,15 +37,6 @@
     let artistNames = $derived(
         track ? (track.artists.length > 0 ? track.artists : track.albumArtists) : [],
     );
-
-    const sleepOptions: { mode: SleepTimerMode; label: string }[] = [
-        { mode: 'off', label: 'Apagado' },
-        { mode: '15', label: '15 min' },
-        { mode: '30', label: '30 min' },
-        { mode: '45', label: '45 min' },
-        { mode: '60', label: '60 min' },
-        { mode: 'track', label: 'Al terminar la canción' },
-    ];
 </script>
 
 <footer
@@ -265,33 +253,7 @@
         <!-- Right zone: Sleep Timer / EQ / Queue / Volume -->
         <div class="zone-right">
             <!-- Sleep Timer dropdown -->
-            <DropdownMenu.Root>
-                <DropdownMenu.Trigger
-                    class="timer-trigger {sleepBadge ? 'active' : ''}"
-                    aria-label="Temporizador"
-                >
-                    <Timer size={16} />
-                    {#if sleepBadge}
-                        <span class="timer-badge tabular-num">{sleepBadge}</span>
-                    {/if}
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Portal>
-                    <DropdownMenu.Content class="dafhi-menu-content" side="top" sideOffset={8} align="end">
-                        <div class="menu-caption">Temporizador</div>
-                        {#each sleepOptions as opt (opt.mode)}
-                            <DropdownMenu.Item
-                                class="dafhi-menu-item"
-                                onSelect={() => appStore.setSleepTimer(opt.mode)}
-                            >
-                                <span>{opt.label}</span>
-                                {#if appStore.sleepTimerMode === opt.mode}
-                                    <Check size={13} />
-                                {/if}
-                            </DropdownMenu.Item>
-                        {/each}
-                    </DropdownMenu.Content>
-                </DropdownMenu.Portal>
-            </DropdownMenu.Root>
+            <SleepTimerMenu side="top" />
 
             <!-- 10-Band EQ button -->
 
@@ -663,44 +625,6 @@
     .playback-pane :global(.icon-btn.active) {
         color: var(--accent-text);
         background: var(--accent-soft);
-    }
-
-    .playback-pane :global(.timer-trigger) {
-        height: 32px;
-        min-width: 32px;
-        padding: 0 7px;
-        border-radius: var(--radius-sm);
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 5px;
-        color: var(--text-secondary);
-        transition:
-            color var(--dur-fast) var(--ease-out-quart),
-            background-color var(--dur-fast) var(--ease-out-quart);
-    }
-
-    .playback-pane :global(.timer-trigger:hover) {
-        background: var(--bg-hover);
-        color: var(--text-primary);
-    }
-
-    .playback-pane :global(.timer-trigger.active) {
-        color: var(--accent-text);
-        background: var(--accent-soft);
-    }
-
-    .timer-badge {
-        font-size: 12px;
-        font-weight: 600;
-        line-height: 1;
-    }
-
-    .menu-caption {
-        padding: 4px 10px 6px;
-        font-size: 12px;
-        font-weight: 500;
-        color: var(--text-muted);
     }
 
     .playback-pane :global(.love-btn) {

@@ -106,7 +106,7 @@ pub fn read_playlist_entries(playlist_path: &Path) -> DbResult<Vec<String>> {
     Ok(tracks)
 }
 
-fn is_playlist_file(path: &Path) -> bool {
+pub(crate) fn is_playlist_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|ext| {

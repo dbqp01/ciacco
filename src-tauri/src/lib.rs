@@ -142,6 +142,18 @@ async fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, Stri
 }
 
 #[tauri::command]
+async fn get_playlist_entries(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<String>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_playlist_entries(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn set_track_rating(state: State<'_, AppState>, track_id: i64, rating: i32) -> Result<(), String> {
     state
         .db
@@ -394,6 +406,7 @@ fn update_settings(
 
     state.audio.set_equalizer(settings.equalizer.clone());
     state.audio.set_crossfade(settings.crossfade_seconds);
+    state.audio.set_replay_gain_mode(settings.replay_gain_mode);
     if volume_changed {
         state
             .audio
@@ -870,6 +883,7 @@ pub fn run() {
             audio.set_equalizer(loaded_settings.equalizer.clone());
             loaded_settings.equalizer = audio.get_equalizer();
             audio.set_crossfade(loaded_settings.crossfade_seconds);
+            audio.set_replay_gain_mode(loaded_settings.replay_gain_mode);
             // Windows SMTC (media keys, volume flyout) needs the main window's HWND.
             #[cfg(target_os = "windows")]
             let hwnd = app
@@ -906,6 +920,7 @@ pub fn run() {
             get_artists,
             get_genres,
             get_playlists,
+            get_playlist_entries,
             set_track_rating,
             set_track_love,
             record_track_play,

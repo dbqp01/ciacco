@@ -203,6 +203,11 @@ export async function getPlaylists(): Promise<Playlist[]> {
     return invoke<Playlist[]>('get_playlists');
 }
 
+export async function getPlaylistEntries(path: string): Promise<string[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<string[]>('get_playlist_entries', { path });
+}
+
 export async function setTrackRating(trackId: number, rating: number): Promise<void> {
     if (!isTauriRuntime()) return;
     return invoke<void>('set_track_rating', { trackId, rating });

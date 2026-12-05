@@ -320,16 +320,16 @@ impl Database {
         let tx = conn.transaction()?;
 
         // Capture candidate tracks associated with this folder before removing its links.
-        let candidate_tracks: Vec<(i64, String)> = {
+        let candidate_tracks: Vec<(i64, String, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT DISTINCT t.TrackID, COALESCE(t.SafePath, '')
+                "SELECT DISTINCT t.TrackID, COALESCE(t.SafePath, ''), COALESCE(t.AlbumKey, '')
                  FROM Track t
                  INNER JOIN FolderTrack ft ON ft.TrackID = t.TrackID
                  WHERE ft.FolderID = ?1",
             )?;
             let rows = stmt
                 .query_map(params![folder_id], |row| {
-                    Ok((col_i64(row, 0)?, col_string(row, 1)?))
+                    Ok((col_i64(row, 0)?, col_string(row, 1)?, col_string(row, 2)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
@@ -350,7 +350,8 @@ impl Database {
         };
 
         // Delete ONLY tracks that have no remaining FolderTrack rows AND are not under any remaining Folder.
-        for (track_id, track_safe_path) in candidate_tracks {
+        let mut removed_art_keys: HashSet<String> = HashSet::new();
+        for (track_id, track_safe_path, album_key) in candidate_tracks {
             let has_other_link: bool = tx
                 .query_row(
                     "SELECT 1 FROM FolderTrack WHERE TrackID = ?1 LIMIT 1",
@@ -367,10 +368,19 @@ impl Database {
                 .any(|folder_sp| is_path_under_folder(&track_safe_path, folder_sp));
             if !under_remaining_folder {
                 tx.execute("DELETE FROM Track WHERE TrackID = ?1", params![track_id])?;
+                removed_art_keys.insert(if album_key.is_empty() {
+                    format!("{PER_TRACK_ART_PREFIX}{track_safe_path}")
+                } else {
+                    album_key
+                });
             }
         }
 
+        let stale_cover_paths = self.prune_orphan_album_artwork(&tx, &removed_art_keys)?;
         tx.commit()?;
+        for cover_path in stale_cover_paths {
+            let _ = fs::remove_file(cover_path);
+        }
         Ok(())
     }
 
@@ -1006,6 +1016,20 @@ impl Database {
         playlists::list_playlists(&self.playlists_dir)
     }
 
+    /// Reads the track entries of one playlist. Restricted to playlist files inside the
+    /// managed playlists folder so the renderer cannot read arbitrary files.
+    pub fn get_playlist_entries(&self, path: &str) -> DbResult<Vec<String>> {
+        let playlist_path = Path::new(path);
+        if !is_path_under_folder(path, &self.playlists_dir.to_string_lossy())
+            || !playlists::is_playlist_file(playlist_path)
+        {
+            return Err(DbError::Message(format!(
+                "Not a playlist in the playlists folder: {path}"
+            )));
+        }
+        playlists::read_playlist_entries(playlist_path)
+    }
+
     // --- Settings Persistence (`v2-settings.json`) ---
 
     pub fn load_settings(&self) -> DbResult<AppSettings> {
@@ -1283,6 +1307,56 @@ impl Database {
         Ok(tracks.len())
     }
 
+    /// Deletes non-manual `AlbumArtwork` rows whose album key no longer has any track and
+    /// returns the cached JPEG paths to remove after the transaction commits.
+    fn prune_orphan_album_artwork(
+        &self,
+        conn: &Connection,
+        album_keys: &HashSet<String>,
+    ) -> DbResult<Vec<PathBuf>> {
+        let mut stale_cover_paths = Vec::new();
+        for album_key in album_keys {
+            let still_used: bool = conn
+                .query_row(
+                    "SELECT 1 FROM Track t
+                     WHERE CASE WHEN COALESCE(t.AlbumKey, '') = '' THEN ?1 || COALESCE(t.SafePath, '')
+                                ELSE t.AlbumKey END = ?2
+                     LIMIT 1",
+                    params![PER_TRACK_ART_PREFIX, album_key],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if still_used {
+                continue;
+            }
+            let artwork_ids: Vec<String> = {
+                let mut stmt = conn.prepare(
+                    "SELECT COALESCE(ArtworkID, '') FROM AlbumArtwork
+                     WHERE AlbumKey = ?1 AND COALESCE(IsManuallySet, 0) = 0",
+                )?;
+                let rows = stmt
+                    .query_map(params![album_key], |row| col_string(row, 0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows
+            };
+            if artwork_ids.is_empty() {
+                continue;
+            }
+            conn.execute(
+                "DELETE FROM AlbumArtwork WHERE AlbumKey = ?1 AND COALESCE(IsManuallySet, 0) = 0",
+                params![album_key],
+            )?;
+            for artwork_id in artwork_ids {
+                // Legacy rows can hold absolute paths; never delete files outside CoverArt.
+                if !artwork_id.is_empty() && !Path::new(&artwork_id).is_absolute() {
+                    stale_cover_paths.push(self.cover_art_dir().join(format!("{artwork_id}.jpg")));
+                }
+            }
+        }
+        Ok(stale_cover_paths)
+    }
+
     pub(crate) fn remove_missing_tracks(&self, tracks: &[(i64, String, String)]) -> DbResult<()> {
         let now = now_millis();
         let mut conn = self.lock_conn()?;
@@ -1316,40 +1390,7 @@ impl Database {
 
         // Prune artwork (and its cached JPEG) for albums that lost their last track,
         // leaving manually chosen artwork alone.
-        let mut stale_cover_paths: Vec<PathBuf> = Vec::new();
-        for album_key in removed_art_keys {
-            let still_used: bool = tx
-                .query_row(
-                    "SELECT 1 FROM Track t
-                     WHERE CASE WHEN COALESCE(t.AlbumKey, '') = '' THEN ?1 || COALESCE(t.SafePath, '')
-                                ELSE t.AlbumKey END = ?2
-                     LIMIT 1",
-                    params![PER_TRACK_ART_PREFIX, album_key],
-                    |_| Ok(true),
-                )
-                .optional()?
-                .unwrap_or(false);
-            if still_used {
-                continue;
-            }
-            let artwork_id: Option<String> = tx
-                .query_row(
-                    "SELECT COALESCE(ArtworkID, '') FROM AlbumArtwork
-                     WHERE AlbumKey = ?1 AND COALESCE(IsManuallySet, 0) = 0 LIMIT 1",
-                    params![album_key],
-                    |row| col_string(row, 0),
-                )
-                .optional()?;
-            if let Some(artwork_id) = artwork_id {
-                tx.execute(
-                    "DELETE FROM AlbumArtwork WHERE AlbumKey = ?1 AND COALESCE(IsManuallySet, 0) = 0",
-                    params![album_key],
-                )?;
-                if !artwork_id.is_empty() {
-                    stale_cover_paths.push(self.cover_art_dir().join(format!("{artwork_id}.jpg")));
-                }
-            }
-        }
+        let stale_cover_paths = self.prune_orphan_album_artwork(&tx, &removed_art_keys)?;
 
         tx.commit()?;
         for cover_path in stale_cover_paths {

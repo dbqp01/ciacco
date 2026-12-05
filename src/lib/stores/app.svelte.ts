@@ -52,6 +52,8 @@ import {
     removeQueueIndex,
     restoredQueueIndex,
 } from '../queue-math';
+import { planNext, planPrev, preloadIndex } from '../playback-machine';
+import { sleepTimerRemainingSec } from '../sleep-timer';
 import type {
     Album,
     AppSettings,
@@ -110,6 +112,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     gaplessPlayback: true,
     equalizer: { ...DEFAULT_EQ, bands: [...DEFAULT_EQ.bands] },
     crossfadeSeconds: 0,
+    replayGainMode: 'off',
 };
 
 class ReactivePlaybackState implements PlaybackState {
@@ -216,6 +219,8 @@ class AppStore {
 
     // Subtle toast feedback
     toastMessage = $state<string | null>(null);
+    toastActionLabel = $state<string | null>(null);
+    private toastAction: (() => void) | null = null;
     private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
     // Library (shallow $state.raw avoids deep-proxying thousands of Track objects)
@@ -265,6 +270,8 @@ class AppStore {
     sleepTimerMode = $state<SleepTimerMode>('off');
     sleepTimerRemainingSec = $state(0);
     private sleepTimerInterval: ReturnType<typeof setInterval> | null = null;
+    // Wall-clock deadline: timer ticks are throttled while the WebView is hidden.
+    private sleepTimerEndsAtMs = 0;
 
     // Settings & Theme
     settings = $state<AppSettings>({
@@ -405,7 +412,6 @@ class AppStore {
             const mq = window.matchMedia('(prefers-color-scheme: dark)');
             mq.addEventListener('change', (e) => {
                 this.systemPrefersDark = e.matches;
-                this.applyThemeToDom();
             });
         }
 
@@ -483,8 +489,6 @@ class AppStore {
                 // Event listener unavailable in non-Tauri / restricted environments
             }
         }
-
-        this.applyThemeToDom();
 
         await this.loadLibrary();
         this.scheduleAutoIndex();
@@ -738,16 +742,34 @@ class AppStore {
     setCoverStyle(style: CoverStyle): void {
         this.coverStyle = style;
         saveStoredJson(COVER_STYLE_KEY, style);
-        this.applyThemeToDom();
     }
 
-    showToast(message: string): void {
+    showToast(
+        message: string,
+        action?: { label: string; run: () => void },
+        durationMs = 2400,
+    ): void {
         this.toastMessage = message;
+        this.toastActionLabel = action?.label ?? null;
+        this.toastAction = action?.run ?? null;
         if (this.toastTimer) clearTimeout(this.toastTimer);
-        this.toastTimer = setTimeout(() => {
-            this.toastMessage = null;
+        this.toastTimer = setTimeout(() => this.dismissToast(), durationMs);
+    }
+
+    dismissToast(): void {
+        this.toastMessage = null;
+        this.toastActionLabel = null;
+        this.toastAction = null;
+        if (this.toastTimer) {
+            clearTimeout(this.toastTimer);
             this.toastTimer = null;
-        }, 2400);
+        }
+    }
+
+    runToastAction(): void {
+        const action = this.toastAction;
+        this.dismissToast();
+        action?.();
     }
 
     openTrackContextMenu(e: MouseEvent, track: Track, contextList?: Track[]): void {
@@ -797,6 +819,7 @@ class AppStore {
             clearInterval(this.sleepTimerInterval);
             this.sleepTimerInterval = null;
         }
+        this.sleepTimerEndsAtMs = 0;
         this.sleepTimerMode = mode;
         if (mode === 'off') {
             this.sleepTimerRemainingSec = 0;
@@ -811,19 +834,24 @@ class AppStore {
             return;
         }
         const minutes = Number(mode);
+        this.sleepTimerEndsAtMs = Date.now() + minutes * 60_000;
         this.sleepTimerRemainingSec = minutes * 60;
         this.showToast(`Temporizador: ${minutes} min`);
-        this.sleepTimerInterval = setInterval(() => {
-            if (this.sleepTimerRemainingSec <= 1) {
-                this.clearSleepTimerSilent();
-                if (this.playback.isPlaying && !this.playback.isPaused) {
-                    void this.togglePlayPause();
-                }
-                this.showToast('Temporizador terminado, música en pausa');
-            } else {
-                this.sleepTimerRemainingSec -= 1;
-            }
-        }, 1000);
+        this.sleepTimerInterval = setInterval(() => this.refreshSleepTimer(), 1000);
+    }
+
+    /** Recomputes from the deadline, so throttled or late ticks only delay the pause. */
+    private refreshSleepTimer(): void {
+        const remaining = sleepTimerRemainingSec(this.sleepTimerEndsAtMs, Date.now());
+        if (remaining > 0) {
+            this.sleepTimerRemainingSec = remaining;
+            return;
+        }
+        this.clearSleepTimerSilent();
+        if (this.playback.isPlaying && !this.playback.isPaused) {
+            void this.togglePlayPause();
+        }
+        this.showToast('Temporizador terminado, música en pausa');
     }
 
     private clearSleepTimerSilent(): void {
@@ -831,6 +859,7 @@ class AppStore {
             clearInterval(this.sleepTimerInterval);
             this.sleepTimerInterval = null;
         }
+        this.sleepTimerEndsAtMs = 0;
         this.sleepTimerMode = 'off';
         this.sleepTimerRemainingSec = 0;
     }
@@ -1056,6 +1085,15 @@ class AppStore {
         if (enabled === this.miniPlayerMode) return;
         this.navigate(() => {
             this.miniPlayerMode = enabled;
+        });
+    }
+
+    // Ctrl/Cmd+K from the player views: land on the collection and open the search field.
+    openLibrarySearch(section: NavSection): void {
+        this.navigate(() => {
+            this.miniPlayerMode = false;
+            this.activeSection = section;
+            this.searchOpen = true;
         });
     }
 
@@ -1538,51 +1576,41 @@ class AppStore {
         } else if (!manual && currentTrack && currentTrack.id > 0) {
             // Natural finish
             void this.markCurrentTrackPlayed(currentTrack);
-            if (this.sleepTimerMode === 'track') {
-                this.clearSleepTimerSilent();
-                await this.stop();
-                this.showToast('Temporizador terminado, pausa al final de la canción');
-                return;
-            }
         }
 
-        if (loopMode === 'one') {
-            await this.startTrackInternal(queue[queueIndex]);
+        const plan = planNext(
+            manual,
+            this.sleepTimerMode,
+            currentTrack?.id ?? 0,
+            queueIndex,
+            queue.length,
+            loopMode,
+        );
+        if (plan.kind === 'sleep-stop') {
+            this.clearSleepTimerSilent();
+            await this.stop();
+            this.showToast('Temporizador terminado, pausa al final de la canción');
             return;
         }
-
-        const nextIdx = queueIndex + 1;
-        if (nextIdx < queue.length) {
-            this.playback.queueIndex = nextIdx;
-            await this.startTrackInternal(queue[nextIdx]);
-        } else if (loopMode === 'all') {
-            this.playback.queueIndex = 0;
-            await this.startTrackInternal(queue[0]);
-        } else {
+        if (plan.kind === 'stop') {
             await this.stop();
+            return;
         }
+        this.playback.queueIndex = plan.index;
+        await this.startTrackInternal(queue[plan.index]);
     }
 
     async prevTrack(): Promise<void> {
         const { queue, queueIndex, positionMs, loopMode } = this.playback;
         if (queue.length === 0 || queueIndex === null) return;
 
-        if (positionMs > 3000) {
+        const plan = planPrev(positionMs, queueIndex, queue.length, loopMode);
+        if (plan.kind === 'restart') {
             await this.seek(0);
             return;
         }
-
-        const prevIdx = queueIndex - 1;
-        if (prevIdx >= 0) {
-            this.playback.queueIndex = prevIdx;
-            await this.startTrackInternal(queue[prevIdx]);
-        } else if (loopMode === 'all') {
-            const last = queue.length - 1;
-            this.playback.queueIndex = last;
-            await this.startTrackInternal(queue[last]);
-        } else {
-            await this.seek(0);
-        }
+        this.playback.queueIndex = plan.index;
+        await this.startTrackInternal(queue[plan.index]);
     }
 
     async seek(positionMs: number): Promise<void> {
@@ -1677,29 +1705,17 @@ class AppStore {
 
     private preloadNextIfNeeded(): void {
         if (!isTauriRuntime()) return;
-        // Crossfade also needs the next track in the engine; gapless-off must not disarm it.
-        if (!this.settings.gaplessPlayback && this.crossfadeSeconds <= 0) {
-            void preloadNextTrackCmd(null).catch(() => {});
-            return;
-        }
-        if (this.sleepTimerMode === 'track') {
-            void preloadNextTrackCmd(null).catch(() => {});
-            return;
-        }
         const { queue, queueIndex, loopMode } = this.playback;
-        if (queue.length === 0 || queueIndex === null) {
-            void preloadNextTrackCmd(null);
-            return;
-        }
-        let nextTrack: Track | null = null;
-        if (loopMode === 'one') {
-            nextTrack = queue[queueIndex] ?? null;
-        } else if (queueIndex + 1 < queue.length) {
-            nextTrack = queue[queueIndex + 1] ?? null;
-        } else if (loopMode === 'all') {
-            nextTrack = queue[0] ?? null;
-        }
-        void preloadNextTrackCmd(nextTrack).catch(() => {});
+        // Crossfade also needs the next track in the engine; gapless-off must not disarm it.
+        const index = preloadIndex(
+            queueIndex,
+            queue.length,
+            loopMode,
+            this.settings.gaplessPlayback,
+            this.crossfadeSeconds,
+            this.sleepTimerMode,
+        );
+        void preloadNextTrackCmd(index === null ? null : queue[index] ?? null).catch(() => {});
     }
 
     private ensurePolling(): void {
@@ -1869,24 +1885,20 @@ class AppStore {
     async refreshAccentColor(artworkId: string | null): Promise<void> {
         if (!this.settings.followAlbumCoverColor) {
             this.dynamicAccentColor = null;
-            this.applyThemeToDom();
             return;
         }
         if (!artworkId) {
             this.dynamicAccentColor = null;
             this.lastAccentArtwork = null;
-            this.applyThemeToDom();
             return;
         }
         if (this.lastAccentArtwork === artworkId && this.accentCache.has(artworkId)) {
             this.dynamicAccentColor = this.accentCache.get(artworkId) ?? null;
-            this.applyThemeToDom();
             return;
         }
         this.lastAccentArtwork = artworkId;
         if (this.accentCache.has(artworkId)) {
             this.dynamicAccentColor = this.accentCache.get(artworkId) ?? null;
-            this.applyThemeToDom();
             return;
         }
         try {
@@ -1894,13 +1906,11 @@ class AppStore {
             setCapped(this.accentCache, artworkId, color, MAX_ACCENT_CACHE);
             if (this.lastAccentArtwork === artworkId) {
                 this.dynamicAccentColor = color;
-                this.applyThemeToDom();
             }
         } catch {
             setCapped(this.accentCache, artworkId, null, MAX_ACCENT_CACHE);
             if (this.lastAccentArtwork === artworkId) {
                 this.dynamicAccentColor = null;
-                this.applyThemeToDom();
             }
         }
     }
@@ -1980,9 +1990,15 @@ class AppStore {
         }
     }
 
-    // Fills the cache for list rows without touching the selected artist panel; two at a time.
+    // Fills the cache for the rows on screen without touching the selected artist panel;
+    // two at a time. Each call replaces the pending window, so a fast scroll cannot queue
+    // every artist it flew past.
     prefetchArtistPhotos(names: string[]): void {
         if (!this.settings.downloadArtistInformation || !isTauriRuntime()) return;
+        for (const queued of this.artistPrefetchQueue) {
+            this.artistPrefetchInFlight.delete(queued.toLowerCase());
+        }
+        this.artistPrefetchQueue.length = 0;
         for (const raw of names) {
             const key = raw.trim().toLowerCase();
             if (
@@ -2109,12 +2125,39 @@ class AppStore {
         return created;
     }
 
+    /** Creates a custom playlist from resolved library paths (used to import `.m3u` lists). */
+    createCustomPlaylistFromPaths(name: string, paths: string[]): CustomPlaylist | null {
+        const trimmed = name.trim();
+        const uniquePaths = [...new Set(paths.filter((path) => path))];
+        if (!trimmed || uniquePaths.length === 0) return null;
+        const created: CustomPlaylist = {
+            id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            name: trimmed,
+            trackPaths: uniquePaths,
+            createdAt: Date.now(),
+        };
+        this.customPlaylists = [created, ...this.customPlaylists];
+        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+        this.selectedPlaylistId = created.id;
+        this.showToast(`Importada "${trimmed}" (${uniquePaths.length} canciones)`);
+        return created;
+    }
+
     deleteCustomPlaylist(id: string): void {
         this.customPlaylists = this.customPlaylists.filter((p) => p.id !== id);
         saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
         if (this.selectedPlaylistId === id) {
             this.selectedPlaylistId = this.customPlaylists[0]?.id ?? null;
         }
+    }
+
+    restoreCustomPlaylist(playlist: CustomPlaylist, index: number, select: boolean): void {
+        if (this.customPlaylists.some((p) => p.id === playlist.id)) return;
+        const restored = [...this.customPlaylists];
+        restored.splice(Math.min(index, restored.length), 0, playlist);
+        this.customPlaylists = restored;
+        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+        if (select) this.selectedPlaylistId = playlist.id;
     }
 
     addTrackToCustomPlaylist(playlistId: string, trackId: number): void {
@@ -2148,7 +2191,6 @@ class AppStore {
         const prevCrossfade = this.settings.crossfadeSeconds;
         this.settings = { ...this.settings, ...patch };
         saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
-        this.applyThemeToDom();
 
         if (prevGapless !== this.settings.gaplessPlayback || prevCrossfade !== this.settings.crossfadeSeconds) {
             this.preloadNextIfNeeded();
@@ -2159,7 +2201,6 @@ class AppStore {
                 void this.refreshAccentColor(this.playback.currentTrack?.artworkId ?? null);
             } else {
                 this.dynamicAccentColor = null;
-                this.applyThemeToDom();
             }
         }
 
@@ -2191,10 +2232,7 @@ class AppStore {
             clearInterval(this.sleepTimerInterval);
             this.sleepTimerInterval = null;
         }
-        if (this.toastTimer) {
-            clearTimeout(this.toastTimer);
-            this.toastTimer = null;
-        }
+        this.dismissToast();
     }
 }
 

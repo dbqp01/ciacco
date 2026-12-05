@@ -8,6 +8,7 @@
         ListPlus,
         ListStart,
         Play,
+        Star,
         UserRound,
     } from 'lucide-svelte';
     import { formatTrackArtist, revealInFolderCmd } from '../api';
@@ -68,6 +69,25 @@
         const t = track;
         close();
         void appStore.toggleTrackLove(t);
+    }
+
+    // Half-star from pointer position; keyboard activation (detail 0) rates the full star.
+    function rateTrack(event: MouseEvent, star: number) {
+        if (!track) return;
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+        const half = event.detail > 0 && event.clientX < rect.left + rect.width / 2;
+        const value = (star - 1) * 2 + (half ? 1 : 2);
+        void appStore.setTrackRatingValue(
+            track,
+            value === appStore.trackRating(track) ? 0 : value,
+        );
+    }
+
+    function starFill(star: number): number {
+        const rating = track ? appStore.trackRating(track) : 0;
+        if (rating >= star * 2) return 100;
+        if (rating >= star * 2 - 1) return 50;
+        return 0;
     }
 
     function handleGoToArtist() {
@@ -192,6 +212,27 @@
                 </span>
             </button>
 
+            <div class="ctx-rating" role="group" aria-label="Calificación">
+                {#each [1, 2, 3, 4, 5] as star (star)}
+                    <button
+                        class="ctx-star"
+                        aria-label="Calificar con {star} de 5 estrellas"
+                        onclick={(e) => rateTrack(e, star)}
+                    >
+                        <span class="ctx-star-glyph">
+                            <Star size={14} />
+                            <span
+                                class="ctx-star-full"
+                                style="width: {starFill(star)}%"
+                                aria-hidden="true"
+                            >
+                                <Star size={14} fill="currentColor" />
+                            </span>
+                        </span>
+                    </button>
+                {/each}
+            </div>
+
             <div class="ctx-sep"></div>
 
             <button class="dafhi-menu-item ctx-item" role="menuitem" onclick={handleGoToArtist}>
@@ -263,6 +304,41 @@
 
     .ctx-item {
         justify-content: space-between;
+    }
+
+    .ctx-rating {
+        display: flex;
+        align-items: center;
+        padding: 2px 8px 4px;
+    }
+
+    .ctx-star {
+        width: 26px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+        color: var(--text-secondary);
+    }
+
+    .ctx-star-glyph {
+        position: relative;
+        display: block;
+        width: 14px;
+        height: 14px;
+        pointer-events: none;
+    }
+
+    .ctx-star-glyph :global(svg) {
+        display: block;
+    }
+
+    .ctx-star-full {
+        position: absolute;
+        left: 0;
+        top: 0;
+        height: 100%;
+        overflow: hidden;
+        color: var(--accent-text);
     }
 
     .item-left {
@@ -337,6 +413,11 @@
         .ctx-sub-item {
             min-height: 44px;
             font-size: 13.5px;
+        }
+
+        .ctx-star {
+            width: 40px;
+            height: 44px;
         }
     }
 </style>

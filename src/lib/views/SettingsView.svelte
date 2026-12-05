@@ -6,7 +6,7 @@
     import { THEME_PRESETS } from '../color';
     import FolderPickerModal from '../components/FolderPickerModal.svelte';
     import { appStore } from '../stores/app.svelte';
-    import type { CoverStyle, NowPlayingBackdropMode } from '../types';
+    import type { CoverStyle, NowPlayingBackdropMode, ReplayGainMode } from '../types';
 
     interface Props {
         onClose?: () => void;
@@ -56,11 +56,21 @@
         { value: 'square', label: 'Cuadradas' },
     ];
 
+    const replayGainItems: { value: ReplayGainMode; label: string }[] = [
+        { value: 'off', label: 'Desactivado' },
+        { value: 'track', label: 'Por canción' },
+        { value: 'album', label: 'Por álbum' },
+    ];
+
     let backdropLabel = $derived(
         backdropItems.find((i) => i.value === appStore.nowPlayingBackdrop)?.label ?? 'Portada difuminada',
     );
     let coverStyleLabel = $derived(
         coverStyleItems.find((i) => i.value === appStore.coverStyle)?.label ?? 'Redondeadas',
+    );
+    let replayGainLabel = $derived(
+        replayGainItems.find((i) => i.value === (appStore.settings.replayGainMode ?? 'off'))
+            ?.label ?? 'Desactivado',
     );
     let presetName = $derived(THEME_PRESETS.find((p) => p.id === appStore.themePresetId)?.name ?? '');
 
@@ -269,6 +279,19 @@
                     )}
                 </div>
 
+                <div class="row">
+                    <div class="row-text">
+                        <span class="row-label">Normalizar volumen</span>
+                        <span class="row-hint">ReplayGain</span>
+                    </div>
+                    {@render picker(
+                        appStore.settings.replayGainMode ?? 'off',
+                        replayGainItems,
+                        replayGainLabel,
+                        'Normalizar volumen',
+                        (v) => void appStore.updateSettings({ replayGainMode: v as ReplayGainMode }),
+                    )}
+                </div>
             </div>
         </section>
 

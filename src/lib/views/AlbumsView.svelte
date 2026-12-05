@@ -35,12 +35,17 @@
 
     let albums = $derived.by<Album[]>(() => {
         const list = [...appStore.filteredAlbums];
+        // Format once per album instead of twice per comparison.
+        const artistText =
+            sortBy === 'artist'
+                ? new Map(list.map((a): [Album, string] => [a, formatAlbumArtist(a)]))
+                : null;
         list.sort((a, b) => {
             switch (sortBy) {
                 case 'title':
                     return collator.compare(a.title, b.title);
                 case 'artist':
-                    return collator.compare(formatAlbumArtist(a), formatAlbumArtist(b));
+                    return collator.compare(artistText!.get(a)!, artistText!.get(b)!);
                 case 'year':
                     return (b.year || 0) - (a.year || 0) || collator.compare(a.title, b.title);
                 case 'dateAdded':

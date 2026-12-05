@@ -1,0 +1,59 @@
+// Pure next/prev/preload decisions for the playback queue, testable without runes or Tauri.
+import type { LoopMode, SleepTimerMode } from './types';
+
+export type NextPlan =
+    | { kind: 'sleep-stop' }
+    | { kind: 'play'; index: number }
+    | { kind: 'stop' };
+
+export function planNext(
+    manual: boolean,
+    sleepTimerMode: SleepTimerMode,
+    trackId: number,
+    queueIndex: number,
+    queueLength: number,
+    loopMode: LoopMode,
+): NextPlan {
+    // Sleep timer only stops at a natural finish of a real track, never on a manual skip.
+    if (!manual && trackId > 0 && sleepTimerMode === 'track') {
+        return { kind: 'sleep-stop' };
+    }
+    if (loopMode === 'one') return { kind: 'play', index: queueIndex };
+    const nextIndex = queueIndex + 1;
+    if (nextIndex < queueLength) return { kind: 'play', index: nextIndex };
+    if (loopMode === 'all') return { kind: 'play', index: 0 };
+    return { kind: 'stop' };
+}
+
+export type PrevPlan = { kind: 'restart' } | { kind: 'play'; index: number };
+
+export function planPrev(
+    positionMs: number,
+    queueIndex: number,
+    queueLength: number,
+    loopMode: LoopMode,
+): PrevPlan {
+    if (positionMs > 3000) return { kind: 'restart' };
+    const prevIndex = queueIndex - 1;
+    if (prevIndex >= 0) return { kind: 'play', index: prevIndex };
+    if (loopMode === 'all') return { kind: 'play', index: queueLength - 1 };
+    return { kind: 'restart' };
+}
+
+export function preloadIndex(
+    queueIndex: number | null,
+    queueLength: number,
+    loopMode: LoopMode,
+    gaplessPlayback: boolean,
+    crossfadeSeconds: number,
+    sleepTimerMode: SleepTimerMode,
+): number | null {
+    // Crossfade also needs the next track preloaded even with gapless off.
+    if (!gaplessPlayback && crossfadeSeconds <= 0) return null;
+    if (sleepTimerMode === 'track') return null;
+    if (queueLength === 0 || queueIndex === null) return null;
+    if (loopMode === 'one') return queueIndex;
+    if (queueIndex + 1 < queueLength) return queueIndex + 1;
+    if (loopMode === 'all') return 0;
+    return null;
+}

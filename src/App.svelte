@@ -99,6 +99,15 @@
             return;
         }
 
+        // Titlebar owns Ctrl/Cmd+K while the collection shell is mounted. From Now Playing
+        // or the mini player, return to the collection with the search field open.
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+            if (!appStore.miniPlayerMode && appStore.activeSection !== 'now-playing') return;
+            e.preventDefault();
+            appStore.openLibrarySearch(lastCollectionSection);
+            return;
+        }
+
         if (e.key === 'Escape') {
             if (appStore.contextMenuTrack) {
                 appStore.closeTrackContextMenu();
@@ -273,7 +282,12 @@
 
     {#if appStore.toastMessage}
         <div class="toast-pill" role="status" aria-live="polite">
-            {appStore.toastMessage}
+            <span>{appStore.toastMessage}</span>
+            {#if appStore.toastActionLabel}
+                <button class="toast-action" onclick={() => appStore.runToastAction()}>
+                    {appStore.toastActionLabel}
+                </button>
+            {/if}
         </div>
     {/if}
 </Tooltip.Provider>
@@ -470,6 +484,17 @@
         box-shadow: var(--shadow-md);
         pointer-events: none;
         animation: dp-view-enter 180ms var(--ease-out-quart) both;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    /* Only the undo button is clickable; the pill must not block the UI underneath. */
+    .toast-action {
+        pointer-events: auto;
+        color: var(--accent-text);
+        font-weight: 600;
+        padding: 2px 4px;
     }
 
     @media (max-width: 768px) {

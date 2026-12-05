@@ -8,7 +8,14 @@ use rusqlite::Connection;
 use crate::db::DbResult;
 
 pub const LEGACY_SCHEMA_VERSION: i32 = 14;
+/// Schema version this build writes. Bump it with a `POST_LEGACY_MIGRATIONS` step.
+pub const CURRENT_SCHEMA_VERSION: i32 = 14;
 pub const COLUMN_VALUE_DELIMITER: char = ';';
+
+pub(crate) type SchemaMigration = (i32, fn(&Connection) -> DbResult<()>);
+
+/// Ordered, once-only steps for versions above 14. Empty until the schema changes.
+const POST_LEGACY_MIGRATIONS: &[SchemaMigration] = &[];
 
 /// Initializes a new or existing SQLite connection with WAL mode,
 /// foreign keys, busy timeout, and the full Migration 1–14 schema if not yet created.
@@ -22,11 +29,12 @@ pub fn initialize_database(conn: &Connection) -> DbResult<()> {
         ",
     )?;
 
-    let user_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let mut user_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
 
     if user_version == 0 {
         conn.execute_batch(LEGACY_SCHEMA_SQL)?;
         conn.pragma_update(None, "user_version", LEGACY_SCHEMA_VERSION)?;
+        user_version = LEGACY_SCHEMA_VERSION;
     } else {
         // Ensure all tables/indexes exist even if an older legacy DB (< 14) is opened,
         // without clobbering existing data or breaking legacy reads.
@@ -34,10 +42,43 @@ pub fn initialize_database(conn: &Connection) -> DbResult<()> {
         if user_version < LEGACY_SCHEMA_VERSION {
             ensure_legacy_columns(conn)?;
             conn.pragma_update(None, "user_version", LEGACY_SCHEMA_VERSION)?;
+            user_version = LEGACY_SCHEMA_VERSION;
         }
     }
 
+    if user_version > CURRENT_SCHEMA_VERSION {
+        log::warn!(
+            "Database schema v{user_version} is newer than this build (v{CURRENT_SCHEMA_VERSION}); leaving it untouched"
+        );
+        return Ok(());
+    }
+    let version = apply_schema_migrations(conn, user_version, POST_LEGACY_MIGRATIONS)?;
+    debug_assert_eq!(
+        version, CURRENT_SCHEMA_VERSION,
+        "POST_LEGACY_MIGRATIONS must reach CURRENT_SCHEMA_VERSION"
+    );
+
     Ok(())
+}
+
+/// Runs ordered once-only schema steps, stamping `user_version` atomically per step.
+pub(crate) fn apply_schema_migrations(
+    conn: &Connection,
+    from_version: i32,
+    migrations: &[SchemaMigration],
+) -> DbResult<i32> {
+    let mut version = from_version;
+    for &(target_version, step) in migrations {
+        if target_version <= version {
+            continue;
+        }
+        let tx = conn.unchecked_transaction()?;
+        step(&tx)?;
+        tx.pragma_update(None, "user_version", target_version)?;
+        tx.commit()?;
+        version = target_version;
+    }
+    Ok(version)
 }
 
 /// Adds any columns introduced in Migrations 4–12 if an older legacy DB is opened.

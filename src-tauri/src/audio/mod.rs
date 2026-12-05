@@ -22,7 +22,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use thiserror::Error;
 
-use crate::models::{EqSettings, PlaybackProgress, PlaybackState, Track};
+use crate::models::{EqSettings, PlaybackProgress, PlaybackState, ReplayGainMode, Track};
 
 use decoder::SymphoniaDecoder;
 use eq::{clamp_bands, soft_clip, TenBandEq, EQ_BAND_COUNT};
@@ -54,6 +54,66 @@ pub enum AudioError {
 
 pub type AudioResult<T> = Result<T, AudioError>;
 
+/// ReplayGain tags of the track being pumped. Gains are applied per source track, so an
+/// equal-power crossfade fades each side with its own normalization.
+#[derive(Clone, Copy, Default)]
+struct ReplayGainValues {
+    track_gain: Option<f64>,
+    track_peak: Option<f64>,
+    album_gain: Option<f64>,
+    album_peak: Option<f64>,
+}
+
+impl ReplayGainValues {
+    fn from_track(track: &Track) -> Self {
+        Self {
+            track_gain: track.replay_gain_track_gain,
+            track_peak: track.replay_gain_track_peak,
+            album_gain: track.replay_gain_album_gain,
+            album_peak: track.replay_gain_album_peak,
+        }
+    }
+
+    fn linear_gain(self, mode: ReplayGainMode) -> f32 {
+        let (gain, peak) = match mode {
+            ReplayGainMode::Off => return 1.0,
+            ReplayGainMode::Track => (
+                self.track_gain.or(self.album_gain),
+                self.track_peak.or(self.album_peak),
+            ),
+            ReplayGainMode::Album => (
+                self.album_gain.or(self.track_gain),
+                self.album_peak.or(self.track_peak),
+            ),
+        };
+        let Some(db) = gain.filter(|db| db.is_finite()) else {
+            return 1.0;
+        };
+        let mut linear = 10f64.powf(db.clamp(-24.0, 24.0) / 20.0) as f32;
+        // Peak limiting keeps the callback's hard clamp from distorting; without a peak
+        // tag, positive boosts are capped so untagged loud tracks cannot clip.
+        let peak_limit = peak
+            .filter(|peak| peak.is_finite() && *peak > 0.0)
+            .map(|peak| 1.0 / peak as f32)
+            .unwrap_or(1.0);
+        linear = linear.min(peak_limit);
+        if linear.is_finite() {
+            linear.max(0.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+#[inline]
+fn apply_gain(samples: &mut [f32], gain: f32) {
+    if (gain - 1.0).abs() > f32::EPSILON {
+        for sample in samples {
+            *sample *= gain;
+        }
+    }
+}
+
 /// Lock-free shared state accessed by the real-time `cpal` callback and the engine.
 struct SharedAudio {
     pcm_ring: PcmRingBuffer,
@@ -72,6 +132,7 @@ struct SharedAudio {
     eq_generation: AtomicU64,
     eq_reset_generation: AtomicU64,
     crossfade_seconds: AtomicU32,
+    replay_gain_mode: AtomicU32,
     /// Smoothed post-gain RMS (f32 bits): written by the audio callback, read by the UI poll.
     level_bits: AtomicU32,
 }
@@ -95,6 +156,7 @@ impl SharedAudio {
             eq_generation: AtomicU64::new(0),
             eq_reset_generation: AtomicU64::new(0),
             crossfade_seconds: AtomicU32::new(0),
+            replay_gain_mode: AtomicU32::new(ReplayGainMode::Off as u32),
             level_bits: AtomicU32::new(0.0_f32.to_bits()),
         }
     }
@@ -111,6 +173,14 @@ impl SharedAudio {
     fn set_volume(&self, volume: f32) {
         let clamped = sanitize_volume(volume);
         self.volume_bits.store(clamped.to_bits(), Ordering::Release);
+    }
+
+    fn replay_gain_mode(&self) -> ReplayGainMode {
+        match self.replay_gain_mode.load(Ordering::Acquire) {
+            1 => ReplayGainMode::Track,
+            2 => ReplayGainMode::Album,
+            _ => ReplayGainMode::Off,
+        }
     }
 
     fn apply_equalizer(&self, enabled: bool, bands: &[f32; EQ_BAND_COUNT]) {
@@ -251,6 +321,14 @@ impl AudioEngine {
         self.shared
             .crossfade_seconds
             .store(seconds.min(10), Ordering::Release);
+    }
+
+    /// Applies ReplayGain to newly pumped audio. shortcut: up to the ~2.7 s ring prefill
+    /// may still carry the previous gain after a mode change; flushing would cause a gap.
+    pub fn set_replay_gain_mode(&self, mode: ReplayGainMode) {
+        self.shared
+            .replay_gain_mode
+            .store(mode as u32, Ordering::Release);
     }
 
     fn send_command(&self, cmd: EngineCommand) -> AudioResult<()> {
@@ -590,6 +668,7 @@ struct ActiveCrossfade {
     next_decoder: SymphoniaDecoder,
     next_resampler: Resampler,
     next_track: Track,
+    next_replay_gain: ReplayGainValues,
     next_raw_buf: Vec<f32>,
     next_resampled_buf: Vec<f32>,
     next_offset: usize,
@@ -613,10 +692,12 @@ impl ActiveCrossfade {
             output_rate,
             output_channels,
         );
+        let next_replay_gain = ReplayGainValues::from_track(&next_track);
         Self {
             next_decoder,
             next_resampler,
             next_track,
+            next_replay_gain,
             next_raw_buf: Vec::with_capacity(4096),
             next_resampled_buf: Vec::with_capacity(4096),
             next_offset: 0,
@@ -631,7 +712,7 @@ impl ActiveCrossfade {
         self.fade_frames_done >= self.fade_frames_total
     }
 
-    fn ensure_next_samples(&mut self, needed: usize) {
+    fn ensure_next_samples(&mut self, needed: usize, mode: ReplayGainMode) {
         if self.next_offset > 0 && self.next_offset >= self.next_resampled_buf.len() {
             self.next_resampled_buf.clear();
             self.next_offset = 0;
@@ -653,8 +734,13 @@ impl ActiveCrossfade {
                     {
                         self.next_resampler.reconfigure(rate, channels);
                     }
+                    let before = self.next_resampled_buf.len();
                     self.next_resampler
                         .process(&self.next_raw_buf, &mut self.next_resampled_buf);
+                    apply_gain(
+                        &mut self.next_resampled_buf[before..],
+                        self.next_replay_gain.linear_gain(mode),
+                    );
                 }
                 Ok(false) | Err(_) => {
                     self.next_eof = true;
@@ -664,13 +750,13 @@ impl ActiveCrossfade {
     }
 
     /// Equal-power crossfade mixing of `buf` (outgoing track) with `next_decoder` (incoming track).
-    fn mix_in_place(&mut self, buf: &mut [f32], ch: usize) {
+    fn mix_in_place(&mut self, buf: &mut [f32], ch: usize, mode: ReplayGainMode) {
         let ch = ch.max(1);
         let frames = buf.len() / ch;
         if frames == 0 {
             return;
         }
-        self.ensure_next_samples(frames * ch);
+        self.ensure_next_samples(frames * ch, mode);
 
         for f in 0..frames {
             let base = f * ch;
@@ -728,6 +814,7 @@ struct WorkerContext {
     decoded_frames_in_track: u64,
     current_track_duration_ms: u64,
     decoder_eof: bool,
+    replay_gain: ReplayGainValues,
     media_controls: Option<OsMediaControls>,
     media_tx: Sender<MediaEvent>,
 }
@@ -789,6 +876,7 @@ impl WorkerContext {
         self.resampler
             .reconfigure(dec.sample_rate(), dec.channels());
         self.decoder = Some(dec);
+        self.replay_gain = ReplayGainValues::from_track(&track);
 
         // Pre-fill ring buffer slightly so playback starts immediately without underrun.
         self.pump_decoder_once();
@@ -881,6 +969,7 @@ impl WorkerContext {
         self.current_track_duration_ms = 0;
         self.decoder = None;
         self.decoder_eof = false;
+        self.replay_gain = ReplayGainValues::default();
 
         let state = {
             let mut guard = self
@@ -1140,6 +1229,7 @@ impl WorkerContext {
         self.decoder = Some(cf.next_decoder);
         self.resampler = cf.next_resampler;
         self.decoder_eof = cf.next_eof;
+        self.replay_gain = cf.next_replay_gain;
         self.current_track_duration_ms = cf.next_track.duration_ms;
         self.written_frames_in_track = start_frames.saturating_sub(old_pending_frames);
         self.decoded_frames_in_track = start_frames.saturating_add(next_leftover_frames);
@@ -1210,7 +1300,7 @@ impl WorkerContext {
                 if remaining > 0 {
                     self.resampled_buf.clear();
                     self.resampled_buf.resize(remaining * ch, 0.0);
-                    cf.mix_in_place(&mut self.resampled_buf, ch);
+                    cf.mix_in_place(&mut self.resampled_buf, ch, self.shared.replay_gain_mode());
                     self.push_resampled_to_ring();
                 }
                 if cf.is_complete() || cf.next_eof {
@@ -1258,6 +1348,10 @@ impl WorkerContext {
                 self.resampled_buf.clear();
                 self.resampler
                     .process(&self.raw_buf, &mut self.resampled_buf);
+                apply_gain(
+                    &mut self.resampled_buf,
+                    self.replay_gain.linear_gain(self.shared.replay_gain_mode()),
+                );
 
                 let ch = self.output_channels.max(1);
                 let chunk_frames = (self.resampled_buf.len() / ch) as u64;
@@ -1297,13 +1391,17 @@ impl WorkerContext {
                                     as usize;
                                 let start_sample =
                                     (start_in_chunk * ch).min(self.resampled_buf.len());
-                                cf.mix_in_place(&mut self.resampled_buf[start_sample..], ch);
+                                cf.mix_in_place(
+                                    &mut self.resampled_buf[start_sample..],
+                                    ch,
+                                    self.shared.replay_gain_mode(),
+                                );
                                 self.active_crossfade = Some(cf);
                             }
                         }
                     }
                 } else if let Some(cf) = self.active_crossfade.as_mut() {
-                    cf.mix_in_place(&mut self.resampled_buf, ch);
+                    cf.mix_in_place(&mut self.resampled_buf, ch, self.shared.replay_gain_mode());
                 }
 
                 self.decoded_frames_in_track =
@@ -1335,6 +1433,7 @@ impl WorkerContext {
                         .reconfigure(next_dec.sample_rate(), next_dec.channels());
                     self.decoder = Some(next_dec);
                     self.decoder_eof = false;
+                    self.replay_gain = ReplayGainValues::from_track(&next_track);
                     self.written_frames_in_track = 0;
                     self.decoded_frames_in_track = 0;
                     self.current_track_duration_ms = next_track.duration_ms;
@@ -1409,6 +1508,7 @@ fn run_audio_worker(
         decoded_frames_in_track: 0,
         current_track_duration_ms: 0,
         decoder_eof: false,
+        replay_gain: ReplayGainValues::default(),
         media_controls: None,
         media_tx,
     };
@@ -1891,7 +1991,7 @@ mod tests {
         let next_dec = SymphoniaDecoder::open(&wav_next.to_string_lossy()).expect("open next");
         let mut cf = ActiveCrossfade::new(next_dec, Track::default(), 48_000, 2, 512);
         let mut mixed = vec![1.0_f32; 1024]; // 512 stereo frames at full scale
-        cf.mix_in_place(&mut mixed, 2);
+        cf.mix_in_place(&mut mixed, 2, ReplayGainMode::Off);
         for &m in &mixed {
             assert!(
                 m.is_finite() && (-1.0..=1.0).contains(&m),
@@ -1975,6 +2075,69 @@ mod tests {
     }
 
     #[test]
+    fn replay_gain_linear_gain_covers_modes_peak_and_invalid_tags() {
+        let values = ReplayGainValues {
+            track_gain: Some(-6.0),
+            track_peak: Some(1.0),
+            album_gain: Some(12.0),
+            album_peak: Some(0.8),
+        };
+        assert_eq!(values.linear_gain(ReplayGainMode::Off), 1.0);
+        assert!((values.linear_gain(ReplayGainMode::Track) - 0.501_187).abs() < 1e-4);
+        // +12 dB is peak-limited by 1 / 0.8 = 1.25.
+        assert!((values.linear_gain(ReplayGainMode::Album) - 1.25).abs() < 1e-4);
+
+        // Track mode falls back to the album pair; without a peak, boosts are capped at 1.
+        let album_only = ReplayGainValues {
+            album_gain: Some(6.0),
+            ..Default::default()
+        };
+        assert!((album_only.linear_gain(ReplayGainMode::Track) - 1.0).abs() < 1e-6);
+
+        // Invalid tags must leave the track untouched.
+        let invalid = ReplayGainValues {
+            track_gain: Some(f64::NAN),
+            track_peak: Some(0.5),
+            ..Default::default()
+        };
+        assert_eq!(invalid.linear_gain(ReplayGainMode::Track), 1.0);
+        let negative_peak = ReplayGainValues {
+            track_gain: Some(6.0),
+            track_peak: Some(-1.0),
+            ..Default::default()
+        };
+        assert!((negative_peak.linear_gain(ReplayGainMode::Track) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn crossfade_fades_in_the_next_track_with_its_own_replay_gain() {
+        let wav = write_test_wav("rg_crossfade", 48_000, 2, 0.2, 1000.0);
+        let track = Track {
+            replay_gain_track_gain: Some(-6.0),
+            replay_gain_track_peak: Some(1.0),
+            ..Default::default()
+        };
+
+        let mix = |mode: ReplayGainMode| {
+            let dec = SymphoniaDecoder::open(&wav.to_string_lossy()).expect("open wav");
+            let mut cf = ActiveCrossfade::new(dec, track.clone(), 48_000, 2, 512);
+            let mut buf = vec![0.0_f32; 1024]; // silence: only the incoming track is audible
+            cf.mix_in_place(&mut buf, 2, mode);
+            buf
+        };
+        let peak = |samples: &[f32]| samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        let off_peak = peak(&mix(ReplayGainMode::Off));
+        let track_peak = peak(&mix(ReplayGainMode::Track));
+        assert!(off_peak > 0.7, "test wav peak too low: {off_peak}");
+        assert!(
+            (track_peak / off_peak - 0.501_187).abs() < 0.01,
+            "incoming track gain: {track_peak} / {off_peak}"
+        );
+
+        let _ = fs::remove_file(&wav);
+    }
+
+    #[test]
     fn resume_after_stop_reports_no_track_instead_of_silent_playback() {
         let engine = AudioEngine::new();
         let wav = write_test_wav("resume_after_stop", 44_100, 2, 1.0, 440.0);
@@ -1993,6 +2156,120 @@ mod tests {
         );
 
         let _ = fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn eof_without_preload_finalizes_track_at_duration() {
+        // Contract the frontend sleep-at-track-end path relies on: a natural finish
+        // leaves the track loaded, not playing, and positioned at its duration.
+        let wav = write_test_wav("eof_finalize", 48_000, 2, 0.08, 440.0);
+        let engine = AudioEngine::new();
+        let track = Track {
+            id: 40,
+            path: wav.to_string_lossy().into_owned(),
+            file_name: "eof_finalize.wav".into(),
+            title: "EOF".into(),
+            ..Default::default()
+        };
+
+        engine.play(track).expect("play");
+
+        let mut finished = None;
+        for _ in 0..75 {
+            let st = engine.get_state().expect("get state");
+            if !st.is_playing && !st.is_paused {
+                finished = Some(st);
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let st = finished.expect("track should finish on its own within 1.5s");
+        assert_eq!(st.position_ms, st.duration_ms);
+        assert!(st.duration_ms > 0);
+        assert_eq!(
+            st.current_track.as_ref().map(|t| t.id),
+            Some(40),
+            "finished track must stay loaded so the UI can show it"
+        );
+
+        let _ = engine.stop();
+        let _ = fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn failed_play_stops_the_previous_track() {
+        let wav = write_test_wav("failed_play", 48_000, 2, 1.0, 440.0);
+        let missing = std::env::temp_dir().join(format!(
+            "dafhi_test_{}_missing_play.wav",
+            std::process::id()
+        ));
+        let engine = AudioEngine::new();
+
+        engine.play(preload_track(&wav)).expect("play valid wav");
+        let err = engine.play(preload_track(&missing));
+        assert!(err.is_err(), "play of a missing path must fail");
+
+        // Silence must match the failed request instead of the previous track.
+        let st = engine.get_state().expect("get state");
+        assert!(!st.is_playing);
+        assert!(!st.is_paused);
+        assert_eq!(st.position_ms, 0);
+
+        let _ = engine.stop();
+        let _ = fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn failed_preload_drops_the_previous_preload() {
+        let wav_a = write_test_wav("preload_fail_a", 48_000, 2, 0.08, 440.0);
+        let wav_b = write_test_wav("preload_fail_b", 48_000, 2, 0.5, 660.0);
+        let missing = std::env::temp_dir().join(format!(
+            "dafhi_test_{}_missing_preload.wav",
+            std::process::id()
+        ));
+        let track_b_path = wav_b.to_string_lossy().into_owned();
+
+        let engine = AudioEngine::new();
+        engine
+            .preload_next(Some(preload_track(&wav_b)))
+            .expect("preload B");
+        let err = engine.preload_next(Some(preload_track(&missing)));
+        assert!(err.is_err(), "preload of a missing path must fail");
+
+        let track_a = Track {
+            id: 50,
+            path: wav_a.to_string_lossy().into_owned(),
+            file_name: "preload_fail_a.wav".into(),
+            title: "A".into(),
+            ..Default::default()
+        };
+        engine.play(track_a).expect("play A");
+
+        let mut finished = None;
+        for _ in 0..100 {
+            let st = engine.get_state().expect("get state");
+            if let Some(ref current) = st.current_track {
+                assert_ne!(
+                    current.path, track_b_path,
+                    "a failed preload must not leave the stale next track playable"
+                );
+            }
+            if !st.is_playing && !st.is_paused {
+                finished = Some(st);
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(
+            finished.is_some(),
+            "track A should finish without advancing to the dropped preload"
+        );
+
+        let _ = engine.stop();
+        let _ = fs::remove_file(&wav_a);
+        let _ = fs::remove_file(&wav_b);
     }
 
     #[test]

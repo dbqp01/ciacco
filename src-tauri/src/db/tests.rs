@@ -7,12 +7,13 @@ use rusqlite::params;
 
 use crate::db::indexer::extract_and_save_cover_art;
 use crate::db::schema::{
-    compute_album_key, format_delimited, is_path_under_folder, parse_delimited, safe_path,
-    LEGACY_SCHEMA_VERSION,
+    apply_schema_migrations, compute_album_key, format_delimited, is_path_under_folder,
+    parse_delimited, safe_path, CURRENT_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION,
 };
 use crate::db::{
     migrate_legacy_layout_with_music, Database, Indexer, LEGACY_APP_DIR, LEGACY_DB_FILE,
 };
+use crate::models::ReplayGainMode;
 
 fn unique_temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -37,7 +38,7 @@ fn initializes_legacy_schema_version_14_and_all_tables() {
         let version: i32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, LEGACY_SCHEMA_VERSION);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
 
         let expected_tables = [
             "Folder",
@@ -346,6 +347,31 @@ fn reads_ansi_encoded_playlist_entries_instead_of_returning_empty() {
     let entries =
         crate::db::playlists::read_playlist_entries(&playlist_path).expect("read playlist");
     assert_eq!(entries.len(), 2);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn get_playlist_entries_rejects_paths_outside_the_playlists_folder() {
+    let tmp = unique_temp_dir("playlist_guard");
+    let playlists_dir = tmp.join("Playlists");
+    let db = Database::open_in_memory(tmp.clone(), playlists_dir.clone()).expect("open mem db");
+
+    fs::create_dir_all(&playlists_dir).expect("create playlists dir");
+    let inside = playlists_dir.join("mix.m3u");
+    fs::write(&inside, b"C:\\Music\\a.flac\r\n").expect("write playlist");
+    let outside = tmp.join("notes.m3u");
+    fs::write(&outside, b"C:\\Music\\b.flac\r\n").expect("write outside playlist");
+
+    let entries = db
+        .get_playlist_entries(&inside.to_string_lossy())
+        .expect("read playlist inside folder");
+    assert_eq!(entries.len(), 1);
+
+    assert!(db.get_playlist_entries(&outside.to_string_lossy()).is_err());
+    assert!(db
+        .get_playlist_entries(&inside.with_extension("txt").to_string_lossy())
+        .is_err());
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -794,6 +820,7 @@ fn loads_legacy_v2_settings_json_without_equalizer_or_crossfade() {
     assert!(!loaded.equalizer.enabled);
     assert_eq!(loaded.equalizer.preset, "Flat");
     assert_eq!(loaded.equalizer.bands, [0.0; 10]);
+    assert_eq!(loaded.replay_gain_mode, ReplayGainMode::Track);
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -869,6 +896,141 @@ fn parent_and_child_folder_indexing_and_removal_preserves_covered_tracks() {
         .get_tracks(None)
         .expect("tracks after removing parent")
         .is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn removing_a_folder_prunes_orphaned_album_artwork_and_cached_jpegs() {
+    let tmp = unique_temp_dir("folder_art_prune");
+    let music_dir = tmp.join("Music");
+    for name in ["a", "b", "c"] {
+        let dir = music_dir.join(name);
+        fs::create_dir_all(&dir).expect("create album dir");
+        write_minimal_wav(&dir.join(format!("{name}.wav")));
+        let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(80, 80, Rgb([40, 90, 160]));
+        img.save(dir.join("cover.png")).expect("save cover.png");
+    }
+
+    let db = Database::open_at(tmp.clone()).expect("open db");
+    let mut folder_ids = Vec::new();
+    for name in ["a", "b", "c"] {
+        let folder = db
+            .add_folder(&music_dir.join(name).to_string_lossy())
+            .expect("add folder");
+        folder_ids.push(folder.id);
+    }
+    Indexer::new().index_all_sync(&db).expect("index");
+
+    let art_rows = |db: &Database| -> Vec<(String, String, i64)> {
+        let conn = db.lock_conn().expect("lock");
+        let mut stmt = conn
+            .prepare(
+                "SELECT AlbumKey, COALESCE(ArtworkID, ''), COALESCE(IsManuallySet, 0)
+                 FROM AlbumArtwork",
+            )
+            .expect("prepare");
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .expect("query")
+            .filter_map(Result::ok)
+            .collect();
+        rows
+    };
+    let art_for = |suffix: &str, rows: &[(String, String, i64)]| -> String {
+        rows.iter()
+            .find(|(key, _, _)| key.ends_with(suffix))
+            .map(|(_, id, _)| id.clone())
+            .expect("artwork row for track")
+    };
+
+    let before = art_rows(&db);
+    let art_a = art_for("a.wav", &before);
+    let art_b = art_for("b.wav", &before);
+    let cover_dir = tmp.join("Cache").join("CoverArt");
+    assert!(cover_dir.join(format!("{art_a}.jpg")).exists());
+    assert!(cover_dir.join(format!("{art_b}.jpg")).exists());
+
+    {
+        let conn = db.lock_conn().expect("lock");
+        conn.execute(
+            "UPDATE AlbumArtwork SET IsManuallySet = 1 WHERE AlbumKey LIKE '%b.wav'",
+            [],
+        )
+        .expect("mark manual artwork");
+    }
+
+    db.remove_folder(folder_ids[0]).expect("remove folder a");
+
+    assert_eq!(db.get_tracks(None).expect("tracks").len(), 2);
+    let after = art_rows(&db);
+    assert!(
+        !after.iter().any(|(key, _, _)| key.ends_with("a.wav")),
+        "orphaned artwork row for folder A was not pruned"
+    );
+    let manual = after
+        .iter()
+        .find(|(key, _, _)| key.ends_with("b.wav"))
+        .expect("manual artwork must survive");
+    assert_eq!(manual.2, 1);
+    assert!(after.iter().any(|(key, _, _)| key.ends_with("c.wav")));
+    assert!(!cover_dir.join(format!("{art_a}.jpg")).exists());
+    assert!(cover_dir.join(format!("{art_b}.jpg")).exists());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn schema_migrations_apply_once_and_stamp_user_version() {
+    let tmp = unique_temp_dir("schema_migrations");
+    let conn = rusqlite::Connection::open(tmp.join("dafhi.db")).expect("open conn");
+    crate::db::schema::initialize_database(&conn).expect("init schema");
+
+    let steps: [(i32, fn(&rusqlite::Connection) -> crate::db::DbResult<()>); 1] = [(15, |conn| {
+        conn.execute_batch("CREATE TABLE MigrationProbe (Value TEXT);")?;
+        Ok(())
+    })];
+
+    let version =
+        apply_schema_migrations(&conn, LEGACY_SCHEMA_VERSION, &steps).expect("apply migrations");
+    assert_eq!(version, 15);
+    let stored: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("user_version");
+    assert_eq!(stored, 15);
+
+    // A second pass must skip the step: CREATE TABLE without IF NOT EXISTS would fail.
+    let version = apply_schema_migrations(&conn, stored, &steps).expect("second pass");
+    assert_eq!(version, 15);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn newer_schema_version_is_not_downgraded() {
+    let tmp = unique_temp_dir("newer_schema");
+    {
+        let db = Database::open_at(tmp.clone()).expect("open db");
+        db.lock_conn()
+            .expect("lock")
+            .pragma_update(None, "user_version", 99)
+            .expect("stamp 99");
+    }
+
+    let db = Database::open_at(tmp.clone()).expect("reopen db");
+    let version: i32 = db
+        .lock_conn()
+        .expect("lock")
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("user_version");
+    assert_eq!(version, 99, "a newer database must not be downgraded");
 
     let _ = fs::remove_dir_all(&tmp);
 }

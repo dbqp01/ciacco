@@ -18,6 +18,7 @@
     import PlayingBars from '../components/PlayingBars.svelte';
     import { mobileViewport } from '../mobile.svelte';
     import { appStore } from '../stores/app.svelte';
+    import type { Track } from '../types';
 
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
@@ -33,12 +34,17 @@
     let sortedTracks = $derived.by(() => {
         const list = [...appStore.filteredTracks];
         const mul = sortDir === 'asc' ? 1 : -1;
+        // Format once per track instead of twice per comparison.
+        const artistText =
+            sortKey === 'artist'
+                ? new Map(list.map((t): [Track, string] => [t, formatTrackArtist(t)]))
+                : null;
         list.sort((a, b) => {
             switch (sortKey) {
                 case 'title':
                     return collator.compare(a.title || a.fileName, b.title || b.fileName) * mul;
                 case 'artist':
-                    return collator.compare(formatTrackArtist(a), formatTrackArtist(b)) * mul;
+                    return collator.compare(artistText!.get(a)!, artistText!.get(b)!) * mul;
                 case 'album':
                     return collator.compare(a.albumTitle, b.albumTitle) * mul;
                 case 'year':

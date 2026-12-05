@@ -215,6 +215,15 @@ impl Default for EqSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplayGainMode {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -231,6 +240,9 @@ pub struct AppSettings {
     pub equalizer: EqSettings,
     #[serde(default)]
     pub crossfade_seconds: u32,
+    // Mandatory default: settings files written before this field must keep loading.
+    #[serde(default)]
+    pub replay_gain_mode: ReplayGainMode,
 }
 
 impl Default for AppSettings {
@@ -247,6 +259,7 @@ impl Default for AppSettings {
             gapless_playback: true,
             equalizer: EqSettings::default(),
             crossfade_seconds: 0,
+            replay_gain_mode: ReplayGainMode::Off,
         }
     }
 }

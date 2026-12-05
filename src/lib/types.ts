@@ -169,6 +169,8 @@ export interface ArtistInfo {
     similarArtists: SimilarArtist[];
 }
 
+export type ReplayGainMode = 'off' | 'track' | 'album';
+
 export interface AppSettings {
     theme: 'dark' | 'light' | 'system';
     accentColor: string;
@@ -181,4 +183,5 @@ export interface AppSettings {
     gaplessPlayback: boolean;
     equalizer?: EqSettings;
     crossfadeSeconds?: number;
+    replayGainMode?: ReplayGainMode;
 }

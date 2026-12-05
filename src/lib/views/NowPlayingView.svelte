@@ -28,6 +28,7 @@
     import PlaybackBar from '../components/PlaybackBar.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
     import QueueDrawer from '../components/QueueDrawer.svelte';
+    import SleepTimerMenu from '../components/SleepTimerMenu.svelte';
     import SyncedLyrics from '../components/SyncedLyrics.svelte';
     import { isAndroidUA } from '../mobile';
     import { appStore } from '../stores/app.svelte';
@@ -53,6 +54,7 @@
     let { onBack }: Props = $props();
 
     const wide = new MediaQuery('(min-width: 900px)');
+    const narrow = new MediaQuery('(max-width: 768px)');
     const reduceMotion = new MediaQuery('(prefers-reduced-motion: reduce)');
 
     let coverLightboxOpen = $state(false);
@@ -111,7 +113,7 @@
     function rateTrack(event: MouseEvent, star: number) {
         if (!track) return;
         const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-        const half = event.clientX < rect.left + rect.width / 2;
+        const half = event.detail > 0 && event.clientX < rect.left + rect.width / 2;
         const value = (star - 1) * 2 + (half ? 1 : 2);
         void appStore.setTrackRatingValue(track, value === appStore.trackRating(track) ? 0 : value);
     }
@@ -377,6 +379,13 @@
         {/if}
 
         <div class="drag-region" data-tauri-drag-region></div>
+
+        <!-- On phones the footer transport hides zone-right, so the timer lives here. -->
+        {#if narrow.current && (track || appStore.sleepTimerMode !== 'off')}
+            <div class="np-timer-slot">
+                <SleepTimerMenu side="bottom" variant="topbar" />
+            </div>
+        {/if}
 
         {#if !isAndroidUA}
             <div class="win-controls">
@@ -734,6 +743,13 @@
 
     .drag-region {
         flex: 1;
+    }
+
+    .np-timer-slot {
+        display: flex;
+        align-items: center;
+        flex-shrink: 0;
+        padding-right: 4px;
     }
 
     .square-btn {
@@ -1380,6 +1396,10 @@
         .drag-region,
         .win-controls {
             display: none;
+        }
+
+        .np-context {
+            margin-right: 0;
         }
 
         .star-btn {
