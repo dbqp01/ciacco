@@ -193,11 +193,21 @@ class AppStore {
     eqModalOpen = $state(false);
     shortcutsModalOpen = $state(false);
     miniPlayerMode = $state(false);
+    /**
+     * True only while navigate() flushes a route/mode update inside startViewTransition.
+     * Plain on purpose (not $state): views read it once as they mount; a reactive flip would
+     * re-run their class bindings after the transition and replay entry animations.
+     */
+    viewTransitionActive = false;
     selectedAlbumKey = $state<string | null>(null);
     selectedArtistName = $state<string | null>(null);
     selectedGenreName = $state<string | null>(null);
     selectedFolderPath = $state<string | null>(null);
     selectedPlaylistId = $state<string | null>(null);
+
+    // Android hardware back: the mounted view registers what its own back closes.
+    // One slot is enough: App mounts either one collection view or Now Playing.
+    private viewBackHandler: (() => boolean) | null = null;
 
     // Track context menu (singleton to preserve 60fps virtualized scrolling)
     contextMenuTrack = $state.raw<Track | null>(null);
@@ -1002,7 +1012,28 @@ class AppStore {
             return;
         }
         // Rapid navigation skips the running transition; that rejection is expected.
-        doc.startViewTransition(() => flushSync(update)).finished.catch(() => {});
+        const transition = doc.startViewTransition(() => {
+            this.viewTransitionActive = true;
+            try {
+                flushSync(update);
+            } finally {
+                this.viewTransitionActive = false;
+            }
+        });
+        transition.finished.catch(() => {});
+    }
+
+    registerViewBack(handler: () => boolean): void {
+        this.viewBackHandler = handler;
+    }
+
+    // Identity check: a view destroyed by the {#key} remount must not clear its successor.
+    clearViewBack(handler: () => boolean): void {
+        if (this.viewBackHandler === handler) this.viewBackHandler = null;
+    }
+
+    runViewBack(): boolean {
+        return this.viewBackHandler?.() === true;
     }
 
     setSection(section: NavSection): void {
@@ -1018,6 +1049,13 @@ class AppStore {
             if (tab) this.nowPlayingTab = tab;
             this.miniPlayerMode = false;
             this.activeSection = 'now-playing';
+        });
+    }
+
+    setMiniPlayerMode(enabled: boolean): void {
+        if (enabled === this.miniPlayerMode) return;
+        this.navigate(() => {
+            this.miniPlayerMode = enabled;
         });
     }
 

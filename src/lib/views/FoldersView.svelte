@@ -12,11 +12,12 @@
         Trash2,
     } from 'lucide-svelte';
     import { untrack } from 'svelte';
+    import { onDestroy } from 'svelte';
     import { formatTrackArtist, pickFolder } from '../api';
     import EmptyState from '../components/EmptyState.svelte';
     import FolderPickerModal from '../components/FolderPickerModal.svelte';
     import TrackRow from '../components/TrackRow.svelte';
-    import { isMobile } from '../mobile';
+    import { isMobile, isMobileViewport } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { Folder, Track } from '../types';
 
@@ -34,6 +35,21 @@
             ? folders.find((f) => f.path === appStore.selectedFolderPath) ?? folders[0] ?? null
             : folders[0] ?? null,
     );
+
+    // Android back: folder picker modal, then subfolder up, then the tracks pane.
+    const viewBack = (): boolean => {
+        if (pickerOpen) {
+            pickerOpen = false;
+            return true;
+        }
+        if (!isMobileViewport()) return false;
+        if (!mobileTracksOpen || !activeRoot) return false;
+        if (currentSubPath) navigateUp();
+        else mobileTracksOpen = false;
+        return true;
+    };
+    appStore.registerViewBack(viewBack);
+    onDestroy(() => appStore.clearViewBack(viewBack));
 
     function normalizePath(p: string): string {
         return p.replace(/\\/g, '/').replace(/\/+$/, '');

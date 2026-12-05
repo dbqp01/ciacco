@@ -10,7 +10,10 @@
         X,
     } from 'lucide-svelte';
     import { onMount } from 'svelte';
+    import { onDestroy } from 'svelte';
+    import { quartOut } from 'svelte/easing';
     import { MediaQuery } from 'svelte/reactivity';
+    import { fade } from 'svelte/transition';
     import {
         closeWindow,
         formatDuration,
@@ -55,8 +58,20 @@
     let coverLightboxOpen = $state(false);
     // Focus the lightbox while it is open so it receives Escape itself; hand focus back on close.
     let coverBtnEl = $state<HTMLButtonElement | null>(null);
+    // Container that carries --np-energy; the only per-frame write in this view.
+    let shellEl = $state<HTMLDivElement | null>(null);
     let lightboxEl = $state<HTMLDivElement | null>(null);
     let lightboxWasOpen = false;
+
+    // Android hardware back closes the cover lightbox before returning to the collection.
+    // Mirrors the lightbox render condition; a stale flag must not eat the press.
+    const viewBack = (): boolean => {
+        if (!coverLightboxOpen) return false;
+        coverLightboxOpen = false;
+        return Boolean(backdropUrl);
+    };
+    appStore.registerViewBack(viewBack);
+    onDestroy(() => appStore.clearViewBack(viewBack));
 
     $effect(() => {
         if (coverLightboxOpen) {
@@ -110,6 +125,46 @@
 
     let track = $derived(appStore.playback.currentTrack);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
+
+    // Captured once: a View Transition mount must not start the sheet entrance, or its
+    // opacity 0 and translate are baked into the new-state screenshot.
+    const enterAnimates = !appStore.viewTransitionActive;
+
+    // Music energy: backend RMS (~4Hz) is eased at 60fps into --np-energy on the shell.
+    // Plain local + direct DOM write, so loudness never re-renders Svelte state.
+    let energy = 0;
+
+    $effect(() => {
+        const playing = isPlaying; // dependency: re-arm on play/pause transitions
+        let lastWritten = energy;
+        let lastTs = performance.now();
+        let raf = 0;
+
+        const frame = (now: number) => {
+            const dt = Math.min(64, now - lastTs); // clamp after stalls/tab switches
+            lastTs = now;
+            const target = playing ? Math.min(1, appStore.playback.level * 2.5) : 0;
+
+            if (reduceMotion.current) {
+                energy = playing ? 0.55 : 0; // static: a fixed glow, no pulse
+            } else {
+                const tau = target > energy ? 120 : 400; // attack ~120ms, release ~400ms
+                energy += (target - energy) * (1 - Math.exp(-dt / tau));
+                if (Math.abs(target - energy) < 0.001) energy = target; // settle, stop writing
+            }
+
+            if (shellEl && energy !== lastWritten) {
+                lastWritten = energy;
+                shellEl.style.setProperty('--np-energy', energy.toFixed(3));
+            }
+            // Keep animating while playing, or while the pause tail is still visible.
+            if (playing || energy > 0) raf = requestAnimationFrame(frame);
+            else raf = 0;
+        };
+
+        raf = requestAnimationFrame(frame);
+        return () => cancelAnimationFrame(raf);
+    });
     let primaryArtist = $derived(track ? track.artists[0] ?? track.albumArtists[0] ?? '' : '');
     let artistNames = $derived(
         track ? (track.artists.length > 0 ? track.artists : track.albumArtists) : [],
@@ -278,10 +333,11 @@
 {/snippet}
 
 <div
-    class="now-playing-shell dp-np-enter"
+    class="now-playing-shell"
+    class:dp-np-enter={enterAnimates}
     class:chrome-idle={chromeIdle}
     class:wide={wide.current}
-    class:playing={isPlaying}
+    bind:this={shellEl}
 >
     <!-- Backdrop modes: blurred cover (a tiny blurred tile scaled up), ambient gradient, minimal solid -->
     <div class="backdrop-layer" aria-hidden="true">
@@ -328,9 +384,7 @@
                     class="square-btn"
                     title="Minirreproductor"
                     aria-label="Cambiar al minirreproductor"
-                    onclick={() => {
-                        appStore.miniPlayerMode = true;
-                    }}
+                    onclick={() => appStore.setMiniPlayerMode(true)}
                 >
                     <Minimize2 size={15} />
                 </button>
@@ -391,22 +445,38 @@
                                 }}
                             >
                                 {#key track.id}
-                                    <div class="cover-fade-wrap dp-cover-crossfade">
-                                        <CoverArt
-                                            artworkId={track.artworkId}
-                                            alt={track.albumTitle || track.title}
-                                            rounded="md"
-                                            shadow="lg"
-                                        />
+                                    <div
+                                        class="cover-fade-wrap"
+                                        out:fade={appStore.viewTransitionActive ||
+                                        reduceMotion.current
+                                            ? { duration: 0 }
+                                            : { duration: 200, easing: quartOut }}
+                                    >
+                                        <div
+                                            class="cover-fade-layer"
+                                            class:dp-cover-crossfade={!appStore.viewTransitionActive}
+                                        >
+                                            <CoverArt
+                                                artworkId={track.artworkId}
+                                                alt={track.albumTitle || track.title}
+                                                rounded="md"
+                                                shadow="lg"
+                                            />
+                                        </div>
                                     </div>
                                 {/key}
                             </button>
+                            <div class="cover-reflection" aria-hidden="true">
+                                {#if backdropUrl}
+                                    <img src={backdropUrl} alt="" draggable="false" />
+                                {/if}
+                            </div>
                         </div>
 
                         <div class="hero-meta">
                             <h1 class="sc-title">{track.title || track.fileName}</h1>
                             <div class="sc-artist-row">
-                                <PlayingBars paused={!isPlaying} size="md" />
+                                <PlayingBars paused={!isPlaying} size="md" energy />
                                 <span class="sc-artist">
                                     {#if artistNames.length > 0}
                                         {#each artistNames as name, i (name)}
@@ -580,6 +650,7 @@
         flex-direction: column;
         overflow: hidden;
         background: var(--bg-primary);
+        --np-energy: 0;
     }
 
     /* Backdrop */
@@ -864,33 +935,46 @@
         margin-bottom: calc(var(--cover-size) * 0.1);
     }
 
-    /* Slow ambient glow: brighter and breathing while playing, settled when paused. */
+    /* Loudness halo: --np-energy (0..1, eased by the view's rAF loop) drives glow and size. */
     .cover-glow {
         position: absolute;
         inset: -16%;
         border-radius: 50%;
         background: radial-gradient(closest-side, var(--accent-color-muted), transparent);
-        opacity: 0.35;
-        transform: scale(0.9);
-        transition:
-            opacity 1200ms var(--ease-out-soft),
-            transform 1200ms var(--ease-out-soft);
+        opacity: calc(0.3 + var(--np-energy) * 0.7);
+        transform: scale(calc(0.9 + var(--np-energy) * 0.17));
         pointer-events: none;
+        will-change: opacity, transform;
     }
 
-    .playing .cover-glow {
-        opacity: 1;
-        transform: scale(1);
-        animation: np-breathe 7s ease-in-out 1200ms infinite alternate;
+    /* Mirrored bottom edge of the cover: energy stretches and brightens it.
+       Absolute + transform/opacity only, so loudness never triggers layout. */
+    .cover-reflection {
+        position: absolute;
+        top: calc(100% + 2px);
+        left: 0;
+        right: 0;
+        height: calc(var(--cover-size) * 0.1);
+        overflow: hidden;
+        pointer-events: none;
+        background: linear-gradient(180deg, var(--accent-color-muted), transparent 78%);
+        opacity: calc(0.14 + var(--np-energy) * 0.26);
+        transform: scaleY(calc(0.55 + var(--np-energy) * 0.45));
+        transform-origin: top center;
+        mask-image: linear-gradient(180deg, #000 0%, transparent 100%);
+        -webkit-mask-image: linear-gradient(180deg, #000 0%, transparent 100%);
+        will-change: opacity, transform;
     }
 
-    @keyframes np-breathe {
-        from {
-            transform: scale(1);
-        }
-        to {
-            transform: scale(1.07);
-        }
+    .cover-reflection img {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: var(--cover-size);
+        object-fit: cover;
+        border-radius: var(--cover-radius-md, var(--radius-md));
+        transform: scaleY(-1);
     }
 
     .hero-cover {
@@ -901,6 +985,7 @@
         cursor: zoom-in;
         border-radius: var(--cover-radius-lg);
         transition: transform 420ms var(--spring);
+        view-transition-name: np-art;
     }
 
     .hero-cover:hover {
@@ -908,6 +993,11 @@
     }
 
     .cover-fade-wrap {
+        position: absolute;
+        inset: 0;
+    }
+
+    .cover-fade-layer {
         width: 100%;
         height: 100%;
     }

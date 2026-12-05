@@ -2,6 +2,7 @@
     import { createVirtualizer } from '@tanstack/svelte-virtual';
     import { ChevronDown, ChevronUp, ListPlus, Trash2, X } from 'lucide-svelte';
     import { untrack } from 'svelte';
+    import { fade, fly } from 'svelte/transition';
     import { formatDuration, formatTrackArtist } from '../api';
     import { isMobile } from '../mobile';
     import { appStore } from '../stores/app.svelte';
@@ -11,6 +12,16 @@
     let savingPlaylist = $state(false);
     let playlistName = $state('');
     let isPaused = $derived(!appStore.playback.isPlaying || appStore.playback.isPaused);
+
+    const reduceMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    // Desktop slides in from the right; mobile rises as a sheet.
+    function drawerMotion() {
+        if (reduceMotion) return { x: 0, y: 0, duration: 0 };
+        return isMobile() ? { x: 0, y: 28, duration: 220 } : { x: 36, duration: 200 };
+    }
 
     // "Reproducir todo" queues the whole library; render only the visible rows.
     let listEl = $state<HTMLDivElement | null>(null);
@@ -47,11 +58,16 @@
     <div
         class="queue-mobile-backdrop"
         role="presentation"
+        transition:fade={{ duration: reduceMotion ? 0 : 160 }}
         onclick={() => {
             appStore.queueDrawerOpen = false;
         }}
     ></div>
-    <aside class="queue-drawer" aria-label="Cola de reproducción">
+    <aside
+        class="queue-drawer"
+        aria-label="Cola de reproducción"
+        transition:fly={drawerMotion()}
+    >
         <div class="drawer-header">
             <div>
                 <h3>Cola</h3>
@@ -180,17 +196,20 @@
 {/if}
 
 <style>
+    /* Overlays the stage from the right instead of reflowing it. */
     .queue-drawer {
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
         width: 326px;
-        flex-shrink: 0;
         background: var(--bg-side-pane);
         border-left: 1px solid var(--border-subtle);
         display: flex;
         flex-direction: column;
-        height: 100%;
         overflow: hidden;
         z-index: 25;
-        animation: dp-view-enter 180ms var(--ease-out-quart) both;
+        box-shadow: var(--shadow-lg);
     }
 
     .drawer-header {
@@ -427,7 +446,6 @@
             background: var(--bg-elevated);
             padding-bottom: var(--safe-bottom);
             box-shadow: var(--shadow-lg);
-            animation: dp-sheet-up 220ms var(--ease-out-quart) both;
         }
 
         .drawer-header {

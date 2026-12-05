@@ -31,15 +31,18 @@
         Math.min(1, Math.sqrt(Math.max(0, (appStore.playback.level - 0.015) / 0.22))),
     );
 
-    // Android back: close the top-most thing, then step back to Inicio. Returns false at the
-    // root so MainActivity sends the app to the background instead of finishing it.
+    // Android back: close the top-most overlay, then the mounted view's own detail,
+    // then step back to Inicio. Returns false at the root so MainActivity sends the app
+    // to the background instead of finishing it.
     function handleBack(): boolean {
         if (appStore.contextMenuTrack) appStore.closeTrackContextMenu();
         else if (appStore.searchOpen) appStore.searchOpen = false;
         else if (appStore.shortcutsModalOpen) appStore.shortcutsModalOpen = false;
         else if (appStore.eqModalOpen) appStore.eqModalOpen = false;
         else if (appStore.queueDrawerOpen) appStore.queueDrawerOpen = false;
-        else if (appStore.miniPlayerMode) appStore.miniPlayerMode = false;
+        else if (appStore.miniPlayerMode) appStore.setMiniPlayerMode(false);
+        // The mounted view closes its detail pane / cover lightbox before any section change.
+        else if (appStore.runViewBack()) return true;
         else if (appStore.activeSection === 'now-playing') exitNowPlaying();
         else if (appStore.activeSection === 'settings') appStore.setSection(lastCollectionSection);
         else if (appStore.activeSection !== 'home') appStore.setSection('home');
@@ -106,7 +109,7 @@
             } else if (appStore.queueDrawerOpen) {
                 appStore.queueDrawerOpen = false;
             } else if (appStore.miniPlayerMode) {
-                appStore.miniPlayerMode = false;
+                appStore.setMiniPlayerMode(false);
             } else if (appStore.activeSection === 'now-playing') {
                 exitNowPlaying();
             } else if (appStore.activeSection === 'settings') {
@@ -223,7 +226,7 @@
                 <Titlebar onToggleSettings={toggleSettings} />
                 <main class="main-stage">
                     {#key appStore.activeSection}
-                        <div class="stage-view dp-view-enter">
+                        <div class="stage-view" class:dp-view-enter={!appStore.viewTransitionActive}>
                             {#if appStore.activeSection === 'home'}
                                 <HomeView />
                             {:else if appStore.activeSection === 'highlights'}
@@ -381,6 +384,7 @@
     }
 
     .workspace {
+        position: relative; /* anchors the queue drawer overlay */
         flex: 1;
         min-height: 0;
         min-width: 0;

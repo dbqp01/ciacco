@@ -2,14 +2,17 @@
     interface Props {
         paused?: boolean;
         size?: 'sm' | 'md';
+        /** Scale the bars with the inherited --np-energy (Now Playing loudness). */
+        energy?: boolean;
     }
 
-    let { paused = false, size = 'sm' }: Props = $props();
+    let { paused = false, size = 'sm', energy = false }: Props = $props();
 </script>
 
 <span
     class="playing-bars size-{size}"
     class:paused
+    class:energy
     role="img"
     aria-label={paused ? 'Paused' : 'Playing'}
 >
@@ -64,6 +67,16 @@
         animation-play-state: paused;
         transform: scaleY(0.28);
         opacity: 0.65;
+    }
+
+    /* Now Playing: loudness scales the bars; --np-energy is inherited from the view. */
+    .playing-bars.energy {
+        transform-origin: bottom center;
+        transform: scale(calc(0.92 + var(--np-energy, 0) * 0.26));
+    }
+
+    .playing-bars.energy:not(.paused) {
+        opacity: calc(0.78 + var(--np-energy, 0) * 0.22);
     }
 
     @keyframes eq-bar-1 {

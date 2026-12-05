@@ -2,7 +2,9 @@
     import { createVirtualizer } from '@tanstack/svelte-virtual';
     import { ArrowLeft, Play, Shuffle, UserRound } from 'lucide-svelte';
     import { untrack } from 'svelte';
+    import { onDestroy } from 'svelte';
     import { formatAlbumArtist } from '../api';
+    import AlbumCard from '../components/AlbumCard.svelte';
     import CoverArt from '../components/CoverArt.svelte';
     import EmptyState from '../components/EmptyState.svelte';
     import TrackRow from '../components/TrackRow.svelte';
@@ -27,6 +29,16 @@
     let selectedAlbumKey = $state<string | null>(null);
     let mobileDetailOpen = $state(Boolean(appStore.selectedArtistName));
     let isMobile = $derived(mobileViewport.current);
+
+    // Android back: artist detail -> browse list, matching the on-screen back button.
+    const viewBack = (): boolean => {
+        if (!mobileDetailOpen || !isMobile) return false;
+        mobileDetailOpen = false;
+        selectedAlbumKey = null;
+        return true;
+    };
+    appStore.registerViewBack(viewBack);
+    onDestroy(() => appStore.clearViewBack(viewBack));
     let artistListEl = $state<HTMLDivElement | null>(null);
     let detailScrollEl = $state<HTMLDivElement | null>(null);
     let detailTopHeight = $state(0);
@@ -270,33 +282,18 @@
         </div>
         <div class="shelf-scroll">
             {#each albums.slice(0, ALBUM_SHELF_LIMIT) as album (album.albumKey)}
-                <div
-                    class="album-tile"
-                    class:selected={selectedAlbumKey === album.albumKey}
-                    role="button"
-                    tabindex="0"
-                    aria-pressed={selectedAlbumKey === album.albumKey}
-                    onclick={() => toggleAlbum(album)}
-                    ondblclick={() => {
-                        const list = appStore.tracksByAlbumKey.get(album.albumKey) ?? [];
-                        if (list.length > 0) void appStore.playTracks(list, 0);
-                    }}
-                    onkeydown={(e) => {
-                        if (e.key === 'Enter') toggleAlbum(album);
-                    }}
-                >
-                    <CoverArt artworkId={album.artworkId} alt={album.title} rounded="md" shadow="sm" />
-                    <div class="album-title truncate" title={album.title}>
-                        {album.title || 'Álbum desconocido'}
-                    </div>
-                    <div class="album-sub truncate">
-                        {showArtist ? formatAlbumArtist(album) : album.year > 0 ? album.year : ''}
-                    </div>
-                </div>
+                <AlbumCard
+                    {album}
+                    selected={selectedAlbumKey === album.albumKey}
+                    subtitle={showArtist ? formatAlbumArtist(album) : album.year > 0 ? String(album.year) : ''}
+                    coverRounded="md"
+                    coverShadow="sm"
+                    onopen={() => toggleAlbum(album)}
+                />
             {/each}
             {#if albums.length > ALBUM_SHELF_LIMIT}
                 <button
-                    class="album-tile album-more"
+                    class="album-more"
                     onclick={() => appStore.setSection('albums')}
                     title="Ver todos los álbumes"
                 >
@@ -946,28 +943,19 @@
         scrollbar-width: thin;
     }
 
-    .album-tile {
+    .album-more {
         display: flex;
         flex-direction: column;
         gap: 6px;
         padding: 6px;
         border-radius: var(--radius-md);
-        cursor: pointer;
-        content-visibility: auto;
-        contain-intrinsic-size: auto 200px;
-        transition:
-            transform var(--dur-fast) var(--ease-out-quart),
-            background-color var(--dur-fast) var(--ease-out-quart);
-    }
-
-    .album-tile:hover {
-        background: var(--bg-hover);
-        transform: translateY(-2px);
-    }
-
-    .album-more {
         justify-content: center;
         text-align: center;
+    }
+
+    .album-more:hover {
+        background: var(--bg-hover);
+        transform: translateY(-2px);
     }
 
     .more-box {
@@ -981,22 +969,11 @@
         font-weight: 600;
     }
 
-    .album-tile.selected {
-        background: var(--accent-soft);
-        box-shadow: inset 0 0 0 1px var(--accent-ring);
-    }
-
     .album-title {
-        font-size: 13.5px;
+        font-size: var(--type-body);
         font-weight: 600;
         color: var(--text-primary);
         margin-top: 4px;
-    }
-
-    .album-sub {
-        font-size: 12px;
-        min-height: 1.3em;
-        color: var(--text-muted);
     }
 
     .filter-note {

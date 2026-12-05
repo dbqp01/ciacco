@@ -162,9 +162,7 @@
                 class="tool-btn"
                 aria-label="Minirreproductor"
                 title="Minirreproductor"
-                onclick={() => {
-                    appStore.miniPlayerMode = true;
-                }}
+                onclick={() => appStore.setMiniPlayerMode(true)}
             >
                 <Minimize2 size={15} />
             </button>

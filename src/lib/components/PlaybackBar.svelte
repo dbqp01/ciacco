@@ -57,8 +57,8 @@
     class:mode-collection={mode === 'collection'}
     class:mode-np={mode === 'now-playing'}
 >
-    {#if mode === 'collection'}
-        <!-- Mobile floating mini bar (<= 768px only) -->
+    {#if mode === 'collection' && track}
+        <!-- Mobile floating mini bar (<= 768px only); hidden until something plays. -->
         <div class="mobile-mini-strip">
             <button
                 class="mini-strip-main"
@@ -116,7 +116,7 @@
                     onclick={() => appStore.openNowPlaying()}
                 >
                     {#key track.id}
-                        <div class="cover-crossfade-slot dp-cover-crossfade">
+                        <div class="cover-crossfade-slot" class:dp-cover-crossfade={!appStore.viewTransitionActive}>
                             <CoverArt
                                 artworkId={track.artworkId}
                                 alt={track.albumTitle || track.title}

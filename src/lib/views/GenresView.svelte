@@ -2,8 +2,8 @@
     import { createVirtualizer } from '@tanstack/svelte-virtual';
     import { ArrowLeft, ChevronRight, Play, Shuffle } from 'lucide-svelte';
     import { untrack } from 'svelte';
-    import { formatAlbumArtist } from '../api';
-    import CoverArt from '../components/CoverArt.svelte';
+    import { onDestroy } from 'svelte';
+    import AlbumCard from '../components/AlbumCard.svelte';
     import TrackRow from '../components/TrackRow.svelte';
     import { mobileViewport } from '../mobile.svelte';
     import { appStore } from '../stores/app.svelte';
@@ -14,6 +14,16 @@
     let selectedAlbumKey = $state<string | null>(null);
     let mobileDetailOpen = $state(Boolean(appStore.selectedGenreName));
     let isMobile = $derived(mobileViewport.current);
+
+    // Android back: genre detail -> genre list, matching the mobile back bar.
+    const viewBack = (): boolean => {
+        if (!mobileDetailOpen || !isMobile) return false;
+        mobileDetailOpen = false;
+        selectedAlbumKey = null;
+        return true;
+    };
+    appStore.registerViewBack(viewBack);
+    onDestroy(() => appStore.clearViewBack(viewBack));
     let trackScrollEl = $state<HTMLDivElement | null>(null);
 
     let genres = $derived(appStore.filteredGenres);
@@ -198,36 +208,14 @@
             {:else}
                 <div class="album-grid">
                     {#each genreAlbums as album (album.albumKey)}
-                        <div
-                            class="album-tile"
-                            class:selected={selectedAlbumKey === album.albumKey}
-                            role="button"
-                            tabindex="0"
-                            onclick={() => {
+                        <AlbumCard
+                            {album}
+                            selected={selectedAlbumKey === album.albumKey}
+                            onopen={() => {
                                 selectedAlbumKey =
                                     selectedAlbumKey === album.albumKey ? null : album.albumKey;
                             }}
-                            ondblclick={() => {
-                                const list = appStore.tracksByAlbumKey.get(album.albumKey) ?? [];
-                                if (list.length > 0) void appStore.playTracks(list, 0);
-                            }}
-                            onkeydown={(e) => {
-                                if (e.key === 'Enter') {
-                                    selectedAlbumKey =
-                                        selectedAlbumKey === album.albumKey ? null : album.albumKey;
-                                }
-                            }}
-                        >
-                            <CoverArt
-                                artworkId={album.artworkId}
-                                alt={album.title}
-                                rounded="sm"
-                            />
-                            <div class="album-title truncate" title={album.title}>
-                                {album.title || 'Álbum desconocido'}
-                            </div>
-                            <div class="album-sub truncate">{formatAlbumArtist(album)}</div>
-                        </div>
+                        />
                     {/each}
                 </div>
             {/if}
@@ -431,44 +419,6 @@
         gap: 16px 14px;
     }
 
-    .album-tile {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding: 6px;
-        border-radius: var(--radius-md);
-        cursor: pointer;
-        border: 1px solid transparent;
-        content-visibility: auto;
-        contain-intrinsic-size: auto 176px;
-        transition:
-            transform 180ms var(--ease-out-quart),
-            background-color 150ms var(--ease-out-quart),
-            border-color 150ms var(--ease-out-quart);
-    }
-
-    .album-tile:hover {
-        background: var(--bg-hover);
-        transform: translateY(-3px);
-    }
-
-    .album-tile.selected {
-        background: var(--accent-soft);
-        border-color: var(--accent-ring);
-    }
-
-    .album-title {
-        font-size: 12.5px;
-        font-weight: 500;
-        color: var(--text-primary);
-        line-height: 1.3;
-    }
-
-    .album-sub {
-        font-size: 11.5px;
-        color: var(--text-muted);
-    }
-
     .virtual-track-scroll {
         flex: 1;
         overflow-y: auto;
@@ -580,14 +530,11 @@
         }
 
         .album-grid {
-            display: flex;
-            flex-direction: row;
+            display: grid;
+            grid-auto-flow: column;
+            grid-auto-columns: 112px;
+            grid-template-columns: none;
             gap: 10px;
-        }
-
-        .album-tile {
-            flex: 0 0 112px;
-            width: 112px;
         }
 
         .pane-right {

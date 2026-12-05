@@ -156,7 +156,7 @@
     .t-num {
         width: 24px;
         text-align: right;
-        font-size: 11.5px;
+        font-size: var(--type-meta);
         color: var(--text-muted);
         flex-shrink: 0;
     }
@@ -176,25 +176,25 @@
     }
 
     .t-title {
-        font-size: 13px;
+        font-size: var(--type-body);
         font-weight: 500;
         color: var(--text-primary);
     }
 
     .t-sub {
-        font-size: 11.5px;
-        color: var(--text-muted);
+        font-size: var(--type-meta);
+        color: var(--text-secondary);
     }
 
     .t-album {
         flex: 0 1 30%;
         min-width: 0;
-        font-size: 12px;
-        color: var(--text-muted);
+        font-size: var(--type-meta);
+        color: var(--text-secondary);
     }
 
     .t-dur {
-        font-size: 11.5px;
+        font-size: var(--type-meta);
         color: var(--text-muted);
         flex-shrink: 0;
     }

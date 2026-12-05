@@ -22,17 +22,18 @@
 
     let track = $derived(appStore.playback.currentTrack);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
+
+    // Captured once: a View Transition mount must not start the sheet entrance.
+    const enterAnimates = !appStore.viewTransitionActive;
 </script>
 
-<div class="mini-shell dp-np-enter">
+<div class="mini-shell" class:dp-np-enter={enterAnimates}>
     <header class="mini-topbar">
         <button
             class="mini-tool-btn"
             title="Salir del minirreproductor"
             aria-label="Salir del minirreproductor"
-            onclick={() => {
-                appStore.miniPlayerMode = false;
-            }}
+            onclick={() => appStore.setMiniPlayerMode(false)}
         >
             <Maximize2 size={14} />
             <span>Ampliar</span>
@@ -61,7 +62,7 @@
     <div class="mini-body">
         {#if track}
             {#key track.id}
-                <div class="mini-cover dp-cover-crossfade">
+                <div class="mini-cover" class:dp-cover-crossfade={!appStore.viewTransitionActive}>
                     <CoverArt
                         artworkId={track.artworkId}
                         alt={track.albumTitle || track.title}
@@ -228,6 +229,7 @@
     .mini-cover {
         width: min(260px, 56vw, 44vh);
         height: min(260px, 56vw, 44vh);
+        view-transition-name: np-art;
     }
 
     .mini-empty {

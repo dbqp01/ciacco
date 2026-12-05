@@ -2,10 +2,11 @@
     import { createVirtualizer } from '@tanstack/svelte-virtual';
     import { ArrowLeft, ChevronRight, ListMusic, Play, Plus, Shuffle, Trash2 } from 'lucide-svelte';
     import { untrack } from 'svelte';
+    import { onDestroy } from 'svelte';
     import { formatTrackArtist } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import TrackRow from '../components/TrackRow.svelte';
-    import { isMobile } from '../mobile';
+    import { isMobile, isMobileViewport } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { CustomPlaylist, Track } from '../types';
 
@@ -20,6 +21,15 @@
             ? appStore.customPlaylists.find((p) => p.id === appStore.selectedPlaylistId) ?? null
             : appStore.customPlaylists[0] ?? null,
     );
+
+    // Android back: close the mobile playlist detail before leaving the section.
+    const viewBack = (): boolean => {
+        if (!mobileDetailOpen || !selectedCustom || !isMobileViewport()) return false;
+        mobileDetailOpen = false;
+        return true;
+    };
+    appStore.registerViewBack(viewBack);
+    onDestroy(() => appStore.clearViewBack(viewBack));
 
     let trackByPath = $derived.by(() => {
         const m = new Map<string, Track>();

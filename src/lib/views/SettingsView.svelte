@@ -1,5 +1,6 @@
 <script lang="ts">
     import { Select, Slider, Switch } from 'bits-ui';
+    import { onDestroy } from 'svelte';
     import { ArrowLeft, Check, ChevronDown, ChevronRight, FolderPlus, Trash2 } from 'lucide-svelte';
     import { pickFolder } from '../api';
     import { THEME_PRESETS } from '../color';
@@ -16,6 +17,15 @@
     let newFolderPath = $state('');
     let pickerOpen = $state(false);
     let showManualPath = $state(false);
+
+    // Android back closes the folder picker modal (rendered at every width) first.
+    const viewBack = (): boolean => {
+        if (!pickerOpen) return false;
+        pickerOpen = false;
+        return true;
+    };
+    appStore.registerViewBack(viewBack);
+    onDestroy(() => appStore.clearViewBack(viewBack));
 
     // User-pickable accent values (data, not styling).
     const accentSwatches = [
