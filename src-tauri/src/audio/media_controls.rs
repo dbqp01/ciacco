@@ -59,9 +59,30 @@ fn media_cover_url(raw: Option<&str>) -> Option<String> {
     if raw.contains("://") || raw.starts_with("data:") {
         return Some(raw.to_string());
     }
-    tauri::Url::from_file_path(raw)
-        .ok()
-        .map(|url| url.to_string())
+    #[cfg(target_os = "windows")]
+    {
+        // souvlaki strips "file://" and passes the rest to GetFileFromPathAsync; a standard
+        // file URL keeps a leading "/" before the drive letter, which Windows rejects (and a
+        // failed SetThumbnail aborts the whole metadata update).
+        Some(format!("file://{raw}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        tauri::Url::from_file_path(raw)
+            .ok()
+            .map(|url| url.to_string())
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod cover_url_tests {
+    use super::media_cover_url;
+
+    #[test]
+    fn file_url_leaves_no_leading_slash_before_drive() {
+        let url = media_cover_url(Some(r"C:\Music\cover.jpg")).unwrap();
+        assert_eq!(url, r"file://C:\Music\cover.jpg");
+    }
 }
 
 #[cfg(not(target_os = "android"))]

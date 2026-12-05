@@ -123,7 +123,7 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
         .collect();
 
     let existing = db.load_existing_track_index()?;
-    let mut existing_artwork = db.load_existing_album_artwork_keys()?;
+    let existing_artwork = db.load_existing_album_artwork_keys()?;
     let cover_art_dir = db.cover_art_dir();
 
     let mut seen_safe_paths: HashSet<String> = HashSet::new();
@@ -281,7 +281,7 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
     // its siblings do, and the folder cover (if any) is found from any path in the folder.
     const MAX_ART_CANDIDATES: usize = 4;
     let mut artwork_jobs: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    let mut push_candidate = |map: &mut HashMap<String, Vec<PathBuf>>, key: &str, path: PathBuf| {
+    let push_candidate = |map: &mut HashMap<String, Vec<PathBuf>>, key: &str, path: PathBuf| {
         if key.is_empty() || existing_artwork.contains(key) {
             return;
         }
@@ -628,6 +628,7 @@ fn extract_album_cover(album_key: &str, paths: &[PathBuf], cover_art_dir: &Path)
 /// Extracts embedded cover art (or folder cover art `cover.jpg`/`folder.jpg`/`front.jpg`),
 /// resizes to max 360px JPEG (quality 80) using fast `FilterType::Triangle`, writes
 /// `<cover_art_dir>/<ArtworkID>.jpg`, and returns `<ArtworkID>`.
+#[cfg(test)]
 pub(crate) fn extract_and_save_cover_art(
     audio_path: &Path,
     album_key: &str,
