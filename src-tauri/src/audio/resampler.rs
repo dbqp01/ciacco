@@ -15,6 +15,8 @@ pub struct Resampler {
     has_prev: bool,
     /// Reusable scratch buffer holding channel-converted source frames.
     converted: Vec<f32>,
+    /// Anti-alias low-pass used only when decimating (`src_rate > dst_rate`).
+    low_pass: Option<AntiAliasLowPass>,
 }
 
 impl Resampler {
@@ -24,7 +26,7 @@ impl Resampler {
         let src_channels = src_channels.max(1);
         let dst_channels = dst_channels.max(1);
 
-        Self {
+        let mut resampler = Self {
             src_rate,
             src_channels,
             dst_rate,
@@ -33,7 +35,15 @@ impl Resampler {
             prev_frame: vec![0.0; dst_channels],
             has_prev: false,
             converted: Vec::new(),
-        }
+            low_pass: None,
+        };
+        resampler.rebuild_low_pass();
+        resampler
+    }
+
+    fn rebuild_low_pass(&mut self) {
+        self.low_pass = (self.src_rate > self.dst_rate)
+            .then(|| AntiAliasLowPass::new(self.src_rate, self.dst_rate, self.dst_channels));
     }
 
     pub fn src_rate(&self) -> u32 {
@@ -48,6 +58,7 @@ impl Resampler {
     pub fn reconfigure(&mut self, src_rate: u32, src_channels: usize) {
         self.src_rate = src_rate.max(1);
         self.src_channels = src_channels.max(1);
+        self.rebuild_low_pass();
         self.reset();
     }
 
@@ -56,6 +67,9 @@ impl Resampler {
         self.phase = 0.0;
         self.has_prev = false;
         self.prev_frame.fill(0.0);
+        if let Some(filter) = self.low_pass.as_mut() {
+            filter.reset();
+        }
     }
 
     /// Processes an interleaved input chunk and appends resampled, channel-converted
@@ -88,9 +102,12 @@ impl Resampler {
             return;
         }
 
-        // shortcut: no anti-alias low-pass before decimation; ultrasonic content of
-        // 96/192 kHz sources folds back into the audible band on 48 kHz output.
-        // Add a low-pass at ~0.45*dst_rate when hi-res playback fidelity matters.
+        // Attenuate everything above the destination Nyquist before decimating, or
+        // ultrasonic content of 96/192 kHz sources folds back into the audible band.
+        if let Some(filter) = self.low_pass.as_mut() {
+            filter.process(&mut self.converted, self.dst_channels);
+        }
+
         let step = self.src_rate as f64 / self.dst_rate as f64;
         let dst_ch = self.dst_channels;
         let max_phase = (src_frames - 1) as f64;
@@ -136,6 +153,78 @@ impl Resampler {
             .copy_from_slice(&self.converted[last_base..last_base + dst_ch]);
         self.has_prev = true;
         self.phase -= src_frames as f64;
+    }
+}
+
+/// 4th-order Butterworth low-pass as two cascaded biquads, one state pair per channel.
+struct AntiAliasLowPass {
+    stages: [BiquadCoeffs; 2],
+    z1: [Vec<f32>; 2],
+    z2: [Vec<f32>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct BiquadCoeffs {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+}
+
+impl BiquadCoeffs {
+    /// RBJ low-pass biquad, normalized so `a0 == 1`.
+    fn low_pass(sample_rate: f64, cutoff: f64, q: f64) -> Self {
+        let w0 = 2.0 * std::f64::consts::PI * cutoff / sample_rate;
+        let cos = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        let b0 = (1.0 - cos) / 2.0 / a0;
+        Self {
+            b0: b0 as f32,
+            b1: (2.0 * b0) as f32,
+            b2: b0 as f32,
+            a1: (-2.0 * cos / a0) as f32,
+            a2: ((1.0 - alpha) / a0) as f32,
+        }
+    }
+}
+
+impl AntiAliasLowPass {
+    fn new(src_rate: u32, dst_rate: u32, channels: usize) -> Self {
+        // 0.45*dst keeps the audible band and leaves margin for the transition band.
+        let cutoff = dst_rate as f64 * 0.45;
+        Self {
+            stages: [
+                BiquadCoeffs::low_pass(src_rate as f64, cutoff, 0.541_196_1),
+                BiquadCoeffs::low_pass(src_rate as f64, cutoff, 1.306_563),
+            ],
+            z1: [vec![0.0; channels], vec![0.0; channels]],
+            z2: [vec![0.0; channels], vec![0.0; channels]],
+        }
+    }
+
+    fn reset(&mut self) {
+        for state in self.z1.iter_mut().chain(self.z2.iter_mut()) {
+            state.fill(0.0);
+        }
+    }
+
+    fn process(&mut self, buf: &mut [f32], channels: usize) {
+        for stage in 0..self.stages.len() {
+            let c = self.stages[stage];
+            for frame in buf.chunks_exact_mut(channels.max(1)) {
+                for (ch, sample) in frame.iter_mut().enumerate() {
+                    // A single NaN/Inf would poison the recursive state and mute the
+                    // channel until the next reset.
+                    let x = if sample.is_finite() { *sample } else { 0.0 };
+                    let y = c.b0 * x + self.z1[stage][ch];
+                    self.z1[stage][ch] = c.b1 * x - c.a1 * y + self.z2[stage][ch];
+                    self.z2[stage][ch] = c.b2 * x - c.a2 * y;
+                    *sample = y;
+                }
+            }
+        }
     }
 }
 
@@ -295,6 +384,58 @@ mod tests {
             "right = {}",
             out[1]
         );
+    }
+
+    fn resample_tone(src_rate: u32, dst_rate: u32, freq: f32, seconds: f32) -> Vec<f32> {
+        let frames = (src_rate as f32 * seconds) as usize;
+        let src: Vec<f32> = (0..frames)
+            .map(|i| (2.0 * PI * freq * i as f32 / src_rate as f32).sin())
+            .collect();
+        let mut resampler = Resampler::new(src_rate, 1, dst_rate, 1);
+        let mut out = Vec::new();
+        for chunk in src.chunks(1024) {
+            resampler.process(chunk, &mut out);
+        }
+        out
+    }
+
+    fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0_f32, |max, s| max.max(s.abs()))
+    }
+
+    #[test]
+    fn decimation_low_pass_keeps_audio_and_rejects_ultrasonic_aliases() {
+        // 1 kHz must pass; 40 kHz would fold to 8 kHz at 48 kHz and must be attenuated.
+        let passband = resample_tone(96_000, 48_000, 1_000.0, 0.5);
+        assert!(
+            peak(&passband[1000..]) > 0.9,
+            "passband too quiet: {}",
+            peak(&passband[1000..])
+        );
+
+        let stopband = resample_tone(96_000, 48_000, 40_000.0, 0.5);
+        let alias_peak = peak(&stopband[1000..]);
+        assert!(
+            alias_peak < 0.15,
+            "anti-alias filter leaked the 40 kHz alias: {alias_peak}"
+        );
+    }
+
+    #[test]
+    fn decimation_filter_survives_non_finite_input() {
+        let mut resampler = Resampler::new(96_000, 1, 48_000, 1);
+        let mut chunk = vec![0.5_f32; 2048];
+        chunk[100] = f32::NAN;
+        chunk[101] = f32::INFINITY;
+        let mut out = Vec::new();
+        resampler.process(&chunk, &mut out);
+        resampler.process(&vec![0.5_f32; 2048], &mut out);
+        assert!(
+            out.iter().all(|sample| sample.is_finite()),
+            "a non-finite input sample poisoned the filter state"
+        );
+        // The clean chunk after the bad samples must still carry signal.
+        assert!(peak(&out[out.len() / 2..]) > 0.3);
     }
 
     #[test]

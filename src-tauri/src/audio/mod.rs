@@ -114,6 +114,17 @@ fn apply_gain(samples: &mut [f32], gain: f32) {
     }
 }
 
+/// Ratio that converts samples gained for `from` into samples gained for `to`.
+fn gain_ratio(values: ReplayGainValues, from: ReplayGainMode, to: ReplayGainMode) -> f32 {
+    let old = values.linear_gain(from);
+    let new = values.linear_gain(to);
+    if old.is_finite() && old > 0.0 && new.is_finite() {
+        (new / old).max(0.0)
+    } else {
+        1.0
+    }
+}
+
 /// Lock-free shared state accessed by the real-time `cpal` callback and the engine.
 struct SharedAudio {
     pcm_ring: PcmRingBuffer,
@@ -323,8 +334,8 @@ impl AudioEngine {
             .store(seconds.min(10), Ordering::Release);
     }
 
-    /// Applies ReplayGain to newly pumped audio. shortcut: up to the ~2.7 s ring prefill
-    /// may still carry the previous gain after a mode change; flushing would cause a gap.
+    /// Applies ReplayGain to the current track. The worker rescales queued ring audio on
+    /// its next tick, so the change is audible immediately instead of after the ring drains.
     pub fn set_replay_gain_mode(&self, mode: ReplayGainMode) {
         self.shared
             .replay_gain_mode
@@ -815,6 +826,12 @@ struct WorkerContext {
     current_track_duration_ms: u64,
     decoder_eof: bool,
     replay_gain: ReplayGainValues,
+    /// Mode already baked into ring/pending samples; synced once per worker tick.
+    replay_gain_mode: ReplayGainMode,
+    /// A track boundary left older audio in the ring, so it is not safe to rescale yet.
+    ring_may_hold_previous_track: bool,
+    /// Frames pushed since that boundary; once a full ring has cycled, the tail is gone.
+    frames_since_track_boundary: u64,
     media_controls: Option<OsMediaControls>,
     media_tx: Sender<MediaEvent>,
 }
@@ -827,6 +844,8 @@ impl WorkerContext {
     fn flush_buffers(&mut self) {
         let active = self.shared.stream_active.load(Ordering::Acquire);
         self.shared.pcm_ring.request_flush(active);
+        self.ring_may_hold_previous_track = false;
+        self.frames_since_track_boundary = 0;
         self.shared
             .eq_reset_generation
             .fetch_add(1, Ordering::AcqRel);
@@ -1193,6 +1212,7 @@ impl WorkerContext {
         let ch = self.output_channels.max(1);
         let pushed = self.shared.pcm_ring.push_slice(&self.resampled_buf, ch);
         self.written_frames_in_track += (pushed / ch) as u64;
+        self.frames_since_track_boundary += (pushed / ch) as u64;
 
         if pushed < self.resampled_buf.len() {
             self.pending_samples.clear();
@@ -1233,6 +1253,7 @@ impl WorkerContext {
         self.current_track_duration_ms = cf.next_track.duration_ms;
         self.written_frames_in_track = start_frames.saturating_sub(old_pending_frames);
         self.decoded_frames_in_track = start_frames.saturating_add(next_leftover_frames);
+        self.note_track_boundary();
 
         let next_track = cf.next_track;
         if self.shared.stream_active.load(Ordering::Acquire)
@@ -1266,6 +1287,53 @@ impl WorkerContext {
         }
     }
 
+    fn note_track_boundary(&mut self) {
+        self.frames_since_track_boundary = 0;
+        self.ring_may_hold_previous_track = self.shared.pcm_ring.available_read() > 0;
+    }
+
+    /// True when every unread ring sample belongs to the current track, so one ratio is
+    /// valid for all of them. A crossfade mixes two gains into the same frames.
+    fn ring_gain_is_homogeneous(&self) -> bool {
+        let ch = self.output_channels.max(1) as u64;
+        // +1 covers a non-multiple channel count; the check only needs to be sufficient.
+        let ring_frames = PCM_RING_CAPACITY as u64 / ch + 1;
+        self.active_crossfade.is_none()
+            && (!self.ring_may_hold_previous_track
+                || self.frames_since_track_boundary >= ring_frames)
+    }
+
+    /// Rescales audio already queued in the ring when the ReplayGain mode changes, so the
+    /// new gain is audible now instead of after the ~2.7 s prefill drains.
+    /// shortcut: mixed crossfade audio and the previous track's tail keep their old gain
+    /// until they drain; rescaling them with the current track's ratio would be wrong.
+    fn sync_replay_gain_mode(&mut self) {
+        let mode = self.shared.replay_gain_mode();
+        if mode == self.replay_gain_mode {
+            return;
+        }
+        let ratio = gain_ratio(self.replay_gain, self.replay_gain_mode, mode);
+        if (ratio - 1.0).abs() > f32::EPSILON {
+            if self.ring_gain_is_homogeneous() {
+                self.ring_may_hold_previous_track = false;
+                self.shared.pcm_ring.scale_unread(ratio);
+            }
+            // Pending samples are always newer than the ring and already track-local,
+            // except while a crossfade is still mixing them.
+            if self.active_crossfade.is_none() && self.pending_offset <= self.pending_samples.len()
+            {
+                apply_gain(&mut self.pending_samples[self.pending_offset..], ratio);
+            }
+        }
+        // The incoming track can need a different correction than the outgoing one, and
+        // it is addressable even when the current track's gain is unchanged.
+        if let Some(cf) = self.active_crossfade.as_mut() {
+            let cf_ratio = gain_ratio(cf.next_replay_gain, self.replay_gain_mode, mode);
+            apply_gain(&mut cf.next_resampled_buf[cf.next_offset..], cf_ratio);
+        }
+        self.replay_gain_mode = mode;
+    }
+
     /// Pushes pending samples or decodes the next chunk into the lock-free PCM ring buffer.
     /// Returns `true` if work was done and the ring buffer can accept more immediately.
     fn pump_decoder_once(&mut self) -> bool {
@@ -1278,6 +1346,7 @@ impl WorkerContext {
                 .push_slice(&self.pending_samples[self.pending_offset..], ch);
             self.pending_offset += pushed;
             self.written_frames_in_track += (pushed / ch) as u64;
+            self.frames_since_track_boundary += (pushed / ch) as u64;
             if self.pending_offset >= self.pending_samples.len() {
                 self.pending_samples.clear();
                 self.pending_offset = 0;
@@ -1300,7 +1369,7 @@ impl WorkerContext {
                 if remaining > 0 {
                     self.resampled_buf.clear();
                     self.resampled_buf.resize(remaining * ch, 0.0);
-                    cf.mix_in_place(&mut self.resampled_buf, ch, self.shared.replay_gain_mode());
+                    cf.mix_in_place(&mut self.resampled_buf, ch, self.replay_gain_mode);
                     self.push_resampled_to_ring();
                 }
                 if cf.is_complete() || cf.next_eof {
@@ -1350,7 +1419,7 @@ impl WorkerContext {
                     .process(&self.raw_buf, &mut self.resampled_buf);
                 apply_gain(
                     &mut self.resampled_buf,
-                    self.replay_gain.linear_gain(self.shared.replay_gain_mode()),
+                    self.replay_gain.linear_gain(self.replay_gain_mode),
                 );
 
                 let ch = self.output_channels.max(1);
@@ -1394,14 +1463,14 @@ impl WorkerContext {
                                 cf.mix_in_place(
                                     &mut self.resampled_buf[start_sample..],
                                     ch,
-                                    self.shared.replay_gain_mode(),
+                                    self.replay_gain_mode,
                                 );
                                 self.active_crossfade = Some(cf);
                             }
                         }
                     }
                 } else if let Some(cf) = self.active_crossfade.as_mut() {
-                    cf.mix_in_place(&mut self.resampled_buf, ch, self.shared.replay_gain_mode());
+                    cf.mix_in_place(&mut self.resampled_buf, ch, self.replay_gain_mode);
                 }
 
                 self.decoded_frames_in_track =
@@ -1436,6 +1505,7 @@ impl WorkerContext {
                     self.replay_gain = ReplayGainValues::from_track(&next_track);
                     self.written_frames_in_track = 0;
                     self.decoded_frames_in_track = 0;
+                    self.note_track_boundary();
                     self.current_track_duration_ms = next_track.duration_ms;
 
                     if self.shared.stream_active.load(Ordering::Acquire)
@@ -1509,6 +1579,9 @@ fn run_audio_worker(
         current_track_duration_ms: 0,
         decoder_eof: false,
         replay_gain: ReplayGainValues::default(),
+        replay_gain_mode: ReplayGainMode::Off,
+        ring_may_hold_previous_track: false,
+        frames_since_track_boundary: 0,
         media_controls: None,
         media_tx,
     };
@@ -1523,6 +1596,9 @@ fn run_audio_worker(
             last_reopen = Some(Instant::now());
             ctx.reopen_output_stream();
         }
+
+        // Apply a pending ReplayGain mode change to audio that is already queued.
+        ctx.sync_replay_gain_mode();
 
         // Drain any OS media control events.
         while let Ok(event) = media_rx.try_recv() {
@@ -1628,6 +1704,108 @@ mod tests {
     use std::fs;
     use std::io::Write;
     use std::path::PathBuf;
+
+    fn test_worker_context() -> WorkerContext {
+        let (media_tx, _media_rx) = mpsc::channel();
+        WorkerContext {
+            state: Arc::new(Mutex::new(PlaybackState::default())),
+            shared: Arc::new(SharedAudio::new()),
+            _stream: None,
+            output_rate: 48_000,
+            output_channels: 2,
+            decoder: None,
+            preloaded: None,
+            active_crossfade: None,
+            pending_gapless_track: None,
+            observed_transitions: 0,
+            resampler: Resampler::new(48_000, 2, 48_000, 2),
+            raw_buf: Vec::new(),
+            resampled_buf: Vec::new(),
+            pending_samples: Vec::new(),
+            pending_offset: 0,
+            written_frames_in_track: 0,
+            decoded_frames_in_track: 0,
+            current_track_duration_ms: 0,
+            decoder_eof: false,
+            replay_gain: ReplayGainValues::default(),
+            replay_gain_mode: ReplayGainMode::Off,
+            ring_may_hold_previous_track: false,
+            frames_since_track_boundary: 0,
+            media_controls: None,
+            media_tx,
+        }
+    }
+
+    #[test]
+    fn replay_gain_mode_change_rescales_queued_audio_immediately() {
+        let mut ctx = test_worker_context();
+        ctx.replay_gain = ReplayGainValues {
+            track_gain: Some(-6.020_6), // 0.5 linear
+            track_peak: Some(1.0),
+            album_gain: Some(0.0), // 1.0 linear
+            album_peak: Some(1.0),
+        };
+        ctx.replay_gain_mode = ReplayGainMode::Track;
+        ctx.shared
+            .replay_gain_mode
+            .store(ReplayGainMode::Track as u32, Ordering::Release);
+        // Ring and pending already hold audio gained for Track mode.
+        ctx.shared.pcm_ring.push_slice(&[0.25, -0.25], 2);
+        ctx.pending_samples = vec![0.25];
+
+        ctx.shared
+            .replay_gain_mode
+            .store(ReplayGainMode::Album as u32, Ordering::Release);
+        ctx.sync_replay_gain_mode();
+
+        let mut out = [0.0_f32; 2];
+        assert_eq!(ctx.shared.pcm_ring.pop_slice(&mut out, 2), 2);
+        assert!((out[0] - 0.5).abs() < 1e-4, "left = {}", out[0]);
+        assert!((out[1] + 0.5).abs() < 1e-4, "right = {}", out[1]);
+        assert!(
+            (ctx.pending_samples[0] - 0.5).abs() < 1e-4,
+            "pending = {}",
+            ctx.pending_samples[0]
+        );
+        assert_eq!(ctx.replay_gain_mode, ReplayGainMode::Album);
+
+        // The next tick is a no-op; buffered audio must not be rescaled twice.
+        ctx.sync_replay_gain_mode();
+        assert!((ctx.pending_samples[0] - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn replay_gain_change_leaves_previous_track_ring_audio_alone() {
+        let mut ctx = test_worker_context();
+        ctx.replay_gain = ReplayGainValues {
+            track_gain: Some(-6.020_6), // 0.5 linear
+            track_peak: Some(1.0),
+            album_gain: Some(0.0), // 1.0 linear
+            album_peak: Some(1.0),
+        };
+        ctx.replay_gain_mode = ReplayGainMode::Track;
+        ctx.shared
+            .replay_gain_mode
+            .store(ReplayGainMode::Track as u32, Ordering::Release);
+        ctx.shared.pcm_ring.push_slice(&[0.25, -0.25], 2);
+        // A track boundary left this audio behind; one ratio cannot correct it.
+        ctx.ring_may_hold_previous_track = true;
+        ctx.frames_since_track_boundary = 0;
+
+        ctx.shared
+            .replay_gain_mode
+            .store(ReplayGainMode::Album as u32, Ordering::Release);
+        ctx.sync_replay_gain_mode();
+
+        let mut out = [0.0_f32; 2];
+        assert_eq!(ctx.shared.pcm_ring.pop_slice(&mut out, 2), 2);
+        assert!(
+            (out[0] - 0.25).abs() < 1e-6,
+            "ring audio from the previous track was rescaled: {}",
+            out[0]
+        );
+        assert!((out[1] + 0.25).abs() < 1e-6);
+    }
 
     /// Generates a valid 16-bit PCM WAV file containing a sine wave for real symphonia tests.
     fn write_test_wav(

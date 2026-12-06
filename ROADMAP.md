@@ -50,13 +50,14 @@ Objetivo: eliminar cuellos de botella en librerías grandes, limpiar código mue
 - **Criterio de terminado:** crear, editar, reordenar y borrar playlists persiste en `.m3u8` en disco; tests Rust de lectura/escritura preservando `#EXTINF` + `npm test` en verde.
 - **Implementado:** las listas propias viven en `<Music>/Dafhi/Playlists/Dafhi/*.m3u8` (subcarpeta gestionada, excluida del listado de playlists de la biblioteca). CRUD IPC `create_playlist` / `set_playlist_tracks` / `rename_playlist` / `delete_playlist` con escritura atómica, nombres saneados y validación de ruta; `#EXTINF` y cabeceras se preservan al reescribir. La vista Listas gana renombrado inline; el undo del borrado reescribe el archivo. La migración desde `localStorage` corre una vez y encoge la clave tras cada lista volcada (una interrupción no duplica), preservando `createdAt` para no alterar el orden; las escrituras por lista se serializan y delete/rename esperan a la cola. Tests en `db/tests.rs` cubren round-trip con `created_at`, `#EXTINF`, nombres duplicados/seguros y rename/delete.
 
-### 1.5 Cierre de `shortcut:` de audio
+### 1.5 Cierre de `shortcut:` de audio — ✅ Hecho
 - **Objetivo:** cerrar las dos limitaciones conocidas del motor de audio.
-- **Archivos clave:** `src-tauri/src/audio/resampler.rs`, `src-tauri/src/audio/mod.rs`.
+- **Archivos clave:** `src-tauri/src/audio/resampler.rs`, `src-tauri/src/audio/mod.rs`, `src-tauri/src/audio/ring_buffer.rs`.
 - **Pasos:**
   1. Añadir filtro pasa-bajos anti-aliasing simple antes de decimar en `resampler.rs` (evita aliasing audible al bajar Hi-Res 96/192 kHz → 48 kHz).
   2. Al cambiar el modo de ReplayGain, aplicar ganancia en tiempo real o drenar/re-aplicar sin esperar los ~2.7 s del prefill del ring buffer.
 - **Criterio de terminado:** tests unitarios en `resampler.rs` y `audio/mod.rs` cubriendo decimación Hi-Res y cambio inmediato de ReplayGain.
+- **Implementado:** filtro Butterworth de 4º orden (dos biquads, corte a `0.45·dst`) solo cuando `src_rate > dst_rate`, con estado por canal, reset en seek/reconfigure y saneado de NaN/Inf para no envenenar la recursión. El worker sincroniza el modo ReplayGain una vez por tick y reescala ring/pending por el ratio `nuevo/viejo`; el lookahead de un crossfade se corrige con el ratio de su propia pista y todos los pumps usan el modo ya sincronizado, sin doble aplicación. Límite conocido: durante un crossfade o durante los ~2.7 s posteriores a un cambio de pista, el audio ya encolado conserva la ganancia anterior (escalarlo con el ratio del tema actual aplicaría mal la ganancia al otro tema). Tests: passband 1 kHz + rechazo del alias de 40 kHz, supervivencia a NaN/Inf, reescalado inmediato sin doble aplicación y ring de pista anterior intacto.
 
 ### 1.6 Release Android firmado + actualizador in-app (Desktop + Android)
 - **Objetivo:** dejar de distribuir builds `debug` en Android y actualizar Dafhi desde la propia app sin entrar manualmente a GitHub Releases.

@@ -93,6 +93,23 @@ impl PcmRingBuffer {
         to_read
     }
 
+    /// Producer side: scales every buffered, not-yet-consumed sample by `factor`.
+    /// Called by the producer thread only, so no concurrent push can land mid-scan; a
+    /// concurrent consumer sees each slot either pre- or post-scale, never torn.
+    pub fn scale_unread(&self, factor: f32) {
+        if !factor.is_finite() || (factor - 1.0).abs() <= f32::EPSILON {
+            return;
+        }
+        let read = self.read_pos.load(Ordering::Acquire);
+        let write = self.write_pos.load(Ordering::Acquire);
+        let len = write.wrapping_sub(read);
+        for i in 0..len {
+            let idx = read.wrapping_add(i) & self.mask;
+            let sample = f32::from_bits(self.buf[idx].load(Ordering::Relaxed));
+            self.buf[idx].store((sample * factor).to_bits(), Ordering::Relaxed);
+        }
+    }
+
     /// Requests the consumer to discard all currently buffered samples up to the current write cursor.
     /// If `consumer_active` is false (no output stream running), clears immediately.
     pub fn request_flush(&self, consumer_active: bool) {
