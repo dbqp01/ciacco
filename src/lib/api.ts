@@ -7,6 +7,7 @@ import type {
     Album,
     AppSettings,
     ArtistInfo,
+    CustomPlaylist,
     DirectoryListing,
     EqSettings,
     Folder,
@@ -184,7 +185,15 @@ export async function getTracks(search?: string): Promise<Track[]> {
 
 export async function getLibrarySnapshot(): Promise<LibrarySnapshot> {
     if (!isTauriRuntime()) {
-        return { folders: [], tracks: [], albums: [], artists: [], genres: [], playlists: [] };
+        return {
+            folders: [],
+            tracks: [],
+            albums: [],
+            artists: [],
+            genres: [],
+            playlists: [],
+            customPlaylists: [],
+        };
     }
     return invoke<LibrarySnapshot>('get_library_snapshot');
 }
@@ -197,6 +206,26 @@ export async function getPlaylists(): Promise<Playlist[]> {
 export async function getPlaylistEntries(path: string): Promise<string[]> {
     if (!isTauriRuntime()) return [];
     return invoke<string[]>('get_playlist_entries', { path });
+}
+
+export async function createPlaylist(
+    name: string,
+    trackPaths: string[],
+    createdAt?: number,
+): Promise<CustomPlaylist> {
+    return invoke<CustomPlaylist>('create_playlist', { name, trackPaths, createdAt });
+}
+
+export async function setPlaylistTracks(path: string, trackPaths: string[]): Promise<void> {
+    return invoke<void>('set_playlist_tracks', { path, trackPaths });
+}
+
+export async function renamePlaylist(path: string, name: string): Promise<CustomPlaylist> {
+    return invoke<CustomPlaylist>('rename_playlist', { path, name });
+}
+
+export async function deletePlaylist(path: string): Promise<void> {
+    return invoke<void>('delete_playlist', { path });
 }
 
 export async function setTrackRating(trackId: number, rating: number): Promise<void> {

@@ -272,7 +272,7 @@
                                                 <DropdownMenu.Item
                                                     class="dafhi-menu-item truncate"
                                                     onSelect={() => {
-                                                        appStore.addTrackToCustomPlaylist(
+                                                        void appStore.addTrackToCustomPlaylist(
                                                             pl.id,
                                                             track.id,
                                                         );

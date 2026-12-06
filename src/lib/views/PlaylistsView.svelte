@@ -1,6 +1,15 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
-    import { ArrowLeft, ChevronRight, ListMusic, Play, Plus, Shuffle, Trash2 } from 'lucide-svelte';
+    import {
+        ArrowLeft,
+        ChevronRight,
+        ListMusic,
+        Pencil,
+        Play,
+        Plus,
+        Shuffle,
+        Trash2,
+    } from 'lucide-svelte';
     import { untrack } from 'svelte';
     import { onDestroy } from 'svelte';
     import { formatTrackArtist, getPlaylistEntries } from '../api';
@@ -16,6 +25,8 @@
     let pickerQueryDebounced = $state('');
     let showTrackPicker = $state(false);
     let mobileDetailOpen = $state(false);
+    let renamingPlaylistId = $state<string | null>(null);
+    let renameDraft = $state('');
 
     // Backend (.m3u) playlists are read on demand and never edited in place.
     let backendPath = $state<string | null>(null);
@@ -80,9 +91,9 @@
         }
     }
 
-    function importBackend(): void {
+    async function importBackend(): Promise<void> {
         if (!selectedBackend) return;
-        const created = appStore.createCustomPlaylistFromPaths(
+        const created = await appStore.createCustomPlaylistFromPaths(
             selectedBackend.name,
             backendTracks.map((t) => t.path),
         );
@@ -130,21 +141,43 @@
 
     function handleCreate(e: Event) {
         e.preventDefault();
-        if (!newPlaylistName.trim()) return;
-        appStore.createCustomPlaylist(newPlaylistName);
+        const name = newPlaylistName.trim();
+        if (!name) return;
         newPlaylistName = '';
+        void appStore.createCustomPlaylist(name);
     }
 
     function handleDeletePlaylist(pl: CustomPlaylist): void {
         const index = appStore.customPlaylists.findIndex((p) => p.id === pl.id);
         if (index < 0) return;
         const wasSelected = appStore.selectedPlaylistId === pl.id;
-        appStore.deleteCustomPlaylist(pl.id);
+        void appStore.deleteCustomPlaylist(pl.id);
         appStore.showToast(
             `Lista "${pl.name}" eliminada`,
-            { label: 'Deshacer', run: () => appStore.restoreCustomPlaylist(pl, index, wasSelected) },
+            {
+                label: 'Deshacer',
+                run: () => void appStore.restoreCustomPlaylist(pl, index, wasSelected),
+            },
             5000,
         );
+    }
+
+    function beginRename(pl: CustomPlaylist): void {
+        renamingPlaylistId = pl.id;
+        renameDraft = pl.name;
+    }
+
+    function commitRename(): void {
+        const playlist = appStore.customPlaylists.find((p) => p.id === renamingPlaylistId);
+        const name = renameDraft.trim();
+        renamingPlaylistId = null;
+        if (!playlist || !name || name === playlist.name) return;
+        void appStore.renameCustomPlaylist(playlist.id, name);
+    }
+
+    function focusRenameInput(node: HTMLInputElement): void {
+        node.focus();
+        node.select();
     }
 
     // A saved queue can hold thousands of tracks: render only the visible rows.
@@ -291,7 +324,21 @@
             </div>
             <div class="detail-header">
                 <div>
-                    <h2>{selectedBackend?.name ?? selectedCustom?.name}</h2>
+                    {#if selectedCustom && renamingPlaylistId === selectedCustom.id}
+                        <input
+                            class="rename-input"
+                            aria-label="Nombre de la lista"
+                            bind:value={renameDraft}
+                            use:focusRenameInput
+                            onkeydown={(e) => {
+                                if (e.key === 'Enter') commitRename();
+                                if (e.key === 'Escape') renamingPlaylistId = null;
+                            }}
+                            onblur={commitRename}
+                        />
+                    {:else}
+                        <h2>{selectedBackend?.name ?? selectedCustom?.name}</h2>
+                    {/if}
                     <p class="sub">
                         {#if selectedBackend}
                             {backendTracks.length}
@@ -306,7 +353,7 @@
                 <div class="detail-actions">
                     {#if selectedBackend}
                         {#if backendTracks.length > 0}
-                            <button class="secondary-btn" onclick={importBackend}>
+                            <button class="secondary-btn" onclick={() => void importBackend()}>
                                 <Plus size={13} />
                                 <span>Importar</span>
                             </button>
@@ -327,6 +374,14 @@
                             </button>
                         {/if}
                     {:else if selectedCustom}
+                        <button
+                            class="rename-icon"
+                            title="Renombrar lista"
+                            aria-label="Renombrar lista"
+                            onclick={() => beginRename(selectedCustom)}
+                        >
+                            <Pencil size={13} />
+                        </button>
                         <button
                             class="secondary-btn"
                             onclick={() => {
@@ -381,7 +436,7 @@
                                     <button
                                         class="add-track-btn"
                                         onclick={() =>
-                                            appStore.addTrackToCustomPlaylist(
+                                            void appStore.addTrackToCustomPlaylist(
                                                 selectedCustom.id,
                                                 track.id,
                                             )}
@@ -424,7 +479,7 @@
                                     onRemove={selectedBackend
                                         ? undefined
                                         : () =>
-                                              appStore.removeTrackFromCustomPlaylist(
+                                              void appStore.removeTrackFromCustomPlaylist(
                                                   selectedCustom!.id,
                                                   track.id,
                                               )}
@@ -643,7 +698,8 @@
         font-weight: 500;
     }
 
-    .shuffle-icon {
+    .shuffle-icon,
+    .rename-icon {
         width: 28px;
         height: 28px;
         border-radius: 50%;
@@ -652,9 +708,23 @@
         color: var(--text-secondary);
     }
 
-    .shuffle-icon:hover {
+    .shuffle-icon:hover,
+    .rename-icon:hover {
         background: var(--bg-hover);
         color: var(--text-primary);
+    }
+
+    .rename-input {
+        max-width: 100%;
+        padding: 2px 8px;
+        border: 1px solid var(--accent-text);
+        border-radius: var(--radius-sm);
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        font-size: 20px;
+        font-weight: 300;
+        letter-spacing: -0.015em;
+        outline: none;
     }
 
     .picker-panel {

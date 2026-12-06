@@ -131,7 +131,7 @@
 
     function handleAddToPlaylist(playlistId: string, playlistName: string) {
         if (!track) return;
-        appStore.addTrackToCustomPlaylist(playlistId, track.id);
+        void appStore.addTrackToCustomPlaylist(playlistId, track.id);
         close();
         appStore.showToast(`Agregada a "${playlistName}"`);
     }

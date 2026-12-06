@@ -120,6 +120,18 @@ pub struct Playlist {
     pub track_count: u32,
 }
 
+/// A playlist the app owns and edits as an `.m3u8` file on disk.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomPlaylist {
+    pub name: String,
+    /// The file path doubles as the renderer's stable playlist id.
+    #[serde(rename = "id")]
+    pub path: String,
+    pub track_paths: Vec<String>,
+    pub created_at: i64,
+}
+
 /// One library read shared by every collection view: folders, tracks, playlists
 /// and the album/artist/genre lists derived from that same `Vec<Track>`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -131,6 +143,7 @@ pub struct LibrarySnapshot {
     pub artists: Vec<Artist>,
     pub genres: Vec<Genre>,
     pub playlists: Vec<Playlist>,
+    pub custom_playlists: Vec<CustomPlaylist>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

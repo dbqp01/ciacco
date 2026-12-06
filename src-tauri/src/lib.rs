@@ -53,8 +53,8 @@ use crate::audio::AudioEngine;
 use crate::db::{Database, Indexer};
 use crate::integrations::Integrations;
 use crate::models::{
-    AppSettings, ArtistInfo, DirectoryEntry, DirectoryListing, EqSettings, Folder, LibrarySnapshot,
-    LyricsResult, PlaybackProgress, PlaybackState, Playlist, Track,
+    AppSettings, ArtistInfo, CustomPlaylist, DirectoryEntry, DirectoryListing, EqSettings, Folder,
+    LibrarySnapshot, LyricsResult, PlaybackProgress, PlaybackState, Playlist, Track,
 };
 
 pub struct AppState {
@@ -125,6 +125,55 @@ async fn get_playlist_entries(
 ) -> Result<Vec<String>, String> {
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || db.get_playlist_entries(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn create_playlist(
+    state: State<'_, AppState>,
+    name: String,
+    track_paths: Vec<String>,
+    created_at: Option<i64>,
+) -> Result<CustomPlaylist, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.create_custom_playlist(&name, &track_paths, created_at))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_playlist_tracks(
+    state: State<'_, AppState>,
+    path: String,
+    track_paths: Vec<String>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.set_custom_playlist_tracks(&path, &track_paths))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn rename_playlist(
+    state: State<'_, AppState>,
+    path: String,
+    name: String,
+) -> Result<CustomPlaylist, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.rename_custom_playlist(&path, &name))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_playlist(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.delete_custom_playlist(&path))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
@@ -916,6 +965,10 @@ pub fn run() {
             get_library_snapshot,
             get_playlists,
             get_playlist_entries,
+            create_playlist,
+            set_playlist_tracks,
+            rename_playlist,
+            delete_playlist,
             set_track_rating,
             set_track_love,
             record_track_play,

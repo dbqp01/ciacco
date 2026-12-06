@@ -23,7 +23,9 @@ use crate::db::schema::{
     initialize_database, is_path_under_folder, parse_delimited, safe_path,
     trim_trailing_path_separators, PER_TRACK_ART_PREFIX,
 };
-use crate::models::{Album, AppSettings, Artist, Folder, Genre, LibrarySnapshot, Playlist, Track};
+use crate::models::{
+    Album, AppSettings, Artist, CustomPlaylist, Folder, Genre, LibrarySnapshot, Playlist, Track,
+};
 
 pub use crate::db::indexer::Indexer;
 
@@ -809,6 +811,7 @@ impl Database {
         let genres = Self::genres_from_tracks(&tracks);
         let folders = self.get_folders()?;
         let playlists = self.get_playlists()?;
+        let custom_playlists = self.get_custom_playlists()?;
         Ok(LibrarySnapshot {
             folders,
             tracks,
@@ -816,6 +819,7 @@ impl Database {
             artists,
             genres,
             playlists,
+            custom_playlists,
         })
     }
 
@@ -1046,6 +1050,31 @@ impl Database {
 
     pub fn get_playlists(&self) -> DbResult<Vec<Playlist>> {
         playlists::list_playlists(&self.playlists_dir)
+    }
+
+    pub fn get_custom_playlists(&self) -> DbResult<Vec<CustomPlaylist>> {
+        playlists::list_custom_playlists(&self.playlists_dir)
+    }
+
+    pub fn create_custom_playlist(
+        &self,
+        name: &str,
+        track_paths: &[String],
+        created_at: Option<i64>,
+    ) -> DbResult<CustomPlaylist> {
+        playlists::create_custom_playlist(&self.playlists_dir, name, track_paths, created_at)
+    }
+
+    pub fn set_custom_playlist_tracks(&self, path: &str, track_paths: &[String]) -> DbResult<()> {
+        playlists::set_custom_playlist_tracks(&self.playlists_dir, path, track_paths)
+    }
+
+    pub fn rename_custom_playlist(&self, path: &str, name: &str) -> DbResult<CustomPlaylist> {
+        playlists::rename_custom_playlist(&self.playlists_dir, path, name)
+    }
+
+    pub fn delete_custom_playlist(&self, path: &str) -> DbResult<()> {
+        playlists::delete_custom_playlist(&self.playlists_dir, path)
     }
 
     /// Reads the track entries of one playlist. Restricted to playlist files inside the

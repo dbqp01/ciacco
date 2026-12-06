@@ -386,6 +386,166 @@ fn get_playlist_entries_rejects_paths_outside_the_playlists_folder() {
 }
 
 #[test]
+fn custom_playlists_round_trip_through_m3u8_files() {
+    let tmp = unique_temp_dir("custom_playlists");
+    let playlists_dir = tmp.join("Playlists");
+    let db = Database::open_in_memory(tmp.clone(), playlists_dir.clone()).expect("open mem db");
+
+    let created = db
+        .create_custom_playlist(
+            "Road trip",
+            &[
+                r"C:\Music\a.flac".to_string(),
+                r"C:\Music\b.flac".to_string(),
+            ],
+            Some(1_700_000_000_000),
+        )
+        .expect("create custom playlist");
+    assert!(created.path.ends_with("Road trip.m3u8"));
+    assert!(std::path::Path::new(&created.path).is_file());
+    assert_eq!(created.track_paths.len(), 2);
+    // A supplied creation time (page migration, undo) survives the first write.
+    assert_eq!(created.created_at, 1_700_000_000_000);
+
+    let listed = db.get_custom_playlists().expect("list custom playlists");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "Road trip");
+    assert_eq!(listed[0].track_paths, created.track_paths);
+
+    // The atomic rewrite must not turn an edit into a new creation time.
+    let created_at = listed[0].created_at;
+    db.set_custom_playlist_tracks(&created.path, &[r"C:\Music\b.flac".to_string()])
+        .expect("rewrite custom playlist");
+    assert_eq!(
+        db.get_custom_playlists().expect("list")[0].created_at,
+        created_at
+    );
+
+    // Scanned library playlists exclude the app-managed folder.
+    assert!(db.get_playlists().expect("library playlists").is_empty());
+
+    // The snapshot carries the same lists.
+    assert_eq!(
+        db.get_library_snapshot()
+            .expect("snapshot")
+            .custom_playlists
+            .len(),
+        1
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn rewriting_a_custom_playlist_preserves_extinf_and_header_comments() {
+    let tmp = unique_temp_dir("custom_playlist_rewrite");
+    let playlists_dir = tmp.join("Playlists");
+    let db = Database::open_in_memory(tmp.clone(), playlists_dir.clone()).expect("open mem db");
+    let dir = crate::db::playlists::custom_playlists_dir(&playlists_dir);
+    fs::create_dir_all(&dir).expect("create custom dir");
+    let path = dir.join("Mix.m3u8");
+    fs::write(
+        &path,
+        "#EXTM3U\r\n#PLAYLIST:Mix\r\n#EXTINF:123,A\r\nC:\\Music\\a.flac\r\n#EXTINF:456,B\r\nC:\\Music\\b.flac\r\n",
+    )
+    .expect("write playlist");
+
+    db.set_custom_playlist_tracks(
+        &path.to_string_lossy(),
+        &[
+            r"C:\Music\b.flac".to_string(),
+            r"C:\Music\c.flac".to_string(),
+        ],
+    )
+    .expect("rewrite playlist");
+
+    let content = fs::read_to_string(&path).expect("read rewritten playlist");
+    assert!(content.contains("#PLAYLIST:Mix"));
+    let extinf_b = content.find("#EXTINF:456,B").expect("kept EXTINF for b");
+    let track_b = content.find(r"C:\Music\b.flac").expect("b present");
+    assert!(extinf_b < track_b);
+    assert!(!content.contains("#EXTINF:123,A"));
+    assert!(content.contains(r"C:\Music\c.flac"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn custom_playlist_names_are_sanitized_and_duplicates_get_a_suffix() {
+    let tmp = unique_temp_dir("custom_playlist_names");
+    let playlists_dir = tmp.join("Playlists");
+    let db = Database::open_in_memory(tmp.clone(), playlists_dir.clone()).expect("open mem db");
+
+    let first = db
+        .create_custom_playlist("Rock/Pop: hits?", &[], None)
+        .expect("create");
+    assert_eq!(first.name, "Rock-Pop- hits-");
+    let second = db
+        .create_custom_playlist("Rock/Pop: hits?", &[], None)
+        .expect("create duplicate");
+    assert_ne!(first.path, second.path);
+    assert!(second.path.ends_with("Rock-Pop- hits- (2).m3u8"));
+    assert!(db.create_custom_playlist("   ", &[], None).is_err());
+
+    // Paths outside the app-managed folder are rejected.
+    let outside = tmp.join("evil.m3u8");
+    assert!(db
+        .set_custom_playlist_tracks(&outside.to_string_lossy(), &[])
+        .is_err());
+    assert!(db
+        .delete_custom_playlist(&outside.to_string_lossy())
+        .is_err());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn renames_and_deletes_custom_playlists() {
+    let tmp = unique_temp_dir("custom_playlist_rename");
+    let playlists_dir = tmp.join("Playlists");
+    let db = Database::open_in_memory(tmp.clone(), playlists_dir.clone()).expect("open mem db");
+
+    let created = db
+        .create_custom_playlist("Old", &[r"C:\Music\a.flac".to_string()], None)
+        .expect("create");
+    // Renaming to the current name must not produce an "Old (2)" copy.
+    let same = db
+        .rename_custom_playlist(&created.path, "Old")
+        .expect("same-name rename");
+    assert_eq!(same.path, created.path);
+
+    let renamed = db
+        .rename_custom_playlist(&created.path, "New name")
+        .expect("rename");
+    assert_eq!(renamed.name, "New name");
+    assert!(!std::path::Path::new(&created.path).exists());
+    assert_eq!(renamed.track_paths, created.track_paths);
+
+    db.delete_custom_playlist(&renamed.path).expect("delete");
+    assert!(db.get_custom_playlists().expect("list").is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn custom_playlist_json_uses_id_for_the_file_path() {
+    // The IPC contract compiles even when the wire names drift, so pin the shape here.
+    let playlist = crate::models::CustomPlaylist {
+        name: "Mix".to_string(),
+        path: r"C:\Music\Dafhi\Playlists\Dafhi\Mix.m3u8".to_string(),
+        track_paths: vec![r"C:\Music\a.flac".to_string()],
+        created_at: 42,
+    };
+    let json = serde_json::to_value(&playlist).expect("serialize playlist");
+    assert_eq!(json["id"], serde_json::json!(playlist.path));
+    assert!(json.get("path").is_none());
+    assert_eq!(
+        json["trackPaths"][0],
+        serde_json::json!(playlist.track_paths[0])
+    );
+}
+
+#[test]
 fn persists_and_restores_settings() {
     let tmp = unique_temp_dir("settings");
     let db = Database::open_at(tmp.clone()).expect("open db");

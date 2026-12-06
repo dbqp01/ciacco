@@ -3,6 +3,10 @@ import { flushSync } from 'svelte';
 import {
     addFolder,
     clearDiscordPresenceCmd,
+    createPlaylist as createPlaylistCmd,
+    deletePlaylist as deletePlaylistCmd,
+    renamePlaylist as renamePlaylistCmd,
+    setPlaylistTracks as setPlaylistTracksCmd,
     updateTrayCmd,
     extractAccentColorCmd,
     getArtistInfoCmd,
@@ -13,6 +17,7 @@ import {
     getMostPlayedCmd,
     getPlaybackProgressCmd,
     getPlaybackStateCmd,
+    getPlaylistEntries,
     getRecentlyPlayedCmd,
     getSettingsCmd,
     indexLibrary,
@@ -899,23 +904,27 @@ class AppStore {
     }
 
     async loadLibrary(): Promise<void> {
+        const load = ++this.libraryLoadSeq;
+        const playlistDiskVersion = this.playlistDiskVersion;
         this.isLoadingLibrary = true;
         this.errorMessage = null;
         try {
             const snapshot = await getLibrarySnapshot();
+            // A newer load or a playlist mutation superseded this snapshot.
+            if (load !== this.libraryLoadSeq) return;
             this.folders = snapshot.folders;
             this.tracks = snapshot.tracks;
             this.rebuildTrackSearchIndex();
-            if (snapshot.tracks.length > 0) this.migrateCustomPlaylists();
             this.albums = snapshot.albums;
             this.artists = snapshot.artists;
             this.genres = snapshot.genres;
             this.backendPlaylists = snapshot.playlists;
+            await this.syncCustomPlaylists(snapshot.customPlaylists, playlistDiskVersion);
             await this.refreshHomeData();
         } catch (err) {
             this.errorMessage = err instanceof Error ? err.message : String(err);
         } finally {
-            this.isLoadingLibrary = false;
+            if (load === this.libraryLoadSeq) this.isLoadingLibrary = false;
         }
     }
 
@@ -932,22 +941,100 @@ class AppStore {
         this.trackSearchText = index;
     }
 
+    private async syncCustomPlaylists(
+        fromDisk: CustomPlaylist[],
+        diskVersion: number,
+    ): Promise<void> {
+        if (!isTauriRuntime()) {
+            if (this.tracks.length > 0) this.migrateLegacyCustomPlaylistIds();
+            return;
+        }
+        // The snapshot was read before any mutation that landed while it was in flight.
+        if (diskVersion === this.playlistDiskVersion) {
+            this.customPlaylists = fromDisk;
+        }
+        await this.migrateCustomPlaylistsToDisk();
+    }
+
     // Older builds stored volatile TrackIDs, which a rescan can renumber. Resolve them to
     // stable paths now that the library is loaded, dropping only files that are really gone.
-    private migrateCustomPlaylists(): void {
+    private migrateLegacyCustomPlaylistIds(): void {
         if (!this.customPlaylists.some((p) => !Array.isArray(p.trackPaths))) return;
-        const pathById = new Map(this.tracks.map((t) => [t.id, t.path]));
         this.customPlaylists = this.customPlaylists.map((p) => {
             if (Array.isArray(p.trackPaths)) return p;
-            const legacyIds = (p as CustomPlaylist & { trackIds?: number[] }).trackIds ?? [];
-            const trackPaths: string[] = [];
-            for (const id of legacyIds) {
-                const path = pathById.get(id);
-                if (path) trackPaths.push(path);
-            }
-            return { id: p.id, name: p.name, trackPaths, createdAt: p.createdAt };
+            return { ...p, trackPaths: this.resolveLegacyTrackIds(p) };
         });
         saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+    }
+
+    // One-time move from localStorage to `.m3u8` files. The key shrinks after each list
+    // lands, so an interrupted migration retries only what is missing.
+    private async migrateCustomPlaylistsToDisk(): Promise<void> {
+        const legacy = loadStoredJson<CustomPlaylist[]>(CUSTOM_PLAYLISTS_KEY, []);
+        if (!Array.isArray(legacy) || legacy.length === 0) return;
+        // Mirrors the Rust sanitizer so a retry matches the file it already wrote.
+        const diskName = (raw: string) => {
+            let clean = raw
+                .trim()
+                .replace(/[<>:"/\\|?*\u0000-\u001F\u007F-\u009F]/g, '-');
+            while (clean.endsWith('.') || clean.endsWith(' ')) clean = clean.slice(0, -1);
+            clean = clean.trim();
+            return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(clean) ? `_${clean}` : clean;
+        };
+        let pending = [...legacy];
+        const forget = (playlist: CustomPlaylist) => {
+            pending = pending.filter((entry) => entry !== playlist);
+            if (typeof localStorage === 'undefined') return;
+            if (pending.length === 0) {
+                localStorage.removeItem(CUSTOM_PLAYLISTS_KEY);
+            } else {
+                saveStoredJson(CUSTOM_PLAYLISTS_KEY, pending);
+            }
+        };
+        for (const playlist of legacy) {
+            const name = typeof playlist?.name === 'string' ? playlist.name.trim() : '';
+            if (!name) {
+                forget(playlist);
+                continue;
+            }
+            const hasPaths = Array.isArray(playlist.trackPaths);
+            // TrackIDs need the library loaded; without it they would all resolve to [].
+            if (!hasPaths && this.tracks.length === 0) continue;
+            const trackPaths = hasPaths
+                ? playlist.trackPaths.filter((path) => typeof path === 'string')
+                : this.resolveLegacyTrackIds(playlist);
+            const alreadyThere = this.customPlaylists.some(
+                (p) =>
+                    p.name === diskName(name) &&
+                    p.trackPaths.length === trackPaths.length &&
+                    p.trackPaths.every((path, i) => path === trackPaths[i]),
+            );
+            if (alreadyThere) {
+                forget(playlist);
+                continue;
+            }
+            this.playlistDiskVersion++;
+            try {
+                const createdAt =
+                    typeof playlist.createdAt === 'number' ? playlist.createdAt : undefined;
+                const created = await createPlaylistCmd(name, trackPaths, createdAt);
+                // Append: legacy lists predate the disk ones, so newest-first survives.
+                this.customPlaylists = [...this.customPlaylists, created];
+                forget(playlist);
+            } catch {
+                // Leave it in the key so the next launch retries this list.
+            } finally {
+                this.playlistDiskVersion++;
+            }
+        }
+    }
+
+    private resolveLegacyTrackIds(playlist: CustomPlaylist): string[] {
+        const legacyIds = (playlist as CustomPlaylist & { trackIds?: number[] }).trackIds ?? [];
+        const pathById = new Map(this.tracks.map((t) => [t.id, t.path]));
+        return legacyIds
+            .map((id) => pathById.get(id))
+            .filter((path): path is string => Boolean(path));
     }
 
     async addMusicFolder(path: string): Promise<Folder | null> {
@@ -1271,29 +1358,16 @@ class AppStore {
         this.preloadNextIfNeeded();
     }
 
-    saveQueueAsPlaylist(name?: string): CustomPlaylist | null {
+    async saveQueueAsPlaylist(name?: string): Promise<CustomPlaylist | null> {
         if (this.playback.queue.length === 0) return null;
         const label =
             name?.trim() ||
             `Queue ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
-        const uniquePaths: string[] = [];
-        const seen = new Set<string>();
-        for (const t of this.playback.queue) {
-            if (t.path && !seen.has(t.path)) {
-                seen.add(t.path);
-                uniquePaths.push(t.path);
-            }
+        const uniquePaths = [...new Set(this.playback.queue.map((t) => t.path).filter(Boolean))];
+        const created = await this.createPlaylistRecord(label, uniquePaths);
+        if (created) {
+            this.showToast(`Guardada "${created.name}" (${created.trackPaths.length} canciones)`);
         }
-        const created: CustomPlaylist = {
-            id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            name: label,
-            trackPaths: uniquePaths,
-            createdAt: Date.now(),
-        };
-        this.customPlaylists = [created, ...this.customPlaylists];
-        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
-        this.selectedPlaylistId = created.id;
-        this.showToast(`Guardada "${label}" (${uniquePaths.length} canciones)`);
         return created;
     }
 
@@ -2142,27 +2216,48 @@ class AppStore {
     }
 
     // --- Custom Playlists ---
+    // On desktop each list is an editable `.m3u8` file; the web preview keeps the
+    // old localStorage behavior so `npm run dev` still works without a backend.
 
-    createCustomPlaylist(name: string): CustomPlaylist | null {
-        const trimmed = name.trim();
-        if (!trimmed) return null;
-        const created: CustomPlaylist = {
-            id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            name: trimmed,
-            trackPaths: [],
-            createdAt: Date.now(),
-        };
-        this.customPlaylists = [created, ...this.customPlaylists];
-        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
-        this.selectedPlaylistId = created.id;
-        return created;
+    private playlistWrites = new Map<string, Promise<void>>();
+    private renamingPlaylists = new Set<string>();
+    // Bumped on both sides of every disk mutation; loadLibrary drops snapshots that raced one.
+    private playlistDiskVersion = 0;
+    private libraryLoadSeq = 0;
+
+    // A queued track write would recreate a deleted file or target the old path after a
+    // rename, so both mutations wait for that playlist's queue to settle.
+    private async waitForPlaylistWrites(id: string): Promise<void> {
+        while (this.playlistWrites.has(id)) {
+            await this.playlistWrites.get(id)?.catch(() => {});
+        }
     }
 
-    /** Creates a custom playlist from resolved library paths (used to import `.m3u` lists). */
-    createCustomPlaylistFromPaths(name: string, paths: string[]): CustomPlaylist | null {
+    private persistCustomPlaylistsLocally(): void {
+        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+    }
+
+    private async createPlaylistRecord(
+        name: string,
+        trackPaths: string[],
+    ): Promise<CustomPlaylist | null> {
         const trimmed = name.trim();
-        const uniquePaths = [...new Set(paths.filter((path) => path))];
-        if (!trimmed || uniquePaths.length === 0) return null;
+        const uniquePaths = [...new Set(trackPaths.filter((path) => path))];
+        if (!trimmed) return null;
+        if (isTauriRuntime()) {
+            this.playlistDiskVersion++;
+            try {
+                const created = await createPlaylistCmd(trimmed, uniquePaths);
+                this.customPlaylists = [created, ...this.customPlaylists];
+                this.selectedPlaylistId = created.id;
+                return created;
+            } catch {
+                this.showToast('No se pudo guardar la lista en disco');
+                return null;
+            } finally {
+                this.playlistDiskVersion++;
+            }
+        }
         const created: CustomPlaylist = {
             id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
             name: trimmed,
@@ -2170,49 +2265,203 @@ class AppStore {
             createdAt: Date.now(),
         };
         this.customPlaylists = [created, ...this.customPlaylists];
-        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+        this.persistCustomPlaylistsLocally();
         this.selectedPlaylistId = created.id;
-        this.showToast(`Importada "${trimmed}" (${uniquePaths.length} canciones)`);
         return created;
     }
 
-    deleteCustomPlaylist(id: string): void {
+    async createCustomPlaylist(name: string): Promise<CustomPlaylist | null> {
+        return this.createPlaylistRecord(name, []);
+    }
+
+    /** Creates a custom playlist from resolved library paths (used to import `.m3u` lists). */
+    async createCustomPlaylistFromPaths(
+        name: string,
+        paths: string[],
+    ): Promise<CustomPlaylist | null> {
+        const uniquePaths = [...new Set(paths.filter((path) => path))];
+        if (!name.trim() || uniquePaths.length === 0) return null;
+        const created = await this.createPlaylistRecord(name, uniquePaths);
+        if (created) {
+            this.showToast(
+                `Importada "${created.name}" (${created.trackPaths.length} canciones)`,
+            );
+        }
+        return created;
+    }
+
+    async deleteCustomPlaylist(id: string): Promise<void> {
+        const index = this.customPlaylists.findIndex((p) => p.id === id);
+        if (index < 0) return;
+        const removed = this.customPlaylists[index];
         this.customPlaylists = this.customPlaylists.filter((p) => p.id !== id);
-        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
         if (this.selectedPlaylistId === id) {
             this.selectedPlaylistId = this.customPlaylists[0]?.id ?? null;
         }
+        if (!isTauriRuntime()) {
+            this.persistCustomPlaylistsLocally();
+            return;
+        }
+        // Queue the deletion like a write so Undo waits for it instead of recreating
+        // the file while it still exists.
+        this.playlistDiskVersion++;
+        const pending = this.playlistWrites.get(id);
+        this.playlistWrites.delete(id);
+        const deletion = (pending ?? Promise.resolve())
+            .catch(() => {})
+            .then(() => deletePlaylistCmd(id));
+        this.playlistWrites.set(id, deletion);
+        try {
+            await deletion;
+        } catch {
+            let restore = removed;
+            try {
+                restore = { ...removed, trackPaths: await getPlaylistEntries(id) };
+            } catch {
+                // Keep the in-memory snapshot when the file cannot be read.
+            }
+            const lists = [...this.customPlaylists];
+            lists.splice(Math.min(index, lists.length), 0, restore);
+            this.customPlaylists = lists;
+            this.showToast('No se pudo borrar el archivo de la lista');
+        } finally {
+            if (this.playlistWrites.get(id) === deletion) this.playlistWrites.delete(id);
+            this.playlistDiskVersion++;
+        }
     }
 
-    restoreCustomPlaylist(playlist: CustomPlaylist, index: number, select: boolean): void {
+    async restoreCustomPlaylist(
+        playlist: CustomPlaylist,
+        index: number,
+        select: boolean,
+    ): Promise<void> {
         if (this.customPlaylists.some((p) => p.id === playlist.id)) return;
-        const restored = [...this.customPlaylists];
-        restored.splice(Math.min(index, restored.length), 0, playlist);
-        this.customPlaylists = restored;
-        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
-        if (select) this.selectedPlaylistId = playlist.id;
+        let restored = playlist;
+        if (isTauriRuntime()) {
+            this.playlistDiskVersion++;
+            try {
+                // Undo can fire while the deletion is still in flight.
+                await this.waitForPlaylistWrites(playlist.id);
+                // A failed deletion re-added the original; it is already restored.
+                if (this.customPlaylists.some((p) => p.id === playlist.id)) return;
+                restored = await createPlaylistCmd(
+                    playlist.name,
+                    playlist.trackPaths,
+                    playlist.createdAt,
+                );
+            } catch {
+                this.showToast('No se pudo restaurar la lista');
+                return;
+            } finally {
+                this.playlistDiskVersion++;
+            }
+        }
+        if (this.customPlaylists.some((p) => p.id === restored.id)) return;
+        const lists = [...this.customPlaylists];
+        lists.splice(Math.min(index, lists.length), 0, restored);
+        this.customPlaylists = lists;
+        if (!isTauriRuntime()) this.persistCustomPlaylistsLocally();
+        if (select) this.selectedPlaylistId = restored.id;
     }
 
-    addTrackToCustomPlaylist(playlistId: string, trackId: number): void {
+    async renameCustomPlaylist(id: string, name: string): Promise<void> {
+        const trimmed = name.trim();
+        const playlist = this.customPlaylists.find((p) => p.id === id);
+        if (!playlist || !trimmed || trimmed === playlist.name) return;
+        if (!isTauriRuntime()) {
+            this.customPlaylists = this.customPlaylists.map((p) =>
+                p.id === id ? { ...p, name: trimmed } : p,
+            );
+            this.persistCustomPlaylistsLocally();
+            return;
+        }
+        this.playlistDiskVersion++;
+        this.renamingPlaylists.add(id);
+        try {
+            await this.waitForPlaylistWrites(id);
+            const renamed = await renamePlaylistCmd(id, trimmed);
+            this.customPlaylists = this.customPlaylists.map((p) =>
+                p.id === id ? renamed : p,
+            );
+            if (this.selectedPlaylistId === id) this.selectedPlaylistId = renamed.id;
+        } catch {
+            this.showToast('No se pudo renombrar la lista');
+        } finally {
+            this.renamingPlaylists.delete(id);
+            this.playlistDiskVersion++;
+        }
+    }
+
+    async addTrackToCustomPlaylist(playlistId: string, trackId: number): Promise<void> {
+        // An edit during a rename would recreate the old file; drop the click.
+        if (this.renamingPlaylists.has(playlistId)) return;
         // Callers still pass a TrackID; store the stable path so a rescan cannot orphan it.
         const trackPath = this.tracks.find((t) => t.id === trackId)?.path;
-        if (!trackPath) return;
-        this.customPlaylists = this.customPlaylists.map((p) => {
-            if (p.id !== playlistId) return p;
-            if (p.trackPaths.includes(trackPath)) return p;
-            return { ...p, trackPaths: [...p.trackPaths, trackPath] };
-        });
-        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+        const playlist = this.customPlaylists.find((p) => p.id === playlistId);
+        if (!trackPath || !playlist || playlist.trackPaths.includes(trackPath)) return;
+        const trackPaths = [...playlist.trackPaths, trackPath];
+        this.customPlaylists = this.customPlaylists.map((p) =>
+            p.id === playlistId ? { ...p, trackPaths } : p,
+        );
+        await this.persistPlaylistTracks(playlist, trackPaths);
     }
 
-    removeTrackFromCustomPlaylist(playlistId: string, trackId: number): void {
+    async removeTrackFromCustomPlaylist(playlistId: string, trackId: number): Promise<void> {
+        if (this.renamingPlaylists.has(playlistId)) return;
         const trackPath = this.tracks.find((t) => t.id === trackId)?.path;
-        if (!trackPath) return;
-        this.customPlaylists = this.customPlaylists.map((p) => {
-            if (p.id !== playlistId) return p;
-            return { ...p, trackPaths: p.trackPaths.filter((path) => path !== trackPath) };
-        });
-        saveStoredJson(CUSTOM_PLAYLISTS_KEY, this.customPlaylists);
+        const playlist = this.customPlaylists.find((p) => p.id === playlistId);
+        if (!trackPath || !playlist) return;
+        const trackPaths = playlist.trackPaths.filter((path) => path !== trackPath);
+        if (trackPaths.length === playlist.trackPaths.length) return;
+        this.customPlaylists = this.customPlaylists.map((p) =>
+            p.id === playlistId ? { ...p, trackPaths } : p,
+        );
+        await this.persistPlaylistTracks(playlist, trackPaths);
+    }
+
+    private persistPlaylistTracks(
+        previous: CustomPlaylist,
+        trackPaths: string[],
+    ): Promise<void> {
+        if (!isTauriRuntime()) {
+            this.persistCustomPlaylistsLocally();
+            return Promise.resolve();
+        }
+        // Queue writes per playlist so rapid add/remove clicks land in order.
+        this.playlistDiskVersion++;
+        const id = previous.id;
+        const previousWrite = this.playlistWrites.get(id) ?? Promise.resolve();
+        let write: Promise<void>;
+        write = previousWrite
+            .catch(() => {
+                // The earlier write already reported its own failure.
+            })
+            .then(() => setPlaylistTracksCmd(id, trackPaths))
+            .catch(async () => {
+                // Roll back only when no newer edit is queued behind this write, and
+                // prefer the actual file contents over the optimistic snapshot.
+                if (this.playlistWrites.get(id) !== write) return;
+                try {
+                    const persisted = await getPlaylistEntries(id);
+                    // A newer edit queued during the read wins over the disk snapshot.
+                    if (this.playlistWrites.get(id) !== write) return;
+                    this.customPlaylists = this.customPlaylists.map((p) =>
+                        p.id === id ? { ...p, trackPaths: persisted } : p,
+                    );
+                } catch {
+                    if (this.playlistWrites.get(id) !== write) return;
+                    this.customPlaylists = this.customPlaylists.map((p) =>
+                        p.id === id ? previous : p,
+                    );
+                }
+                this.showToast('No se pudo guardar la lista en disco');
+            })
+            .finally(() => {
+                this.playlistDiskVersion++;
+                if (this.playlistWrites.get(id) === write) this.playlistWrites.delete(id);
+            });
+        this.playlistWrites.set(id, write);
+        return write;
     }
 
     // --- Settings ---

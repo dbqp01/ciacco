@@ -9,7 +9,7 @@
 
 Objetivo: eliminar cuellos de botella en librerías grandes, limpiar código muerto y dejar playlists portables en disco antes de construir DSP avanzado y sincronización.
 
-### 1.1 Una sola lectura SQLite en `loadLibrary()` (`audit #19`)
+### 1.1 Una sola lectura SQLite en `loadLibrary()` (`audit #19`) — ✅ Hecho
 - **Objetivo:** dejar de escanear la tabla `Track` 4 veces en cada arranque o reescaneo.
 - **Archivos clave:** `src-tauri/src/db/mod.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/models.rs`, `src/lib/api.ts`, `src/lib/types.ts`, `src/lib/stores/app.svelte.ts`.
 - **Pasos:**
@@ -17,8 +17,9 @@ Objetivo: eliminar cuellos de botella en librerías grandes, limpiar código mue
   2. Cambiar `appStore.loadLibrary()` para consumir el snapshot único y retirar los 3 comandos/wrappers redundantes si no tienen otros llamadores.
   3. Mantener compatibilidad de tipos en las 4 capas IPC (`lib.rs`, `models.rs`, `api.ts`, `types.ts`).
 - **Criterio de terminado:** `loadLibrary()` ejecuta 1 solo escaneo de `Track`; `cargo test` y `npm run check` en verde.
+- **Implementado:** `get_library_snapshot` alimenta toda la vista; los wrappers redundantes ya no tienen llamadores.
 
-### 1.2 Fluidez móvil en Álbumes y Géneros
+### 1.2 Fluidez móvil en Álbumes y Géneros — ✅ Hecho
 - **Objetivo:** cambiar de pestaña en móvil sin tirones incluso con miles de álbumes y decenas de miles de canciones.
 - **Archivos clave:** `src/lib/views/AlbumsView.svelte`, `src/lib/views/GenresView.svelte`, `src/App.svelte`.
 - **Pasos:**
@@ -26,17 +27,19 @@ Objetivo: eliminar cuellos de botella en librerías grandes, limpiar código mue
   2. En `GenresView.svelte`, evitar re-ordenar `appStore.tracks` entero al montar: filtrar primero por género/álbum (o usar un índice pre-ordenado en `appStore` solo cuando cambie la librería).
   3. Medir el cambio de pestaña en móvil; solo evaluar mantener tabs montadas (en vez de `{#key activeSection}`) si tras los dos pasos anteriores sigue habiendo latencia perceptible.
 - **Criterio de terminado:** abrir Álbumes o Géneros con 10k+ tracks no bloquea el hilo principal; `npm run check` en verde.
+- **Implementado:** grillas de Álbumes y Géneros virtualizadas por filas.
 
-### 1.3 Limpieza de código muerto y 0 warnings
+### 1.3 Limpieza de código muerto y 0 warnings — ✅ Hecho
 - **Objetivo:** dejar el repo limpio y con `svelte-check` en 0 errores / 0 warnings.
-- **Archivos clave:** `src/lib/components/svelte-bits/`, `package.json`, `audit-2026-12-04.md`.
+- **Archivos clave:** `src/lib/components/svelte-bits/`, `package.json`, `docs/audits/2026-12-04.md`.
 - **Pasos:**
   1. Eliminar `src/lib/components/svelte-bits/` (6 componentes sin referencias que producen los únicos 6 warnings actuales).
   2. Quitar dependencias sin uso en `package.json` (`motion`, `@lucide/svelte`) y regenerar `package-lock.json`.
-  3. Archivar o eliminar `audit-2026-12-04.md` una vez verificados los pocos ítems que siguen abiertos aquí.
+  3. Archivar o eliminar `docs/audits/2026-12-04.md` una vez verificados los pocos ítems que siguen abiertos aquí.
 - **Criterio de terminado:** `npm run check` reporta 0 errores y 0 warnings; `npm run build` y `npm test` pasan.
+- **Implementado:** `svelte-bits/` eliminado, `motion` y `@lucide/svelte` fuera de `package.json`, auditoría archivada en `docs/audits/2026-12-04.md`. Baseline actual: 0 errores / 0 warnings.
 
-### 1.4 Playlists personalizadas en `.m3u8` (disco)
+### 1.4 Playlists personalizadas en `.m3u8` (disco) — ✅ Hecho
 - **Objetivo:** sacar las playlists creadas en la app de `localStorage` para que sean portables, sobrevivan limpiezas de caché y queden listas para sincronizar con el móvil en Fase 3.
 - **Archivos clave:** `src-tauri/src/db/playlists.rs`, `src-tauri/src/db/mod.rs`, `src-tauri/src/lib.rs`, `src/lib/api.ts`, `src/lib/stores/app.svelte.ts`, `src/lib/views/PlaylistsView.svelte`.
 - **Pasos:**
@@ -45,6 +48,7 @@ Objetivo: eliminar cuellos de botella en librerías grandes, limpiar código mue
   3. Migración única al arrancar: si existen playlists previas en `localStorage`, volcarlas a `.m3u8` una vez y marcar migración completada.
   4. Mantener el undo toast al borrar playlist (restaurando el archivo/contenido en memoria).
 - **Criterio de terminado:** crear, editar, reordenar y borrar playlists persiste en `.m3u8` en disco; tests Rust de lectura/escritura preservando `#EXTINF` + `npm test` en verde.
+- **Implementado:** las listas propias viven en `<Music>/Dafhi/Playlists/Dafhi/*.m3u8` (subcarpeta gestionada, excluida del listado de playlists de la biblioteca). CRUD IPC `create_playlist` / `set_playlist_tracks` / `rename_playlist` / `delete_playlist` con escritura atómica, nombres saneados y validación de ruta; `#EXTINF` y cabeceras se preservan al reescribir. La vista Listas gana renombrado inline; el undo del borrado reescribe el archivo. La migración desde `localStorage` corre una vez y encoge la clave tras cada lista volcada (una interrupción no duplica), preservando `createdAt` para no alterar el orden; las escrituras por lista se serializan y delete/rename esperan a la cola. Tests en `db/tests.rs` cubren round-trip con `created_at`, `#EXTINF`, nombres duplicados/seguros y rename/delete.
 
 ### 1.5 Cierre de `shortcut:` de audio
 - **Objetivo:** cerrar las dos limitaciones conocidas del motor de audio.

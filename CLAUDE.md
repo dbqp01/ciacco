@@ -2,7 +2,7 @@
 
 ## Comandos (Windows, Git Bash)
 
-- `npm run check` — svelte-check (línea base: 0 errores, 6 warnings de `svelte-bits/`).
+- `npm run check` — svelte-check (línea base: 0 errores, 0 warnings).
 - `cargo check|test|clippy --manifest-path src-tauri/Cargo.toml`.
 - `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` (sin rustfmt.toml; defaults).
 - `npm run tauri ...` — CLI local 2.13.0. No usar `cargo tauri` (global 2.12.6, desactualizado).

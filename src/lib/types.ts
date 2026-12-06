@@ -121,6 +121,7 @@ export interface LibrarySnapshot {
     artists: Artist[];
     genres: Genre[];
     playlists: Playlist[];
+    customPlaylists: CustomPlaylist[];
 }
 
 export interface CustomPlaylist {

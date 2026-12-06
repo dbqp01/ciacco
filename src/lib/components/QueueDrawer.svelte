@@ -48,7 +48,7 @@
 
     function handleSaveQueue(e: Event) {
         e.preventDefault();
-        appStore.saveQueueAsPlaylist(playlistName);
+        void appStore.saveQueueAsPlaylist(playlistName);
         playlistName = '';
         savingPlaylist = false;
     }
