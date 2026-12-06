@@ -1,0 +1,129 @@
+# Dafhi — Roadmap y Planes por Fase
+
+**Base actual:** `v2.6.0` (Tauri 2 + Rust + Svelte 5 · Desktop + Android)  
+**Visión:** un ecosistema ligero de música local con la PC como centro de verdad y el móvil como extensión fiel, manteniendo binario chico, bajo consumo de RAM y cero bloat.
+
+---
+
+## Fase 1 — Base sólida, rendimiento y limpieza
+
+Objetivo: eliminar cuellos de botella en librerías grandes, limpiar código muerto y dejar playlists portables en disco antes de construir DSP avanzado y sincronización.
+
+### 1.1 Una sola lectura SQLite en `loadLibrary()` (`audit #19`)
+- **Objetivo:** dejar de escanear la tabla `Track` 4 veces en cada arranque o reescaneo.
+- **Archivos clave:** `src-tauri/src/db/mod.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/models.rs`, `src/lib/api.ts`, `src/lib/types.ts`, `src/lib/stores/app.svelte.ts`.
+- **Pasos:**
+  1. Exponer un comando `get_library_snapshot` que lea `Track` una sola vez en `spawn_blocking` y derive `albums`, `artists` y `genres` en memoria desde ese mismo `Vec<Track>`.
+  2. Cambiar `appStore.loadLibrary()` para consumir el snapshot único y retirar los 3 comandos/wrappers redundantes si no tienen otros llamadores.
+  3. Mantener compatibilidad de tipos en las 4 capas IPC (`lib.rs`, `models.rs`, `api.ts`, `types.ts`).
+- **Criterio de terminado:** `loadLibrary()` ejecuta 1 solo escaneo de `Track`; `cargo test` y `npm run check` en verde.
+
+### 1.2 Fluidez móvil en Álbumes y Géneros
+- **Objetivo:** cambiar de pestaña en móvil sin tirones incluso con miles de álbumes y decenas de miles de canciones.
+- **Archivos clave:** `src/lib/views/AlbumsView.svelte`, `src/lib/views/GenresView.svelte`, `src/App.svelte`.
+- **Pasos:**
+  1. Virtualizar por filas la grilla de `AlbumsView.svelte` con `@tanstack/svelte-virtual` (calculando columnas según ancho del contenedor, 2 en móvil / `auto-fill` en desktop).
+  2. En `GenresView.svelte`, evitar re-ordenar `appStore.tracks` entero al montar: filtrar primero por género/álbum (o usar un índice pre-ordenado en `appStore` solo cuando cambie la librería).
+  3. Medir el cambio de pestaña en móvil; solo evaluar mantener tabs montadas (en vez de `{#key activeSection}`) si tras los dos pasos anteriores sigue habiendo latencia perceptible.
+- **Criterio de terminado:** abrir Álbumes o Géneros con 10k+ tracks no bloquea el hilo principal; `npm run check` en verde.
+
+### 1.3 Limpieza de código muerto y 0 warnings
+- **Objetivo:** dejar el repo limpio y con `svelte-check` en 0 errores / 0 warnings.
+- **Archivos clave:** `src/lib/components/svelte-bits/`, `package.json`, `audit-2026-12-04.md`.
+- **Pasos:**
+  1. Eliminar `src/lib/components/svelte-bits/` (6 componentes sin referencias que producen los únicos 6 warnings actuales).
+  2. Quitar dependencias sin uso en `package.json` (`motion`, `@lucide/svelte`) y regenerar `package-lock.json`.
+  3. Archivar o eliminar `audit-2026-12-04.md` una vez verificados los pocos ítems que siguen abiertos aquí.
+- **Criterio de terminado:** `npm run check` reporta 0 errores y 0 warnings; `npm run build` y `npm test` pasan.
+
+### 1.4 Playlists personalizadas en `.m3u8` (disco)
+- **Objetivo:** sacar las playlists creadas en la app de `localStorage` para que sean portables, sobrevivan limpiezas de caché y queden listas para sincronizar con el móvil en Fase 3.
+- **Archivos clave:** `src-tauri/src/db/playlists.rs`, `src-tauri/src/db/mod.rs`, `src-tauri/src/lib.rs`, `src/lib/api.ts`, `src/lib/stores/app.svelte.ts`, `src/lib/views/PlaylistsView.svelte`.
+- **Pasos:**
+  1. Guardar cada playlist personalizada como `.m3u8` (UTF-8 con `#EXTM3U`) dentro de `default_playlists_dir()`, usando escritura atómica (`.tmp` → rename) y preservando líneas `#EXTINF`/comentarios existentes al editar.
+  2. Exponer comandos IPC CRUD (`create_playlist`, `rename_playlist`, `delete_playlist`, `set_playlist_tracks`) validando nombres seguros y rutas dentro del directorio de playlists.
+  3. Migración única al arrancar: si existen playlists previas en `localStorage`, volcarlas a `.m3u8` una vez y marcar migración completada.
+  4. Mantener el undo toast al borrar playlist (restaurando el archivo/contenido en memoria).
+- **Criterio de terminado:** crear, editar, reordenar y borrar playlists persiste en `.m3u8` en disco; tests Rust de lectura/escritura preservando `#EXTINF` + `npm test` en verde.
+
+### 1.5 Cierre de `shortcut:` de audio
+- **Objetivo:** cerrar las dos limitaciones conocidas del motor de audio.
+- **Archivos clave:** `src-tauri/src/audio/resampler.rs`, `src-tauri/src/audio/mod.rs`.
+- **Pasos:**
+  1. Añadir filtro pasa-bajos anti-aliasing simple antes de decimar en `resampler.rs` (evita aliasing audible al bajar Hi-Res 96/192 kHz → 48 kHz).
+  2. Al cambiar el modo de ReplayGain, aplicar ganancia en tiempo real o drenar/re-aplicar sin esperar los ~2.7 s del prefill del ring buffer.
+- **Criterio de terminado:** tests unitarios en `resampler.rs` y `audio/mod.rs` cubriendo decimación Hi-Res y cambio inmediato de ReplayGain.
+
+### 1.6 Release Android firmado + actualizador in-app (Desktop + Android)
+- **Objetivo:** dejar de distribuir builds `debug` en Android y actualizar Dafhi desde la propia app sin entrar manualmente a GitHub Releases.
+- **Archivos clave:** `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/src/lib.rs`, `src/lib/views/SettingsView.svelte`, `scripts/patch-android-project.mjs`, `.github/workflows/android-apk.yml` (y workflow release desktop).
+- **Pasos:**
+  1. **Android release firmado:** generar keystore de release (guardado en GitHub Secrets), configurar `signingConfigs.release` en Gradle desde `patch-android-project.mjs`, quitar `--debug` de `tauri android build` (compila Rust con optimizaciones reales y quita `android:debuggable="true"`) y publicar como `dafhi-android-arm64.apk`. *(Requiere 1 sola reinstalación al migrar desde el APK debug anterior).*
+  2. **Desktop (`tauri-plugin-updater`):** configurar `createUpdaterArtifacts`, par de llaves minisign en GitHub Secrets y endpoint apuntando a `latest.json` en GitHub Releases (`dbqp01/dafhi`).
+  3. **Android (verificación + descarga de APK):** consultar el mismo release de GitHub, descargar el APK release firmado en caché y lanzar el instalador nativo (`FileProvider` + `REQUEST_INSTALL_PACKAGES`), ya que `tauri-plugin-updater` no cubre Android.
+  4. **UI discreta:** chequeo silencioso al arrancar (configurable en Ajustes) + botón "Buscar actualizaciones" con notas de versión y progreso de descarga antes de reiniciar/instalar.
+- **Criterio de terminado:** el APK publicado en CI es release firmado (sin `--debug`); instalar una versión anterior en Windows y Android detecta el release nuevo, descarga e instala sin abrir el navegador.
+
+---
+
+## Fase 2 — Sonido (estilo Wavelet) e inmersión reactiva a bajos
+
+Objetivo: dar a Dafhi una identidad propia en sonido y sensación visual, funcionando igual en Desktop y Android sin sacrificar batería ni ligereza.
+
+### 2.1 DSP estilo Wavelet / AutoEQ en Rust
+- **Objetivo:** ofrecer corrección por audífono (AutoEQ) + ajustes finos de audio directamente en el pipeline DSP propio de Dafhi.
+- **Archivos clave:** `src-tauri/src/audio/eq.rs`, `src-tauri/src/audio/mod.rs`, `src-tauri/src/models.rs`, `src-tauri/src/integrations/` (nuevo módulo `autoeq.rs`), `src/lib/components/EqualizerModal.svelte`, `src/lib/views/SettingsView.svelte`.
+- **Pasos:**
+  1. **Parser AutoEQ / Wavelet (`.txt`):** soportar archivos `GraphicEQ` (bandas frecuencia/ganancia) y `ParametricEQ` (`Preamp` + filtros `PK`/`LSC`/`HSC` con `Fc`, `Gain`, `Q`) con tests unitarios.
+  2. **Pipeline DSP en `eq.rs`:** añadir cadena paramétrica opcional (separada del EQ manual de 10 bandas para que no se pisen), más **Bass Tuner** (low-shelf configurable), **Balance L/R** y **preamp + limitador suave** para evitar clipping.
+  3. **Buscador online bajo demanda (`jaakkopasanen/AutoEq`):** descargar/cachear en `<appData>/Cache/AutoEq/` el índice de modelos y bajar el perfil elegido solo cuando el usuario lo selecciona (cero peso extra en el instalador/APK).
+  4. **UI:** selector de perfil AutoEQ (buscar online o importar `.txt`), switch rápido activar/desactivar, y controles de Bass Tuner / Balance en el modal de ecualizador.
+- **Criterio de terminado:** importar un `.txt` real de Wavelet/AutoEQ o elegir un modelo del buscador aplica la curva sin glitches ni clipping en Desktop y Android; tests de parser y estabilidad de filtros en verde.
+
+### 2.2 Inmersión global reactiva a bajos (solo en primer plano)
+- **Objetivo:** que la app se sienta viva e inmersa en la música (especialmente cantando con letras en Reproducción, y con un pulso sutil en el fondo `ambient-bloom` al navegar), sin consumir recursos en segundo plano.
+- **Archivos clave:** `src-tauri/src/audio/mod.rs`, `src-tauri/src/lib.rs`, `src/App.svelte`, `src/lib/stores/app.svelte.ts`, `src/lib/views/NowPlayingView.svelte`, `src/app.css`.
+- **Pasos:**
+  1. **Extracción barata de graves en Rust:** fuera del callback realtime (o vía tap lock-free sin asignaciones), aplicar un filtro pasa-bajos (~100–150 Hz) + envolvente suavizada para calcular `{ level, bass }`.
+  2. **Canal ligero en primer plano (~20–30 Hz):** emitir/consultar `{ level, bass }` solo mientras `document.visibilityState === 'visible'`, hay reproducción activa y el ajuste no está en `Apagado`. Pausar completamente al minimizar o bloquear pantalla.
+  3. **Ajuste de intensidad:** selector en Ajustes con 3 modos: **Apagado / Sutil / Intenso** (respetando `prefers-reduced-motion`).
+  4. **Capa visual GPU-only:** conducir variables CSS (`--np-bass`, `--np-energy`, `--bloom-bass`) exclusivamente sobre `transform` y `opacity`:
+     - En **Reproducción / Letras:** pulso de halo, fondo y énfasis sutil en la línea activa de la letra con los golpes de bajo.
+     - En **toda la app (`ambient-bloom`):** respiración sutil y envolvente detrás de la UI.
+- **Criterio de terminado:** con pantalla apagada o modo `Apagado` el costo extra es 0; en primer plano reacciona a bajos sin drops de FPS al hacer scroll en móvil.
+
+---
+
+## Fase 3 — Ecosistema: Sync unidireccional PC → Móvil (LAN)
+
+Objetivo: que la PC sea la fuente de verdad y el móvil reciba un espejo completo de **librería + playlists `.m3u8` + estadísticas (likes, ratings, reproducciones)** por Wi-Fi local, opt-in y sin la complejidad de un motor P2P bidireccional.
+
+### 3.1 Protocolo LAN + servidor ligero en Desktop (v1: calidad original)
+- **Objetivo:** servir el espejo desde la PC solo cuando el usuario activa la sincronización.
+- **Archivos clave:** nuevo módulo `src-tauri/src/sync/` (`manifest.rs`, `server.rs`, `client.rs`), `src-tauri/src/db/mod.rs`, `src-tauri/src/lib.rs`.
+- **Pasos:**
+  1. **Activación opt-in y emparejamiento:** toggle "Sincronización LAN" en Ajustes de Desktop (apagado por defecto). Al activarse, levanta un servidor HTTP local con token efímero/fijo de sesión y muestra un **QR** (`ip:puerto + token`).
+  2. **Generación de manifest (PC):**
+     - Lista de archivos de audio con `{ relPath, size, mtime, sha256Partial }` (hash rápido para detectar cambios sin leer GB enteros).
+     - Lista de playlists `.m3u8` con rutas normalizadas a relativas respecto a la raíz de sincronización.
+     - Snapshot de estadísticas (`relPath -> { rating, love, playCount, skipCount, dateLastPlayed }`).
+  3. **Cliente espejo en Android:**
+     - Escanea/pega el QR y descarga el manifest.
+     - Calcula el diff local: baja solo archivos nuevos o modificados con soporte `Range` (reanudable) y escritura atómica (`.tmp` → rename).
+     - Borrado espejo (archivos eliminados en PC se eliminan en el espejo móvil, protegido para nunca tocar carpetas fuera del directorio espejo de Dafhi).
+     - Reescribe las `.m3u8` apuntando a la ruta local del móvil, re-indexa solo cambios y aplica el snapshot de estadísticas en una transacción SQLite.
+  4. **UI de progreso:** pantalla/tarjeta de Sync en Ajustes con estado por etapa (Conectando → Comparando → Copiando N/M archivos + MB/s → Aplicando playlists y estadísticas), con botón Cancelar limpio.
+- **Criterio de terminado:** sincronizar una carpeta de prueba PC → Móvil copia archivos, playlists y likes/ratings exactos; cortar el Wi-Fi a mitad y reanudar completa sin archivos corruptos ni duplicados.
+
+### 3.2 Ahorro de espacio móvil (v2 opcional: transcode al vuelo)
+- **Objetivo:** permitir que usuarios con bibliotecas FLAC Hi-Res en PC puedan espejar en móvil sin llenar el almacenamiento.
+- **Pasos:**
+  1. Opción por perfil de sincronización: **Original (sin pérdida)** vs **Compacto móvil (Opus 192 / 256 kbps)**.
+  2. En modo Compacto, la PC transcodifica al vuelo (o con caché temporal en PC) y sirve `.opus` preservando tags, carátula embebida y mapeo de `relPath` para playlists y estadísticas.
+- **Criterio de terminado:** una librería FLAC Hi-Res sincroniza como Opus en móvil manteniendo intactas playlists, carátulas, likes y ratings.
+
+---
+
+## Descartado por ahora
+
+- **Descargas desde suscripciones de streaming (Deezer / Tidal / Qobuz streaming):** descartado por DRM, términos de servicio y riesgo legal/DMCA en repositorio público. Solo se reabriría si existiera una vía oficial libre de DRM (ej. importación directa de compras).
