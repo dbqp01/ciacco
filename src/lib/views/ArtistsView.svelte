@@ -1,8 +1,7 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
     import { ArrowLeft, Play, Shuffle, UserRound } from 'lucide-svelte';
-    import { untrack } from 'svelte';
-    import { onDestroy } from 'svelte';
+    import { onDestroy, onMount, untrack } from 'svelte';
     import { formatAlbumArtist } from '../api';
     import AlbumCard from '../components/AlbumCard.svelte';
     import CoverArt from '../components/CoverArt.svelte';
@@ -39,6 +38,7 @@
     };
     appStore.registerViewBack(viewBack);
     onDestroy(() => appStore.clearViewBack(viewBack));
+    onMount(() => appStore.clearArtistPrefetchFailures());
     let artistListEl = $state<HTMLDivElement | null>(null);
     let detailScrollEl = $state<HTMLDivElement | null>(null);
     let detailTopHeight = $state(0);
@@ -250,7 +250,10 @@
             const row = artistIndex.rows[i];
             if (row?.kind === 'artist') names.push(row.artist.name);
         }
-        if (names.length > 0) appStore.prefetchArtistPhotos(names);
+        if (names.length === 0) return;
+        // Fast scrolling must not start lookups for rows the viewport already left.
+        const timer = setTimeout(() => appStore.prefetchArtistPhotos(names), 250);
+        return () => clearTimeout(timer);
     });
 
     function jumpToLetter(letter: string) {
@@ -303,6 +306,44 @@
             {/if}
         </div>
     </section>
+{/snippet}
+
+{#snippet artistGrid()}
+    <div class="artists-grid">
+        {#each artists as artist (artist.name)}
+            {@const photo = appStore.artistImage(artist.name)}
+            <button class="artist-card" onclick={() => selectArtist(artist.name)}>
+                <span class="portrait portrait-card">
+                    {#if artist.artworkId}
+                        <CoverArt artworkId={artist.artworkId} alt="" rounded="full" />
+                    {:else}
+                        <span class="portrait-initial" aria-hidden="true">
+                            {(artist.name.trim()[0] ?? '#').toUpperCase()}
+                        </span>
+                    {/if}
+                    {#if photo && photo !== failedSrc}
+                        <img
+                            class="portrait-photo"
+                            src={photo}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            draggable="false"
+                            onload={(e) => e.currentTarget.classList.add('loaded')}
+                            onerror={() => {
+                                failedSrc = photo;
+                            }}
+                        />
+                    {/if}
+                </span>
+                <span class="artist-card-name truncate">{artist.name}</span>
+                <span class="artist-card-meta tabular-num">
+                    {plural(artist.albumCount, 'álbum', 'álbumes')} ·
+                    {plural(artist.trackCount, 'canción', 'canciones')}
+                </span>
+            </button>
+        {/each}
+    </div>
 {/snippet}
 
 <section class="artists-view" class:mobile-detail={mobileDetailOpen}>
@@ -375,28 +416,29 @@
                                         playArtist(artist.name);
                                     }}
                                 >
-                                    {#if photo && photo !== failedSrc}
-                                        <span class="portrait">
+                                    <span class="portrait">
+                                        {#if artist.artworkId}
+                                            <CoverArt artworkId={artist.artworkId} alt="" rounded="full" />
+                                        {:else}
+                                            <span class="portrait-initial" aria-hidden="true">
+                                                {(artist.name.trim()[0] ?? '#').toUpperCase()}
+                                            </span>
+                                        {/if}
+                                        {#if photo && photo !== failedSrc}
                                             <img
+                                                class="portrait-photo"
                                                 src={photo}
                                                 alt=""
                                                 loading="lazy"
                                                 decoding="async"
                                                 draggable="false"
+                                                onload={(e) => e.currentTarget.classList.add('loaded')}
                                                 onerror={() => {
                                                     failedSrc = photo;
                                                 }}
                                             />
-                                        </span>
-                                    {:else if artist.artworkId}
-                                        <span class="portrait">
-                                            <CoverArt artworkId={artist.artworkId} alt="" rounded="full" />
-                                        </span>
-                                    {:else}
-                                        <span class="portrait portrait-initial" aria-hidden="true">
-                                            {(artist.name.trim()[0] ?? '#').toUpperCase()}
-                                        </span>
-                                    {/if}
+                                        {/if}
+                                    </span>
                                     <span class="artist-text">
                                         <span class="artist-name truncate">{artist.name}</span>
                                         <span class="artist-meta tabular-num">
@@ -505,8 +547,11 @@
                 </div>
             </header>
 
-            {#if albumSplit.main.length > 0}
-                {@render albumShelf('Álbumes', '', albumSplit.main, !selectedArtist)}
+            {#if !selectedArtist}
+                {@render artistGrid()}
+            {/if}
+            {#if selectedArtist && albumSplit.main.length > 0}
+                {@render albumShelf('Álbumes', '', albumSplit.main, false)}
             {/if}
             {#if albumSplit.appears.length > 0}
                 {@render albumShelf('Aparece en', 'Álbumes de otros artistas', albumSplit.appears, true)}
@@ -707,6 +752,7 @@
     }
 
     .portrait {
+        position: relative;
         width: 42px;
         height: 42px;
         flex-shrink: 0;
@@ -714,6 +760,26 @@
         overflow: hidden;
         display: grid;
         place-items: center;
+    }
+
+    .portrait-card {
+        width: 100%;
+        height: auto;
+        aspect-ratio: 1;
+        max-width: 168px;
+        margin-bottom: 6px;
+    }
+
+    /* The remote photo fades in over the cover/initial instead of replacing it. */
+    .portrait-photo {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        transition: opacity 220ms var(--ease-out-quart);
+    }
+
+    :global(.portrait-photo.loaded) {
+        opacity: 1;
     }
 
     .portrait :global(.cover-art) {
@@ -737,6 +803,41 @@
         color: var(--text-primary);
         font-size: 17px;
         font-weight: 600;
+    }
+
+    .portrait .portrait-initial {
+        width: 100%;
+        height: 100%;
+        display: grid;
+        place-items: center;
+    }
+
+    .artists-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+        gap: 18px 14px;
+        padding: 8px 18px 24px;
+    }
+
+    .artist-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+        min-width: 0;
+        text-align: center;
+        color: var(--text-primary);
+    }
+
+    .artist-card-name {
+        max-width: 100%;
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+    .artist-card-meta {
+        font-size: 11.5px;
+        color: var(--text-muted);
     }
 
     .artist-text {
@@ -1116,9 +1217,15 @@
             padding: 0 6px;
         }
 
-        .portrait {
+        .artist-row .portrait {
             width: 48px;
             height: 48px;
+        }
+
+        .artists-grid {
+            grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+            gap: 14px 10px;
+            padding: 6px 14px 20px;
         }
 
         .detail {

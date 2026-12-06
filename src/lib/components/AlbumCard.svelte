@@ -145,12 +145,30 @@
         color: var(--text-secondary);
     }
 
-    /* Never hover-only: on touch the play affordance is visible and a full target. */
+    /* Never hover-only: on touch keep the play affordance visible but compact so it doesn't crowd covers. */
     @media (hover: none) {
+        .album-card {
+            padding: 4px;
+            gap: 5px;
+        }
+
         .play {
-            width: 44px;
-            height: 44px;
+            right: 6px;
+            bottom: 6px;
+            width: 34px;
+            height: 34px;
             opacity: 1;
+            background: color-mix(in srgb, var(--bg-app) 76%, transparent);
+            color: var(--text-primary);
+            border: 1px solid color-mix(in srgb, var(--text-primary) 18%, transparent);
+        }
+
+        /* Visual stays compact on covers; the touch target still reaches 44px. */
+        .play::before {
+            content: '';
+            position: absolute;
+            inset: -5px;
+            border-radius: 50%;
         }
     }
 

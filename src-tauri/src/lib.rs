@@ -72,12 +72,12 @@ async fn get_folders(state: State<'_, AppState>) -> Result<Vec<Folder>, String> 
     state.db.get_folders().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn add_folder(state: State<'_, AppState>, path: String) -> Result<Folder, String> {
     state.db.add_folder(&path).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_folder(state: State<'_, AppState>, folder_id: i64) -> Result<(), String> {
     state.db.remove_folder(folder_id).map_err(|e| e.to_string())
 }
@@ -153,7 +153,7 @@ async fn get_playlist_entries(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_track_rating(state: State<'_, AppState>, track_id: i64, rating: i32) -> Result<(), String> {
     state
         .db
@@ -161,7 +161,7 @@ fn set_track_rating(state: State<'_, AppState>, track_id: i64, rating: i32) -> R
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_track_love(state: State<'_, AppState>, track_id: i64, love: i32) -> Result<(), String> {
     state
         .db
@@ -169,7 +169,7 @@ fn set_track_love(state: State<'_, AppState>, track_id: i64, love: i32) -> Resul
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn record_track_play(state: State<'_, AppState>, track_id: i64) -> Result<(), String> {
     state
         .db
@@ -177,7 +177,7 @@ fn record_track_play(state: State<'_, AppState>, track_id: i64) -> Result<(), St
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn record_track_skip(state: State<'_, AppState>, track_id: i64) -> Result<(), String> {
     state
         .db
@@ -217,32 +217,49 @@ async fn get_loved_tracks(state: State<'_, AppState>) -> Result<Vec<Track>, Stri
 
 // --- Audio Engine IPC commands ---
 
-#[tauri::command]
+/// The renderer may only open audio inside a configured library folder, so a
+/// compromised WebView cannot make the engine read arbitrary files.
+fn ensure_library_path(state: &State<'_, AppState>, path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("Empty track path".to_string());
+    }
+    let folders = state.db.get_folders().map_err(|e| e.to_string())?;
+    if !folders
+        .iter()
+        .any(|folder| crate::db::schema::is_path_under_folder(path, &folder.path))
+    {
+        return Err("Track path is outside the configured library folders".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
 fn play_track(state: State<'_, AppState>, track: Track) -> Result<PlaybackState, String> {
+    ensure_library_path(&state, &track.path)?;
     state.audio.play(track).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pause_playback(state: State<'_, AppState>) -> Result<PlaybackState, String> {
     state.audio.pause().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn resume_playback(state: State<'_, AppState>) -> Result<PlaybackState, String> {
     state.audio.resume().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_playback(state: State<'_, AppState>) -> Result<PlaybackState, String> {
     state.audio.stop().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn seek_playback(state: State<'_, AppState>, position_ms: u64) -> Result<PlaybackState, String> {
     state.audio.seek(position_ms).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_volume(
     state: State<'_, AppState>,
     volume: f32,
@@ -255,29 +272,32 @@ fn set_volume(
         .settings
         .lock()
         .map_err(|_| "Settings lock poisoned".to_string())?;
-    if (guard.volume - clamped).abs() > f32::EPSILON {
-        guard.volume = clamped;
-        if persist.unwrap_or(true) {
-            if let Err(err) = state.db.save_settings(&guard) {
-                log::warn!("Failed to persist volume setting: {err}");
-            }
+    guard.volume = clamped;
+    // Persist on commit even when a live tick already wrote the same value into
+    // memory; otherwise the final commit could never reach disk.
+    if persist.unwrap_or(true) {
+        if let Err(err) = state.db.save_settings(&guard) {
+            log::warn!("Failed to persist volume setting: {err}");
         }
     }
 
     Ok(playback)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn preload_next_track(state: State<'_, AppState>, track: Option<Track>) -> Result<(), String> {
+    if let Some(ref next) = track {
+        ensure_library_path(&state, &next.path)?;
+    }
     state.audio.preload_next(track).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_playback_state(state: State<'_, AppState>) -> Result<PlaybackState, String> {
     state.audio.get_state().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_playback_progress(state: State<'_, AppState>) -> Result<PlaybackProgress, String> {
     state.audio.get_progress().map_err(|e| e.to_string())
 }
@@ -324,7 +344,7 @@ async fn get_artist_info(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn extract_accent_color(
     state: State<'_, AppState>,
     artwork_path: String,
@@ -370,7 +390,7 @@ async fn clear_discord_presence(state: State<'_, AppState>) -> Result<(), String
 
 // --- Settings & Window IPC commands ---
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     state
         .settings
@@ -379,7 +399,7 @@ fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
         .map_err(|_| "Settings lock poisoned".to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_settings(
     state: State<'_, AppState>,
     mut settings: AppSettings,
@@ -566,12 +586,12 @@ fn list_directory_entries_impl(path: Option<String>) -> Result<DirectoryListing,
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_directory_entries(path: Option<String>) -> Result<DirectoryListing, String> {
     list_directory_entries_impl(path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reveal_in_folder(state: State<'_, AppState>, path: String) -> Result<(), String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {

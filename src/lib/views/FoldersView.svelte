@@ -288,7 +288,7 @@
         {:else}
             <!-- Root folders selector strip -->
             <div class="roots-section">
-                <div class="section-label">Carpetas vigiladas</div>
+                <div class="section-label">Carpetas de música</div>
                 {#each folders as folder (folder.id)}
                     {@const isActive = activeRoot?.id === folder.id}
                     <div
@@ -705,7 +705,7 @@
     }
 
     .sub-count {
-        font-size: 11px;
+        font-size: 12px;
         color: var(--text-muted);
         font-variant-numeric: tabular-nums;
     }

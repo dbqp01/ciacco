@@ -14,7 +14,7 @@
     import CoverArt from '../components/CoverArt.svelte';
     import EmptyState from '../components/EmptyState.svelte';
     import TrackRow from '../components/TrackRow.svelte';
-    import { isMobileViewport } from '../mobile';
+    import { mobileViewport } from '../mobile.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Album, Track } from '../types';
 
@@ -23,6 +23,7 @@
     type AlbumSort = 'title' | 'artist' | 'year' | 'dateAdded';
     let sortBy = $state<AlbumSort>('title');
     let mobileDetailOpen = $state(Boolean(appStore.selectedAlbumKey));
+    let isMobile = $derived(mobileViewport.current);
 
     const sortItems: { value: AlbumSort; label: string }[] = [
         { value: 'title', label: 'Por título' },
@@ -68,7 +69,7 @@
 
     // Android back: close the mobile album detail before leaving the section.
     const viewBack = (): boolean => {
-        if (!mobileDetailOpen || !selectedAlbum || !isMobileViewport()) return false;
+        if (!mobileDetailOpen || !selectedAlbum || !isMobile) return false;
         mobileDetailOpen = false;
         return true;
     };
@@ -142,7 +143,7 @@
                     {#each albums as album (album.albumKey)}
                         <AlbumCard
                             {album}
-                            selected={selectedAlbum?.albumKey === album.albumKey}
+                            selected={!isMobile && selectedAlbum?.albumKey === album.albumKey}
                             onopen={() => {
                                 appStore.selectedAlbumKey = album.albumKey;
                                 mobileDetailOpen = true;
@@ -331,7 +332,7 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        font-size: 11.5px;
+        font-size: 12px;
         color: var(--text-muted);
         margin-top: 2px;
     }
@@ -434,13 +435,13 @@
         }
 
         .grid-scroll {
-            padding: 4px 16px 24px;
+            padding: 4px 12px 24px;
             overflow-x: clip;
         }
 
         .album-grid {
             grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 12px 10px;
+            gap: 10px 8px;
         }
 
         .skeleton-grid {

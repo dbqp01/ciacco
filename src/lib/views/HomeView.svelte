@@ -79,7 +79,12 @@
     }
 
     $effect(() => {
-        if (searchTerm) appStore.prefetchArtistPhotos(searchArtists.map((a) => a.name));
+        if (!searchTerm) return;
+        const names = searchArtists.map((a) => a.name);
+        if (names.length === 0) return;
+        // Debounced so each keystroke does not restart the prefetch window.
+        const timer = setTimeout(() => appStore.prefetchArtistPhotos(names), 250);
+        return () => clearTimeout(timer);
     });
 
     // Quick picks: albums of recent listening first, topped up with newest albums

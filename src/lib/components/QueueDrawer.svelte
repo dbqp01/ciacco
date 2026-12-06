@@ -378,12 +378,12 @@
     }
 
     .artist {
-        font-size: 11.5px;
+        font-size: var(--type-meta);
         color: var(--text-secondary);
     }
 
     .dur {
-        font-size: 11px;
+        font-size: 12px;
         color: var(--text-muted);
     }
 

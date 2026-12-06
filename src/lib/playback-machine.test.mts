@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { planNext, planPrev, preloadIndex } from './playback-machine.ts';
+import { planNext, planPrev, preloadIndex, resolveQueueAdvance } from './playback-machine.ts';
 
 test('planNext advances to the next index', () => {
     assert.deepEqual(planNext(false, 'off', 7, 0, 3, 'none'), { kind: 'play', index: 1 });
@@ -101,4 +101,29 @@ test('preloadIndex returns null for a single-element queue with loop none', () =
 
 test('preloadIndex repeats a single-element queue with loop one', () => {
     assert.equal(preloadIndex(0, 1, 'one', true, 0, 'off'), 0);
+});
+
+test('resolveQueueAdvance picks the next queue slot', () => {
+    const queue = ['a/1.flac', 'a/2.flac', 'a/3.flac'];
+    assert.equal(resolveQueueAdvance('a/2.flac', queue, 0, 'none'), 1);
+});
+
+test('resolveQueueAdvance wraps to the first slot with loop all', () => {
+    const queue = ['a/1.flac', 'a/2.flac', 'a/3.flac'];
+    assert.equal(resolveQueueAdvance('a/1.flac', queue, 2, 'all'), 0);
+});
+
+test('resolveQueueAdvance finds an arbitrary slot, not just the next one', () => {
+    const queue = ['a/1.flac', 'a/2.flac', 'a/3.flac'];
+    assert.equal(resolveQueueAdvance('a/3.flac', queue, 0, 'none'), 2);
+});
+
+test('resolveQueueAdvance matches by normalized path', () => {
+    const queue = ['C:\\Music\\One.flac', 'c:/music/two.flac'];
+    assert.equal(resolveQueueAdvance('c:\\MUSIC\\TWO.flac', queue, 0, 'none'), 1);
+});
+
+test('resolveQueueAdvance returns -1 when the path is not queued', () => {
+    assert.equal(resolveQueueAdvance('x.flac', ['a.flac'], 0, 'all'), -1);
+    assert.equal(resolveQueueAdvance('x.flac', [], null, 'none'), -1);
 });

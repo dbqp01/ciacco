@@ -1,6 +1,9 @@
 // Pure next/prev/preload decisions for the playback queue, testable without runes or Tauri.
 import type { LoopMode, SleepTimerMode } from './types';
 
+// Same normalization the store applies to queue paths (case and separator insensitive).
+const queuePathKey = (path: string) => path.replace(/\\/g, '/').toLowerCase();
+
 export type NextPlan =
     | { kind: 'sleep-stop' }
     | { kind: 'play'; index: number }
@@ -38,6 +41,28 @@ export function planPrev(
     if (prevIndex >= 0) return { kind: 'play', index: prevIndex };
     if (loopMode === 'all') return { kind: 'play', index: queueLength - 1 };
     return { kind: 'restart' };
+}
+
+/**
+ * Queue index the backend advanced to: the next slot (or 0 when looping all),
+ * then any slot; -1 when the incoming path is not in the queue.
+ */
+export function resolveQueueAdvance(
+    incomingPath: string,
+    queuePaths: string[],
+    queueIndex: number | null,
+    loopMode: LoopMode,
+): number {
+    const incoming = queuePathKey(incomingPath);
+    if (queueIndex !== null) {
+        const candidates: number[] = [];
+        if (queueIndex + 1 < queuePaths.length) candidates.push(queueIndex + 1);
+        if (loopMode === 'all' && queuePaths.length > 0) candidates.push(0);
+        for (const idx of candidates) {
+            if (queuePathKey(queuePaths[idx]) === incoming) return idx;
+        }
+    }
+    return queuePaths.findIndex((p) => queuePathKey(p) === incoming);
 }
 
 export function preloadIndex(

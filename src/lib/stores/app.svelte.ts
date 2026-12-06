@@ -52,7 +52,7 @@ import {
     removeQueueIndex,
     restoredQueueIndex,
 } from '../queue-math';
-import { planNext, planPrev, preloadIndex } from '../playback-machine';
+import { planNext, planPrev, preloadIndex, resolveQueueAdvance } from '../playback-machine';
 import { sleepTimerRemainingSec } from '../sleep-timer';
 import type {
     Album,
@@ -80,6 +80,7 @@ const SETTINGS_STORAGE_KEY = 'dopamine.settings.v1';
 const THEME_PRESET_STORAGE_KEY = 'dopamine.themePreset.v1';
 const BACKDROP_MODE_KEY = 'dopamine.backdropMode.v1';
 const COVER_STYLE_KEY = 'dopamine.coverStyle.v1';
+const ARTIST_IMAGES_KEY = 'dafhi.artist-images.v1';
 // Musicolet-style playback session: queue, order, shuffle state and position survive
 // app death (Android WebView may be killed without a beforeunload), always restored paused.
 const PLAYBACK_SESSION_KEY = '{{SECRET_8nq2wz3r}}';
@@ -185,6 +186,7 @@ function setCapped<T>(map: Map<string, T>, key: string, value: T, max: number): 
 const trackCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const MAX_LYRICS_CACHE = 200;
 const MAX_ARTIST_INFO_CACHE = 100;
+const MAX_ARTIST_IMAGE_CACHE = 400;
 const MAX_ACCENT_CACHE = 500;
 
 class AppStore {
@@ -246,6 +248,9 @@ class AppStore {
     // Playback
     playback = new ReactivePlaybackState();
     private preMuteVolume = 0.75;
+    // Live volume ticks coalesce into one engine call per frame; a commit flushes at once.
+    private volumeRaf = 0;
+    private pendingVolume: number | null = null;
     private originalQueue: Track[] = [];
     private pollTimer: ReturnType<typeof setInterval> | null = null;
     private autoIndexTimer: ReturnType<typeof setTimeout> | null = null;
@@ -300,6 +305,11 @@ class AppStore {
     artistInfoLoading = $state(false);
     private lyricsCache = new Map<string, LyricsResult>();
     private artistInfoCache = new Map<string, ArtistInfo>();
+    // Persisted artist -> image URL so rows paint the real photo on the first frame
+    // after a WebView restart, instead of flashing the local cover first.
+    private artistImageStore = new Map<string, string>(
+        Object.entries(loadStoredJson<Record<string, string>>(ARTIST_IMAGES_KEY, {})),
+    );
     private accentCache = new Map<string, string | null>();
     private lastLyricsTrackPath: string | null = null;
     private lastArtistInfoName: string | null = null;
@@ -989,13 +999,17 @@ class AppStore {
 
     // First launch on Android inserts the default folder without indexing; desktop misses
     // files added outside the app. Scan once, idle, and never while a track is playing.
-    private scheduleAutoIndex(): void {
+    private scheduleAutoIndex(delayMs = 4000): void {
         if (!isTauriRuntime() || this.folders.length === 0 || this.autoIndexTimer !== null) return;
         this.autoIndexTimer = setTimeout(() => {
             this.autoIndexTimer = null;
-            if (this.isIndexing || this.isLoadingLibrary || this.playback.isPlaying) return;
+            if (this.isIndexing || this.isLoadingLibrary || this.playback.isPlaying) {
+                // Something was busy: retry later instead of dropping the first scan.
+                this.scheduleAutoIndex(30_000);
+                return;
+            }
             void this.reindexLibrary();
-        }, 4000);
+        }, delayMs);
     }
 
     async reindexLibrary(): Promise<void> {
@@ -1067,10 +1081,16 @@ class AppStore {
 
     setSection(section: NavSection): void {
         if (section === this.activeSection) return;
-        this.navigate(() => {
+        const usesSharedCover = section === 'now-playing' || this.activeSection === 'now-playing';
+        const apply = () => {
             this.activeSection = section;
             if (section === 'home') void this.refreshHomeData();
-        });
+        };
+        if (usesSharedCover) {
+            this.navigate(apply);
+        } else {
+            apply();
+        }
     }
 
     openNowPlaying(tab?: NowPlayingTab): void {
@@ -1408,25 +1428,12 @@ class AppStore {
         this.playRecordedForTrackId = null;
 
         const queue = this.playback.queue;
-        const curIdx = this.playback.queueIndex;
-        let matchedIndex = -1;
-
-        if (curIdx !== null) {
-            const candidateIndices: number[] = [];
-            if (curIdx + 1 < queue.length) candidateIndices.push(curIdx + 1);
-            if (this.playback.loopMode === 'all' && queue.length > 0) candidateIndices.push(0);
-            for (const idx of candidateIndices) {
-                if (this.normalizeTrackPath(queue[idx].path) === incomingNorm) {
-                    matchedIndex = idx;
-                    break;
-                }
-            }
-        }
-        if (matchedIndex === -1) {
-            matchedIndex = queue.findIndex(
-                (t) => this.normalizeTrackPath(t.path) === incomingNorm,
-            );
-        }
+        const matchedIndex = resolveQueueAdvance(
+            incoming.path,
+            queue.map((t) => t.path),
+            this.playback.queueIndex,
+            this.playback.loopMode,
+        );
 
         let resolvedTrack: Track = incoming;
         if (matchedIndex >= 0) {
@@ -1638,7 +1645,24 @@ class AppStore {
         this.playback.isMuted = clamped === 0;
         if (clamped > 0) this.preMuteVolume = clamped;
         if (isTauriRuntime()) {
-            setVolumeCmd(clamped, persist).catch(() => {});
+            if (persist) {
+                if (this.volumeRaf) {
+                    cancelAnimationFrame(this.volumeRaf);
+                    this.volumeRaf = 0;
+                }
+                this.pendingVolume = null;
+                setVolumeCmd(clamped, true).catch(() => {});
+            } else {
+                this.pendingVolume = clamped;
+                if (!this.volumeRaf) {
+                    this.volumeRaf = requestAnimationFrame(() => {
+                        this.volumeRaf = 0;
+                        const pending = this.pendingVolume;
+                        this.pendingVolume = null;
+                        if (pending !== null) setVolumeCmd(pending, false).catch(() => {});
+                    });
+                }
+            }
         }
         return clamped;
     }
@@ -1975,6 +1999,7 @@ class AppStore {
         try {
             const info = await getArtistInfoCmd(normalized);
             setCapped(this.artistInfoCache, key, info, MAX_ARTIST_INFO_CACHE);
+            this.rememberArtistImage(key, info.imageUrl);
             this.artistInfoVersion += 1;
             if (this.lastArtistInfoName === key) {
                 this.artistInfo = info;
@@ -1988,6 +2013,23 @@ class AppStore {
                 this.artistInfoLoading = false;
             }
         }
+    }
+
+    // Persists only real URLs; empty lookups stay in-memory so a later session retries them.
+    private rememberArtistImage(key: string, imageUrl: string | undefined): void {
+        if (!imageUrl) return;
+        this.artistImageStore.set(key, imageUrl);
+        while (this.artistImageStore.size > MAX_ARTIST_IMAGE_CACHE) {
+            const oldest = this.artistImageStore.keys().next().value;
+            if (oldest === undefined) break;
+            this.artistImageStore.delete(oldest);
+        }
+        saveStoredJson(ARTIST_IMAGES_KEY, Object.fromEntries(this.artistImageStore));
+    }
+
+    // Lets a new visit to Artistas retry artists whose photo lookup failed earlier.
+    clearArtistPrefetchFailures(): void {
+        this.artistPrefetchFailed.clear();
     }
 
     // Fills the cache for the rows on screen without touching the selected artist panel;
@@ -2022,7 +2064,8 @@ class AppStore {
             this.artistPrefetchActive += 1;
             void getArtistInfoCmd(name)
                 .then((info) => {
-                    this.artistInfoCache.set(key, info);
+                    setCapped(this.artistInfoCache, key, info, MAX_ARTIST_INFO_CACHE);
+                    this.rememberArtistImage(key, info.imageUrl);
                     this.artistInfoVersion += 1;
                 })
                 .catch(() => {
@@ -2044,7 +2087,9 @@ class AppStore {
         const key = artistName.trim().toLowerCase();
         const info = this.artistInfo;
         if (info && info.name.trim().toLowerCase() === key) return info.imageUrl || null;
-        return this.artistInfoCache.get(key)?.imageUrl || null;
+        return (
+            this.artistInfoCache.get(key)?.imageUrl || this.artistImageStore.get(key) || null
+        );
     }
 
     // --- Track metadata actions ---

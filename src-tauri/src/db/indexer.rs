@@ -220,6 +220,12 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
         .map(|n| n.get())
         .unwrap_or(2)
         .clamp(1, MAX_SCAN_THREADS);
+    // Decoding/resizing covers is the memory-heavy phase; phones get two workers
+    // so a large library cannot balloon the app while scanning.
+    #[cfg(target_os = "android")]
+    let artwork_workers = num_workers.min(2);
+    #[cfg(not(target_os = "android"))]
+    let artwork_workers = num_workers;
 
     // Phase 2: Parallel tag scanning (without reading cover art bytes on every track).
     let mut scanned_tracks: Vec<IndexedTrackData> = if scan_jobs.is_empty() {
@@ -307,7 +313,7 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
 
     let new_artworks: Vec<(String, String)> = if unique_artwork_jobs.is_empty() {
         Vec::new()
-    } else if unique_artwork_jobs.len() == 1 || num_workers == 1 {
+    } else if unique_artwork_jobs.len() == 1 || artwork_workers == 1 {
         unique_artwork_jobs
             .iter()
             .filter_map(|(album_key, paths)| {
@@ -316,7 +322,7 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
             })
             .collect()
     } else {
-        let workers = num_workers.min(unique_artwork_jobs.len());
+        let workers = artwork_workers.min(unique_artwork_jobs.len());
         let next_idx = AtomicUsize::new(0);
         let jobs_ref = &unique_artwork_jobs;
         let next_idx_ref = &next_idx;

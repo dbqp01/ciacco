@@ -14,6 +14,11 @@
 
     let { onClose }: Props = $props();
 
+    let crossfadeDraft = $state(appStore.crossfadeSeconds);
+    // Follow settings that arrive after mount; dragging only writes the draft, not the store.
+    $effect(() => {
+        crossfadeDraft = appStore.crossfadeSeconds;
+    });
     let newFolderPath = $state('');
     let pickerOpen = $state(false);
     let showManualPath = $state(false);
@@ -250,7 +255,7 @@
                     <div class="row-line">
                         <span class="row-label">Fundido entre canciones</span>
                         <span class="row-value tabular-num">
-                            {appStore.crossfadeSeconds === 0 ? 'Desactivado' : `${appStore.crossfadeSeconds} s`}
+                            {crossfadeDraft === 0 ? 'Desactivado' : `${crossfadeDraft} s`}
                         </span>
                     </div>
                     <Slider.Root
@@ -259,8 +264,9 @@
                         min={0}
                         max={10}
                         step={1}
-                        value={appStore.crossfadeSeconds}
-                        onValueChange={(v) => void appStore.setCrossfade(v)}
+                        value={crossfadeDraft}
+                        onValueChange={(v) => (crossfadeDraft = v)}
+                        onValueCommit={(v) => void appStore.setCrossfade(v)}
                     >
                         {#snippet children()}
                             <span class="st-track"><Slider.Range class="st-range" /></span>

@@ -44,6 +44,7 @@
     class:translucent={mode === 'now-playing'}
     class:mode-collection={mode === 'collection'}
     class:mode-np={mode === 'now-playing'}
+    class:has-track={Boolean(track)}
 >
     {#if mode === 'collection' && track}
         <!-- Mobile floating mini bar (<= 768px only); hidden until something plays. -->
@@ -57,7 +58,7 @@
                     <CoverArt
                         artworkId={track?.artworkId ?? null}
                         alt={track?.albumTitle || track?.title || 'Nada en reproducción'}
-                        size={40}
+                        size={42}
                         rounded="sm"
                     />
                 </div>
@@ -87,6 +88,7 @@
                 >
                     <SkipForward size={20} fill="currentColor" />
                 </button>
+                <SleepTimerMenu side="top" variant="topbar" />
             </div>
             <div class="mini-progress-track" aria-hidden="true">
                 <div class="mini-progress-fill" style="transform: scaleX({progressRatio});"></div>
@@ -166,7 +168,7 @@
                         aria-pressed={appStore.playback.isShuffled}
                         onclick={() => appStore.toggleShuffle()}
                     >
-                        <Shuffle size={16} />
+                        <Shuffle size={mode === 'now-playing' ? 20 : 16} />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
                         <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
@@ -182,7 +184,7 @@
                         disabled={!track}
                         onclick={() => void appStore.prevTrack()}
                     >
-                        <SkipBack size={18} fill="currentColor" />
+                        <SkipBack size={mode === 'now-playing' ? 23 : 18} fill="currentColor" />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
                         <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
@@ -197,7 +199,7 @@
                     disabled={!track}
                     onclick={() => void appStore.togglePlayPause()}
                 >
-                    <PlayGlyph playing={isPlaying} size={22} />
+                    <PlayGlyph playing={isPlaying} size={mode === 'now-playing' ? 26 : 22} />
                 </button>
 
                 <Tooltip.Root>
@@ -207,7 +209,7 @@
                         disabled={!track}
                         onclick={() => void appStore.nextTrack(true)}
                     >
-                        <SkipForward size={18} fill="currentColor" />
+                        <SkipForward size={mode === 'now-playing' ? 23 : 18} fill="currentColor" />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
                         <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
@@ -223,9 +225,9 @@
                         onclick={() => appStore.cycleLoopMode()}
                     >
                         {#if appStore.playback.loopMode === 'one'}
-                            <Repeat1 size={16} />
+                            <Repeat1 size={mode === 'now-playing' ? 20 : 16} />
                         {:else}
-                            <Repeat size={16} />
+                            <Repeat size={mode === 'now-playing' ? 20 : 16} />
                         {/if}
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
@@ -242,6 +244,7 @@
                     <WavyProgressBar
                         positionMs={appStore.playback.positionMs}
                         durationMs={appStore.playback.durationMs}
+                        level={appStore.playback.level}
                         {isPlaying}
                         onSeek={(ms) => void appStore.seek(ms)}
                     />
@@ -705,15 +708,20 @@
     }
 
     @media (max-width: 768px) {
-        /* Collection mode: floating ambient-tinted pill above the bottom nav */
+        /* Flat strip that shares the bottom nav's surface, instead of a floating pill. */
         .playback-pane.mode-collection {
             height: var(--mobile-mini-bar-height);
-            padding: 2px 8px 4px;
-            background: transparent;
-            border-top: 0;
+            padding: 0 12px;
+            background: var(--bg-footer);
+            border-top: 1px solid var(--border-subtle);
         }
 
         .playback-pane.mode-collection .controls-row {
+            display: none;
+        }
+
+        /* Nothing playing: no empty strip above the bottom nav. */
+        .playback-pane.mode-collection:not(.has-track) {
             display: none;
         }
 
@@ -723,24 +731,17 @@
             height: 100%;
             width: 100%;
             position: relative;
-            padding: 0 2px 0 7px;
-            gap: 2px;
-            border-radius: var(--radius-lg);
-            background: color-mix(in srgb, var(--ambient) 82%, var(--bg-elevated));
-            border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
-            box-shadow: var(--shadow-md);
-            overflow: hidden;
-            transition: background-color var(--dur-med) var(--ease-out-quart);
+            gap: 6px;
         }
 
         .mini-progress-track {
             position: absolute;
-            left: 10px;
-            right: 10px;
+            left: 12px;
+            right: 12px;
             bottom: 0;
             height: 2px;
             border-radius: 999px;
-            background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+            background: color-mix(in srgb, var(--text-primary) 10%, transparent);
             overflow: hidden;
             pointer-events: none;
         }
@@ -759,7 +760,7 @@
             height: 100%;
             display: flex;
             align-items: center;
-            gap: 10px;
+            gap: 12px;
             text-align: left;
             padding: 4px 4px 4px 0;
         }
@@ -769,8 +770,8 @@
         }
 
         .mini-cover {
-            width: 40px;
-            height: 40px;
+            width: 42px;
+            height: 42px;
             flex-shrink: 0;
             border-radius: var(--cover-radius-sm);
             box-shadow: var(--picture-shadow);
@@ -782,17 +783,19 @@
             min-width: 0;
             display: flex;
             flex-direction: column;
-            gap: 1px;
+            gap: 2px;
         }
 
         .mini-title {
-            font-size: 13.5px;
+            font-size: 14px;
             font-weight: 600;
+            line-height: 1.25;
             color: var(--text-primary);
         }
 
         .mini-artist {
             font-size: 12px;
+            line-height: 1.25;
             color: var(--text-secondary);
         }
 
@@ -804,20 +807,35 @@
         }
 
         .mini-ctrl-btn {
-            width: 44px;
-            height: 44px;
+            position: relative;
+            width: 40px;
+            height: 40px;
             border-radius: 50%;
             display: grid;
             place-items: center;
-            color: var(--text-primary);
+            color: var(--text-secondary);
             transition:
                 transform var(--dur-fast) var(--ease-out-quart),
                 background-color var(--dur-fast) var(--ease-out-quart);
         }
 
+        /* Keeps the visual glyph compact while the touch target stays 44px. */
+        .mini-ctrl-btn::after {
+            content: '';
+            position: absolute;
+            inset: -2px;
+            border-radius: 50%;
+        }
+
         .mini-ctrl-btn.primary {
             background: var(--accent-color);
             color: var(--color-on-accent);
+        }
+
+        .mobile-mini-strip :global(.sleep-timer-trigger.topbar) {
+            height: 40px;
+            min-height: 40px;
+            padding: 0 8px;
         }
 
         .mini-ctrl-btn:active:not(:disabled) {
@@ -876,13 +894,13 @@
         }
 
         .playback-pane.mode-np .zone-center :global(.ctrl-btn) {
-            width: 46px;
-            height: 46px;
+            width: 48px;
+            height: 48px;
         }
 
         .playback-pane.mode-np .play-btn {
-            width: 58px;
-            height: 58px;
+            width: 62px;
+            height: 62px;
         }
     }
 </style>

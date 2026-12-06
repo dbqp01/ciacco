@@ -273,10 +273,13 @@
     <ShortcutsModal />
     <TrackContextMenu />
 
-    {#if appStore.isIndexing}
+    {#if appStore.libraryBusy}
         <div class="index-banner" role="status" aria-live="polite">
             <span class="index-spinner" aria-hidden="true"></span>
-            <span class="truncate">{appStore.statusMessage ?? 'Escaneando la biblioteca…'}</span>
+            <span class="truncate">
+                {appStore.statusMessage ??
+                    (appStore.isIndexing ? 'Escaneando la biblioteca…' : 'Cargando biblioteca…')}
+            </span>
         </div>
     {/if}
 

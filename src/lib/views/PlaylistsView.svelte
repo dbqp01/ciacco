@@ -568,8 +568,8 @@
     }
 
     .pl-count {
-        font-size: 11px;
-        color: var(--text-muted);
+        font-size: var(--type-meta);
+        color: var(--text-secondary);
     }
 
     .del-btn {

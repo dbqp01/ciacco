@@ -7,10 +7,12 @@
         positionMs: number;
         durationMs: number;
         isPlaying: boolean;
+        /** Playback RMS (0..1): louder tracks draw a taller wave. */
+        level?: number;
         onSeek: (positionMs: number) => void;
     }
 
-    let { positionMs, durationMs, isPlaying, onSeek }: Props = $props();
+    let { positionMs, durationMs, isPlaying, level = 0, onSeek }: Props = $props();
 
     let canvasEl = $state<HTMLCanvasElement | null>(null);
     let containerEl = $state<HTMLDivElement | null>(null);
@@ -96,7 +98,7 @@
         ctx.lineWidth = (isHovering || isDragging ? 3 : 2.5) * dpr;
         ctx.lineCap = 'round';
 
-        const amp = animated && !reducedMotion ? 2.6 * dpr : 0;
+        const amp = animated && !reducedMotion ? (2.2 + Math.min(1, Math.max(0, level)) * 4) * dpr : 0;
         const wavelength = 24 * dpr;
         const step = 2 * dpr;
 

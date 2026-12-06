@@ -93,7 +93,9 @@
         if (chromeIdle) chromeIdle = false;
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
-            if (!appStore.queueDrawerOpen && !appStore.eqModalOpen) chromeIdle = true;
+            if (!appStore.queueDrawerOpen && !appStore.eqModalOpen && !coverLightboxOpen) {
+                chromeIdle = true;
+            }
         }, IDLE_MS);
     }
 
@@ -123,6 +125,19 @@
         if (rating >= star * 2) return 100;
         if (rating >= star * 2 - 1) return 50;
         return 0;
+    }
+
+    // "FLAC · 44.1 kHz · 900 kbps" — the technical detail an audiophile player owes.
+    function audioQualityLabel(t: Track | null): string {
+        if (!t) return '';
+        const dot = t.fileName.lastIndexOf('.');
+        const kind = dot >= 0 ? t.fileName.slice(dot + 1).toUpperCase() : '';
+        const khz =
+            t.sampleRate > 0
+                ? `${(t.sampleRate / 1000).toFixed(t.sampleRate % 1000 === 0 ? 0 : 1)} kHz`
+                : '';
+        const kbps = t.bitRate > 0 ? `${Math.round(t.bitRate)} kbps` : '';
+        return [kind, khz, kbps].filter(Boolean).join(' · ');
     }
 
     let track = $derived(appStore.playback.currentTrack);
@@ -483,7 +498,9 @@
                         </div>
 
                         <div class="hero-meta">
-                            <h1 class="sc-title">{track.title || track.fileName}</h1>
+                            <h1 class="sc-title" title={track.title || track.fileName}
+                                >{track.title || track.fileName}</h1
+                            >
                             <div class="sc-artist-row">
                                 <PlayingBars paused={!isPlaying} size="md" energy />
                                 <span class="sc-artist">
@@ -511,6 +528,9 @@
                                 {#if track.year > 0}
                                     <span class="tabular-num">{track.year}</span>
                                 {/if}
+                                {#if audioQualityLabel(track)}
+                                    <span class="sc-quality tabular-num">{audioQualityLabel(track)}</span>
+                                {/if}
                             </div>
                         </div>
 
@@ -523,13 +543,13 @@
                                         onclick={(e) => rateTrack(e, star)}
                                     >
                                         <span class="star-glyph">
-                                            <Star size={16} />
+                                            <Star size={18} />
                                             <span
                                                 class="star-full"
                                                 style="width:{starFill(star)}%"
                                                 aria-hidden="true"
                                             >
-                                                <Star size={16} fill="currentColor" />
+                                                <Star size={18} fill="currentColor" />
                                             </span>
                                         </span>
                                     </button>
@@ -544,7 +564,7 @@
                                 onclick={() => void appStore.toggleTrackLove(track)}
                             >
                                 <Heart
-                                    size={20}
+                                    size={22}
                                     fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'}
                                 />
                             </button>
@@ -725,6 +745,19 @@
         display: flex;
         align-items: stretch;
         flex-shrink: 0;
+        transition: opacity 900ms var(--ease-out-soft);
+    }
+
+    /* Desktop immersion: pointer activity wakes the bar; touch keeps it visible. */
+    @media (hover: hover) and (pointer: fine) {
+        .chrome-idle .np-topbar {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .chrome-idle {
+            cursor: none;
+        }
     }
 
     .win-controls {
@@ -1021,36 +1054,48 @@
     .hero-meta {
         display: flex;
         flex-direction: column;
-        gap: 4px;
+        gap: 6px;
         min-width: 0;
     }
 
     .sc-title {
-        font-size: 24px;
+        font-size: 20px;
         font-weight: 600;
-        letter-spacing: -0.02em;
-        line-height: 1.2;
+        letter-spacing: -0.012em;
+        line-height: 1.3;
         color: var(--text-primary);
         overflow-wrap: break-word;
         min-width: 0;
+        /* Long track lists in the title must not push artist and album details off screen. */
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        line-clamp: 2;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
     }
 
     .wide .sc-title {
-        font-size: 32px;
+        font-size: 30px;
+        line-clamp: 3;
+        -webkit-line-clamp: 3;
     }
 
     .sc-artist-row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
         min-width: 0;
+        line-height: 1.35;
+    }
+
+    /* Inline so wrapped artist names start at the left edge, not after the bars. */
+    .sc-artist-row :global(.playing-bars) {
+        margin-right: 8px;
+        vertical-align: -1px;
     }
 
     .sc-artist {
-        font-size: 17px;
+        display: inline;
+        font-size: 15px;
         color: var(--text-primary);
-        opacity: 0.86;
-        min-width: 0;
+        opacity: 0.82;
         overflow-wrap: break-word;
     }
 
@@ -1058,8 +1103,12 @@
         display: flex;
         flex-wrap: wrap;
         column-gap: 14px;
-        font-size: 13.5px;
+        font-size: 13px;
         color: var(--text-secondary);
+    }
+
+    .sc-quality {
+        color: var(--text-muted);
     }
 
     /* Artist and album names navigate like the mini player's do. */
@@ -1090,8 +1139,8 @@
     }
 
     .star-btn {
-        width: 28px;
-        height: 32px;
+        width: 34px;
+        height: 36px;
         display: grid;
         place-items: center;
         color: var(--text-secondary);
@@ -1109,8 +1158,8 @@
     .star-glyph {
         position: relative;
         display: block;
-        width: 16px;
-        height: 16px;
+        width: 18px;
+        height: 18px;
         pointer-events: none;
     }
 
@@ -1128,8 +1177,8 @@
     }
 
     .love-btn {
-        width: 40px;
-        height: 40px;
+        width: 44px;
+        height: 44px;
         display: grid;
         place-items: center;
         border-radius: 50%;

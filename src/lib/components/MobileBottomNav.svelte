@@ -25,7 +25,13 @@
             class="m-nav-item"
             class:active={isActive}
             aria-current={isActive ? 'page' : undefined}
-            onclick={() => appStore.setSection(tab.id)}
+            onclick={() => {
+                if (isActive) {
+                    appStore.runViewBack();
+                } else {
+                    appStore.setSection(tab.id);
+                }
+            }}
         >
             <span class="m-nav-icon">
                 <Icon size={21} strokeWidth={isActive ? 2.2 : 1.7} />
