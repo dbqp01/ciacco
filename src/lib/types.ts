@@ -113,6 +113,16 @@ export interface Playlist {
     trackCount: number;
 }
 
+/** Everything one library refresh needs, read from a single backend scan. */
+export interface LibrarySnapshot {
+    folders: Folder[];
+    tracks: Track[];
+    albums: Album[];
+    artists: Artist[];
+    genres: Genre[];
+    playlists: Playlist[];
+}
+
 export interface CustomPlaylist {
     id: string;
     name: string;

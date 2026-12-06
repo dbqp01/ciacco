@@ -120,6 +120,19 @@ pub struct Playlist {
     pub track_count: u32,
 }
 
+/// One library read shared by every collection view: folders, tracks, playlists
+/// and the album/artist/genre lists derived from that same `Vec<Track>`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySnapshot {
+    pub folders: Vec<Folder>,
+    pub tracks: Vec<Track>,
+    pub albums: Vec<Album>,
+    pub artists: Vec<Artist>,
+    pub genres: Vec<Genre>,
+    pub playlists: Vec<Playlist>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackState {

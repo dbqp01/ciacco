@@ -1,6 +1,7 @@
 <script lang="ts">
+    import { createVirtualizer } from '@tanstack/svelte-virtual';
     import { Select } from 'bits-ui';
-    import { onDestroy } from 'svelte';
+    import { onDestroy, untrack } from 'svelte';
     import {
         ArrowLeft,
         Check,
@@ -66,6 +67,47 @@
     let albumTracks = $derived<Track[]>(
         selectedAlbum ? appStore.tracksByAlbumKey.get(selectedAlbum.albumKey) ?? [] : [],
     );
+
+    // Row-based grid virtualization: one virtual item per row of covers, sized from the pane width.
+    const ALBUM_MIN = 144;
+    const CARD_EXTRA = 52; // cover→title gap, title, subtitle and card padding
+    let gridScroller = $state<HTMLDivElement | null>(null);
+    let gridWidth = $state(0);
+    let colGap = $derived(isMobile ? 8 : 16);
+    let rowGap = $derived(isMobile ? 10 : 18);
+    let columns = $derived.by(() => {
+        if (isMobile) return 2;
+        if (gridWidth <= 0) return 4;
+        return Math.max(1, Math.floor((gridWidth + colGap) / (ALBUM_MIN + colGap)));
+    });
+    let columnWidth = $derived(
+        gridWidth > 0 ? (gridWidth - (columns - 1) * colGap) / columns : ALBUM_MIN,
+    );
+    let rowHeight = $derived(columnWidth + (isMobile ? 48 : CARD_EXTRA) + rowGap);
+    let rowCount = $derived(Math.ceil(albums.length / columns));
+
+    const gridVirtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
+        count: 0,
+        getScrollElement: () => gridScroller,
+        estimateSize: () => rowHeight,
+        overscan: 4,
+    });
+
+    $effect(() => {
+        const count = rowCount;
+        const el = gridScroller;
+        const rh = rowHeight;
+        untrack(() => {
+            $gridVirtualizer.setOptions({
+                count,
+                // count 0 unmounts the scroller, so disable to clear the retained scroll offset.
+                enabled: count > 0,
+                getScrollElement: () => el,
+                estimateSize: () => rh,
+            });
+            $gridVirtualizer.measure();
+        });
+    });
 
     // Android back: close the mobile album detail before leaving the section.
     const viewBack = (): boolean => {
@@ -138,17 +180,32 @@
                 </EmptyState>
             </div>
         {:else}
-            <div class="grid-scroll">
-                <div class="album-grid">
-                    {#each albums as album (album.albumKey)}
-                        <AlbumCard
-                            {album}
-                            selected={!isMobile && selectedAlbum?.albumKey === album.albumKey}
-                            onopen={() => {
-                                appStore.selectedAlbumKey = album.albumKey;
-                                mobileDetailOpen = true;
-                            }}
-                        />
+            <div bind:this={gridScroller} class="grid-scroll">
+                <div
+                    class="virtual-inner"
+                    bind:clientWidth={gridWidth}
+                    style="height: {$gridVirtualizer.getTotalSize()}px;"
+                >
+                    {#each $gridVirtualizer.getVirtualItems().filter((r) => r.index < rowCount) as vrow (vrow.key)}
+                        {@const rowAlbums = albums.slice(
+                            vrow.index * columns,
+                            vrow.index * columns + columns,
+                        )}
+                        <div
+                            class="album-row"
+                            style="height: {vrow.size}px; transform: translate3d(0, {vrow.start}px, 0); grid-template-columns: repeat({columns}, minmax(0, 1fr)); column-gap: {colGap}px;"
+                        >
+                            {#each rowAlbums as album (album.albumKey)}
+                                <AlbumCard
+                                    {album}
+                                    selected={!isMobile && selectedAlbum?.albumKey === album.albumKey}
+                                    onopen={() => {
+                                        appStore.selectedAlbumKey = album.albumKey;
+                                        mobileDetailOpen = true;
+                                    }}
+                                />
+                            {/each}
+                        </div>
                     {/each}
                 </div>
             </div>
@@ -284,10 +341,20 @@
         padding: 4px 20px 22px;
     }
 
-    .album-grid {
+    .virtual-inner {
+        position: relative;
+        width: 100%;
+    }
+
+    .album-row {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
-        gap: 18px 16px;
+        align-items: start;
+        contain: layout style;
+        will-change: transform;
     }
 
     .detail-pane {
@@ -437,11 +504,6 @@
         .grid-scroll {
             padding: 4px 12px 24px;
             overflow-x: clip;
-        }
-
-        .album-grid {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 10px 8px;
         }
 
         .skeleton-grid {

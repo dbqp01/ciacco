@@ -6,12 +6,11 @@ import { isMobile } from './mobile';
 import type {
     Album,
     AppSettings,
-    Artist,
     ArtistInfo,
     DirectoryListing,
     EqSettings,
     Folder,
-    Genre,
+    LibrarySnapshot,
     LyricsResult,
     PlaybackProgress,
     PlaybackState,
@@ -183,19 +182,11 @@ export async function getTracks(search?: string): Promise<Track[]> {
     return invoke<Track[]>('get_tracks', { search: search ?? null });
 }
 
-export async function getAlbums(search?: string): Promise<Album[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<Album[]>('get_albums', { search: search ?? null });
-}
-
-export async function getArtists(search?: string): Promise<Artist[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<Artist[]>('get_artists', { search: search ?? null });
-}
-
-export async function getGenres(): Promise<Genre[]> {
-    if (!isTauriRuntime()) return [];
-    return invoke<Genre[]>('get_genres');
+export async function getLibrarySnapshot(): Promise<LibrarySnapshot> {
+    if (!isTauriRuntime()) {
+        return { folders: [], tracks: [], albums: [], artists: [], genres: [], playlists: [] };
+    }
+    return invoke<LibrarySnapshot>('get_library_snapshot');
 }
 
 export async function getPlaylists(): Promise<Playlist[]> {

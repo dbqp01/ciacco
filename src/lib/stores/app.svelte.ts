@@ -5,21 +5,16 @@ import {
     clearDiscordPresenceCmd,
     updateTrayCmd,
     extractAccentColorCmd,
-    getAlbums,
     getArtistInfoCmd,
-    getArtists,
     getEqualizerCmd,
-    getFolders,
-    getGenres,
+    getLibrarySnapshot,
     getLovedTracksCmd,
     getLyricsCmd,
     getMostPlayedCmd,
     getPlaybackProgressCmd,
     getPlaybackStateCmd,
-    getPlaylists,
     getRecentlyPlayedCmd,
     getSettingsCmd,
-    getTracks,
     indexLibrary,
     isTauriRuntime,
     pausePlaybackCmd,
@@ -907,22 +902,15 @@ class AppStore {
         this.isLoadingLibrary = true;
         this.errorMessage = null;
         try {
-            const [folders, tracks, albums, artists, genres, playlists] = await Promise.all([
-                getFolders(),
-                getTracks(),
-                getAlbums(),
-                getArtists(),
-                getGenres(),
-                getPlaylists(),
-            ]);
-            this.folders = folders;
-            this.tracks = tracks;
+            const snapshot = await getLibrarySnapshot();
+            this.folders = snapshot.folders;
+            this.tracks = snapshot.tracks;
             this.rebuildTrackSearchIndex();
-            if (tracks.length > 0) this.migrateCustomPlaylists();
-            this.albums = albums;
-            this.artists = artists;
-            this.genres = genres;
-            this.backendPlaylists = playlists;
+            if (snapshot.tracks.length > 0) this.migrateCustomPlaylists();
+            this.albums = snapshot.albums;
+            this.artists = snapshot.artists;
+            this.genres = snapshot.genres;
+            this.backendPlaylists = snapshot.playlists;
             await this.refreshHomeData();
         } catch (err) {
             this.errorMessage = err instanceof Error ? err.message : String(err);

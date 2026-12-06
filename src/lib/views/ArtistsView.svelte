@@ -42,6 +42,7 @@
     let artistListEl = $state<HTMLDivElement | null>(null);
     let detailScrollEl = $state<HTMLDivElement | null>(null);
     let detailTopHeight = $state(0);
+    let artistGridHeight = $state(0);
     let failedSrc = $state<string | null>(null);
     let syncedArtistName: string | null = null;
 
@@ -83,6 +84,8 @@
         return name ? (artists.find((a) => lc(a.name) === lc(name)) ?? null) : null;
     });
     let selectedArtist = $derived(selectedArtistObj?.name ?? null);
+    // Track rows start below .detail-top plus the artist grid when "Todos los artistas" shows.
+    let trackListMargin = $derived(detailTopHeight + (selectedArtist ? 0 : artistGridHeight));
     // Deezer/Wikipedia photo beats the album-cover fallback.
     let heroImage = $derived(appStore.artistImage(selectedArtist));
 
@@ -204,7 +207,7 @@
         const rows = trackRows;
         const el = detailScrollEl;
         const mobile = isMobile;
-        const margin = detailTopHeight;
+        const margin = trackListMargin;
         untrack(() => {
             $trackVirtualizer.setOptions({
                 count: rows.length,
@@ -213,6 +216,60 @@
                 scrollMargin: margin,
             });
             $trackVirtualizer.measure();
+        });
+    });
+
+    // "Todos los artistas" is a full grid, so virtualize it by rows like the browse list.
+    const ARTIST_MIN = 124;
+    const ARTIST_MAX = 168;
+    const ARTIST_EXTRA = 46; // portrait margin, name and meta line
+    let artistGridWidth = $state(0);
+    let artistColGap = $derived(isMobile ? 10 : 14);
+    let artistRowGap = $derived(isMobile ? 14 : 18);
+    let artistColumns = $derived.by(() => {
+        if (artistGridWidth <= 0) return 3;
+        const min = isMobile ? 96 : ARTIST_MIN;
+        return Math.max(1, Math.floor((artistGridWidth + artistColGap) / (min + artistColGap)));
+    });
+    let artistColumnWidth = $derived(
+        artistGridWidth > 0
+            ? (artistGridWidth - (artistColumns - 1) * artistColGap) / artistColumns
+            : ARTIST_MIN,
+    );
+    let artistRowHeight = $derived(
+        Math.min(artistColumnWidth, ARTIST_MAX) + ARTIST_EXTRA + artistRowGap,
+    );
+    let artistGridRowCount = $derived(
+        selectedArtist ? 0 : Math.ceil(artists.length / artistColumns),
+    );
+
+    const artistGridVirtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
+        count: 0,
+        getScrollElement: () => detailScrollEl,
+        estimateSize: () => artistRowHeight,
+        scrollMargin: 0,
+        paddingStart: 8,
+        paddingEnd: 24,
+        overscan: 4,
+    });
+
+    $effect(() => {
+        const count = artistGridRowCount;
+        const el = detailScrollEl;
+        const rh = artistRowHeight;
+        const margin = detailTopHeight;
+        const padTop = isMobile ? 6 : 8;
+        const padEnd = isMobile ? 20 : 24;
+        untrack(() => {
+            $artistGridVirtualizer.setOptions({
+                count,
+                getScrollElement: () => el,
+                estimateSize: () => rh,
+                scrollMargin: margin,
+                paddingStart: padTop,
+                paddingEnd: padEnd,
+            });
+            $artistGridVirtualizer.measure();
         });
     });
 
@@ -309,40 +366,57 @@
 {/snippet}
 
 {#snippet artistGrid()}
-    <div class="artists-grid">
-        {#each artists as artist (artist.name)}
-            {@const photo = appStore.artistImage(artist.name)}
-            <button class="artist-card" onclick={() => selectArtist(artist.name)}>
-                <span class="portrait portrait-card">
-                    {#if artist.artworkId}
-                        <CoverArt artworkId={artist.artworkId} alt="" rounded="full" />
-                    {:else}
-                        <span class="portrait-initial" aria-hidden="true">
-                            {(artist.name.trim()[0] ?? '#').toUpperCase()}
-                        </span>
-                    {/if}
-                    {#if photo && photo !== failedSrc}
-                        <img
-                            class="portrait-photo"
-                            src={photo}
-                            alt=""
-                            loading="lazy"
-                            decoding="async"
-                            draggable="false"
-                            onload={(e) => e.currentTarget.classList.add('loaded')}
-                            onerror={() => {
-                                failedSrc = photo;
-                            }}
-                        />
-                    {/if}
-                </span>
-                <span class="artist-card-name truncate">{artist.name}</span>
-                <span class="artist-card-meta tabular-num">
-                    {plural(artist.albumCount, 'álbum', 'álbumes')} ·
-                    {plural(artist.trackCount, 'canción', 'canciones')}
-                </span>
-            </button>
-        {/each}
+    <div class="artists-grid" bind:offsetHeight={artistGridHeight}>
+        <div
+            class="virtual-inner"
+            bind:clientWidth={artistGridWidth}
+            style="height: {$artistGridVirtualizer.getTotalSize()}px;"
+        >
+            {#each $artistGridVirtualizer.getVirtualItems().filter((r) => r.index < artistGridRowCount) as vrow (vrow.key)}
+                {@const rowArtists = artists.slice(
+                    vrow.index * artistColumns,
+                    vrow.index * artistColumns + artistColumns,
+                )}
+                <div
+                    class="artist-grid-row"
+                    style="height: {vrow.size}px; transform: translate3d(0, {vrow.start - trackListMargin}px, 0); grid-template-columns: repeat({artistColumns}, minmax(0, 1fr)); column-gap: {artistColGap}px;"
+                >
+                    {#each rowArtists as artist (artist.name)}
+                        {@const photo = appStore.artistImage(artist.name)}
+                        <button class="artist-card" onclick={() => selectArtist(artist.name)}>
+                            <span class="portrait portrait-card">
+                                {#if artist.artworkId}
+                                    <CoverArt artworkId={artist.artworkId} alt="" rounded="full" />
+                                {:else}
+                                    <span class="portrait-initial" aria-hidden="true">
+                                        {(artist.name.trim()[0] ?? '#').toUpperCase()}
+                                    </span>
+                                {/if}
+                                {#if photo && photo !== failedSrc}
+                                    <img
+                                        class="portrait-photo"
+                                        src={photo}
+                                        alt=""
+                                        loading="lazy"
+                                        decoding="async"
+                                        draggable="false"
+                                        onload={(e) => e.currentTarget.classList.add('loaded')}
+                                        onerror={() => {
+                                            failedSrc = photo;
+                                        }}
+                                    />
+                                {/if}
+                            </span>
+                            <span class="artist-card-name truncate">{artist.name}</span>
+                            <span class="artist-card-meta tabular-num">
+                                {plural(artist.albumCount, 'álbum', 'álbumes')} ·
+                                {plural(artist.trackCount, 'canción', 'canciones')}
+                            </span>
+                        </button>
+                    {/each}
+                </div>
+            {/each}
+        </div>
     </div>
 {/snippet}
 
@@ -547,9 +621,6 @@
                 </div>
             </header>
 
-            {#if !selectedArtist}
-                {@render artistGrid()}
-            {/if}
             {#if selectedArtist && albumSplit.main.length > 0}
                 {@render albumShelf('Álbumes', '', albumSplit.main, false)}
             {/if}
@@ -574,6 +645,10 @@
             {/if}
         </div>
 
+        {#if !selectedArtist}
+            {@render artistGrid()}
+        {/if}
+
         <div class="virtual-inner track-list" style="height: {$trackVirtualizer.getTotalSize()}px;">
             {#each $trackVirtualizer.getVirtualItems() as vrow (vrow.key)}
                 {@const row = trackRows[vrow.index]}
@@ -582,7 +657,7 @@
                     <div
                         class="vrow section-head track-head"
                         class:feat-head={row.label === 'Colaboraciones'}
-                        style="height: {vrow.size}px; transform: translate3d(0, {vrow.start - detailTopHeight}px, 0);"
+                        style="height: {vrow.size}px; transform: translate3d(0, {vrow.start - trackListMargin}px, 0);"
                     >
                         <h2 class="section-title">{row.label}</h2>
                         <span class="section-count tabular-num">{row.list.length}</span>
@@ -612,7 +687,7 @@
                         cover="mobile"
                         coverSize={36}
                         albumColumn={track.albumTitle}
-                        style="height: {vrow.size}px; transform: translate3d(0, {vrow.start - detailTopHeight}px, 0);"
+                        style="height: {vrow.size}px; transform: translate3d(0, {vrow.start - trackListMargin}px, 0);"
                     />
                 {/if}
             {/each}
@@ -813,10 +888,18 @@
     }
 
     .artists-grid {
+        padding: 0 18px;
+    }
+
+    .artist-grid-row {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
-        gap: 18px 14px;
-        padding: 8px 18px 24px;
+        align-items: start;
+        contain: layout style;
+        will-change: transform;
     }
 
     .artist-card {
@@ -1223,9 +1306,7 @@
         }
 
         .artists-grid {
-            grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-            gap: 14px 10px;
-            padding: 6px 14px 20px;
+            padding: 0 14px;
         }
 
         .detail {

@@ -302,6 +302,15 @@ fn queries_legacy_db_tracks_albums_artists_genres_and_search() {
     assert_eq!(electronic.track_count, 2);
     assert_eq!(electronic.album_count, 1);
 
+    // One snapshot derives the same collection views from a single Track read.
+    let snapshot = db.get_library_snapshot().expect("snapshot");
+    assert_eq!(snapshot.tracks.len(), tracks.len());
+    assert_eq!(snapshot.albums.len(), albums.len());
+    assert_eq!(snapshot.artists.len(), artists.len());
+    assert_eq!(snapshot.genres.len(), genres.len());
+    assert_eq!(snapshot.folders.len(), db.get_folders().unwrap().len());
+    assert!(snapshot.playlists.is_empty());
+
     // Instant Search
     assert_eq!(db.get_tracks(Some("pharrell")).unwrap().len(), 1);
     assert_eq!(db.get_tracks(Some("funk")).unwrap().len(), 1);

@@ -53,8 +53,8 @@ use crate::audio::AudioEngine;
 use crate::db::{Database, Indexer};
 use crate::integrations::Integrations;
 use crate::models::{
-    Album, AppSettings, Artist, ArtistInfo, DirectoryEntry, DirectoryListing, EqSettings, Folder,
-    Genre, LyricsResult, PlaybackProgress, PlaybackState, Playlist, Track,
+    AppSettings, ArtistInfo, DirectoryEntry, DirectoryListing, EqSettings, Folder, LibrarySnapshot,
+    LyricsResult, PlaybackProgress, PlaybackState, Playlist, Track,
 };
 
 pub struct AppState {
@@ -103,34 +103,11 @@ async fn get_tracks(
         .map_err(|e| e.to_string())
 }
 
+/// One IPC call for the whole library, so startup does a single Track scan.
 #[tauri::command]
-async fn get_albums(
-    state: State<'_, AppState>,
-    search: Option<String>,
-) -> Result<Vec<Album>, String> {
+async fn get_library_snapshot(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
     let db = state.db.clone();
-    tokio::task::spawn_blocking(move || db.get_albums(search.as_deref()))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn get_artists(
-    state: State<'_, AppState>,
-    search: Option<String>,
-) -> Result<Vec<Artist>, String> {
-    let db = state.db.clone();
-    tokio::task::spawn_blocking(move || db.get_artists(search.as_deref()))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn get_genres(state: State<'_, AppState>) -> Result<Vec<Genre>, String> {
-    let db = state.db.clone();
-    tokio::task::spawn_blocking(move || db.get_genres())
+    tokio::task::spawn_blocking(move || db.get_library_snapshot())
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
@@ -936,9 +913,7 @@ pub fn run() {
             remove_folder,
             index_library,
             get_tracks,
-            get_albums,
-            get_artists,
-            get_genres,
+            get_library_snapshot,
             get_playlists,
             get_playlist_entries,
             set_track_rating,

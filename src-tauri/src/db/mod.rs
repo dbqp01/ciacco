@@ -23,7 +23,7 @@ use crate::db::schema::{
     initialize_database, is_path_under_folder, parse_delimited, safe_path,
     trim_trailing_path_separators, PER_TRACK_ART_PREFIX,
 };
-use crate::models::{Album, AppSettings, Artist, Folder, Genre, Playlist, Track};
+use crate::models::{Album, AppSettings, Artist, Folder, Genre, LibrarySnapshot, Playlist, Track};
 
 pub use crate::db::indexer::Indexer;
 
@@ -800,10 +800,52 @@ impl Database {
         Ok(tracks)
     }
 
+    /// One Track read feeds every collection view, so a library refresh is a single scan.
+    pub fn get_library_snapshot(&self) -> DbResult<LibrarySnapshot> {
+        let tracks = self.get_tracks(None)?;
+        let albums = Self::albums_from_tracks(&tracks);
+        let artist_artwork_map = self.load_artist_artwork_map()?;
+        let artists = Self::artists_from_tracks(&tracks, &artist_artwork_map);
+        let genres = Self::genres_from_tracks(&tracks);
+        let folders = self.get_folders()?;
+        let playlists = self.get_playlists()?;
+        Ok(LibrarySnapshot {
+            folders,
+            tracks,
+            albums,
+            artists,
+            genres,
+            playlists,
+        })
+    }
+
     // --- Albums ---
 
     pub fn get_albums(&self, search: Option<&str>) -> DbResult<Vec<Album>> {
-        let tracks = self.get_tracks(None)?;
+        let mut albums = Self::albums_from_tracks(&self.get_tracks(None)?);
+
+        if let Some(query) = normalize_search(search) {
+            albums.retain(|album| {
+                album.title.to_lowercase().contains(&query)
+                    || album
+                        .album_artists
+                        .iter()
+                        .any(|a| a.to_lowercase().contains(&query))
+                    || album
+                        .artists
+                        .iter()
+                        .any(|a| a.to_lowercase().contains(&query))
+                    || album
+                        .genres
+                        .iter()
+                        .any(|g| g.to_lowercase().contains(&query))
+            });
+        }
+
+        Ok(albums)
+    }
+
+    fn albums_from_tracks(tracks: &[Track]) -> Vec<Album> {
         let mut grouped: BTreeMap<String, AlbumAccumulator> = BTreeMap::new();
 
         for track in tracks {
@@ -872,37 +914,29 @@ impl Database {
             .map(AlbumAccumulator::into_album)
             .collect();
         albums.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
-
-        if let Some(query) = normalize_search(search) {
-            albums.retain(|album| {
-                album.title.to_lowercase().contains(&query)
-                    || album
-                        .album_artists
-                        .iter()
-                        .any(|a| a.to_lowercase().contains(&query))
-                    || album
-                        .artists
-                        .iter()
-                        .any(|a| a.to_lowercase().contains(&query))
-                    || album
-                        .genres
-                        .iter()
-                        .any(|g| g.to_lowercase().contains(&query))
-            });
-        }
-
-        Ok(albums)
+        albums
     }
 
     // --- Artists ---
 
     pub fn get_artists(&self, search: Option<&str>) -> DbResult<Vec<Artist>> {
-        let tracks = self.get_tracks(None)?;
         let artist_artwork_map = self.load_artist_artwork_map()?;
+        let mut artists = Self::artists_from_tracks(&self.get_tracks(None)?, &artist_artwork_map);
 
+        if let Some(query) = normalize_search(search) {
+            artists.retain(|a| a.name.to_lowercase().contains(&query));
+        }
+
+        Ok(artists)
+    }
+
+    fn artists_from_tracks(
+        tracks: &[Track],
+        artist_artwork_map: &HashMap<String, String>,
+    ) -> Vec<Artist> {
         let mut acc_map: HashMap<String, ArtistAccumulator> = HashMap::new();
 
-        for track in &tracks {
+        for track in tracks {
             let mut track_artist_keys: HashSet<String> = HashSet::new();
             let combined = track.artists.iter().chain(track.album_artists.iter());
 
@@ -944,12 +978,7 @@ impl Database {
             .collect();
 
         artists.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-
-        if let Some(query) = normalize_search(search) {
-            artists.retain(|a| a.name.to_lowercase().contains(&query));
-        }
-
-        Ok(artists)
+        artists
     }
 
     fn load_artist_artwork_map(&self) -> DbResult<HashMap<String, String>> {
@@ -973,10 +1002,13 @@ impl Database {
     // --- Genres ---
 
     pub fn get_genres(&self) -> DbResult<Vec<Genre>> {
-        let tracks = self.get_tracks(None)?;
+        Ok(Self::genres_from_tracks(&self.get_tracks(None)?))
+    }
+
+    fn genres_from_tracks(tracks: &[Track]) -> Vec<Genre> {
         let mut acc_map: HashMap<String, GenreAccumulator> = HashMap::new();
 
-        for track in &tracks {
+        for track in tracks {
             let mut seen_in_track = HashSet::new();
             for genre in &track.genres {
                 let lower = genre.to_lowercase();
@@ -1007,7 +1039,7 @@ impl Database {
             .collect();
 
         genres.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        Ok(genres)
+        genres
     }
 
     // --- Playlists ---
