@@ -404,6 +404,7 @@ async fn get_lyrics(
     track: Track,
     allow_online: bool,
     save_lrc: bool,
+    force: bool,
 ) -> Result<LyricsResult, String> {
     // The renderer supplies the path; only trust it inside a configured library folder
     // so it cannot read or write .lrc files elsewhere on disk.
@@ -414,7 +415,7 @@ async fn get_lyrics(
         .map_err(|e| e.to_string())??;
     state
         .integrations
-        .get_lyrics(&track, allow_online, save_lrc)
+        .get_lyrics(&track, allow_online, save_lrc, force)
         .await
         .map_err(|e| e.to_string())
 }

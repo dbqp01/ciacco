@@ -127,8 +127,9 @@ impl Integrations {
         track: &Track,
         allow_online: bool,
         save_lrc: bool,
+        force: bool,
     ) -> IntegrationsResult<LyricsResult> {
-        lyrics::get_lyrics(&self.http, track, allow_online, save_lrc).await
+        lyrics::get_lyrics(&self.http, track, allow_online, save_lrc, force).await
     }
 
     pub async fn get_artist_info(&self, artist_name: &str) -> IntegrationsResult<ArtistInfo> {

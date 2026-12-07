@@ -24,6 +24,8 @@
     );
     let manualResumeTimer: ReturnType<typeof setTimeout> | null = null;
     let lastAutoScrolledIndex = -1;
+    let replaceArmed = $state(false);
+    let replaceTimer: ReturnType<typeof setTimeout> | null = null;
 
     let activeLineIndex = $derived.by(() => {
         if (!lyrics || !lyrics.isSynced || lyrics.lines.length === 0) return -1;
@@ -41,7 +43,22 @@
 
     onMount(() => () => {
         if (manualResumeTimer) clearTimeout(manualResumeTimer);
+        if (replaceTimer) clearTimeout(replaceTimer);
     });
+
+    function handleReplace() {
+        if (!replaceArmed) {
+            replaceArmed = true;
+            if (replaceTimer) clearTimeout(replaceTimer);
+            replaceTimer = setTimeout(() => {
+                replaceArmed = false;
+            }, 3000);
+            return;
+        }
+        if (replaceTimer) clearTimeout(replaceTimer);
+        replaceArmed = false;
+        onRefresh();
+    }
 
     function pauseAutoScrollFor3s() {
         manualScrollPaused = true;
@@ -128,6 +145,23 @@
                 <span>Buscar de nuevo</span>
             </button>
         </div>
+    {/if}
+
+    {#if !loading && lyrics && (lyrics.lines.length > 0 || lyrics.text.trim().length > 0)}
+        <button
+            class="replace-btn"
+            class:armed={replaceArmed}
+            onclick={handleReplace}
+            title={replaceArmed
+                ? 'Pulsa otra vez para reemplazar la letra local'
+                : 'Buscar en línea y reemplazar la letra local'}
+            aria-label={replaceArmed
+                ? 'Confirmar reemplazo de la letra'
+                : 'Buscar la letra en línea y reemplazar la local'}
+        >
+            <RefreshCw size={12} />
+            {#if replaceArmed}<span>¿Reemplazar?</span>{/if}
+        </button>
     {/if}
 </div>
 
@@ -269,6 +303,41 @@
     }
 
     .retry-btn:hover {
+        border-color: var(--accent-text);
+    }
+
+    .replace-btn {
+        position: absolute;
+        top: 10px;
+        right: 14px;
+        z-index: 2;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 9px;
+        border-radius: 999px;
+        background: color-mix(in oklab, var(--bg-elevated) 88%, transparent);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+        font-size: 11.5px;
+        font-weight: 500;
+        opacity: 0.7;
+        transition:
+            opacity 160ms ease,
+            border-color 160ms ease,
+            color 160ms ease;
+    }
+
+    .replace-btn:hover,
+    .replace-btn:focus-visible {
+        opacity: 1;
+        color: var(--text-primary);
+        border-color: var(--border-strong);
+    }
+
+    .replace-btn.armed {
+        opacity: 1;
+        color: var(--text-primary);
         border-color: var(--accent-text);
     }
 

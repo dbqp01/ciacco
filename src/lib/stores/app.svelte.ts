@@ -2460,6 +2460,7 @@ class AppStore {
                 track,
                 this.settings.downloadLyricsOnline,
                 this.settings.saveLyricsToLrc,
+                force,
             );
             setCapped(this.lyricsCache, track.path, result, MAX_LYRICS_CACHE);
             if (this.lastLyricsTrackPath === track.path) {

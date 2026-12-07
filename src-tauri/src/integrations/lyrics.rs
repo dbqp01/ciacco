@@ -199,40 +199,148 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
     Some(ts)
 }
 
-fn read_local_lyrics(track_path: &str) -> Option<LyricsResult> {
-    let lrc_path = lrc_path_for_track(track_path);
+const LRC_EDITOR: &str = "Ciacco";
 
-    // 1. Local .lrc sidecar lookup
-    if let Some(ref path) = lrc_path {
-        if path.is_file() {
-            if let Some(content) = read_lrc_file(path) {
-                let lines = parse_lrc(&content);
-                if !lines.is_empty() {
-                    let text = lines
-                        .iter()
-                        .map(|l| l.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    return Some(LyricsResult {
-                        source: LyricsSource::Lrc,
-                        text,
-                        is_synced: true,
-                        lines,
-                        saved_lrc_path: Some(path.to_string_lossy().into_owned()),
-                    });
-                }
+/// Reads a metadata tag such as `[ti:Title]` (case-insensitive key).
+fn lrc_metadata_value<'a>(content: &'a str, key: &str) -> Option<&'a str> {
+    content.lines().find_map(|line| {
+        let (tag_key, tag_value) = line.trim().strip_prefix('[')?.split_once(':')?;
+        let tag_value = tag_value.strip_suffix(']')?.trim();
+        tag_key.eq_ignore_ascii_case(key).then_some(tag_value)
+    })
+}
 
-                let trimmed = content.trim();
-                if !trimmed.is_empty() {
-                    return Some(LyricsResult {
-                        source: LyricsSource::Lrc,
-                        text: trimmed.to_string(),
-                        is_synced: false,
-                        lines: Vec::new(),
-                        saved_lrc_path: Some(path.to_string_lossy().into_owned()),
-                    });
-                }
+/// Ciacco sidecars carry the track they were saved for; ignore one that names
+/// another song so a bad LRCLIB match cannot be shown again. Untagged files
+/// (user-authored or legacy) stay trusted.
+fn sidecar_matches_track(content: &str, title: &str, artist: &str) -> bool {
+    let Some(editor) = lrc_metadata_value(content, "re") else {
+        return true;
+    };
+    if !editor.eq_ignore_ascii_case(LRC_EDITOR) {
+        return true;
+    }
+    let title_ok = title.is_empty()
+        || lrc_metadata_value(content, "ti")
+            .map(|value| text_matches(title, value))
+            .unwrap_or(true);
+    let artist_ok = artist.is_empty()
+        || lrc_metadata_value(content, "ar")
+            .map(|value| text_matches(artist, value))
+            .unwrap_or(true);
+    title_ok && artist_ok
+}
+
+fn lrc_tag_value(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c == '\r' || c == '\n' || c == ']' {
+                ' '
+            } else {
+                c
             }
+        })
+        .collect()
+}
+
+fn sidecar_contents(title: &str, artist: &str, synced: &str) -> String {
+    format!(
+        "[ti:{}]\n[ar:{}]\n[re:{}]\n{}",
+        lrc_tag_value(title),
+        lrc_tag_value(artist),
+        LRC_EDITOR,
+        synced
+    )
+}
+
+/// Writes the sidecar when it is missing/empty, when a refresh forces a
+/// replacement, or when it is a Ciacco sidecar for a different track.
+fn write_lrc_sidecar(path: &Path, contents: &str, force: bool, title: &str, artist: &str) -> bool {
+    let existing = read_lrc_file(path);
+    let can_replace = match existing.as_deref() {
+        Some(existing) => {
+            existing.trim().is_empty() || force || !sidecar_matches_track(existing, title, artist)
+        }
+        None => !path.exists(),
+    };
+    can_replace
+        && path.parent().map(|parent| parent.is_dir()).unwrap_or(false)
+        && std::fs::write(path, contents).is_ok()
+}
+
+/// Moves a forced-out local sidecar aside so it stops winning on the next play.
+fn retire_local_sidecar(track_path: &str) -> bool {
+    let Some(path) = lrc_path_for_track(track_path) else {
+        return false;
+    };
+    if !path.is_file() {
+        return false;
+    }
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    for attempt in 0..100 {
+        let backup = if attempt == 0 {
+            path.with_file_name(format!("{file_name}.bak"))
+        } else {
+            path.with_file_name(format!("{file_name}.{attempt}.bak"))
+        };
+        if !backup.exists() {
+            return std::fs::rename(&path, backup).is_ok();
+        }
+    }
+    false
+}
+
+async fn retire_sidecar(track_path: &str) {
+    let track_path = track_path.to_string();
+    let _ = tokio::task::spawn_blocking(move || retire_local_sidecar(&track_path)).await;
+}
+
+fn read_sidecar(path: &Path, title: &str, artist: &str) -> Option<LyricsResult> {
+    if !path.is_file() {
+        return None;
+    }
+    let content = read_lrc_file(path)?;
+    if !sidecar_matches_track(&content, title, artist) {
+        return None;
+    }
+
+    let lines = parse_lrc(&content);
+    if !lines.is_empty() {
+        let text = lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Some(LyricsResult {
+            source: LyricsSource::Lrc,
+            text,
+            is_synced: true,
+            lines,
+            saved_lrc_path: Some(path.to_string_lossy().into_owned()),
+        });
+    }
+
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(LyricsResult {
+        source: LyricsSource::Lrc,
+        text: trimmed.to_string(),
+        is_synced: false,
+        lines: Vec::new(),
+        saved_lrc_path: Some(path.to_string_lossy().into_owned()),
+    })
+}
+
+fn read_local_lyrics(track_path: &str, title: &str, artist: &str) -> Option<LyricsResult> {
+    // 1. Local .lrc sidecar lookup
+    if let Some(path) = lrc_path_for_track(track_path) {
+        if let Some(local) = read_sidecar(&path, title, artist) {
+            return Some(local);
         }
     }
 
@@ -266,21 +374,36 @@ fn read_local_lyrics(track_path: &str) -> Option<LyricsResult> {
 }
 
 /// Retrieve lyrics for a track:
-/// 1. Check local `<track_without_ext>.lrc` first.
-/// 2. Fall back to lyrics embedded in the file's tags.
-/// 3. If not found and `allow_online` is true, query LRCLIB (`/api/get`, fallback `/api/search`).
-/// 4. If LRCLIB returns synced lyrics and `save_lrc` is true, auto-save `.lrc` next to the audio file.
+/// 1. Check local `<track_without_ext>.lrc` and embedded tags (unless `force` skips them).
+/// 2. If not found and `allow_online` is true, query LRCLIB (`/api/get`, fallback `/api/search`).
+/// 3. Auto-save synced lyrics, tagging the file with the track they belong to.
+/// 4. With `force`, replace the local sidecar or move it aside when nothing is found online.
 pub async fn get_lyrics(
     http: &reqwest::Client,
     track: &Track,
     allow_online: bool,
     save_lrc: bool,
+    force: bool,
 ) -> IntegrationsResult<LyricsResult> {
-    let track_path_for_local = track.path.clone();
-    if let Ok(Some(local)) =
-        tokio::task::spawn_blocking(move || read_local_lyrics(&track_path_for_local)).await
-    {
-        return Ok(local);
+    let title = track.title.trim().to_string();
+    let artist = track
+        .artists
+        .first()
+        .or_else(|| track.album_artists.first())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
+    if !force {
+        let track_path = track.path.clone();
+        let title_for_local = title.clone();
+        let artist_for_local = artist.clone();
+        if let Ok(Some(local)) = tokio::task::spawn_blocking(move || {
+            read_local_lyrics(&track_path, &title_for_local, &artist_for_local)
+        })
+        .await
+        {
+            return Ok(local);
+        }
     }
     let lrc_path = lrc_path_for_track(&track.path);
 
@@ -288,30 +411,32 @@ pub async fn get_lyrics(
         return Ok(LyricsResult::default());
     }
 
-    let title = track.title.trim();
-    let artist = track
-        .artists
-        .first()
-        .or_else(|| track.album_artists.first())
-        .map(|s| s.trim())
-        .unwrap_or("");
-
     if title.is_empty() && artist.is_empty() {
         return Ok(LyricsResult::default());
     }
 
     // 3. Query LRCLIB (/api/get then /api/search fallback)
-    let lrclib_hit =
-        match fetch_lrclib_get(http, title, artist, &track.album_title, track.duration_ms).await {
-            Some(hit) => Some(hit),
-            None => fetch_lrclib_search(http, title, artist, track.duration_ms).await,
-        };
+    let lrclib_hit = match fetch_lrclib_get(
+        http,
+        &title,
+        &artist,
+        &track.album_title,
+        track.duration_ms,
+    )
+    .await
+    {
+        Some(hit) => Some(hit),
+        None => fetch_lrclib_search(http, &title, &artist, track.duration_ms).await,
+    };
 
     let Some(hit) = lrclib_hit else {
+        if force {
+            retire_sidecar(&track.path).await;
+        }
         return Ok(LyricsResult::default());
     };
 
-    // 4. Prefer synced lyrics; auto-save .lrc if enabled and no non-empty sidecar exists.
+    // 4. Prefer synced lyrics; auto-save .lrc unless the user disabled saving.
     if let Some(synced) = hit
         .synced_lyrics
         .as_deref()
@@ -321,18 +446,34 @@ pub async fn get_lyrics(
         let lines = parse_lrc(synced);
         if !lines.is_empty() {
             let mut saved_path: Option<String> = None;
-            if save_lrc {
+            if save_lrc || force {
                 if let Some(path) = lrc_path {
-                    let synced_owned = synced.to_string();
+                    // Tag the sidecar with the LRCLIB hit that produced it, not the local
+                    // track, so a wrong hit is rejected the next time it is read.
+                    let source_title = hit
+                        .track_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&title);
+                    let source_artist = hit
+                        .artist_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&artist);
+                    let contents = sidecar_contents(source_title, source_artist, synced);
+                    let title_for_save = title.clone();
+                    let artist_for_save = artist.clone();
                     saved_path = tokio::task::spawn_blocking(move || {
-                        if path.metadata().map(|m| m.len() == 0).unwrap_or(true)
-                            && path.parent().map(|p| p.is_dir()).unwrap_or(false)
-                            && std::fs::write(&path, synced_owned).is_ok()
-                        {
-                            Some(path.to_string_lossy().into_owned())
-                        } else {
-                            None
-                        }
+                        write_lrc_sidecar(
+                            &path,
+                            &contents,
+                            force,
+                            &title_for_save,
+                            &artist_for_save,
+                        )
+                        .then(|| path.to_string_lossy().into_owned())
                     })
                     .await
                     .unwrap_or(None);
@@ -355,13 +496,16 @@ pub async fn get_lyrics(
         }
     }
 
-    // 4. Plain lyrics fallback
+    // 4. Plain lyrics fallback (not saved as a sidecar).
     if let Some(plain) = hit
         .plain_lyrics
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        if force {
+            retire_sidecar(&track.path).await;
+        }
         return Ok(LyricsResult {
             source: LyricsSource::Lrclib,
             text: plain.to_string(),
@@ -371,6 +515,9 @@ pub async fn get_lyrics(
         });
     }
 
+    if force {
+        retire_sidecar(&track.path).await;
+    }
     Ok(LyricsResult::default())
 }
 
@@ -450,7 +597,7 @@ fn fold_ascii(c: char) -> char {
 /// qualifiers such as "(Directo en el Cuartito de la Lavadora)".
 fn normalize_for_match(value: &str) -> String {
     value
-        .split(|c| c == '(' || c == '[')
+        .split(['(', '['])
         .next()
         .unwrap_or(value)
         .chars()
@@ -630,7 +777,9 @@ mod tests {
         };
 
         let client = reqwest::Client::new();
-        let res = get_lyrics(&client, &track, false, false).await.unwrap();
+        let res = get_lyrics(&client, &track, false, false, false)
+            .await
+            .unwrap();
 
         let _ = std::fs::remove_file(&lrc_path);
         let _ = std::fs::remove_dir(&dir);
@@ -640,6 +789,82 @@ mod tests {
         assert_eq!(res.lines.len(), 2);
         assert_eq!(res.lines[0].time_ms, 1500);
         assert_eq!(res.lines[1].text, "Line two");
+    }
+
+    #[tokio::test]
+    async fn ignores_ciacco_sidecar_for_a_different_track_offline() {
+        let dir = std::env::temp_dir().join(format!("dafhi_lrc_wrong_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let audio_path = dir.join("song.flac");
+        let lrc_path = dir.join("song.lrc");
+        std::fs::write(
+            &lrc_path,
+            "[ti:Otra Canción]\n[ar:Artist]\n[re:Ciacco]\n[00:01.50]Wrong lyrics\n",
+        )
+        .expect("failed to write test lrc");
+
+        let track = Track {
+            path: audio_path.to_string_lossy().into_owned(),
+            title: "Song".to_string(),
+            artists: vec!["Artist".to_string()],
+            ..Track::default()
+        };
+
+        let client = reqwest::Client::new();
+        let res = get_lyrics(&client, &track, false, false, false)
+            .await
+            .unwrap();
+
+        let _ = std::fs::remove_file(&lrc_path);
+        let _ = std::fs::remove_dir(&dir);
+
+        assert_eq!(res.source, LyricsSource::None);
+        assert!(res.lines.is_empty());
+    }
+
+    #[test]
+    fn replaces_ciacco_sidecars_for_other_tracks_or_when_forced() {
+        let dir = std::env::temp_dir().join(format!("dafhi_lrc_replace_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("song.lrc");
+        let correct = sidecar_contents("Song", "Artist", "[00:01.00]Correct\n");
+        assert_eq!(parse_lrc(&correct).len(), 1);
+        std::fs::write(
+            &path,
+            "[ti:Other]\n[ar:Artist]\n[re:Ciacco]\n[00:01.00]Wrong\n",
+        )
+        .expect("failed to write test lrc");
+
+        assert!(write_lrc_sidecar(&path, &correct, false, "Song", "Artist"));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("[ti:Song]"));
+        assert!(saved.contains("Correct"));
+
+        std::fs::write(&path, "user lyrics\n").expect("failed to write user lrc");
+        assert!(!write_lrc_sidecar(&path, &correct, false, "Song", "Artist"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "user lyrics\n");
+        assert!(write_lrc_sidecar(&path, &correct, true, "Song", "Artist"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retires_local_sidecar_to_a_backup_name() {
+        let dir = std::env::temp_dir().join(format!("dafhi_lrc_retire_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let audio_path = dir.join("song.flac");
+        let lrc_path = dir.join("song.lrc");
+        std::fs::write(&lrc_path, "wrong lyrics\n").expect("failed to write test lrc");
+
+        assert!(retire_local_sidecar(&audio_path.to_string_lossy()));
+        assert!(!lrc_path.exists());
+        assert!(dir.join("song.lrc.bak").exists());
+
+        std::fs::write(&lrc_path, "wrong lyrics again\n").expect("failed to write test lrc");
+        assert!(retire_local_sidecar(&audio_path.to_string_lossy()));
+        assert!(dir.join("song.lrc.1.bak").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

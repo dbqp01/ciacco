@@ -308,8 +308,9 @@ export async function getLyricsCmd(
     track: Track,
     allowOnline: boolean,
     saveLrc: boolean,
+    force = false,
 ): Promise<LyricsResult> {
-    return invoke<LyricsResult>('get_lyrics', { track, allowOnline, saveLrc });
+    return invoke<LyricsResult>('get_lyrics', { track, allowOnline, saveLrc, force });
 }
 
 export async function getArtistInfoCmd(artistName: string): Promise<ArtistInfo> {
