@@ -1,20 +1,29 @@
 <script lang="ts">
     import {
+        AudioLines,
         ChevronLeft,
         ChevronRight,
         Clock,
-        AudioLines,
         Disc3,
+        Folder,
         FolderPlus,
         Heart,
+        ListMusic,
         MoreVertical,
+        Music,
         Pause,
         Play,
         Search,
         Settings,
         Shuffle,
+        Sparkles,
     } from 'lucide-svelte';
-    import { formatDuration, formatTrackArtist } from '../api';
+    import {
+        formatCompactTrackArtist,
+        formatCompactTrackTitle,
+        formatDuration,
+        formatTrackArtist,
+    } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import { prefersReducedMotion } from '../mobile';
     import PlayingBars from '../components/PlayingBars.svelte';
@@ -174,9 +183,9 @@
                     </div>
                     <div class="card-title truncate">
                         {#if isCurrent}<PlayingBars paused={isPaused} />{/if}
-                        <span class="truncate">{track.title || track.fileName}</span>
+                        <span class="truncate">{formatCompactTrackTitle(track.title, track.fileName)}</span>
                     </div>
-                    <div class="card-sub truncate">{formatTrackArtist(track)}</div>
+                    <div class="card-sub truncate">{formatCompactTrackArtist(track)}</div>
                 </div>
             {/each}
         </div>
@@ -209,13 +218,48 @@
         </header>
 
         {#if !searchTerm}
-            <!-- Mobile only: the sections the bottom nav no longer carries -->
-            <nav class="more-links" aria-label="Más secciones">
-                <button onclick={() => appStore.setSection('tracks')}>Canciones</button>
-                <button onclick={() => appStore.setSection('playlists')}>Listas</button>
-                <button onclick={() => appStore.setSection('highlights')}>Destacados</button>
-                <button onclick={() => appStore.setSection('folders')}>Carpetas</button>
-            </nav>
+            <!-- Mobile only: quick monochrome actions + organized Explorar grid -->
+            {#if appStore.tracks.length > 0}
+                <div class="mobile-quick-actions">
+                    <button
+                        class="m-act-primary accent-transition"
+                        onclick={() => appStore.shufflePlay(appStore.tracks)}
+                    >
+                        <Shuffle size={16} />
+                        <span>Todo aleatorio</span>
+                    </button>
+                    <button
+                        class="m-act-ghost"
+                        disabled={lovedTracks.length === 0}
+                        onclick={playFavorites}
+                    >
+                        <Heart size={16} fill={lovedTracks.length > 0 ? 'currentColor' : 'none'} />
+                        <span>Me gusta · {lovedTracks.length}</span>
+                    </button>
+                </div>
+            {/if}
+
+            <div class="mobile-explore">
+                <span class="mobile-explore-label">Explorar</span>
+                <nav class="more-links" aria-label="Más secciones">
+                    <button onclick={() => appStore.setSection('tracks')}>
+                        <Music size={18} />
+                        <span>Canciones</span>
+                    </button>
+                    <button onclick={() => appStore.setSection('playlists')}>
+                        <ListMusic size={18} />
+                        <span>Playlists</span>
+                    </button>
+                    <button onclick={() => appStore.setSection('highlights')}>
+                        <Sparkles size={18} />
+                        <span>Destacados</span>
+                    </button>
+                    <button onclick={() => appStore.setSection('folders')}>
+                        <Folder size={18} />
+                        <span>Carpetas</span>
+                    </button>
+                </nav>
+            </div>
         {/if}
 
         {#if searchTerm}
@@ -579,33 +623,93 @@
         transform: scale(0.92);
     }
 
-    .more-links {
+    .mobile-quick-actions,
+    .mobile-explore {
         display: none;
     }
 
     @media (max-width: 768px) {
-        .more-links {
-            display: flex;
+        .library-summary,
+        .lead {
+            display: none;
+        }
+
+        .mobile-quick-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+
+        .m-act-primary,
+        .m-act-ghost {
+            height: 48px;
+            border-radius: 999px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             gap: 8px;
-            overflow-x: auto;
-            scrollbar-width: none;
-            margin: -4px 0 4px;
+            font-size: 13.5px;
+            font-weight: 600;
+            transition: transform var(--dur-fast) var(--spring), background-color var(--dur-fast) ease;
+        }
+
+        .m-act-primary {
+            background: var(--accent-color);
+            color: var(--color-on-accent);
+        }
+
+        .m-act-ghost {
+            background: transparent;
+            border: 1px solid var(--border-strong);
+            color: var(--text-primary);
+        }
+
+        .m-act-primary:active:not(:disabled),
+        .m-act-ghost:active:not(:disabled) {
+            transform: scale(0.95);
+        }
+
+        .mobile-explore {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .mobile-explore-label {
+            font-size: 11.5px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--text-muted);
+        }
+
+        .more-links {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 8px;
         }
 
         .more-links button {
-            flex: none;
-            height: 44px;
-            padding: 0 16px;
-            border-radius: 999px;
-            font-size: 13.5px;
+            height: 58px;
+            padding: 6px 4px;
+            border-radius: 12px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            font-size: 11.5px;
             font-weight: 500;
-            color: var(--text-primary);
-            background: var(--bg-elevated);
+            color: var(--text-secondary);
+            background: transparent;
             border: 1px solid var(--border-subtle);
+            transition: transform var(--dur-fast) var(--spring), background-color var(--dur-fast) ease;
         }
 
         .more-links button:active {
-            transform: scale(0.96);
+            transform: scale(0.95);
+            background: var(--bg-active);
+            color: var(--text-primary);
         }
     }
 
@@ -1219,7 +1323,12 @@
         }
 
         h1 {
-            font-size: 24px;
+            font-size: 28px;
+        }
+
+        .section-action {
+            min-height: 44px;
+            padding: 0 16px;
         }
 
         .library-summary {

@@ -8,7 +8,9 @@
         Minimize2,
         Minus,
         Moon,
+        MoreVertical,
         Music,
+        Play,
         Search,
         Settings,
         Sparkles,
@@ -19,8 +21,17 @@
         X,
     } from 'lucide-svelte';
     import { onDestroy } from 'svelte';
-    import { closeWindow, minimizeWindow, toggleMaximizeWindow } from '../api';
+    import {
+        closeWindow,
+        formatCompactTrackArtist,
+        formatCompactTrackTitle,
+        formatDuration,
+        minimizeWindow,
+        toggleMaximizeWindow,
+    } from '../api';
+    import CoverArt from './CoverArt.svelte';
     import { isAndroidUA } from '../mobile';
+    import { mobileViewport } from '../mobile.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { NavSection } from '../types';
 
@@ -34,6 +45,31 @@
     let mobileSearchInput = $state<HTMLInputElement | null>(null);
     let localQuery = $state(appStore.searchQuery);
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    let searchTerm = $derived(appStore.searchQuery.trim());
+    let searchArtists = $derived(appStore.filteredArtists.slice(0, 10));
+    let searchAlbums = $derived(appStore.filteredAlbums.slice(0, 10));
+    let searchTracks = $derived(appStore.filteredTracks.slice(0, 20));
+    let topArtist = $derived(searchArtists[0] ?? null);
+
+    $effect(() => {
+        if (!appStore.searchOpen || !mobileViewport.current || !searchTerm) return;
+        const names = searchArtists.map((a) => a.name);
+        if (names.length === 0) return;
+        const timer = setTimeout(() => appStore.prefetchArtistPhotos(names), 220);
+        return () => clearTimeout(timer);
+    });
+
+    function playArtistTop(name: string) {
+        const lower = name.toLowerCase();
+        const list = appStore.tracks.filter(
+            (t) =>
+                t.artists.some((a) => a.toLowerCase() === lower) ||
+                t.albumArtists.some((a) => a.toLowerCase() === lower),
+        );
+        closeMobileSearch();
+        if (list.length > 0) void appStore.playTracks(list, 0);
+    }
 
     const navTabs = [
         { id: 'home', label: 'Inicio', icon: House },
@@ -230,20 +266,189 @@
 {/if}
 
 {#if appStore.searchOpen}
-    <div class="mobile-search-bar">
-        <Search size={16} />
-        <input
-            bind:this={mobileSearchInput}
-            type="text"
-            class="mobile-search-input"
-            placeholder="Buscar en la biblioteca"
-            aria-label="Buscar en la biblioteca"
-            value={localQuery}
-            oninput={(e) => handleSearchInput(e.currentTarget.value)}
-        />
-        <button class="m-search-close" aria-label="Cerrar búsqueda" onclick={closeMobileSearch}>
-            <X size={18} />
-        </button>
+    <div class="mobile-search-shell" role="dialog" aria-modal="true" aria-label="Buscar en la biblioteca">
+        <div class="mobile-search-bar">
+            <div class="m-search-pill">
+                <Search size={17} />
+                <input
+                    bind:this={mobileSearchInput}
+                    type="text"
+                    class="mobile-search-input"
+                    placeholder="Buscar canciones, álbumes, artistas…"
+                    aria-label="Buscar en la biblioteca"
+                    value={localQuery}
+                    oninput={(e) => handleSearchInput(e.currentTarget.value)}
+                />
+                {#if localQuery}
+                    <button
+                        class="m-search-clear"
+                        aria-label="Limpiar búsqueda"
+                        onclick={() => {
+                            clearSearch();
+                            mobileSearchInput?.focus();
+                        }}
+                    >
+                        <X size={16} />
+                    </button>
+                {/if}
+            </div>
+            <button class="m-search-cancel" onclick={closeMobileSearch}>Cancelar</button>
+        </div>
+
+        {#if mobileViewport.current}
+            <div class="mobile-search-results">
+                {#if !searchTerm}
+                    <p class="ms-hint">Escribe para buscar artistas, álbumes o canciones en toda tu biblioteca.</p>
+                {:else if searchArtists.length === 0 && searchAlbums.length === 0 && searchTracks.length === 0}
+                    <p class="ms-hint">Sin resultados para «{searchTerm}».</p>
+                {:else}
+                    {#if topArtist}
+                        {@const topPhoto = appStore.artistImage(topArtist.name)}
+                        <section class="ms-section">
+                            <span class="ms-label">Mejor resultado</span>
+                            <div
+                                class="ms-top-card"
+                                role="button"
+                                tabindex="0"
+                                onclick={() => {
+                                    const name = topArtist.name;
+                                    closeMobileSearch();
+                                    appStore.goToArtist(name);
+                                }}
+                                onkeydown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        const name = topArtist.name;
+                                        closeMobileSearch();
+                                        appStore.goToArtist(name);
+                                    }
+                                }}
+                            >
+                                <span class="ms-top-avatar">
+                                    {#if topPhoto}
+                                        <img src={topPhoto} alt="" />
+                                    {:else}
+                                        {topArtist.name.charAt(0).toUpperCase()}
+                                    {/if}
+                                </span>
+                                <div class="ms-top-meta">
+                                    <div class="ms-top-name truncate">{topArtist.name}</div>
+                                    <div class="ms-top-sub tabular-num">
+                                        Artista · {topArtist.albumCount} {topArtist.albumCount === 1 ? 'álbum' : 'álbumes'} · {topArtist.trackCount} canciones
+                                    </div>
+                                </div>
+                                <button
+                                    class="ms-top-play accent-transition"
+                                    aria-label={`Reproducir ${topArtist.name}`}
+                                    onclick={(e) => {
+                                        e.stopPropagation();
+                                        playArtistTop(topArtist.name);
+                                    }}
+                                >
+                                    <Play size={19} fill="currentColor" />
+                                </button>
+                            </div>
+                        </section>
+                    {/if}
+
+                    {#if searchArtists.length > 0}
+                        <section class="ms-section">
+                            <span class="ms-label">Artistas</span>
+                            <div class="ms-hscroll">
+                                {#each searchArtists as artist (artist.name)}
+                                    {@const photo = appStore.artistImage(artist.name)}
+                                    <button
+                                        class="ms-artist-card"
+                                        onclick={() => {
+                                            closeMobileSearch();
+                                            appStore.goToArtist(artist.name);
+                                        }}
+                                    >
+                                        <span class="ms-artist-avatar">
+                                            {#if photo}
+                                                <img src={photo} alt="" loading="lazy" />
+                                            {:else}
+                                                {artist.name.charAt(0).toUpperCase()}
+                                            {/if}
+                                        </span>
+                                        <span class="ms-artist-name truncate">{artist.name}</span>
+                                    </button>
+                                {/each}
+                            </div>
+                        </section>
+                    {/if}
+
+                    {#if searchAlbums.length > 0}
+                        <section class="ms-section">
+                            <span class="ms-label">Álbumes</span>
+                            <div class="ms-hscroll">
+                                {#each searchAlbums as album (album.albumKey)}
+                                    <button
+                                        class="ms-album-card"
+                                        onclick={() => {
+                                            closeMobileSearch();
+                                            appStore.goToAlbum(album.albumKey);
+                                        }}
+                                    >
+                                        <CoverArt artworkId={album.artworkId} alt={album.title} size={112} rounded="md" />
+                                        <span class="ms-album-title truncate">{album.title}</span>
+                                        <span class="ms-album-sub truncate">
+                                            {album.year > 0 ? album.year : 'Álbum'}
+                                        </span>
+                                    </button>
+                                {/each}
+                            </div>
+                        </section>
+                    {/if}
+
+                    {#if searchTracks.length > 0}
+                        <section class="ms-section">
+                            <span class="ms-label">Canciones</span>
+                            <div class="ms-tracks">
+                                {#each searchTracks as track, i (`ms-${track.id}`)}
+                                    <div
+                                        class="ms-track-row"
+                                        role="button"
+                                        tabindex="0"
+                                        onclick={() => {
+                                            const list = appStore.filteredTracks;
+                                            closeMobileSearch();
+                                            void appStore.playTracks(list, i);
+                                        }}
+                                        onkeydown={(e) => {
+                                            if (e.key === 'Enter') {
+                                                const list = appStore.filteredTracks;
+                                                closeMobileSearch();
+                                                void appStore.playTracks(list, i);
+                                            }
+                                        }}
+                                    >
+                                        <CoverArt artworkId={track.artworkId} size={44} rounded="sm" />
+                                        <div class="ms-track-meta">
+                                            <div class="ms-track-title truncate">
+                                                {formatCompactTrackTitle(track.title, track.fileName)}
+                                            </div>
+                                            <div class="ms-track-sub truncate">
+                                                {formatCompactTrackArtist(track)} · {formatDuration(track.durationMs)}
+                                            </div>
+                                        </div>
+                                        <button
+                                            class="ms-more-btn"
+                                            aria-label="Opciones de la canción"
+                                            onclick={(e) => {
+                                                e.stopPropagation();
+                                                appStore.openTrackContextMenu(e, track, appStore.filteredTracks);
+                                            }}
+                                        >
+                                            <MoreVertical size={18} />
+                                        </button>
+                                    </div>
+                                {/each}
+                            </div>
+                        </section>
+                    {/if}
+                {/if}
+            </div>
+        {/if}
     </div>
 {/if}
 
@@ -458,7 +663,7 @@
         color: var(--text-primary);
     }
 
-    .mobile-search-bar {
+    .mobile-search-shell {
         display: none;
     }
 
@@ -494,38 +699,67 @@
             left: 64px;
         }
 
-        .mobile-search-bar {
+        .mobile-search-shell {
             position: fixed;
             inset: 0 0 auto 0;
-            z-index: 120;
+            z-index: 150;
             display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: calc(var(--safe-top) + 8px) 8px 8px 16px;
+            flex-direction: column;
             background: var(--bg-elevated);
             box-shadow: var(--shadow-md);
-            color: var(--text-muted);
             animation: dp-sheet-up 180ms var(--ease-out-quart) both;
+        }
+
+        .mobile-search-bar {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: calc(var(--safe-top) + 10px) 12px 10px;
+            border-bottom: 1px solid var(--border-subtle);
+            color: var(--text-muted);
+        }
+
+        .m-search-pill {
+            flex: 1;
+            min-width: 0;
+            height: 44px;
+            padding: 0 4px 0 14px;
+            border-radius: 999px;
+            background: var(--bg-input);
+            border: 1px solid var(--border-subtle);
+            display: flex;
+            align-items: center;
+            gap: 8px;
         }
 
         .mobile-search-input {
             flex: 1;
             min-width: 0;
-            height: 44px;
+            height: 100%;
             border: none;
             outline: none;
             background: transparent;
-            font-size: 16px;
+            font-size: 15px;
             color: var(--text-primary);
         }
 
-        .m-search-close {
-            width: 44px;
-            height: 44px;
+        .m-search-clear {
+            width: 38px;
+            height: 38px;
+            border-radius: 50%;
             display: grid;
             place-items: center;
-            border-radius: 999px;
             color: var(--text-secondary);
+            flex-shrink: 0;
+        }
+
+        .m-search-cancel {
+            height: 44px;
+            padding: 0 8px;
+            font-size: 13.5px;
+            font-weight: 600;
+            color: var(--text-primary);
+            flex-shrink: 0;
         }
     }
 
@@ -534,6 +768,210 @@
         .drag-strip,
         .win-controls {
             display: none;
+        }
+
+        .mobile-search-shell {
+            inset: 0;
+            background: var(--bg-primary);
+            box-shadow: none;
+        }
+
+        .mobile-search-results {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 16px 16px calc(24px + var(--safe-bottom));
+            display: flex;
+            flex-direction: column;
+            gap: 24px;
+        }
+
+        .ms-hint {
+            padding-top: 32px;
+            text-align: center;
+            font-size: 14px;
+            color: var(--text-muted);
+        }
+
+        .ms-section {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            min-width: 0;
+        }
+
+        .ms-label {
+            font-size: 11.5px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--text-muted);
+        }
+
+        .ms-top-card {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            padding: 12px;
+            border-radius: 16px;
+            border: 1px solid var(--border-strong);
+            background: transparent;
+            cursor: pointer;
+        }
+
+        .ms-top-avatar {
+            width: 58px;
+            height: 58px;
+            border-radius: 50%;
+            overflow: hidden;
+            display: grid;
+            place-items: center;
+            background: var(--bg-active);
+            color: var(--text-secondary);
+            font-size: 20px;
+            font-weight: 600;
+            flex-shrink: 0;
+        }
+
+        .ms-top-avatar img,
+        .ms-artist-avatar img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        .ms-top-meta {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .ms-top-name {
+            font-size: 16px;
+            font-weight: 700;
+            color: var(--text-primary);
+        }
+
+        .ms-top-sub {
+            font-size: 12.5px;
+            color: var(--text-secondary);
+            margin-top: 2px;
+        }
+
+        .ms-top-play {
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+            display: grid;
+            place-items: center;
+            background: var(--accent-color);
+            color: var(--color-on-accent);
+            flex-shrink: 0;
+        }
+
+        .ms-hscroll {
+            display: flex;
+            gap: 14px;
+            overflow-x: auto;
+            scrollbar-width: none;
+            margin-inline: -16px;
+            padding-inline: 16px;
+        }
+
+        .ms-artist-card {
+            width: 80px;
+            flex-shrink: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 6px;
+            text-align: center;
+        }
+
+        .ms-artist-avatar {
+            width: 68px;
+            height: 68px;
+            border-radius: 50%;
+            overflow: hidden;
+            display: grid;
+            place-items: center;
+            background: var(--bg-active);
+            color: var(--text-secondary);
+            font-size: 20px;
+            font-weight: 600;
+        }
+
+        .ms-artist-name {
+            width: 100%;
+            font-size: 12.5px;
+            font-weight: 500;
+            color: var(--text-primary);
+        }
+
+        .ms-album-card {
+            width: 112px;
+            flex-shrink: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            text-align: left;
+        }
+
+        .ms-album-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--text-primary);
+            margin-top: 2px;
+        }
+
+        .ms-album-sub {
+            font-size: 12px;
+            color: var(--text-secondary);
+        }
+
+        .ms-tracks {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .ms-track-row {
+            min-height: 56px;
+            padding: 6px 2px 6px 6px;
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            cursor: pointer;
+        }
+
+        .ms-track-row:active {
+            background: var(--bg-active);
+        }
+
+        .ms-track-meta {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .ms-track-title {
+            font-size: 14.5px;
+            font-weight: 500;
+            color: var(--text-primary);
+        }
+
+        .ms-track-sub {
+            font-size: 12.5px;
+            color: var(--text-secondary);
+        }
+
+        .ms-more-btn {
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            display: grid;
+            place-items: center;
+            color: var(--text-muted);
+            flex-shrink: 0;
         }
     }
 </style>

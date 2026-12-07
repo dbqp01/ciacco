@@ -1,6 +1,6 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
-    import { ArrowLeft, ChevronRight, Play, Shuffle } from 'lucide-svelte';
+    import { ArrowLeft, ChevronRight, Play, Search, Shuffle } from 'lucide-svelte';
     import { untrack } from 'svelte';
     import { onDestroy } from 'svelte';
     import AlbumCard from '../components/AlbumCard.svelte';
@@ -127,6 +127,13 @@
         <div class="pane-head">
             <h1 class="pane-title">Géneros</h1>
             <span class="pane-count tabular-num">{genres.length}</span>
+            <button
+                class="mobile-search-trigger"
+                aria-label="Buscar en la biblioteca"
+                onclick={() => (appStore.searchOpen = true)}
+            >
+                <Search size={20} />
+            </button>
         </div>
 
         <div class="pane-scroll">
@@ -447,12 +454,34 @@
         flex-shrink: 0;
     }
 
+    .mobile-search-trigger,
     .mobile-back-bar,
     :global(.mobile-chevron) {
         display: none;
     }
 
     @media (max-width: 768px) {
+        .pane-genres .pane-head {
+            align-items: center;
+            padding: 14px 16px 10px;
+        }
+
+        .pane-genres .pane-title {
+            font-size: 28px;
+            font-weight: 700;
+            letter-spacing: -0.025em;
+        }
+
+        .mobile-search-trigger {
+            display: grid;
+            place-items: center;
+            width: 44px;
+            height: 44px;
+            margin-left: auto;
+            border-radius: 50%;
+            color: var(--text-primary);
+            flex-shrink: 0;
+        }
         .split-3 {
             display: flex;
             flex-direction: column;
@@ -548,13 +577,13 @@
         }
 
         .mini-btn {
-            min-height: 34px;
-            padding: 4px 12px;
+            min-height: 44px;
+            padding: 0 16px;
         }
 
         .mini-icon {
-            width: 36px;
-            height: 36px;
+            width: 44px;
+            height: 44px;
         }
     }
 </style>

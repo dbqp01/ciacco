@@ -1152,13 +1152,13 @@
         }
 
         .close-btn {
-            width: 40px;
-            height: 40px;
+            width: 44px;
+            height: 44px;
         }
 
         .reset-btn {
-            min-height: 40px;
-            padding: 0 14px;
+            min-height: 44px;
+            padding: 0 16px;
         }
 
         .autoeq-head {
@@ -1171,12 +1171,12 @@
         }
 
         .icon-btn {
-            width: 38px;
-            height: 38px;
+            width: 44px;
+            height: 44px;
         }
 
         .auto-enable {
-            min-height: 38px;
+            min-height: 44px;
         }
 
         .tone-row {
@@ -1191,7 +1191,7 @@
         }
 
         .tone-sliders :global(.tone-slider) {
-            height: 32px;
+            height: 44px;
         }
 
         .tone-sliders :global(.tone-thumb) {

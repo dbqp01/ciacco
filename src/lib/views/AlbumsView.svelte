@@ -8,6 +8,7 @@
         ChevronDown,
         Disc3,
         Play,
+        Search,
         Shuffle,
     } from 'lucide-svelte';
     import { formatAlbumArtist, formatDuration, formatTrackArtist } from '../api';
@@ -128,37 +129,46 @@
                 <span class="pane-count tabular-num">{albums.length}</span>
             </div>
 
-            <Select.Root
-                type="single"
-                value={sortBy}
-                items={sortItems}
-                onValueChange={(v) => {
-                    sortBy = v as AlbumSort;
-                }}
-            >
-                <Select.Trigger class="dafhi-select-trigger" aria-label="Ordenar álbumes">
-                    <span>{sortLabel}</span>
-                    <ChevronDown size={13} />
-                </Select.Trigger>
-                <Select.Portal>
-                    <Select.Content class="dafhi-menu-content" sideOffset={4} align="end">
-                        {#each sortItems as item (item.value)}
-                            <Select.Item
-                                value={item.value}
-                                label={item.label}
-                                class="dafhi-menu-item"
-                            >
-                                {#snippet children({ selected })}
-                                    <span>{item.label}</span>
-                                    {#if selected}
-                                        <Check size={13} />
-                                    {/if}
-                                {/snippet}
-                            </Select.Item>
-                        {/each}
-                    </Select.Content>
-                </Select.Portal>
-            </Select.Root>
+            <div class="head-right">
+                <Select.Root
+                    type="single"
+                    value={sortBy}
+                    items={sortItems}
+                    onValueChange={(v) => {
+                        sortBy = v as AlbumSort;
+                    }}
+                >
+                    <Select.Trigger class="dafhi-select-trigger" aria-label="Ordenar álbumes">
+                        <span>{sortLabel}</span>
+                        <ChevronDown size={13} />
+                    </Select.Trigger>
+                    <Select.Portal>
+                        <Select.Content class="dafhi-menu-content" sideOffset={4} align="end">
+                            {#each sortItems as item (item.value)}
+                                <Select.Item
+                                    value={item.value}
+                                    label={item.label}
+                                    class="dafhi-menu-item"
+                                >
+                                    {#snippet children({ selected })}
+                                        <span>{item.label}</span>
+                                        {#if selected}
+                                            <Check size={13} />
+                                        {/if}
+                                    {/snippet}
+                                </Select.Item>
+                            {/each}
+                        </Select.Content>
+                    </Select.Portal>
+                </Select.Root>
+                <button
+                    class="mobile-search-trigger"
+                    aria-label="Buscar en la biblioteca"
+                    onclick={() => (appStore.searchOpen = true)}
+                >
+                    <Search size={20} />
+                </button>
+            </div>
         </div>
 
         {#if appStore.libraryBusy && albums.length === 0}
@@ -227,12 +237,15 @@
                 </button>
             </div>
             <div class="album-hero">
-                <CoverArt
-                    artworkId={selectedAlbum.artworkId}
-                    alt={selectedAlbum.title}
-                    size={96}
-                    rounded="sm"
-                />
+                <div class="album-hero-cover">
+                    <CoverArt
+                        artworkId={selectedAlbum.artworkId}
+                        alt={selectedAlbum.title}
+                        size={isMobile ? 184 : 96}
+                        rounded={isMobile ? 'lg' : 'sm'}
+                        shadow={isMobile ? 'lg' : 'none'}
+                    />
+                </div>
                 <div class="hero-meta">
                     <h2 class="truncate" title={selectedAlbum.title}>
                         {selectedAlbum.title || 'Álbum desconocido'}
@@ -476,6 +489,16 @@
         font-size: 13px;
     }
 
+    .head-right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .mobile-search-trigger {
+        display: none;
+    }
+
     .mobile-back-bar {
         display: none;
     }
@@ -498,7 +521,23 @@
         }
 
         .pane-head {
-            padding: 12px 16px 8px;
+            padding: 14px 16px 10px;
+        }
+
+        .pane-title {
+            font-size: 28px;
+            font-weight: 700;
+            letter-spacing: -0.025em;
+        }
+
+        .mobile-search-trigger {
+            display: grid;
+            place-items: center;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            color: var(--text-primary);
+            flex-shrink: 0;
         }
 
         .grid-scroll {
@@ -512,12 +551,17 @@
             padding: 4px 16px 24px;
         }
 
+        .detail-pane {
+            background: var(--bg-primary);
+        }
+
         .mobile-back-bar {
             display: flex;
             align-items: center;
-            padding: 6px 8px;
-            border-bottom: 1px solid var(--border-subtle);
+            padding: 8px 12px 0;
+            border-bottom: none;
             flex-shrink: 0;
+            background: color-mix(in oklab, var(--ambient) 42%, var(--bg-primary));
         }
 
         .mobile-back-btn {
@@ -525,25 +569,82 @@
             align-items: center;
             gap: 6px;
             min-height: 44px;
-            padding: 0 10px;
-            border-radius: var(--radius-md);
+            padding: 0 12px;
+            border-radius: 999px;
             font-size: 14px;
             font-weight: 500;
-            color: var(--accent-text);
+            color: var(--text-primary);
+            background: color-mix(in srgb, var(--bg-primary) 45%, transparent);
         }
 
         .album-hero {
-            padding: 14px 14px 12px;
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+            gap: 14px;
+            padding: 12px 20px 20px;
+            background:
+                radial-gradient(
+                    110% 80% at 50% 0%,
+                    color-mix(in oklab, var(--ambient) 60%, var(--accent-color) 25%),
+                    transparent 74%
+                ),
+                linear-gradient(180deg, color-mix(in oklab, var(--ambient) 42%, var(--bg-primary)) 0%, var(--bg-primary) 100%);
+        }
+
+        .album-hero-cover {
+            border-radius: var(--cover-radius-lg);
+            overflow: hidden;
+        }
+
+        .hero-meta {
+            width: 100%;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .hero-meta h2 {
+            font-size: 24px;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            white-space: normal;
+            text-wrap: balance;
+        }
+
+        .hero-artist {
+            font-size: 14.5px;
+            font-weight: 500;
+        }
+
+        .hero-sub {
+            justify-content: center;
+        }
+
+        .hero-actions {
+            width: 100%;
+            max-width: 360px;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 12px;
         }
 
         .play-btn,
         .shuffle-btn {
-            min-height: 44px;
+            min-height: 48px;
+            justify-content: center;
             padding: 0 16px;
+            font-size: 14px;
+        }
+
+        .shuffle-btn {
+            background: transparent;
+            border: 1px solid var(--border-strong);
+            color: var(--text-primary);
         }
 
         .detail-tracks {
-            padding: 4px 8px 20px;
+            padding: 6px 10px 24px;
         }
     }
 </style>

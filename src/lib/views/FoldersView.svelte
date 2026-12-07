@@ -878,27 +878,27 @@
 
         .path-input,
         .add-submit {
-            height: 40px;
+            height: 44px;
             font-size: 14px;
         }
 
         .browse-pill-btn {
-            height: 36px;
-            padding: 0 12px;
-            font-size: 13px;
+            height: 44px;
+            padding: 0 14px;
+            font-size: 13.5px;
         }
 
         .root-row,
         .sub-row {
-            min-height: 48px;
+            min-height: 50px;
             padding: 8px 10px;
             font-size: 14px;
         }
 
         .rm-root-btn {
             opacity: 1;
-            width: 36px;
-            height: 36px;
+            width: 44px;
+            height: 44px;
         }
 
         .mobile-back-bar {
@@ -928,12 +928,12 @@
         }
 
         .play-btn {
-            min-height: 36px;
+            min-height: 44px;
         }
 
         .shuffle-icon {
-            width: 38px;
-            height: 38px;
+            width: 44px;
+            height: 44px;
         }
 
         .mobile-subfolders-strip {
@@ -950,8 +950,8 @@
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            min-height: 38px;
-            padding: 0 12px;
+            min-height: 44px;
+            padding: 0 14px;
             border-radius: 999px;
             background: var(--bg-side-pane);
             border: 1px solid var(--border-subtle);

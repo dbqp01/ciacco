@@ -761,26 +761,84 @@
 
     @media (max-width: 768px) {
         .settings-view {
-            padding: 12px 16px 32px;
+            padding: 12px 16px 36px;
+            background: var(--bg-primary);
         }
 
         .settings-inner {
-            gap: 24px;
+            gap: 28px;
+        }
+
+        .settings-head {
+            gap: 8px;
         }
 
         h1 {
-            font-size: 32px;
+            font-size: 28px;
+            font-weight: 700;
+            letter-spacing: -0.025em;
         }
 
         .back-btn {
-            display: none;
+            display: grid;
+            place-items: center;
+            width: 44px;
+            height: 44px;
+            margin-left: -8px;
+            border-radius: 50%;
+            color: var(--text-primary);
+        }
+
+        /* Style A: Flat Hairlines — pure AMOLED black, no gray card slabs */
+        .group-title {
+            font-size: 11.5px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.12em;
+            color: color-mix(in srgb, var(--accent-text) 24%, var(--text-muted));
+            padding: 0 0 8px;
+            border-bottom: 1px solid var(--border-strong);
+        }
+
+        .group-surface {
+            background: transparent;
+            border: none;
+            border-radius: 0;
         }
 
         .row {
-            min-height: 52px;
+            min-height: 56px;
+            padding: 12px 0;
+            border-bottom: 1px solid var(--border-subtle);
         }
 
-        .segmented button,
+        .row:has(.segmented) {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 10px;
+        }
+
+        .segmented {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 8px;
+            background: transparent;
+            padding: 0;
+        }
+
+        .segmented button {
+            min-height: 44px;
+            border-radius: 999px;
+            border: 1px solid var(--border-strong);
+            background: transparent;
+        }
+
+        .segmented button.on {
+            background: var(--accent-color);
+            border-color: var(--accent-color);
+            color: var(--color-on-accent);
+        }
+
         .row :global(.st-select),
         .icon-btn,
         .text-input,

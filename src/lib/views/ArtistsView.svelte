@@ -1,6 +1,6 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
-    import { ArrowLeft, Play, Shuffle, UserRound } from 'lucide-svelte';
+    import { ArrowLeft, Play, Search, Shuffle, UserRound } from 'lucide-svelte';
     import { onDestroy, onMount, untrack } from 'svelte';
     import { formatAlbumArtist } from '../api';
     import AlbumCard from '../components/AlbumCard.svelte';
@@ -426,6 +426,13 @@
         <header class="browse-head">
             <h1 class="browse-title">Artistas</h1>
             <span class="browse-count tabular-num">{plural(artists.length, 'artista', 'artistas')}</span>
+            <button
+                class="mobile-search-trigger"
+                aria-label="Buscar en la biblioteca"
+                onclick={() => (appStore.searchOpen = true)}
+            >
+                <Search size={20} />
+            </button>
         </header>
 
         {#if artistIndex.letters.length > 4}
@@ -1259,8 +1266,22 @@
         }
     }
 
+    .mobile-search-trigger {
+        display: none;
+    }
+
     /* ---------- Mobile master/detail ---------- */
     @media (max-width: 768px) {
+        .mobile-search-trigger {
+            display: grid;
+            place-items: center;
+            width: 44px;
+            height: 44px;
+            margin-left: auto;
+            border-radius: 50%;
+            color: var(--text-primary);
+            flex-shrink: 0;
+        }
         .artists-view {
             display: flex;
             flex-direction: column;

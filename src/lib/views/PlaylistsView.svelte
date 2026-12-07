@@ -850,7 +850,7 @@
 
         .name-input,
         .create-btn {
-            height: 40px;
+            height: 44px;
         }
 
         .create-btn {
@@ -858,14 +858,14 @@
         }
 
         .pl-item {
-            min-height: 50px;
+            min-height: 52px;
             padding: 8px 10px;
         }
 
         .del-btn {
             opacity: 1;
-            width: 36px;
-            height: 36px;
+            width: 44px;
+            height: 44px;
         }
 
         :global(.mobile-chevron) {
@@ -907,12 +907,12 @@
 
         .secondary-btn,
         .play-btn {
-            min-height: 36px;
+            min-height: 44px;
         }
 
         .shuffle-icon {
-            width: 38px;
-            height: 38px;
+            width: 44px;
+            height: 44px;
         }
     }
 </style>
