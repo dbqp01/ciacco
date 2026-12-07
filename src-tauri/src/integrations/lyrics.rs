@@ -25,6 +25,10 @@ const LRCLIB_TIMEOUT: Duration = Duration::from_secs(4);
 #[serde(rename_all = "camelCase")]
 struct LrclibResponse {
     #[serde(default)]
+    track_name: Option<String>,
+    #[serde(default)]
+    artist_name: Option<String>,
+    #[serde(default)]
     synced_lyrics: Option<String>,
     #[serde(default)]
     plain_lyrics: Option<String>,
@@ -427,6 +431,52 @@ async fn fetch_lrclib_get(
     }
 }
 
+/// Folds common Latin accents so tags and LRCLIB metadata still compare equal.
+fn fold_ascii(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'ç' => 'c',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ñ' => 'n',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ý' | 'ÿ' => 'y',
+        other => other,
+    }
+}
+
+/// Loose comparison for LRCLIB hits: ignores case, punctuation and parenthetical
+/// qualifiers such as "(Directo en el Cuartito de la Lavadora)".
+fn normalize_for_match(value: &str) -> String {
+    value
+        .split(|c| c == '(' || c == '[')
+        .next()
+        .unwrap_or(value)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(fold_ascii)
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+fn text_matches(target: &str, candidate: &str) -> bool {
+    let target = normalize_for_match(target);
+    let candidate = normalize_for_match(candidate);
+    if target.is_empty() || candidate.is_empty() {
+        return false;
+    }
+    if target == candidate {
+        return true;
+    }
+    let (shorter, longer) = if target.len() <= candidate.len() {
+        (target, candidate)
+    } else {
+        (candidate, target)
+    };
+    shorter.len() >= 4 && longer.starts_with(shorter.as_str())
+}
+
 async fn fetch_lrclib_search(
     http: &reqwest::Client,
     title: &str,
@@ -471,7 +521,8 @@ async fn fetch_lrclib_search(
     items
         .into_iter()
         .filter(|item| {
-            item.synced_lyrics
+            let has_lyrics = item
+                .synced_lyrics
                 .as_deref()
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false)
@@ -479,7 +530,22 @@ async fn fetch_lrclib_search(
                     .plain_lyrics
                     .as_deref()
                     .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false)
+                    .unwrap_or(false);
+            if !has_lyrics {
+                return false;
+            }
+            let title_ok = item
+                .track_name
+                .as_deref()
+                .map(|candidate| text_matches(title, candidate))
+                .unwrap_or(false);
+            let artist_ok = artist.is_empty()
+                || item
+                    .artist_name
+                    .as_deref()
+                    .map(|candidate| text_matches(artist, candidate))
+                    .unwrap_or(false);
+            title_ok && artist_ok
         })
         .min_by(|a, b| {
             let a_synced = a
@@ -599,5 +665,23 @@ mod tests {
         let lines = parse_lrc(&content);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "Hola");
+    }
+
+    #[test]
+    fn validates_lrclib_search_hits_by_title_and_artist() {
+        assert!(text_matches(
+            "Natural",
+            "Natural (Directo en el Cuartito de la Lavadora)"
+        ));
+        assert!(text_matches(
+            "Árboles en el Tejado",
+            "Arboles en el Tejado - Directo en el Cuartito de la Lavadora"
+        ));
+        assert!(!text_matches(
+            "El Cuartito de la Lavadora",
+            "Mi Refugio Chiquitito (Directo en el Cuartito de la Lavadora)"
+        ));
+        assert!(text_matches("Rupatrupa", "Rupatrupa"));
+        assert!(!text_matches("Rupatrupa", "Otra Banda"));
     }
 }
