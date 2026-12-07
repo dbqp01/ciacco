@@ -1,6 +1,6 @@
 # Dafhi — Roadmap y Planes por Fase
 
-**Base actual:** `v2.6.0` (Tauri 2 + Rust + Svelte 5 · Desktop + Android)  
+**Base actual:** `v2.8.0` (próxima: `v2.9.0` · Tauri 2 + Rust + Svelte 5 · Desktop + Android)  
 **Visión:** un ecosistema ligero de música local con la PC como centro de verdad y el móvil como extensión fiel, manteniendo binario chico, bajo consumo de RAM y cero bloat.
 
 ---
@@ -99,6 +99,7 @@ Objetivo: dar a Dafhi una identidad propia en sonido y sensación visual, funcio
      - En **Reproducción / Letras:** pulso de halo, fondo y énfasis sutil en la línea activa de la letra con los golpes de bajo.
      - En **toda la app (`ambient-bloom`):** respiración sutil y envolvente detrás de la UI.
 - **Criterio de terminado:** con pantalla apagada o modo `Apagado` el costo extra es 0; en primer plano reacciona a bajos sin drops de FPS al hacer scroll en móvil.
+- **Avance (`v2.8.0`):** extracción lock-free de 3 bandas (`levelLow`, `levelMid`, `levelHigh` — 220 Hz / 2.4 kHz / agudos) ya implementada en `audio/mod.rs` + bloom reactivo de 3 orbes en `NowPlayingView` y mini-barra móvil. Pendiente: selector de intensidad en Ajustes (`Apagado / Sutil / Intenso`), énfasis en la línea activa de la letra y suspensión del poll en segundo plano.
 
 ---
 
@@ -129,6 +130,35 @@ Objetivo: que la PC sea la fuente de verdad y el móvil reciba un espejo complet
   1. Opción por perfil de sincronización: **Original (sin pérdida)** vs **Compacto móvil (Opus 192 / 256 kbps)**.
   2. En modo Compacto, la PC transcodifica al vuelo (o con caché temporal en PC) y sirve `.opus` preservando tags, carátula embebida y mapeo de `relPath` para playlists y estadísticas.
 - **Criterio de terminado:** una librería FLAC Hi-Res sincroniza como Opus en móvil manteniendo intactas playlists, carátulas, likes y ratings.
+
+---
+
+## Fase 4 — Versión 3.0: Rebrand a **Ciacco**
+
+Objetivo: consolidar el salto mayor de identidad, diseño y experiencia multiplataforma bajo el nuevo nombre **Ciacco**.
+
+### 4.1 Rebrand completo: Dafhi → Ciacco
+- **Objetivo:** migrar nombre, identidad y metadatos sin romper instalaciones ni bibliotecas existentes de Dafhi.
+- **Pasos:**
+  1. **Identidad y configuración:** actualizar nombre visible, títulos, descripciones y metadatos en `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `index.html`, strings de UI y workflows de CI/Releases.
+  2. **Migración segura de datos:** detectar carpetas previas (`<appData>/Dafhi`, `<Music>/Dafhi/Playlists`) y migrar/enlazar de forma transparente al primer arranque de Ciacco para no perder DB, playlists `.m3u8`, portadas en caché ni ajustes.
+  3. **Android package / firma:** definir si se mantiene el `identifier` (`com.dbqp01.dafhi`) para actualizar sobre instalaciones existentes o se migra a `com.dbqp01.ciacco` (con aviso de instalación limpia).
+- **Criterio de terminado:** actualizar desde `v2.x` conserva biblioteca, playlists y ajustes intactos; cero referencias residuales a "Dafhi" en la UI visible.
+
+### 4.2 Nuevo logo e iconografía de Ciacco
+- **Objetivo:** diseñar e integrar la nueva marca visual coherente con la estética AMOLED monocromática + bloom reactivo.
+- **Pasos:**
+  1. Explorar y definir el nuevo isotipo/logo vectorial (SVG limpio, legible desde `16px` hasta splash/store).
+  2. Regenerar todos los assets en `src-tauri/icons/` (`.ico`, `.icns`, PNGs, tray icons, `favicon.svg` y Android adaptive icon foreground/background).
+  3. Reemplazar el isotipo en `Titlebar.svelte`, Splash/Empty states y documentación (`README.md`).
+- **Criterio de terminado:** todos los targets (Windows, macOS, Linux, Android y webview) renderizan el nuevo logo nítido en modo claro y oscuro.
+
+### 4.3 Consolidación visual PC + Móvil v3
+- **Objetivo:** cerrar la paridad estética entre el rediseño móvil (`v2.8–v2.9`) y la pasada de escritorio paralela.
+- **Pasos:**
+  1. Unificar tokens de densidad, tipografía Sans limpia, animaciones *spring* y superficies AMOLED + bloom en todas las vistas de PC y móvil.
+  2. Limpiar assets heredados sin uso (ej. fuentes `src/assets/fonts/eb-garamond-*.woff2`).
+- **Criterio de terminado:** lenguaje visual coherente de punta a punta en Desktop y Android; `svelte-check`, `npm test` y `cargo test` en verde.
 
 ---
 
