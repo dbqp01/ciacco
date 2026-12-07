@@ -111,9 +111,9 @@ jobs:
       - name: Collect built APK
         run: |
           mkdir -p dist-android
-          APK_PATH=$(find src-tauri/gen/android/app/build/outputs/apk/release -type f -name "*.apk" | head -n 1)
+          APK_PATH=$(find src-tauri/gen/android/app/build/outputs/apk -type f -path "*/release/*.apk" | head -n 1)
           if [ -z "$APK_PATH" ]; then
-            echo "No release APK produced under src-tauri/gen/android/app/build/outputs/apk/release"
+            echo "No release APK produced under src-tauri/gen/android/app/build/outputs/apk"
             exit 1
           fi
           echo "Found APK: $APK_PATH"
