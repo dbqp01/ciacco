@@ -1,7 +1,7 @@
 {
     "name": "dafhi",
     "private": true,
-    "version": "2.7.0",
+    "version": "2.7.1",
     "author": "dbqp01",
     "license": "MIT",
     "type": "module",
