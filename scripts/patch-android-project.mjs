@@ -9,6 +9,8 @@
  *     `READ_EXTERNAL_STORAGE` (API <= 32) at launch and start the foreground service.
  *  4. Copies the launcher icons from `src-tauri/icons/android` into the generated
  *     project; `tauri android init` otherwise ships the template's default icons.
+ *  5. Adds a release signing config driven by `ANDROID_RELEASE_*` env vars so CI
+ *     can build a signed release APK instead of the debug variant.
  */
 
 import fs from 'node:fs';
@@ -20,6 +22,7 @@ const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, '..');
 const androidMainDir = path.join(repoRoot, 'src-tauri', 'gen', 'android', 'app', 'src', 'main');
 const manifestPath = path.join(androidMainDir, 'AndroidManifest.xml');
+const gradleAppPath = path.join(repoRoot, 'src-tauri', 'gen', 'android', 'app', 'build.gradle.kts');
 const javaRootDir = path.join(androidMainDir, 'java');
 const androidResDir = path.join(androidMainDir, 'res');
 const androidIconsDir = path.join(repoRoot, 'src-tauri', 'icons', 'android');
@@ -830,6 +833,63 @@ class MainActivity : TauriActivity() {
     console.log(`[patch-android] Updated ${path.relative(repoRoot, mainActivityPath)}`);
 }
 
+function patchGradleSigning() {
+    if (!fs.existsSync(gradleAppPath)) {
+        throw new Error(`build.gradle.kts not found at ${gradleAppPath}`);
+    }
+
+    let gradle = fs.readFileSync(gradleAppPath, 'utf8');
+    if (gradle.includes('DAFHI_RELEASE_SIGNING')) {
+        console.log('[patch-android] Release signing already patched');
+        return;
+    }
+
+    const buildTypesMarker = '    buildTypes {';
+    const buildTypesIdx = gradle.indexOf(buildTypesMarker);
+    if (buildTypesIdx === -1) {
+        throw new Error('Could not locate buildTypes block in app/build.gradle.kts');
+    }
+
+    const signingBlock = `    // DAFHI_RELEASE_SIGNING: signed from CI env vars; absent locally, the release stays unsigned.
+    val dafhiReleaseKeystore = System.getenv("ANDROID_RELEASE_KEYSTORE_PATH")
+    if (!dafhiReleaseKeystore.isNullOrBlank()) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(dafhiReleaseKeystore)
+                storePassword = System.getenv("ANDROID_RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_RELEASE_KEY_ALIAS") ?: "dafhi"
+                keyPassword =
+                    System.getenv("ANDROID_RELEASE_KEY_PASSWORD")
+                        ?: System.getenv("ANDROID_RELEASE_KEYSTORE_PASSWORD")
+                storeType = "PKCS12"
+            }
+        }
+    }
+    buildTypes {`;
+
+    gradle =
+        gradle.slice(0, buildTypesIdx) +
+        signingBlock +
+        gradle.slice(buildTypesIdx + buildTypesMarker.length);
+
+    const releaseMarker = 'getByName("release") {';
+    const releaseIdx = gradle.indexOf(releaseMarker);
+    if (releaseIdx === -1) {
+        throw new Error('Could not locate release build type in app/build.gradle.kts');
+    }
+    const signingConfigLine = `\n            if (!dafhiReleaseKeystore.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }`;
+    const insertAt = releaseIdx + releaseMarker.length;
+    gradle = gradle.slice(0, insertAt) + signingConfigLine + gradle.slice(insertAt);
+
+    fs.writeFileSync(gradleAppPath, gradle, 'utf8');
+    console.log(
+        `[patch-android] Added release signing to ${path.relative(repoRoot, gradleAppPath)}`,
+    );
+}
+
 patchIcons();
 patchManifest();
 patchKotlinSources();
+patchGradleSigning();

@@ -68,6 +68,7 @@ Objetivo: eliminar cuellos de botella en librerías grandes, limpiar código mue
   3. **Android (verificación + descarga de APK):** consultar el mismo release de GitHub, descargar el APK release firmado en caché y lanzar el instalador nativo (`FileProvider` + `REQUEST_INSTALL_PACKAGES`), ya que `tauri-plugin-updater` no cubre Android.
   4. **UI discreta:** chequeo silencioso al arrancar (configurable en Ajustes) + botón "Buscar actualizaciones" con notas de versión y progreso de descarga antes de reiniciar/instalar.
 - **Criterio de terminado:** el APK publicado en CI es release firmado (sin `--debug`); instalar una versión anterior en Windows y Android detecta el release nuevo, descarga e instala sin abrir el navegador.
+- **Implementado (release firmado):** keystore RSA-4096 PKCS12 guardada fuera del repo y en los secrets `ANDROID_RELEASE_KEYSTORE_BASE64` / `ANDROID_RELEASE_KEYSTORE_PASSWORD`; `patch-android-project.mjs` inyecta `signingConfigs.release` (PKCS12) solo cuando las env vars están presentes. El workflow compila `tauri android build --apk --target aarch64` sin `--debug`, publica `dafhi-android-arm64.apk`, verifica con `apksigner` que está firmado y rechaza APKs con `application-debuggable`. El APK debug anterior usa otra firma, así que hay que desinstalarlo una vez. Pendiente el actualizador in-app (Desktop y Android).
 
 ---
 

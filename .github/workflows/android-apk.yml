@@ -78,18 +78,21 @@ jobs:
       - name: Patch Android manifest and Kotlin sources
         run: node scripts/patch-android-project.mjs
 
-      - name: Restore stable Android signing keystore
+      - name: Restore Android release keystore
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
-            echo "Using stable Android debug keystore."
-          else
-            echo "::warning::ANDROID_DEBUG_KEYSTORE_BASE64 is not set; APK updates will require uninstalling."
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::ANDROID_RELEASE_KEYSTORE_BASE64 and ANDROID_RELEASE_KEYSTORE_PASSWORD must be set."
+            exit 1
           fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/dafhi-release.keystore"
+          echo "ANDROID_RELEASE_KEYSTORE_PATH=$HOME/.android/dafhi-release.keystore" >> "$GITHUB_ENV"
+          echo "ANDROID_RELEASE_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ANDROID_RELEASE_KEY_ALIAS=dafhi" >> "$GITHUB_ENV"
+          echo "Using release keystore."
 
       - name: Bundle libc++_shared.so for Android aarch64
         run: |
@@ -102,37 +105,45 @@ jobs:
           cp "$LIBCXX" src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
           ls -lh src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
 
-      - name: Build Android APK (aarch64 debug)
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-        run: npx tauri android build --apk --target aarch64 --debug
+      - name: Build Android APK (aarch64 release)
+        run: npx tauri android build --apk --target aarch64
 
       - name: Collect built APK
         run: |
           mkdir -p dist-android
-          APK_PATH=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          APK_PATH=$(find src-tauri/gen/android/app/build/outputs/apk/release -type f -name "*.apk" | head -n 1)
           if [ -z "$APK_PATH" ]; then
-            echo "No APK produced under src-tauri/gen/android/app/build/outputs/apk"
+            echo "No release APK produced under src-tauri/gen/android/app/build/outputs/apk/release"
             exit 1
           fi
           echo "Found APK: $APK_PATH"
-          cp "$APK_PATH" dist-android/dafhi-android-aarch64-debug.apk
+          cp "$APK_PATH" dist-android/dafhi-android-arm64.apk
           ls -lh dist-android/
 
       - name: Verify libc++_shared.so is linked and packaged in APK
         run: |
-          unzip -l dist-android/dafhi-android-aarch64-debug.apk | grep "lib/arm64-v8a/libc++_shared.so"
+          unzip -l dist-android/dafhi-android-arm64.apk | grep "lib/arm64-v8a/libc++_shared.so"
           "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libdafhi_lib.so | grep "libc++_shared.so"
+
+      - name: Verify APK is a signed release build
+        run: |
+          APK=dist-android/dafhi-android-arm64.apk
+          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
+          if "$BUILD_TOOLS/aapt" dump badging "$APK" | grep -q "application-debuggable"; then
+            echo "::error::APK is debuggable; expected a release build."
+            exit 1
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dafhi-android-aarch64-apk
-          path: dist-android/dafhi-android-aarch64-debug.apk
+          name: dafhi-android-arm64-apk
+          path: dist-android/dafhi-android-arm64.apk
           if-no-files-found: error
 
       - name: Attach APK to GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist-android/dafhi-android-aarch64-debug.apk
+          files: dist-android/dafhi-android-arm64.apk
