@@ -1,0 +1,476 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LoopMode {
+    #[default]
+    None,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LyricsSource {
+    Embedded,
+    Lrc,
+    Lrclib,
+    #[default]
+    None,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: i64,
+    pub path: String,
+    pub file_name: String,
+    pub title: String,
+    pub artists: Vec<String>,
+    pub album_title: String,
+    pub album_artists: Vec<String>,
+    pub album_key: String,
+    pub genres: Vec<String>,
+    pub track_number: u32,
+    pub track_count: u32,
+    pub disc_number: u32,
+    pub disc_count: u32,
+    pub duration_ms: u64,
+    pub year: u32,
+    pub bit_rate: u32,
+    pub sample_rate: u32,
+    pub file_size: u64,
+    pub mime_type: String,
+    pub rating: i32,
+    pub love: i32,
+    pub play_count: i32,
+    pub skip_count: i32,
+    pub date_added: i64,
+    pub date_last_played: i64,
+    pub has_lyrics: bool,
+    pub artwork_id: Option<String>,
+    pub replay_gain_track_gain: Option<f64>,
+    pub replay_gain_track_peak: Option<f64>,
+    pub replay_gain_album_gain: Option<f64>,
+    pub replay_gain_album_peak: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Album {
+    pub album_key: String,
+    pub title: String,
+    pub album_artists: Vec<String>,
+    pub artists: Vec<String>,
+    pub year: u32,
+    pub genres: Vec<String>,
+    pub track_count: u32,
+    pub duration_ms: u64,
+    pub date_added: i64,
+    pub artwork_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Artist {
+    pub name: String,
+    pub album_count: u32,
+    pub track_count: u32,
+    pub artwork_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Genre {
+    pub name: String,
+    pub album_count: u32,
+    pub track_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Folder {
+    pub id: i64,
+    pub path: String,
+    pub show_in_collection: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryEntry {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryListing {
+    pub current_path: String,
+    pub parent_path: Option<String>,
+    pub entries: Vec<DirectoryEntry>,
+    pub quick_paths: Vec<DirectoryEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    pub name: String,
+    pub path: String,
+    pub folder_name: String,
+    pub track_count: u32,
+}
+
+/// A playlist the app owns and edits as an `.m3u8` file on disk.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomPlaylist {
+    pub name: String,
+    /// The file path doubles as the renderer's stable playlist id.
+    #[serde(rename = "id")]
+    pub path: String,
+    pub track_paths: Vec<String>,
+    pub created_at: i64,
+}
+
+/// One library read shared by every collection view: folders, tracks, playlists
+/// and the album/artist/genre lists derived from that same `Vec<Track>`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySnapshot {
+    pub folders: Vec<Folder>,
+    pub tracks: Vec<Track>,
+    pub albums: Vec<Album>,
+    pub artists: Vec<Artist>,
+    pub genres: Vec<Genre>,
+    pub playlists: Vec<Playlist>,
+    pub custom_playlists: Vec<CustomPlaylist>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackState {
+    pub is_playing: bool,
+    pub is_paused: bool,
+    pub current_track: Option<Track>,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub volume: f32,
+    pub is_muted: bool,
+    /// Smoothed RMS of the audio actually leaving the mixer (0..1), for reactive UI.
+    pub level: f32,
+    /// Per-band smoothed RMS (0..1) for 3-band reactive bloom (lows / mids / highs).
+    pub level_low: f32,
+    pub level_mid: f32,
+    pub level_high: f32,
+}
+
+impl Default for PlaybackState {
+    fn default() -> Self {
+        Self {
+            is_playing: false,
+            is_paused: false,
+            current_track: None,
+            position_ms: 0,
+            duration_ms: 0,
+            volume: 0.75,
+            is_muted: false,
+            level: 0.0,
+            level_low: 0.0,
+            level_mid: 0.0,
+            level_high: 0.0,
+        }
+    }
+}
+
+/// Cheap polling payload: position and output level without cloning/serializing the
+/// full `Track` on every tick. The full state is only fetched on track/play changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackProgress {
+    pub is_playing: bool,
+    pub is_paused: bool,
+    pub track_id: Option<i64>,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub level: f32,
+    pub level_low: f32,
+    pub level_mid: f32,
+    pub level_high: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsLine {
+    pub time_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsResult {
+    pub source: LyricsSource,
+    pub text: String,
+    pub is_synced: bool,
+    pub lines: Vec<LyricsLine>,
+    pub saved_lrc_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SimilarArtist {
+    pub name: String,
+    pub url: String,
+    pub image_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistInfo {
+    pub name: String,
+    pub biography: String,
+    pub url: String,
+    pub image_url: String,
+    pub similar_artists: Vec<SimilarArtist>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FilterKind {
+    #[default]
+    Peak,
+    LowShelf,
+    HighShelf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParametricFilter {
+    pub kind: FilterKind,
+    pub frequency: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+impl Default for ParametricFilter {
+    fn default() -> Self {
+        Self {
+            kind: FilterKind::Peak,
+            frequency: 1000.0,
+            gain_db: 0.0,
+            q: 1.0,
+        }
+    }
+}
+
+/// Parsed AutoEQ/Wavelet correction curve, applied as its own DSP chain so it
+/// never overwrites the manual 10-band equalizer.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoEqProfile {
+    pub name: String,
+    pub preamp_db: f32,
+    pub filters: Vec<ParametricFilter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoEqModel {
+    pub name: String,
+    /// URL-encoded directory path inside the AutoEq `results/` tree.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EqSettings {
+    pub enabled: bool,
+    pub preset: String,
+    pub bands: [f32; 10],
+    #[serde(default)]
+    pub auto_eq: Option<AutoEqProfile>,
+    #[serde(default)]
+    pub auto_eq_enabled: bool,
+    #[serde(default)]
+    pub bass_gain_db: f32,
+    #[serde(default = "default_bass_frequency_hz")]
+    pub bass_frequency_hz: f32,
+    #[serde(default)]
+    pub balance: f32,
+}
+
+fn default_bass_frequency_hz() -> f32 {
+    105.0
+}
+
+impl Default for EqSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: "Flat".to_string(),
+            bands: [0.0; 10],
+            auto_eq: None,
+            auto_eq_enabled: false,
+            bass_gain_db: 0.0,
+            bass_frequency_hz: default_bass_frequency_hz(),
+            balance: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplayGainMode {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BloomIntensity {
+    Off,
+    Subtle,
+    #[default]
+    Intense,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub theme: String,
+    pub accent_color: String,
+    pub follow_album_cover_color: bool,
+    pub volume: f32,
+    pub enable_discord_rich_presence: bool,
+    pub download_lyrics_online: bool,
+    pub save_lyrics_to_lrc: bool,
+    pub download_artist_information: bool,
+    pub gapless_playback: bool,
+    #[serde(default)]
+    pub equalizer: EqSettings,
+    #[serde(default)]
+    pub crossfade_seconds: u32,
+    // Mandatory default: settings files written before this field must keep loading.
+    #[serde(default)]
+    pub replay_gain_mode: ReplayGainMode,
+    #[serde(default)]
+    pub bloom_intensity: BloomIntensity,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_string(),
+            accent_color: "#ededed".to_string(),
+            follow_album_cover_color: true,
+            volume: 0.75,
+            enable_discord_rich_presence: true,
+            download_lyrics_online: true,
+            save_lyrics_to_lrc: true,
+            download_artist_information: true,
+            gapless_playback: true,
+            equalizer: EqSettings::default(),
+            crossfade_seconds: 0,
+            replay_gain_mode: ReplayGainMode::Off,
+            bloom_intensity: BloomIntensity::Intense,
+            auto_check_updates: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub available: bool,
+    pub current_version: String,
+    pub latest_version: String,
+    pub release_notes: String,
+    pub release_url: String,
+    pub download_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub asset_size: Option<u64>,
+    pub can_auto_install: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncProfile {
+    #[default]
+    Original,
+    Compact192,
+    Compact256,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncServerInfo {
+    pub running: bool,
+    pub url: Option<String>,
+    pub token: Option<String>,
+    pub qr_svg: Option<String>,
+    pub profile: SyncProfile,
+    pub track_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncProgress {
+    pub running: bool,
+    pub stage: String,
+    pub completed_files: usize,
+    pub total_files: usize,
+    pub bytes_transferred: u64,
+    pub bytes_per_sec: f64,
+    pub current_file: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for SyncProgress {
+    fn default() -> Self {
+        Self {
+            running: false,
+            stage: "idle".to_string(),
+            completed_files: 0,
+            total_files: 0,
+            bytes_transferred: 0,
+            bytes_per_sec: 0.0,
+            current_file: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncResult {
+    pub copied: usize,
+    pub skipped: usize,
+    pub deleted: usize,
+    pub playlists_applied: usize,
+    pub stats_applied: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTrackStats {
+    pub rating: i32,
+    pub love: i32,
+    pub play_count: i32,
+    pub skip_count: i32,
+    pub date_last_played: i64,
+}

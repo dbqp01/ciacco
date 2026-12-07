@@ -1,0 +1,158 @@
+name: Android APK Build
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    name: Build Android APK (aarch64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK Platform 34, Build-Tools & NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/26.3.11579264" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/26.3.11579264" >> "$GITHUB_ENV"
+
+      - name: Setup Rust stable with aarch64-linux-android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Patch Cargo.toml crate-type for Android library build
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "src-tauri/Cargo.toml";
+            const src = fs.readFileSync(p, "utf8");
+            const out = src.replace(/crate-type\s*=\s*\[[^\]]*\]/, "crate-type = [\"staticlib\", \"cdylib\", \"rlib\"]");
+            if (src === out) {
+              throw new Error("Failed to patch crate-type in src-tauri/Cargo.toml");
+            }
+            fs.writeFileSync(p, out, "utf8");
+          '
+
+      - name: Initialize Tauri Android project
+        run: npx tauri android init --ci
+
+      - name: Patch Android manifest and Kotlin sources
+        run: node scripts/patch-android-project.mjs
+
+      - name: Restore Android release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::ANDROID_RELEASE_KEYSTORE_BASE64 and ANDROID_RELEASE_KEYSTORE_PASSWORD must be set."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/dafhi-release.keystore"
+          echo "ANDROID_RELEASE_KEYSTORE_PATH=$HOME/.android/dafhi-release.keystore" >> "$GITHUB_ENV"
+          echo "ANDROID_RELEASE_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ANDROID_RELEASE_KEY_ALIAS=dafhi" >> "$GITHUB_ENV"
+          echo "Using release keystore."
+
+      - name: Bundle libc++_shared.so for Android aarch64
+        run: |
+          LIBCXX="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+          if [ ! -f "$LIBCXX" ]; then
+            echo "libc++_shared.so not found at $LIBCXX"
+            exit 1
+          fi
+          mkdir -p src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
+          cp "$LIBCXX" src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          ls -lh src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+
+      - name: Build Android APK (aarch64 release)
+        run: npx tauri android build --apk --target aarch64
+
+      - name: Collect built APK
+        run: |
+          mkdir -p dist-android
+          APK_PATH=$(find src-tauri/gen/android/app/build/outputs/apk -type f -path "*/release/*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "No release APK produced under src-tauri/gen/android/app/build/outputs/apk"
+            exit 1
+          fi
+          echo "Found APK: $APK_PATH"
+          cp "$APK_PATH" dist-android/ciacco-android-arm64.apk
+          ls -lh dist-android/
+
+      - name: Verify libc++_shared.so is linked and packaged in APK
+        run: |
+          unzip -l dist-android/ciacco-android-arm64.apk | grep "lib/arm64-v8a/libc++_shared.so"
+          "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libdafhi_lib.so | grep "libc++_shared.so"
+
+      - name: Verify APK is a signed release build
+        run: |
+          APK=dist-android/ciacco-android-arm64.apk
+          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
+          if "$BUILD_TOOLS/aapt" dump badging "$APK" | grep -q "application-debuggable"; then
+            echo "::error::APK is debuggable; expected a release build."
+            exit 1
+          fi
+
+      - name: Verify JNI media bridge survives R8
+        run: |
+          APK=dist-android/ciacco-android-arm64.apk
+          if ! unzip -p "$APK" 'classes*.dex' | grep -a -q "updateFromRust"; then
+            echo "::error::PlaybackForegroundService.updateFromRust was stripped by R8; Android media notification would never start."
+            exit 1
+          fi
+          echo "JNI media bridge present in dex."
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ciacco-android-arm64-apk
+          path: dist-android/ciacco-android-arm64.apk
+          if-no-files-found: error
+
+      - name: Attach APK to GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-android/ciacco-android-arm64.apk

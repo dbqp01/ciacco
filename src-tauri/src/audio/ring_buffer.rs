@@ -1,0 +1,191 @@
+//! Lock-free, zero-allocation ring buffers for real-time audio transfer and FFT capture.
+//!
+//! Implemented using atomic `u32` sample slots (`f32::to_bits` / `f32::from_bits`)
+//! so the audio output callback never allocates and never blocks on a mutex.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+
+/// Single-Producer Single-Consumer (SPSC) lock-free ring buffer for interleaved `f32` PCM samples.
+pub struct PcmRingBuffer {
+    buf: Box<[AtomicU32]>,
+    capacity: usize,
+    mask: usize,
+    read_pos: AtomicUsize,
+    write_pos: AtomicUsize,
+    flush_pending: AtomicBool,
+    flush_target: AtomicUsize,
+}
+
+impl PcmRingBuffer {
+    /// Creates a new ring buffer. `capacity` is rounded up to the next power of two (min 1024).
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1024).next_power_of_two();
+        let buf = (0..cap)
+            .map(|_| AtomicU32::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self {
+            buf,
+            capacity: cap,
+            mask: cap - 1,
+            read_pos: AtomicUsize::new(0),
+            write_pos: AtomicUsize::new(0),
+            flush_pending: AtomicBool::new(false),
+            flush_target: AtomicUsize::new(0),
+        }
+    }
+
+    /// Number of samples currently available to read.
+    pub fn available_read(&self) -> usize {
+        let write = self.write_pos.load(Ordering::Acquire);
+        let read = self.read_pos.load(Ordering::Acquire);
+        write.wrapping_sub(read)
+    }
+
+    /// Number of samples that can currently be pushed without overwriting unread data.
+    pub fn available_write(&self) -> usize {
+        self.capacity.saturating_sub(self.available_read())
+    }
+
+    /// Producer side: pushes as many whole frames from `samples` as fit. Returns count pushed.
+    /// Frame alignment keeps 5.1/7.1 interleaving intact when the capacity is not a
+    /// multiple of the channel count.
+    pub fn push_slice(&self, samples: &[f32], channels: usize) -> usize {
+        let ch = channels.max(1);
+        let write = self.write_pos.load(Ordering::Relaxed);
+        let read = self.read_pos.load(Ordering::Acquire);
+        let used = write.wrapping_sub(read);
+        let free = self.capacity.saturating_sub(used);
+        let to_write = samples.len().min(free) / ch * ch;
+
+        for (i, &sample) in samples[..to_write].iter().enumerate() {
+            let idx = write.wrapping_add(i) & self.mask;
+            self.buf[idx].store(sample.to_bits(), Ordering::Relaxed);
+        }
+
+        self.write_pos
+            .store(write.wrapping_add(to_write), Ordering::Release);
+        to_write
+    }
+
+    /// Consumer side (real-time audio callback): pops up to `out.len()` whole frames into `out`.
+    /// Never allocates, never locks.
+    pub fn pop_slice(&self, out: &mut [f32], channels: usize) -> usize {
+        let ch = channels.max(1);
+        let mut read = self.read_pos.load(Ordering::Relaxed);
+
+        if self.flush_pending.swap(false, Ordering::AcqRel) {
+            read = self.flush_target.load(Ordering::Acquire);
+            self.read_pos.store(read, Ordering::Release);
+        }
+
+        let write = self.write_pos.load(Ordering::Acquire);
+        let available = write.wrapping_sub(read);
+        let to_read = out.len().min(available) / ch * ch;
+
+        for (i, slot) in out[..to_read].iter_mut().enumerate() {
+            let idx = read.wrapping_add(i) & self.mask;
+            *slot = f32::from_bits(self.buf[idx].load(Ordering::Relaxed));
+        }
+
+        self.read_pos
+            .store(read.wrapping_add(to_read), Ordering::Release);
+        to_read
+    }
+
+    /// Producer side: scales every buffered, not-yet-consumed sample by `factor`.
+    /// Called by the producer thread only, so no concurrent push can land mid-scan; a
+    /// concurrent consumer sees each slot either pre- or post-scale, never torn.
+    pub fn scale_unread(&self, factor: f32) {
+        if !factor.is_finite() || (factor - 1.0).abs() <= f32::EPSILON {
+            return;
+        }
+        let read = self.read_pos.load(Ordering::Acquire);
+        let write = self.write_pos.load(Ordering::Acquire);
+        let len = write.wrapping_sub(read);
+        for i in 0..len {
+            let idx = read.wrapping_add(i) & self.mask;
+            let sample = f32::from_bits(self.buf[idx].load(Ordering::Relaxed));
+            self.buf[idx].store((sample * factor).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Requests the consumer to discard all currently buffered samples up to the current write cursor.
+    /// If `consumer_active` is false (no output stream running), clears immediately.
+    pub fn request_flush(&self, consumer_active: bool) {
+        let write = self.write_pos.load(Ordering::Acquire);
+        if consumer_active {
+            self.flush_target.store(write, Ordering::Release);
+            self.flush_pending.store(true, Ordering::Release);
+        } else {
+            self.flush_pending.store(false, Ordering::Release);
+            self.read_pos.store(write, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn request_flush_with_active_consumer_discards_only_pre_flush_samples() {
+        let ring = Arc::new(PcmRingBuffer::new(1024));
+        let (ready_tx, ready_rx) = mpsc::channel();
+
+        let producer_ring = Arc::clone(&ring);
+        let producer = thread::spawn(move || {
+            // Pre-flush samples are queued but never popped before the flush request.
+            for i in 0..128 {
+                producer_ring.push_slice(&[i as f32], 1);
+            }
+            producer_ring.request_flush(true);
+            let post: Vec<f32> = (0..10).map(|i| 1000.0 + i as f32).collect();
+            assert_eq!(producer_ring.push_slice(&post, 1), post.len());
+            ready_tx.send(()).unwrap();
+        });
+
+        // The consumer only starts after the flush request and the post-flush pushes.
+        ready_rx.recv().unwrap();
+        let mut out = [0.0_f32; 64];
+        let popped = ring.pop_slice(&mut out, 1);
+        producer.join().unwrap();
+
+        let expected: Vec<f32> = (0..10).map(|i| 1000.0 + i as f32).collect();
+        assert_eq!(&out[..popped], expected.as_slice());
+        assert_eq!(ring.available_read(), 0);
+    }
+
+    #[test]
+    fn request_flush_without_consumer_clears_immediately() {
+        let ring = PcmRingBuffer::new(1024);
+        ring.push_slice(&[1.0, 2.0, 3.0, 4.0], 1);
+        ring.request_flush(false);
+
+        let mut out = [0.0_f32; 8];
+        assert_eq!(
+            ring.pop_slice(&mut out, 1),
+            0,
+            "flush without a consumer must drop buffered samples immediately"
+        );
+
+        ring.push_slice(&[5.0, 6.0, 7.0], 1);
+        let popped = ring.pop_slice(&mut out, 1);
+        assert_eq!(&out[..popped], &[5.0, 6.0, 7.0]);
+    }
+
+    #[test]
+    fn push_and_pop_stay_frame_aligned_for_multichannel_audio() {
+        let ring = PcmRingBuffer::new(1024);
+        let input = vec![1.0_f32; 1025 * 6];
+        let pushed = ring.push_slice(&input, 6);
+        assert_eq!(pushed % 6, 0, "partial 5.1 frame pushed: {pushed}");
+
+        let mut out = vec![0.0_f32; 513];
+        let popped = ring.pop_slice(&mut out, 6);
+        assert_eq!(popped % 6, 0, "partial 5.1 frame popped: {popped}");
+    }
+}

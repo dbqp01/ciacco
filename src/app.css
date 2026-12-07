@@ -1,0 +1,630 @@
+/* Hallmark · checked: 2026-12-03 · genre: atmospheric (inferred) · shape: app screen
+ * floor: 0 FAIL · fixed: 15 (7a, 19, 20, 40, 48, 50, 54, 62, 63, 67) · structural: 0
+ * built: the project · redesign: full · v2.0.2 */
+/* Hallmark · dismissed 62 · .card-play and .vol-thumb reveal on CSS :hover/:focus-visible, no script; touch shows them at rest */
+/* Hallmark · answered F24 · the hairline defines the menu edge in both themes; the shadow only lifts it */
+/* Hallmark · dismissed 49 · long player labels already run through the shared .truncate utility */
+
+/* Bundled clean system-ui sans stack: crisp on Windows 11 (Segoe UI Variable) & Android (Roboto). */
+
+:root,
+:root[data-theme='dark'] {
+    color-scheme: dark;
+
+    /* Signature accent & 2-stop gradient */
+    --accent-color: #ededed;
+    --accent-color-hover: #ffffff;
+    --accent-soft: rgba(72, 131, 224, 0.11);
+    --accent-color-subtle: var(--accent-soft);
+    --accent-color-muted: rgba(72, 131, 224, 0.19);
+    --accent-ring: rgba(72, 131, 224, 0.46);
+    --accent-gradient-end: #3fdcdd;
+
+    /* Velvety charcoal hierarchy:
+       Darker #121212 chrome framing #171717 side rails & #1b1b1b primary canvas */
+    --bg-primary: #000000;
+    --bg-secondary: #0a0a0a;
+    --bg-side-pane: #050505;
+    --bg-elevated: #141414;
+    --bg-input: #101010;
+    --bg-cover: #121212;
+    --bg-header: #000000;
+    --bg-footer: #000000;
+    --bg-hover: rgba(255, 255, 255, 0.048);
+    --bg-active: rgba(255, 255, 255, 0.095);
+
+    /* Crisp calibrated ink steps */
+    --text-primary: #f3f3f4;
+    --text-secondary: rgba(255, 255, 255, 0.72);
+    --text-muted: rgba(255, 255, 255, 0.58);
+
+    /* Ultra-delicate hairlines (used sparingly; panes breathe via tonal layering) */
+    --border-subtle: rgba(255, 255, 255, 0.06);
+    --border-strong: rgba(255, 255, 255, 0.13);
+
+    /* Semantic signal tokens */
+    --color-on-accent: #111114;
+    --accent-text: #f2f2f2;
+    --color-love: #f43f5e;
+    --color-danger: #e81123;
+    --color-on-danger: #fdfbfb;
+    --color-danger-soft: rgba(239, 68, 68, 0.14);
+    --color-danger-border: rgba(239, 68, 68, 0.28);
+    --color-danger-text: #fca5a5;
+    --color-danger-hover: rgba(239, 68, 68, 0.22);
+
+    /* Atmospheric Now Playing vignette scrims */
+    --scrim-radial-center: rgba(14, 14, 16, 0.44);
+    --scrim-radial-edge: rgba(10, 10, 12, 0.84);
+    --scrim-top: rgba(12, 12, 14, 0.54);
+    --scrim-mid: rgba(12, 12, 14, 0.22);
+    --scrim-bot: rgba(10, 10, 12, 0.82);
+    --lightbox-bg: rgba(0, 0, 0, 0.88);
+
+    --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+    --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+
+    /* GPU-friendly box-shadow (never filter: drop-shadow) */
+    --picture-shadow: 0 3px 10px rgba(0, 0, 0, 0.26), 0 1px 2px rgba(0, 0, 0, 0.2);
+    --picture-shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.5), 0 3px 10px rgba(0, 0, 0, 0.3);
+
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.32);
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
+    --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.64);
+
+    --radius-sm: 4px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --radius-xl: 16px;
+
+    --cover-radius-sm: 5px;
+    --cover-radius-md: 10px;
+    --cover-radius-lg: 14px;
+
+    --titlebar-height: 46px;
+    --chrome-top: 32px;
+    /* Ambient wash from the playing cover; overwritten live by applyThemeToDom */
+    --ambient: #1f2a44;
+    --ambient-2: #22233a;
+    --ambient-soft: rgba(31, 42, 68, 0.55);
+    --bloom-low: #3a56b8;
+    --bloom-mid: #7d4bc4;
+    --bloom-high: #38b8c4;
+    --footer-height: 88px;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --mobile-nav-height: 58px;
+    --mobile-mini-bar-height: 76px;
+    --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', sans-serif;
+    --font-mono: 'Cascadia Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Type scale: body/meta */
+    --type-body: 14.5px;
+    --type-meta: 13px;
+
+    /* Scrim for modal-like panels */
+    --overlay-scrim: rgba(0, 0, 0, 0.52);
+
+    --ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-out-soft: cubic-bezier(0.33, 1, 0.68, 1);
+    --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --dur-fast: 120ms;
+    --dur-med: 200ms;
+    --dur-slow: 320ms;
+}
+
+/* Registered so the ambient wash can crossfade between covers instead of snapping. */
+@property --ambient {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: #1f2a44;
+}
+@property --ambient-2 {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: #22233a;
+}
+@property --ambient-soft {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: rgba(31, 42, 68, 0.55);
+}
+@property --bloom-low {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: #3a56b8;
+}
+@property --bloom-mid {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: #7d4bc4;
+}
+@property --bloom-high {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: #38b8c4;
+}
+
+:root {
+    transition:
+        --ambient 620ms var(--ease-out-soft),
+        --ambient-2 620ms var(--ease-out-soft),
+        --ambient-soft 620ms var(--ease-out-soft),
+        --bloom-low 560ms var(--ease-out-soft),
+        --bloom-mid 560ms var(--ease-out-soft),
+        --bloom-high 560ms var(--ease-out-soft);
+}
+
+:root[data-cover-style='square'] {
+    --cover-radius-sm: 0px;
+    --cover-radius-md: 0px;
+    --cover-radius-lg: 0px;
+}
+
+:root[data-theme='light'] {
+    color-scheme: light;
+
+    --accent-color: #366fc9;
+    --accent-color-hover: #295bb0;
+    --accent-soft: rgba(54, 111, 201, 0.09);
+    --accent-color-subtle: var(--accent-soft);
+    --accent-color-muted: rgba(54, 111, 201, 0.15);
+    --accent-ring: rgba(54, 111, 201, 0.38);
+
+    /* Crisp light layers: pure #fdfdfd chrome framing #f0f0f2 rails & #f7f7f8 canvas */
+    --bg-primary: #f7f7f8;
+    --bg-secondary: #fdfdfe;
+    --bg-side-pane: #f0f0f2;
+    --bg-elevated: #fdfdfe;
+    --bg-input: #efefef;
+    --bg-cover: #e6e6ea;
+    --bg-header: #fcfcfd;
+    --bg-footer: #fcfcfd;
+    --bg-hover: rgba(0, 0, 0, 0.042);
+    --bg-active: rgba(0, 0, 0, 0.082);
+
+    --text-primary: #18181b;
+    --text-secondary: rgba(24, 24, 27, 0.72);
+    --text-muted: rgba(24, 24, 27, 0.61);
+
+    --border-subtle: rgba(0, 0, 0, 0.065);
+    --border-strong: rgba(0, 0, 0, 0.13);
+    --accent-text: #2c5cb4;
+    --overlay-scrim: rgba(18, 18, 20, 0.38);
+
+    --color-danger-text: #b91c1c;
+
+    --scrim-radial-center: rgba(250, 250, 252, 0.66);
+    --scrim-radial-edge: rgba(244, 244, 247, 0.92);
+    --scrim-top: rgba(252, 252, 254, 0.72);
+    --scrim-mid: rgba(250, 250, 252, 0.48);
+    --scrim-bot: rgba(247, 247, 250, 0.88);
+
+    --scrollbar-thumb: rgba(0, 0, 0, 0.14);
+    --scrollbar-thumb-hover: rgba(0, 0, 0, 0.28);
+
+    --picture-shadow: 0 3px 9px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);
+    --picture-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.16), 0 3px 8px rgba(0, 0, 0, 0.08);
+
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.08);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.11);
+    --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.15);
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+html,
+body,
+#app {
+    width: 100%;
+    height: 100%;
+    overflow-x: clip;
+    overflow-y: hidden;
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.45;
+    font-variant-ligatures: common-ligatures;
+    font-feature-settings: 'liga' 1, 'kern' 1;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+    transition:
+        background-color 220ms ease,
+        color 220ms ease;
+}
+
+input,
+textarea {
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+h1,
+h2 {
+    font-style: normal;
+}
+
+button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: none;
+    cursor: pointer;
+    transition:
+        background-color var(--dur-fast) var(--ease-out-quart),
+        color var(--dur-fast) var(--ease-out-quart),
+        border-color var(--dur-fast) var(--ease-out-quart),
+        opacity var(--dur-fast) var(--ease-out-quart),
+        transform var(--dur-fast) var(--ease-out-quart);
+}
+
+button:active:not(:disabled) {
+    transform: scale(0.975);
+}
+
+button:focus-visible,
+input:focus-visible,
+[tabindex]:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: 2px;
+}
+
+button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+input,
+select {
+    font: inherit;
+    color: inherit;
+}
+
+a {
+    color: var(--accent-color);
+    text-decoration: none;
+}
+
+.truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tabular-num {
+    font-variant-numeric: tabular-nums;
+}
+
+.accent-transition {
+    transition:
+        background-color var(--dur-slow) var(--ease-out-quart),
+        color var(--dur-slow) var(--ease-out-quart),
+        border-color var(--dur-slow) var(--ease-out-quart),
+        transform var(--dur-fast) var(--ease-out-quart),
+        opacity var(--dur-fast) var(--ease-out-quart);
+}
+
+/* Shared bits-ui portaled menus / selects / tooltips */
+.ciacco-menu-content {
+    min-width: 164px;
+    max-width: 240px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+    padding: 4px;
+    z-index: 200;
+    color: var(--text-primary);
+}
+
+.ciacco-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    font-size: var(--type-meta);
+    color: var(--text-primary);
+    cursor: pointer;
+    outline: none;
+}
+
+.ciacco-menu-item[data-highlighted],
+.ciacco-menu-item:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+}
+
+.ciacco-menu-item[data-selected] {
+    font-weight: 500;
+    color: var(--accent-text);
+}
+
+.ciacco-select-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 30px;
+    min-width: 128px;
+    padding: 0 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font-size: var(--type-meta);
+}
+
+.ciacco-select-trigger:hover {
+    background: var(--bg-elevated);
+    border-color: var(--border-subtle);
+}
+
+.ciacco-tooltip {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 4px 9px;
+    font-size: var(--type-meta);
+    font-weight: 400;
+    box-shadow: var(--shadow-sm);
+    z-index: 300;
+    pointer-events: none;
+}
+
+/* Subtle skeleton rows while library loads */
+.skeleton-row {
+    height: 36px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-active);
+    animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes skeleton-pulse {
+    0%,
+    100% {
+        opacity: 0.55;
+    }
+    50% {
+        opacity: 1;
+    }
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+}
+
+::selection {
+    background: var(--accent-color-muted);
+    color: var(--text-primary);
+}
+
+:root {
+    caret-color: var(--accent-color);
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+/* Silky GPU-only view & cover animations (transform + opacity only) */
+@keyframes dp-view-enter {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 8px, 0);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+@keyframes dp-fade-scale-in {
+    from {
+        opacity: 0;
+        transform: scale(0.97);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+@keyframes dp-cover-fade {
+    from {
+        opacity: 0;
+        transform: scale(0.985);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+@keyframes dp-sheet-up {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 28px, 0);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+    }
+}
+
+/* Now Playing rises like a sheet and settles: the immersion should feel entered. */
+@keyframes dp-immersion-in {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 18px, 0);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+    }
+}
+
+.dp-view-enter {
+    animation: dp-view-enter 210ms var(--ease-out-quart) both;
+}
+
+.dp-np-enter {
+    animation: dp-immersion-in 220ms var(--ease-out-quart) both;
+}
+
+.dp-cover-crossfade {
+    animation: dp-cover-fade 240ms var(--ease-out-quart) both;
+}
+
+@media (max-width: 768px) {
+    :root {
+        --type-body: 14.5px;
+    }
+
+    html,
+    body,
+    #app {
+        font-size: 14.5px;
+        overflow-x: clip;
+        max-width: 100%;
+    }
+
+    nav,
+    button {
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+    }
+
+    .ciacco-menu-item {
+        min-height: 44px;
+        padding: 10px 12px;
+        font-size: var(--type-body);
+    }
+
+    .ciacco-select-trigger {
+        min-height: 44px;
+        padding: 0 12px;
+        font-size: var(--type-body);
+    }
+
+    .ciacco-tooltip {
+        display: none !important;
+    }
+
+    ::-webkit-scrollbar {
+        width: 3px;
+        height: 3px;
+    }
+}
+
+/* Screen swaps run as a root crossfade (startViewTransition in the store). */
+::view-transition-old(root),
+::view-transition-new(root) {
+    animation-duration: var(--dur-slow); /* 320ms, lands with the cover */
+    animation-timing-function: var(--ease-out-quart);
+}
+
+/* Album cover shared element: footer cover <-> mini player <-> Now Playing hero.
+   Exactly one cover owns the name per state (breakpoint + mode gate below). */
+::view-transition-group(np-art) {
+    animation-duration: 320ms;
+    animation-timing-function: var(--ease-out-quart);
+}
+
+::view-transition-old(np-art) {
+    z-index: 1;
+    /* Outgoing cover stays underneath for ~200ms, then hands over in 120ms. */
+    animation: dp-cover-vt-out 120ms var(--ease-out-quart) 200ms both;
+}
+
+::view-transition-new(np-art) {
+    z-index: 2;
+    animation: dp-cover-vt-in 320ms var(--ease-out-quart) both;
+}
+
+@media (min-width: 769px) {
+    .mode-collection .cover-crossfade-slot {
+        view-transition-name: np-art;
+    }
+}
+
+@media (max-width: 768px) {
+    .mode-collection .mobile-mini-strip .mini-cover {
+        view-transition-name: np-art;
+    }
+}
+
+@keyframes dp-cover-vt-out {
+    to {
+        opacity: 0;
+    }
+}
+
+@keyframes dp-cover-vt-in {
+    from {
+        opacity: 0;
+    }
+}
+
+::view-transition-old(root) {
+    animation-name: dp-vt-out;
+}
+
+::view-transition-new(root) {
+    animation-name: dp-vt-in;
+}
+
+@keyframes dp-vt-out {
+    to {
+        opacity: 0;
+    }
+}
+
+@keyframes dp-vt-in {
+    from {
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
+        animation: none !important;
+    }
+}

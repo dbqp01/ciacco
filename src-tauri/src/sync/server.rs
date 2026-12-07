@@ -1,0 +1,608 @@
+//! Async HTTP/1.1 LAN Sync server with Bearer/query token auth, strict path
+//! confinement, HTTP Range support, QR SVG pairing, and clean shutdown.
+
+use std::collections::HashMap;
+#[cfg(test)]
+use std::net::SocketAddr;
+use std::net::UdpSocket;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use qrcode::render::svg;
+use qrcode::QrCode;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+
+use crate::db::schema::is_path_under_folder;
+use crate::db::Database;
+use crate::models::{SyncProfile, SyncServerInfo};
+use crate::sync::manifest::{build_sync_manifest, ManifestServeItem, SyncManifest};
+use crate::sync::transcode::{
+    ensure_ffmpeg_available, transcode_cache_dir, transcode_to_opus,
+};
+use crate::sync::{decode_url_component, is_safe_rel_path};
+
+static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
+const MAX_HEADER_COUNT: usize = 64;
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
+#[derive(Clone)]
+struct ServerContext {
+    token: String,
+    profile: SyncProfile,
+    manifest_json: Arc<Vec<u8>>,
+    serve_map: Arc<HashMap<String, ManifestServeItem>>,
+    allowed_folders: Arc<Vec<String>>,
+    cache_dir: PathBuf,
+}
+
+pub struct RunningSyncServer {
+    info: SyncServerInfo,
+    #[cfg(test)]
+    local_addr: SocketAddr,
+    shutdown_tx: watch::Sender<bool>,
+    join_handle: tokio::task::JoinHandle<()>,
+}
+
+impl RunningSyncServer {
+    pub fn info(&self) -> &SyncServerInfo {
+        &self.info
+    }
+
+    #[cfg(test)]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    pub async fn stop(self) {
+        let _ = self.shutdown_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.join_handle).await;
+    }
+}
+
+/// Starts the LAN Sync HTTP/1.1 server bound to `0.0.0.0:0`.
+pub async fn start_sync_server(
+    db: &Database,
+    profile: SyncProfile,
+) -> Result<RunningSyncServer, String> {
+    start_sync_server_on(db, profile, "0.0.0.0:0").await
+}
+
+pub(crate) async fn start_sync_server_on(
+    db: &Database,
+    profile: SyncProfile,
+    bind_addr: &str,
+) -> Result<RunningSyncServer, String> {
+    if profile != SyncProfile::Original {
+        ensure_ffmpeg_available().await?;
+    }
+
+    let cache_dir = transcode_cache_dir(db.app_data_dir());
+    let db_clone = db.clone();
+    let cache_dir_clone = cache_dir.clone();
+
+    let (manifest, serve_map, allowed_folders): (
+        SyncManifest,
+        HashMap<String, ManifestServeItem>,
+        Vec<String>,
+    ) = tokio::task::spawn_blocking(move || {
+        let folders = db_clone
+            .get_folders()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|f| f.show_in_collection)
+            .map(|f| f.path)
+            .collect::<Vec<_>>();
+        let (manifest, serve_map) =
+            build_sync_manifest(&db_clone, profile, Some(&cache_dir_clone))?;
+        Ok::<_, String>((manifest, serve_map, folders))
+    })
+    .await
+    .map_err(|e| format!("Failed building sync manifest: {e}"))??;
+
+    let track_count = manifest.tracks.len();
+    let manifest_json = serde_json::to_vec(&manifest)
+        .map_err(|e| format!("Failed serializing sync manifest: {e}"))?;
+
+    let listener = TcpListener::bind(bind_addr)
+        .await
+        .map_err(|e| format!("Failed binding LAN sync server on {bind_addr}: {e}"))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|e| format!("Failed reading bound address: {e}"))?;
+    let port = local_addr.port();
+
+    let host = if local_addr.ip().is_loopback() {
+        "127.0.0.1".to_string()
+    } else {
+        detect_lan_ipv4()
+    };
+    let token = generate_sync_token();
+    let pairing_url = format!("ciacco-sync://{host}:{port}?token={token}");
+    let qr_svg = generate_qr_svg(&pairing_url)?;
+
+    let info = SyncServerInfo {
+        running: true,
+        url: Some(pairing_url),
+        token: Some(token.clone()),
+        qr_svg: Some(qr_svg),
+        profile,
+        track_count,
+    };
+
+    let ctx = ServerContext {
+        token,
+        profile,
+        manifest_json: Arc::new(manifest_json),
+        serve_map: Arc::new(serve_map),
+        allowed_folders: Arc::new(allowed_folders),
+        cache_dir,
+    };
+
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let join_handle = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                accepted = listener.accept() => {
+                    match accepted {
+                        Ok((stream, _peer)) => {
+                            let conn_ctx = ctx.clone();
+                            let mut conn_shutdown = shutdown_rx.clone();
+                            tokio::spawn(async move {
+                                tokio::select! {
+                                    _ = conn_shutdown.changed() => {}
+                                    res = handle_connection(stream, conn_ctx) => {
+                                        if let Err(err) = res {
+                                            log::debug!("[SyncServer] Connection closed: {err}");
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        Err(err) => {
+                            log::warn!("[SyncServer] Accept error: {err}");
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(RunningSyncServer {
+        info,
+        #[cfg(test)]
+        local_addr,
+        shutdown_tx,
+        join_handle,
+    })
+}
+
+/// Detects the primary outbound LAN IPv4 address using a non-transmitting UDP connect,
+/// falling back to `127.0.0.1` when offline or unrouted.
+pub fn detect_lan_ipv4() -> String {
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                if let std::net::IpAddr::V4(ip) = addr.ip() {
+                    if !ip.is_unspecified() && !ip.is_loopback() {
+                        return ip.to_string();
+                    }
+                }
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+pub fn generate_sync_token() -> String {
+    let mut hasher = Sha256::new();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let instant_bits = Instant::now();
+    let stack_addr = &now as *const u128 as usize;
+
+    hasher.update(now.to_le_bytes());
+    hasher.update(seq.to_le_bytes());
+    hasher.update(pid.to_le_bytes());
+    hasher.update(stack_addr.to_le_bytes());
+    hasher.update(format!("{instant_bits:?}").as_bytes());
+
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(32);
+    for b in &digest[..16] {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+pub fn generate_qr_svg(data: &str) -> Result<String, String> {
+    let code =
+        QrCode::new(data.as_bytes()).map_err(|e| format!("Failed generating QR code: {e}"))?;
+    Ok(code
+        .render::<svg::Color>()
+        .min_dimensions(200, 200)
+        .dark_color(svg::Color("#111111"))
+        .light_color(svg::Color("#ffffff"))
+        .build())
+}
+
+async fn handle_connection(stream: TcpStream, ctx: ServerContext) -> Result<(), String> {
+    let (reader_half, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(reader_half);
+
+    let req_line = tokio::time::timeout(HEADER_READ_TIMEOUT, read_limited_line(&mut reader))
+        .await
+        .map_err(|_| "Request header timeout".to_string())??;
+    if req_line.is_empty() {
+        return Ok(());
+    }
+
+    let mut parts = req_line.split_whitespace();
+    let Some(method) = parts.next() else {
+        write_simple_response(&mut writer, 400, "Bad Request", "Malformed request line").await?;
+        return Ok(());
+    };
+    let Some(target) = parts.next() else {
+        write_simple_response(&mut writer, 400, "Bad Request", "Missing request target").await?;
+        return Ok(());
+    };
+
+    let mut headers: HashMap<String, String> = HashMap::new();
+    for _ in 0..MAX_HEADER_COUNT {
+        let line = tokio::time::timeout(HEADER_READ_TIMEOUT, read_limited_line(&mut reader))
+            .await
+            .map_err(|_| "Request header timeout".to_string())??;
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), val.trim().to_string());
+        }
+    }
+
+    if method != "GET" && method != "HEAD" {
+        write_simple_response(&mut writer, 405, "Method Not Allowed", "Only GET is supported")
+            .await?;
+        return Ok(());
+    }
+
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (target, ""),
+    };
+
+    if !is_authorized(&headers, query, &ctx.token) {
+        write_simple_response(&mut writer, 401, "Unauthorized", "Invalid or missing token").await?;
+        return Ok(());
+    }
+
+    let head_only = method == "HEAD";
+    match path {
+        "/manifest" => serve_manifest(&mut writer, &ctx.manifest_json, head_only).await,
+        "/file" => serve_file(&mut writer, query, &headers, &ctx, head_only).await,
+        _ => write_simple_response(&mut writer, 404, "Not Found", "Unknown endpoint").await,
+    }
+}
+
+async fn read_limited_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> Result<String, String> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|e| format!("Socket read error: {e}"))?;
+        if available.is_empty() {
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len() + pos + 1 > MAX_REQUEST_LINE_BYTES {
+                return Err("HTTP header line too large".to_string());
+            }
+            buf.extend_from_slice(&available[..=pos]);
+            reader.consume(pos + 1);
+            break;
+        }
+        if buf.len() + available.len() > MAX_REQUEST_LINE_BYTES {
+            return Err("HTTP header line too large".to_string());
+        }
+        let len = available.len();
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+    let text = String::from_utf8(buf).map_err(|_| "Non-UTF8 HTTP header".to_string())?;
+    Ok(text.trim_end_matches(['\r', '\n']).to_string())
+}
+
+fn is_authorized(headers: &HashMap<String, String>, query: &str, expected_token: &str) -> bool {
+    if let Some(auth) = headers.get("authorization") {
+        let trimmed = auth.trim();
+        if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+            let provided = trimmed[7..].trim();
+            if constant_time_eq(provided.as_bytes(), expected_token.as_bytes()) {
+                return true;
+            }
+        }
+    }
+    if let Some(query_token) = query_param(query, "token") {
+        if constant_time_eq(query_token.as_bytes(), expected_token.as_bytes()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == key {
+            return decode_url_component(v).ok();
+        }
+    }
+    None
+}
+
+async fn serve_manifest<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    manifest_json: &[u8],
+    head_only: bool,
+) -> Result<(), String> {
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        manifest_json.len()
+    );
+    writer
+        .write_all(header.as_bytes())
+        .await
+        .map_err(|e| format!("Socket write failed: {e}"))?;
+    if !head_only {
+        writer
+            .write_all(manifest_json)
+            .await
+            .map_err(|e| format!("Socket write failed: {e}"))?;
+    }
+    writer
+        .flush()
+        .await
+        .map_err(|e| format!("Socket flush failed: {e}"))
+}
+
+async fn serve_file<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    query: &str,
+    headers: &HashMap<String, String>,
+    ctx: &ServerContext,
+    head_only: bool,
+) -> Result<(), String> {
+    let Some(rel) = query_param(query, "rel") else {
+        return write_simple_response(writer, 400, "Bad Request", "Missing 'rel' parameter").await;
+    };
+
+    if !is_safe_rel_path(&rel) {
+        return write_simple_response(writer, 403, "Forbidden", "Invalid relative path").await;
+    }
+
+    let Some(item) = ctx.serve_map.get(&rel) else {
+        return write_simple_response(writer, 404, "Not Found", "File not in sync manifest")
+            .await;
+    };
+
+    let src_str = item.source_path.to_string_lossy();
+    let in_library = ctx
+        .allowed_folders
+        .iter()
+        .any(|folder| is_path_under_folder(&src_str, folder));
+    if !in_library {
+        return write_simple_response(
+            writer,
+            403,
+            "Forbidden",
+            "Track is outside configured library folders",
+        )
+        .await;
+    }
+
+    let file_to_serve = if ctx.profile == SyncProfile::Original {
+        item.source_path.clone()
+    } else {
+        match transcode_to_opus(
+            &item.source_path,
+            &item.sha256_partial,
+            ctx.profile,
+            &ctx.cache_dir,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(err) => {
+                return write_simple_response(writer, 500, "Internal Server Error", &err).await;
+            }
+        }
+    };
+
+    let mut file = match tokio::fs::File::open(&file_to_serve).await {
+        Ok(f) => f,
+        Err(_) => {
+            return write_simple_response(writer, 404, "Not Found", "Source file missing").await;
+        }
+    };
+    let total_len = file
+        .metadata()
+        .await
+        .map_err(|e| format!("Failed stating served file: {e}"))?
+        .len();
+
+    if let Some(range_header) = headers.get("range") {
+        let Some((start, end)) = parse_http_range(range_header, total_len) else {
+            let resp = format!(
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total_len}\r\nAccept-Ranges: bytes\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            writer
+                .write_all(resp.as_bytes())
+                .await
+                .map_err(|e| format!("Socket write failed: {e}"))?;
+            return writer
+                .flush()
+                .await
+                .map_err(|e| format!("Socket flush failed: {e}"));
+        };
+
+        let slice_len = end - start + 1;
+        file.seek(std::io::SeekFrom::Start(start))
+            .await
+            .map_err(|e| format!("File seek failed: {e}"))?;
+
+        let resp_head = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total_len}\r\nContent-Length: {slice_len}\r\nConnection: close\r\n\r\n",
+            item.mime_type
+        );
+        writer
+            .write_all(resp_head.as_bytes())
+            .await
+            .map_err(|e| format!("Socket write failed: {e}"))?;
+
+        if !head_only {
+            stream_file_bytes(writer, &mut file, slice_len).await?;
+        }
+        return writer
+            .flush()
+            .await
+            .map_err(|e| format!("Socket flush failed: {e}"));
+    }
+
+    let resp_head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n",
+        item.mime_type
+    );
+    writer
+        .write_all(resp_head.as_bytes())
+        .await
+        .map_err(|e| format!("Socket write failed: {e}"))?;
+
+    if !head_only {
+        stream_file_bytes(writer, &mut file, total_len).await?;
+    }
+    writer
+        .flush()
+        .await
+        .map_err(|e| format!("Socket flush failed: {e}"))
+}
+
+async fn stream_file_bytes<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    file: &mut tokio::fs::File,
+    mut remaining: u64,
+) -> Result<(), String> {
+    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+    while remaining > 0 {
+        let to_read = (remaining as usize).min(buf.len());
+        let n = file
+            .read(&mut buf[..to_read])
+            .await
+            .map_err(|e| format!("File read failed: {e}"))?;
+        if n == 0 {
+            return Err("Unexpected EOF while streaming file".to_string());
+        }
+        writer
+            .write_all(&buf[..n])
+            .await
+            .map_err(|e| format!("Socket write failed: {e}"))?;
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+/// Parses a single `Range: bytes=...` header into inclusive `[start, end]` bounds.
+pub(crate) fn parse_http_range(header: &str, total_len: u64) -> Option<(u64, u64)> {
+    if total_len == 0 {
+        return None;
+    }
+    let trimmed = header.trim();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes=") {
+        return None;
+    }
+    let spec = trimmed[6..].trim();
+    if spec.contains(',') {
+        return None;
+    }
+    let (start_str, end_str) = spec.split_once('-')?;
+    let start_str = start_str.trim();
+    let end_str = end_str.trim();
+
+    if start_str.is_empty() {
+        let suffix: u64 = end_str.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some((start, total_len - 1));
+    }
+
+    let start: u64 = start_str.parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end = if end_str.is_empty() {
+        total_len - 1
+    } else {
+        let parsed_end: u64 = end_str.parse().ok()?;
+        if parsed_end < start {
+            return None;
+        }
+        parsed_end.min(total_len - 1)
+    };
+    Some((start, end))
+}
+
+async fn write_simple_response<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    status: u16,
+    reason: &str,
+    body: &str,
+) -> Result<(), String> {
+    let payload = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    writer
+        .write_all(payload.as_bytes())
+        .await
+        .map_err(|e| format!("Socket write failed: {e}"))?;
+    writer
+        .flush()
+        .await
+        .map_err(|e| format!("Socket flush failed: {e}"))
+}

@@ -1,0 +1,1185 @@
+pub mod audio;
+pub mod db;
+pub mod integrations;
+pub mod models;
+pub mod sync;
+
+use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "android"))]
+use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+
+#[cfg(not(target_os = "android"))]
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+use tauri::{Emitter, Manager, State};
+
+static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Emits a `"media-control-action"` event to the Svelte frontend so queue, UI,
+/// and native OS / Android media session controls stay in sync.
+pub fn emit_media_control_action(action: &str) {
+    if let Some(handle) = APP_HANDLE.get() {
+        let _ = handle.emit("media-control-action", action);
+    }
+}
+
+/// Emits `"playback-state-changed"` when the audio engine transitions tracks
+/// or finishes naturally at EOF, so the frontend can resync while backgrounded.
+pub fn emit_playback_state_changed() {
+    if let Some(handle) = APP_HANDLE.get() {
+        let _ = handle.emit("playback-state-changed", ());
+    }
+}
+
+/// Logs to stderr in dev; in release (no console) also to `<app data>/logs/ciacco.log`,
+/// keeping the previous run as `ciacco.old.log`.
+fn init_logging() {
+    let mut builder =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    #[cfg(all(not(debug_assertions), not(target_os = "android")))]
+    {
+        let dir = crate::db::default_app_data_dir().join("logs");
+        let path = dir.join("ciacco.log");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::rename(&path, dir.join("ciacco.old.log"));
+        if let Ok(file) = std::fs::File::create(&path) {
+            builder.target(env_logger::Target::Pipe(Box::new(file)));
+        }
+    }
+    let _ = builder.try_init();
+}
+
+/// Returns the cached application data directory initialized during Tauri setup.
+pub fn app_data_dir_cached() -> Option<&'static PathBuf> {
+    APP_DATA_DIR.get()
+}
+
+use crate::audio::AudioEngine;
+use crate::db::{Database, Indexer};
+use crate::integrations::Integrations;
+use crate::models::{
+    AppSettings, ArtistInfo, AutoEqModel, AutoEqProfile, CustomPlaylist, DirectoryEntry,
+    DirectoryListing, EqSettings, Folder, LibrarySnapshot, LyricsResult, PlaybackProgress,
+    PlaybackState, Playlist, SyncProfile, SyncResult, SyncServerInfo, Track,
+};
+use crate::sync::SyncManager;
+
+pub struct AppState {
+    pub db: Database,
+    pub indexer: Indexer,
+    pub audio: AudioEngine,
+    pub integrations: Integrations,
+    pub settings: Mutex<AppSettings>,
+    pub sync: SyncManager,
+}
+
+// --- Library / Database IPC commands ---
+
+#[tauri::command(async)]
+fn get_folders(state: State<'_, AppState>) -> Result<Vec<Folder>, String> {
+    state.db.get_folders().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn add_folder(state: State<'_, AppState>, path: String) -> Result<Folder, String> {
+    state.db.add_folder(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn remove_folder(state: State<'_, AppState>, folder_id: i64) -> Result<(), String> {
+    state.db.remove_folder(folder_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn index_library(state: State<'_, AppState>) -> Result<usize, String> {
+    state
+        .indexer
+        .index_all(&state.db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_tracks(
+    state: State<'_, AppState>,
+    search: Option<String>,
+) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_tracks(search.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// One IPC call for the whole library, so startup does a single Track scan.
+#[tauri::command]
+async fn get_library_snapshot(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_library_snapshot())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
+    state.db.get_playlists().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_playlist_entries(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<String>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_playlist_entries(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn create_playlist(
+    state: State<'_, AppState>,
+    name: String,
+    track_paths: Vec<String>,
+    created_at: Option<i64>,
+) -> Result<CustomPlaylist, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.create_custom_playlist(&name, &track_paths, created_at))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_playlist_tracks(
+    state: State<'_, AppState>,
+    path: String,
+    track_paths: Vec<String>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.set_custom_playlist_tracks(&path, &track_paths))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn rename_playlist(
+    state: State<'_, AppState>,
+    path: String,
+    name: String,
+) -> Result<CustomPlaylist, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.rename_custom_playlist(&path, &name))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_playlist(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.delete_custom_playlist(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn set_track_rating(state: State<'_, AppState>, track_id: i64, rating: i32) -> Result<(), String> {
+    state
+        .db
+        .set_track_rating(track_id, rating)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn set_track_love(state: State<'_, AppState>, track_id: i64, love: i32) -> Result<(), String> {
+    state
+        .db
+        .set_track_love(track_id, love)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn record_track_play(state: State<'_, AppState>, track_id: i64) -> Result<(), String> {
+    state
+        .db
+        .record_track_play(track_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn record_track_skip(state: State<'_, AppState>, track_id: i64) -> Result<(), String> {
+    state
+        .db
+        .record_track_skip(track_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn get_recently_played(
+    state: State<'_, AppState>,
+    limit: usize,
+) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_recently_played(limit))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn get_most_played(state: State<'_, AppState>, limit: usize) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_most_played(limit))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn get_loved_tracks(state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_loved_tracks())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+// --- Audio Engine IPC commands ---
+
+/// The renderer may only open audio inside a configured library folder, so a
+/// compromised WebView cannot make the engine read arbitrary files.
+fn ensure_library_path_db(db: &Database, path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("Empty track path".to_string());
+    }
+    let folders = db.get_folders().map_err(|e| e.to_string())?;
+    if !folders
+        .iter()
+        .any(|folder| crate::db::schema::is_path_under_folder(path, &folder.path))
+    {
+        return Err("Track path is outside the configured library folders".to_string());
+    }
+    Ok(())
+}
+
+fn ensure_library_path(state: &State<'_, AppState>, path: &str) -> Result<(), String> {
+    ensure_library_path_db(&state.db, path)
+}
+
+#[tauri::command(async)]
+fn play_track(state: State<'_, AppState>, track: Track) -> Result<PlaybackState, String> {
+    ensure_library_path(&state, &track.path)?;
+    state.audio.play(track).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn pause_playback(state: State<'_, AppState>) -> Result<PlaybackState, String> {
+    state.audio.pause().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn resume_playback(state: State<'_, AppState>) -> Result<PlaybackState, String> {
+    state.audio.resume().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn stop_playback(state: State<'_, AppState>) -> Result<PlaybackState, String> {
+    state.audio.stop().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn seek_playback(state: State<'_, AppState>, position_ms: u64) -> Result<PlaybackState, String> {
+    state.audio.seek(position_ms).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn set_volume(
+    state: State<'_, AppState>,
+    volume: f32,
+    persist: Option<bool>,
+) -> Result<PlaybackState, String> {
+    let clamped = crate::audio::sanitize_volume(volume);
+    let mut guard = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    let playback = state.audio.set_volume(clamped).map_err(|e| e.to_string())?;
+    guard.volume = clamped;
+    // Persist on commit even when a live tick already wrote the same value into
+    // memory; otherwise the final commit could never reach disk.
+    if persist.unwrap_or(true) {
+        if let Err(err) = state.db.save_settings(&guard) {
+            log::warn!("Failed to persist volume setting: {err}");
+        }
+    }
+
+    Ok(playback)
+}
+
+#[tauri::command(async)]
+fn preload_next_track(state: State<'_, AppState>, track: Option<Track>) -> Result<(), String> {
+    if let Some(ref next) = track {
+        ensure_library_path(&state, &next.path)?;
+    }
+    state.audio.preload_next(track).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn get_playback_state(state: State<'_, AppState>) -> Result<PlaybackState, String> {
+    state.audio.get_state().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn get_playback_progress(state: State<'_, AppState>) -> Result<PlaybackProgress, String> {
+    state.audio.get_progress().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_equalizer(state: State<'_, AppState>) -> Result<EqSettings, String> {
+    Ok(state.audio.get_equalizer())
+}
+
+#[tauri::command(async)]
+fn set_equalizer(
+    state: State<'_, AppState>,
+    mut equalizer: EqSettings,
+    persist: Option<bool>,
+) -> Result<(), String> {
+    crate::audio::eq::normalize_eq_settings(&mut equalizer);
+    let mut guard = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    if persist.unwrap_or(true) {
+        let mut next = guard.clone();
+        next.equalizer = equalizer.clone();
+        state.db.save_settings(&next).map_err(|e| e.to_string())?;
+    }
+    guard.equalizer = equalizer.clone();
+    state.audio.set_equalizer(equalizer);
+    Ok(())
+}
+
+// --- Integrations IPC commands ---
+
+#[tauri::command]
+async fn get_lyrics(
+    state: State<'_, AppState>,
+    track: Track,
+    allow_online: bool,
+    save_lrc: bool,
+) -> Result<LyricsResult, String> {
+    // The renderer supplies the path; only trust it inside a configured library folder
+    // so it cannot read or write .lrc files elsewhere on disk.
+    let db = state.db.clone();
+    let track_path = track.path.clone();
+    tokio::task::spawn_blocking(move || ensure_library_path_db(&db, &track_path))
+        .await
+        .map_err(|e| e.to_string())??;
+    state
+        .integrations
+        .get_lyrics(&track, allow_online, save_lrc)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_artist_info(
+    state: State<'_, AppState>,
+    artist_name: String,
+) -> Result<ArtistInfo, String> {
+    state
+        .integrations
+        .get_artist_info(&artist_name)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn search_autoeq_models(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<AutoEqModel>, String> {
+    state
+        .integrations
+        .search_autoeq_models(&query)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_autoeq_profile(
+    state: State<'_, AppState>,
+    model_path: String,
+) -> Result<AutoEqProfile, String> {
+    state
+        .integrations
+        .get_autoeq_profile(&model_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_autoeq_profile(name: String, content: String) -> Result<AutoEqProfile, String> {
+    crate::integrations::autoeq::import_profile_text(&content, &name).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn extract_accent_color(
+    state: State<'_, AppState>,
+    artwork_path: String,
+) -> Result<Option<String>, String> {
+    let cover_art_dir = state.db.cover_art_dir();
+    let folders = state.db.get_folders().map_err(|e| e.to_string())?;
+    let allowed =
+        crate::db::schema::is_path_under_folder(&artwork_path, &cover_art_dir.to_string_lossy())
+            || folders
+                .iter()
+                .any(|folder| crate::db::schema::is_path_under_folder(&artwork_path, &folder.path));
+    if !allowed {
+        return Err("Artwork path is outside the cover art cache and library folders".to_string());
+    }
+    state
+        .integrations
+        .extract_accent_color(&artwork_path)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_discord_presence(
+    state: State<'_, AppState>,
+    track: Track,
+    is_playing: bool,
+    position_ms: u64,
+) -> Result<(), String> {
+    state
+        .integrations
+        .update_discord_presence(&track, is_playing, position_ms)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clear_discord_presence(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .integrations
+        .clear_discord_presence()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// --- LAN Sync IPC commands ---
+
+#[tauri::command]
+async fn start_lan_sync_server(
+    state: State<'_, AppState>,
+    profile: SyncProfile,
+) -> Result<SyncServerInfo, String> {
+    state.sync.start_server(&state.db, profile).await
+}
+
+#[tauri::command]
+async fn stop_lan_sync_server(state: State<'_, AppState>) -> Result<(), String> {
+    state.sync.stop_server().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_lan_sync_status(state: State<'_, AppState>) -> Result<SyncServerInfo, String> {
+    Ok(state.sync.server_status().await)
+}
+
+#[tauri::command]
+async fn start_lan_sync_client(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pairing_url: String,
+    token: Option<String>,
+    target_dir: Option<String>,
+) -> Result<SyncResult, String> {
+    let guard = state.sync.acquire_client_run()?;
+    let cancel_flag = guard.cancel_flag();
+    crate::sync::client::run_lan_sync_client(
+        state.db.clone(),
+        &state.indexer,
+        Some(app),
+        pairing_url,
+        token,
+        target_dir,
+        cancel_flag,
+    )
+    .await
+}
+
+#[tauri::command]
+fn cancel_lan_sync_client(state: State<'_, AppState>) -> Result<(), String> {
+    state.sync.cancel_client();
+    Ok(())
+}
+
+// --- Settings & Window IPC commands ---
+
+#[tauri::command(async)]
+fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Settings lock poisoned".to_string())
+}
+
+#[tauri::command(async)]
+fn update_settings(
+    state: State<'_, AppState>,
+    mut settings: AppSettings,
+    persist: Option<bool>,
+) -> Result<AppSettings, String> {
+    settings.volume = crate::audio::sanitize_volume(settings.volume);
+    settings.crossfade_seconds = settings.crossfade_seconds.min(10);
+    crate::audio::eq::normalize_eq_settings(&mut settings.equalizer);
+
+    let mut guard = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    let volume_changed = (guard.volume - settings.volume).abs() > f32::EPSILON;
+
+    if persist.unwrap_or(true) {
+        state
+            .db
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+    }
+
+    state.audio.set_equalizer(settings.equalizer.clone());
+    state.audio.set_crossfade(settings.crossfade_seconds);
+    state.audio.set_replay_gain_mode(settings.replay_gain_mode);
+    if volume_changed {
+        state
+            .audio
+            .set_volume(settings.volume)
+            .map_err(|e| e.to_string())?;
+    }
+
+    *guard = settings.clone();
+    Ok(settings)
+}
+
+fn build_quick_paths() -> Vec<DirectoryEntry> {
+    let mut quick = Vec::new();
+
+    #[cfg(target_os = "android")]
+    {
+        let candidates = [
+            ("Storage", "/storage/emulated/0"),
+            ("Music", "/storage/emulated/0/Music"),
+            ("Download", "/storage/emulated/0/Download"),
+            ("Syncthing", "/storage/emulated/0/Syncthing"),
+        ];
+        for (name, raw) in candidates {
+            let p = Path::new(raw);
+            if p.is_dir() {
+                quick.push(DirectoryEntry {
+                    name: name.to_string(),
+                    path: raw.to_string(),
+                });
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let candidates: [(&str, Option<PathBuf>); 3] = [
+            ("Music", dirs::audio_dir()),
+            ("Home", dirs::home_dir()),
+            ("Downloads", dirs::download_dir()),
+        ];
+        for (name, maybe_path) in candidates {
+            if let Some(p) = maybe_path {
+                if p.is_dir() {
+                    quick.push(DirectoryEntry {
+                        name: name.to_string(),
+                        path: p.to_string_lossy().into_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    quick
+}
+
+fn default_browse_root() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        PathBuf::from("/storage/emulated/0")
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        dirs::home_dir().unwrap_or_else(|| {
+            if cfg!(windows) {
+                PathBuf::from("C:\\")
+            } else {
+                PathBuf::from("/")
+            }
+        })
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_parent_path(requested: &Path) -> Option<String> {
+    let raw = requested.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed == "/storage" || !trimmed.starts_with("/storage/") {
+        return None;
+    }
+    if trimmed == "/storage/emulated/0" || trimmed == "/storage/emulated" {
+        return Some("/storage".to_string());
+    }
+    let idx = trimmed.rfind('/')?;
+    let parent = &trimmed[..idx];
+    if parent == "/storage" || parent.starts_with("/storage/") {
+        Some(parent.to_string())
+    } else {
+        None
+    }
+}
+
+fn list_directory_entries_impl(path: Option<String>) -> Result<DirectoryListing, String> {
+    let requested = path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_browse_root);
+
+    if !requested.exists() {
+        return Err(format!("Directory does not exist: {}", requested.display()));
+    }
+    if !requested.is_dir() {
+        return Err(format!("Path is not a directory: {}", requested.display()));
+    }
+
+    let read_dir = std::fs::read_dir(&requested)
+        .map_err(|e| format!("Cannot read directory {}: {e}", requested.display()))?;
+
+    let mut entries = Vec::new();
+    for item in read_dir {
+        let Ok(entry) = item else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let entry_path = entry.path();
+        let is_dir = entry
+            .file_type()
+            .map(|ft| ft.is_dir() || (ft.is_symlink() && entry_path.is_dir()))
+            .unwrap_or_else(|_| entry_path.is_dir());
+        if !is_dir {
+            continue;
+        }
+        entries.push(DirectoryEntry {
+            name,
+            path: entry_path.to_string_lossy().into_owned(),
+        });
+    }
+
+    entries.sort_by_cached_key(|e| (e.name.to_lowercase(), e.name.clone()));
+
+    let current_path = requested.to_string_lossy().into_owned();
+
+    #[cfg(target_os = "android")]
+    let parent_path = android_parent_path(&requested);
+
+    #[cfg(not(target_os = "android"))]
+    let parent_path = requested
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned());
+
+    Ok(DirectoryListing {
+        current_path,
+        parent_path,
+        entries,
+        quick_paths: build_quick_paths(),
+    })
+}
+
+#[tauri::command(async)]
+fn list_directory_entries(path: Option<String>) -> Result<DirectoryListing, String> {
+    list_directory_entries_impl(path)
+}
+
+#[tauri::command(async)]
+fn reveal_in_folder(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Path cannot be empty".to_string());
+    }
+    // Explorer on a UNC path authenticates to the remote host; only reveal library files.
+    ensure_library_path(&state, trimmed)?;
+
+    #[cfg(target_os = "android")]
+    {
+        return Err("Reveal in folder is not supported on Android".to_string());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let target = Path::new(trimmed);
+        if !target.exists() {
+            return Err(format!("Path does not exist: {trimmed}"));
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let normalized = trimmed.replace('/', "\\");
+            let mut cmd = Command::new("explorer");
+            if target.is_dir() {
+                cmd.arg(&normalized);
+            } else {
+                cmd.arg(format!("/select,{normalized}"));
+            }
+            cmd.spawn()
+                .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+            return Ok(());
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("open")
+                .arg("-R")
+                .arg(trimmed)
+                .spawn()
+                .map_err(|e| format!("Failed to open Finder: {e}"))?;
+            return Ok(());
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let dir = if target.is_dir() {
+                target
+            } else {
+                target.parent().unwrap_or(target)
+            };
+            Command::new("xdg-open")
+                .arg(dir)
+                .spawn()
+                .map_err(|e| format!("Failed to open file manager: {e}"))?;
+            return Ok(());
+        }
+
+        #[allow(unreachable_code)]
+        Err("Unsupported operating system".to_string())
+    }
+}
+
+#[tauri::command]
+fn window_minimize(window: tauri::Window) -> Result<(), String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        window.minimize().map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = window;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::Window) -> Result<(), String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        if window.is_maximized().unwrap_or(false) {
+            window.unmaximize().map_err(|e| e.to_string())
+        } else {
+            window.maximize().map_err(|e| e.to_string())
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = window;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn window_close(window: tauri::Window) -> Result<(), String> {
+    // Closing keeps the app (and the music) running in the tray; "Salir" in the tray quits.
+    #[cfg(not(target_os = "android"))]
+    {
+        window.hide().map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = window;
+        Ok(())
+    }
+}
+
+/// Tray items whose text follows playback; managed so `update_tray` can reach them.
+#[cfg(not(target_os = "android"))]
+struct TrayItems {
+    now_playing: MenuItem<tauri::Wry>,
+    play_pause: MenuItem<tauri::Wry>,
+}
+
+/// Called by the frontend on every track/play-state change.
+#[tauri::command]
+fn update_tray(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    artist: Option<String>,
+    playing: bool,
+) {
+    #[cfg(not(target_os = "android"))]
+    {
+        let label = match (&title, &artist) {
+            (Some(t), Some(a)) if !a.is_empty() => format!("{t} · {a}"),
+            (Some(t), _) => t.clone(),
+            _ => "Nada en reproducción".to_string(),
+        };
+        if let Some(items) = app.try_state::<TrayItems>() {
+            // Windows truncates long menu items badly; keep it readable.
+            let short: String = if label.chars().count() > 48 {
+                label.chars().take(47).chain(std::iter::once('…')).collect()
+            } else {
+                label.clone()
+            };
+            let _ = items.now_playing.set_text(short);
+            let _ = items
+                .play_pause
+                .set_text(if playing { "Pausar" } else { "Reproducir" });
+        }
+        if let Some(tray) = app.tray_by_id("main") {
+            let tip = if title.is_some() {
+                format!("Ciacco\n{label}")
+            } else {
+                "Ciacco".into()
+            };
+            // Windows caps tray tooltips at 127 chars.
+            let _ = tray.set_tooltip(Some(tip.chars().take(127).collect::<String>()));
+        }
+    }
+    #[cfg(target_os = "android")]
+    let _ = (app, title, artist, playing);
+}
+
+#[cfg(not(target_os = "android"))]
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let now_playing = MenuItem::with_id(app, "now", "Nada en reproducción", false, None::<&str>)?;
+    let prev_item = MenuItem::with_id(app, "prev", "Anterior", true, None::<&str>)?;
+    let play_pause = MenuItem::with_id(app, "toggle", "Reproducir", true, None::<&str>)?;
+    let next_item = MenuItem::with_id(app, "next", "Siguiente", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", "Mostrar Ciacco", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &now_playing,
+            &PredefinedMenuItem::separator(app)?,
+            &prev_item,
+            &play_pause,
+            &next_item,
+            &PredefinedMenuItem::separator(app)?,
+            &show_item,
+            &quit_item,
+        ],
+    )?;
+    app.manage(TrayItems {
+        now_playing,
+        play_pause,
+    });
+
+    let mut builder = TrayIconBuilder::with_id("main")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip("Ciacco")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            // The frontend owns the queue; "ui-toggle" runs its full play/pause (incl. restored sessions).
+            "toggle" => emit_media_control_action("ui-toggle"),
+            "next" => emit_media_control_action("next"),
+            "prev" => emit_media_control_action("previous"),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+fn resolve_app_data_dir(app: &tauri::App) -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        app.path()
+            .app_data_dir()
+            .ok()
+            .unwrap_or_else(crate::db::default_app_data_dir)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        if dirs::config_dir().is_some() {
+            crate::db::default_app_data_dir()
+        } else {
+            app.path()
+                .app_data_dir()
+                .ok()
+                .unwrap_or_else(crate::db::default_app_data_dir)
+        }
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    init_logging();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            // Alt+F4 / taskbar "Cerrar ventana" also go to the tray instead of quitting.
+            #[cfg(not(target_os = "android"))]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            #[cfg(target_os = "android")]
+            let _ = (window, event);
+        })
+        .setup(|app| {
+            let _ = APP_HANDLE.set(app.handle().clone());
+            let app_data_dir = resolve_app_data_dir(app);
+            let _ = APP_DATA_DIR.set(app_data_dir.clone());
+            crate::db::migrate_legacy_layout(&app_data_dir);
+            let db = Database::open_at(app_data_dir.clone()).map_err(|err| {
+                log::error!("Failed to initialize Ciacco database handle: {err}");
+                err
+            })?;
+
+            #[cfg(target_os = "android")]
+            {
+                if let Ok(folders) = db.get_folders() {
+                    if folders.is_empty() {
+                        if let Some(music_dir) = crate::db::default_music_dir() {
+                            if let Some(path_str) = music_dir.to_str() {
+                                if let Err(err) = db.add_folder(path_str) {
+                                    log::warn!(
+                                        "Failed to auto-add default Android music folder {path_str}: {err}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut loaded_settings = db.load_settings().unwrap_or_else(|err| {
+                log::warn!("Failed to load v2 settings, using defaults: {err}");
+                AppSettings::default()
+            });
+            loaded_settings.volume = crate::audio::sanitize_volume(loaded_settings.volume);
+            loaded_settings.crossfade_seconds = loaded_settings.crossfade_seconds.min(10);
+
+            let audio = AudioEngine::new();
+            let _ = audio.set_volume(loaded_settings.volume);
+            audio.set_equalizer(loaded_settings.equalizer.clone());
+            loaded_settings.equalizer = audio.get_equalizer();
+            audio.set_crossfade(loaded_settings.crossfade_seconds);
+            audio.set_replay_gain_mode(loaded_settings.replay_gain_mode);
+            // Windows SMTC (media keys, volume flyout) needs the main window's HWND.
+            #[cfg(target_os = "windows")]
+            let hwnd = app
+                .get_webview_window("main")
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as usize);
+            #[cfg(not(target_os = "windows"))]
+            let hwnd = None;
+            let _ = audio.init_media_controls(hwnd);
+
+            let app_state = AppState {
+                db,
+                indexer: Indexer::new(),
+                audio,
+                integrations: Integrations::with_app_data_dir(&app_data_dir),
+                settings: Mutex::new(loaded_settings),
+                sync: SyncManager::new(),
+            };
+
+            app.manage(app_state);
+
+            #[cfg(not(target_os = "android"))]
+            setup_tray(app)?;
+
+            #[cfg(not(target_os = "android"))]
+            {
+                if crate::integrations::updater::is_desktop_updater_configured(app.handle()) {
+                    if let Err(err) = app
+                        .handle()
+                        .plugin(tauri_plugin_updater::Builder::new().build())
+                    {
+                        log::warn!("[Updater] Failed to register desktop updater plugin: {err}");
+                    } else {
+                        app.manage(crate::integrations::updater::DesktopUpdaterReady);
+                    }
+                }
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_directory_entries,
+            get_folders,
+            add_folder,
+            remove_folder,
+            index_library,
+            get_tracks,
+            get_library_snapshot,
+            get_playlists,
+            get_playlist_entries,
+            create_playlist,
+            set_playlist_tracks,
+            rename_playlist,
+            delete_playlist,
+            set_track_rating,
+            set_track_love,
+            record_track_play,
+            record_track_skip,
+            get_recently_played,
+            get_most_played,
+            get_loved_tracks,
+            play_track,
+            pause_playback,
+            resume_playback,
+            stop_playback,
+            seek_playback,
+            set_volume,
+            preload_next_track,
+            get_playback_state,
+            get_playback_progress,
+            get_equalizer,
+            set_equalizer,
+            get_lyrics,
+            get_artist_info,
+            search_autoeq_models,
+            get_autoeq_profile,
+            import_autoeq_profile,
+            extract_accent_color,
+            update_discord_presence,
+            clear_discord_presence,
+            start_lan_sync_server,
+            stop_lan_sync_server,
+            get_lan_sync_status,
+            start_lan_sync_client,
+            cancel_lan_sync_client,
+            integrations::updater::check_for_updates,
+            integrations::updater::install_update,
+            get_settings,
+            update_settings,
+            reveal_in_folder,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
+            update_tray,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Ciacco");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_directory_entries_sorts_subdirs_skips_hidden_and_files() {
+        let base =
+            std::env::temp_dir().join(format!("ciacco-folder-picker-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Syncthing").join("Lossless")).unwrap();
+        std::fs::create_dir_all(base.join("ambient")).unwrap();
+        std::fs::create_dir_all(base.join(".hidden")).unwrap();
+        std::fs::write(base.join("track.flac"), b"dummy").unwrap();
+
+        let listing = list_directory_entries_impl(Some(base.to_string_lossy().into_owned()))
+            .expect("should list temp directory");
+
+        assert_eq!(listing.current_path, base.to_string_lossy());
+        assert!(listing.parent_path.is_some());
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["ambient", "Syncthing"]);
+
+        let nested = list_directory_entries_impl(Some(
+            base.join("Syncthing").to_string_lossy().into_owned(),
+        ))
+        .expect("should list nested directory");
+        assert_eq!(nested.entries.len(), 1);
+        assert_eq!(nested.entries[0].name, "Lossless");
+        assert_eq!(
+            nested.parent_path.as_deref(),
+            Some(base.to_string_lossy().as_ref())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn android_parent_path_supports_sd_volumes_and_clamps_to_storage() {
+        assert_eq!(android_parent_path(Path::new("/storage")), None);
+        assert_eq!(android_parent_path(Path::new("/data/local")), None);
+        assert_eq!(
+            android_parent_path(Path::new("/storage/emulated/0")),
+            Some("/storage".to_string())
+        );
+        assert_eq!(
+            android_parent_path(Path::new("/storage/emulated/0/Music")),
+            Some("/storage/emulated/0".to_string())
+        );
+        assert_eq!(
+            android_parent_path(Path::new("/storage/1A2B-3C4D")),
+            Some("/storage".to_string())
+        );
+        assert_eq!(
+            android_parent_path(Path::new("/storage/1A2B-3C4D/Music")),
+            Some("/storage/1A2B-3C4D".to_string())
+        );
+    }
+}

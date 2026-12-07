@@ -1,0 +1,292 @@
+export type LoopMode = 'none' | 'all' | 'one';
+
+export type LyricsSource = 'embedded' | 'lrc' | 'lrclib' | 'none';
+
+export type NavSection =
+    | 'home'
+    | 'highlights'
+    | 'albums'
+    | 'artists'
+    | 'tracks'
+    | 'genres'
+    | 'folders'
+    | 'playlists'
+    | 'now-playing'
+    | 'settings';
+
+export type NowPlayingTab = 'cover' | 'lyrics' | 'artist';
+
+export type NowPlayingBackdropMode = 'blurred' | 'gradient' | 'solid';
+
+export type CoverStyle = 'rounded' | 'square';
+
+export type SleepTimerMode = 'off' | 'track' | `${number}`;
+
+export type FilterKind = 'peak' | 'lowShelf' | 'highShelf';
+
+export interface ParametricFilter {
+    kind: FilterKind;
+    frequency: number;
+    gainDb: number;
+    q: number;
+}
+
+export interface AutoEqProfile {
+    name: string;
+    preampDb: number;
+    filters: ParametricFilter[];
+}
+
+export interface AutoEqModel {
+    name: string;
+    /** URL-encoded directory path inside the AutoEq `results/` tree. */
+    path: string;
+}
+
+export interface EqSettings {
+    enabled: boolean;
+    preset: string;
+    bands: number[]; // 10 bands, -12..12 dB
+    autoEq: AutoEqProfile | null;
+    autoEqEnabled: boolean;
+    bassGainDb: number; // -12..12 dB low shelf
+    bassFrequencyHz: number; // 40..250 Hz
+    balance: number; // -1 (left) .. 1 (right)
+}
+
+export interface Track {
+    id: number;
+    path: string;
+    fileName: string;
+    title: string;
+    artists: string[];
+    albumTitle: string;
+    albumArtists: string[];
+    albumKey: string;
+    genres: string[];
+    trackNumber: number;
+    trackCount: number;
+    discNumber: number;
+    discCount: number;
+    durationMs: number;
+    year: number;
+    bitRate: number;
+    sampleRate: number;
+    fileSize: number;
+    mimeType: string;
+    rating: number;
+    love: number;
+    playCount: number;
+    skipCount: number;
+    dateAdded: number;
+    dateLastPlayed: number;
+    hasLyrics: boolean;
+    artworkId: string | null;
+    replayGainTrackGain: number | null;
+    replayGainTrackPeak: number | null;
+    replayGainAlbumGain: number | null;
+    replayGainAlbumPeak: number | null;
+}
+
+export interface Album {
+    albumKey: string;
+    title: string;
+    albumArtists: string[];
+    artists: string[];
+    year: number;
+    genres: string[];
+    trackCount: number;
+    durationMs: number;
+    dateAdded: number;
+    artworkId: string | null;
+}
+
+export interface Artist {
+    name: string;
+    albumCount: number;
+    trackCount: number;
+    artworkId: string | null;
+}
+
+export interface Genre {
+    name: string;
+    albumCount: number;
+    trackCount: number;
+}
+
+export interface Folder {
+    id: number;
+    path: string;
+    showInCollection: boolean;
+}
+
+export interface DirectoryEntry {
+    name: string;
+    path: string;
+}
+
+export interface DirectoryListing {
+    currentPath: string;
+    parentPath: string | null;
+    entries: DirectoryEntry[];
+    quickPaths: DirectoryEntry[];
+}
+
+export interface Playlist {
+    name: string;
+    path: string;
+    folderName: string;
+    trackCount: number;
+}
+
+/** Everything one library refresh needs, read from a single backend scan. */
+export interface LibrarySnapshot {
+    folders: Folder[];
+    tracks: Track[];
+    albums: Album[];
+    artists: Artist[];
+    genres: Genre[];
+    playlists: Playlist[];
+    customPlaylists: CustomPlaylist[];
+}
+
+export interface CustomPlaylist {
+    id: string;
+    name: string;
+    trackPaths: string[];
+    createdAt: number;
+}
+
+export interface PlaybackState {
+    isPlaying: boolean;
+    isPaused: boolean;
+    currentTrack: Track | null;
+    positionMs: number;
+    durationMs: number;
+    volume: number;
+    isMuted: boolean;
+    /** Smoothed output RMS (0..1) for the reactive background. */
+    level: number;
+    levelLow?: number;
+    levelMid?: number;
+    levelHigh?: number;
+}
+
+/** Light polling payload: no Track clone/serialization on every tick. */
+export interface PlaybackProgress {
+    isPlaying: boolean;
+    isPaused: boolean;
+    trackId: number | null;
+    positionMs: number;
+    durationMs: number;
+    level: number;
+    levelLow?: number;
+    levelMid?: number;
+    levelHigh?: number;
+}
+
+export interface LyricsLine {
+    timeMs: number;
+    text: string;
+}
+
+export interface LyricsResult {
+    source: LyricsSource;
+    text: string;
+    isSynced: boolean;
+    lines: LyricsLine[];
+    savedLrcPath: string | null;
+}
+
+export interface SimilarArtist {
+    name: string;
+    url: string;
+    imageUrl: string;
+}
+
+export interface ArtistInfo {
+    name: string;
+    biography: string;
+    url: string;
+    imageUrl: string;
+    similarArtists: SimilarArtist[];
+}
+
+export type ReplayGainMode = 'off' | 'track' | 'album';
+
+export type BloomIntensity = 'off' | 'subtle' | 'intense';
+
+export interface UpdateInfo {
+    available: boolean;
+    currentVersion: string;
+    latestVersion: string;
+    releaseNotes: string;
+    releaseUrl: string;
+    downloadUrl: string | null;
+    assetName: string | null;
+    assetSize: number | null;
+    canAutoInstall: boolean;
+}
+
+export interface UpdateProgress {
+    downloaded: number;
+    total: number | null;
+    percent: number | null;
+}
+
+export type SyncProfile = 'original' | 'compact192' | 'compact256';
+
+export interface SyncServerInfo {
+    running: boolean;
+    url: string | null;
+    token: string | null;
+    qrSvg: string | null;
+    profile: SyncProfile;
+    trackCount: number;
+}
+
+export type SyncStage =
+    | 'idle'
+    | 'connecting'
+    | 'comparing'
+    | 'copying'
+    | 'applying'
+    | 'done'
+    | 'error'
+    | 'cancelled';
+
+export interface SyncProgress {
+    running: boolean;
+    stage: SyncStage;
+    completedFiles: number;
+    totalFiles: number;
+    bytesTransferred: number;
+    bytesPerSec: number;
+    currentFile: string | null;
+    error: string | null;
+}
+
+export interface SyncResult {
+    copied: number;
+    skipped: number;
+    deleted: number;
+    playlistsApplied: number;
+    statsApplied: number;
+}
+
+export interface AppSettings {
+    theme: 'dark' | 'light' | 'system';
+    accentColor: string;
+    followAlbumCoverColor: boolean;
+    volume: number;
+    enableDiscordRichPresence: boolean;
+    downloadLyricsOnline: boolean;
+    saveLyricsToLrc: boolean;
+    downloadArtistInformation: boolean;
+    gaplessPlayback: boolean;
+    equalizer?: EqSettings;
+    crossfadeSeconds?: number;
+    replayGainMode?: ReplayGainMode;
+    bloomIntensity?: BloomIntensity;
+    autoCheckUpdates?: boolean;
+}
