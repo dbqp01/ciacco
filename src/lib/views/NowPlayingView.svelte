@@ -353,6 +353,7 @@
     class="now-playing-shell"
     class:dp-np-enter={enterAnimates}
     class:chrome-idle={chromeIdle}
+    class:queue-open={appStore.queueDrawerOpen}
     class:wide={wide.current}
     bind:this={shellEl}
 >
@@ -1432,6 +1433,12 @@
             padding: var(--safe-top) 4px 0;
             align-items: center;
             gap: 2px;
+        }
+
+        /* The drawer lives inside this z-10 stacking context; lift it so the
+           open queue covers the z-20 topbar instead of leaving it clickable. */
+        .now-playing-shell.queue-open .np-workspace {
+            z-index: 30;
         }
 
         .square-btn.back-btn {
