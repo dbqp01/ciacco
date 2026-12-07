@@ -546,7 +546,7 @@
         height: 100%;
         overflow-y: auto;
         background: transparent;
-        padding: 20px 32px 40px;
+        padding: calc(var(--chrome-top) + 14px) 32px 40px;
     }
 
     /* Colour wash that scrolls away with the content */
@@ -713,7 +713,7 @@
         }
     }
 
-    /* Lead block */
+    /* Lead block: translucent glass so the live bloom shines through instead of being suffocated */
     .lead {
         position: relative;
         isolation: isolate;
@@ -724,8 +724,14 @@
         gap: 32px;
         padding: 28px;
         border-radius: var(--radius-xl);
-        background: color-mix(in oklab, var(--ambient) 88%, var(--bg-primary));
+        background: color-mix(in oklab, var(--bg-elevated) 46%, transparent);
         border: 1px solid var(--border-subtle);
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+        .lead {
+            backdrop-filter: blur(18px) saturate(1.1);
+        }
     }
 
     .lead-wash {
@@ -733,6 +739,7 @@
         inset: -35%;
         z-index: -1;
         pointer-events: none;
+        opacity: 0.45;
         background:
             radial-gradient(40% 45% at 25% 30%, var(--ambient-2), transparent 70%),
             radial-gradient(35% 40% at 75% 65%, var(--accent-soft), transparent 70%),

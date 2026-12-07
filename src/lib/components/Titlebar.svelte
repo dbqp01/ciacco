@@ -184,6 +184,8 @@
             <button class="clear-btn" aria-label="Borrar búsqueda" onclick={clearSearch}>
                 <X size={12} />
             </button>
+        {:else if !isAndroidUA}
+            <kbd class="search-kbd" aria-hidden="true">Ctrl K</kbd>
         {/if}
     </label>
 
@@ -460,8 +462,9 @@
         flex-direction: column;
         gap: 4px;
         padding: 0 10px 12px;
-        /* Glass over the app-wide ambient wash, so the rail never reads as a separate slab. */
-        background: color-mix(in oklab, var(--bg-side-pane) 72%, transparent);
+        /* Translucent glass over the live bloom so the rail blends seamlessly into the canvas. */
+        background: color-mix(in oklab, var(--bg-side-pane) 56%, transparent);
+        border-right: 1px solid var(--border-subtle);
         z-index: 40;
     }
 
@@ -523,12 +526,26 @@
     .search-input {
         width: 100%;
         height: 100%;
-        padding: 0 30px 0 34px;
+        padding: 0 52px 0 34px;
         border: none;
         background: transparent;
         outline: none;
         font-size: 13.5px;
         color: var(--text-primary);
+    }
+
+    .search-kbd {
+        position: absolute;
+        right: 9px;
+        padding: 2px 6px;
+        border-radius: 5px;
+        font-family: var(--font-sans);
+        font-size: 10.5px;
+        font-weight: 500;
+        color: var(--text-muted);
+        background: var(--bg-hover);
+        border: 1px solid var(--border-subtle);
+        pointer-events: none;
     }
 
     .search-input::placeholder {
@@ -588,8 +605,10 @@
     .rail-foot {
         margin-top: auto;
         display: flex;
-        gap: 2px;
-        padding-top: 8px;
+        justify-content: space-between;
+        gap: 4px;
+        padding: 10px 2px 0;
+        border-top: 1px solid var(--border-subtle);
     }
 
     .tool-btn {

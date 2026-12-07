@@ -4,6 +4,7 @@
     import { onDestroy, onMount, untrack } from 'svelte';
     import { formatAlbumArtist } from '../api';
     import AlbumCard from '../components/AlbumCard.svelte';
+    import BlurredArt from '../components/BlurredArt.svelte';
     import CoverArt from '../components/CoverArt.svelte';
     import EmptyState from '../components/EmptyState.svelte';
     import TrackRow from '../components/TrackRow.svelte';
@@ -541,11 +542,7 @@
         <div class="detail-top" bind:offsetHeight={detailTopHeight}>
             <header class="hero">
                 {#if heroImage}
-                    <div
-                        class="hero-backdrop"
-                        style="background-image: url('{heroImage}');"
-                        aria-hidden="true"
-                    ></div>
+                    <BlurredArt src={heroImage} class="hero-backdrop" />
                 {/if}
                 <button
                     class="back-btn"
@@ -978,18 +975,11 @@
             linear-gradient(180deg, var(--ambient-2), transparent);
     }
 
-    .hero-backdrop {
-        position: absolute;
-        inset: -40px;
-        background-size: cover;
-        background-position: center 20%;
-        filter: blur(46px) saturate(1.25);
-        opacity: 0.42;
-        transform: scale(1.15);
-        pointer-events: none;
+    .hero :global(.hero-backdrop) {
+        --art-opacity: 0.34;
     }
 
-    .hero > :not(.hero-backdrop) {
+    .hero > :not(:global(.hero-backdrop)) {
         position: relative;
     }
 

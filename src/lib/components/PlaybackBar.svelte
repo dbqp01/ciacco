@@ -8,6 +8,7 @@
         Shuffle,
         SkipBack,
         SkipForward,
+        SlidersHorizontal,
         UserRound,
         Volume1,
         Volume2,
@@ -204,7 +205,7 @@
                     disabled={!track}
                     onclick={() => void appStore.togglePlayPause()}
                 >
-                    <PlayGlyph playing={isPlaying} size={mode === 'now-playing' ? 31 : 22} />
+                    <PlayGlyph playing={isPlaying} size={mode === 'now-playing' ? 31 : 20} />
                 </button>
 
                 <Tooltip.Root>
@@ -264,6 +265,22 @@
             <SleepTimerMenu side="top" />
 
             <!-- 10-Band EQ button -->
+            <Tooltip.Root>
+                <Tooltip.Trigger
+                    class="icon-btn {appStore.eqModalOpen || appStore.equalizer.enabled ? 'active' : ''}"
+                    aria-label="Ecualizador"
+                    onclick={() => {
+                        appStore.eqModalOpen = !appStore.eqModalOpen;
+                    }}
+                >
+                    <SlidersHorizontal size={17} />
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                    <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
+                        Ecualizador (E)
+                    </Tooltip.Content>
+                </Tooltip.Portal>
+            </Tooltip.Root>
 
             <Tooltip.Root>
                 <Tooltip.Trigger
@@ -333,8 +350,8 @@
         height: var(--footer-height);
         display: flex;
         flex-direction: column;
-        /* Glass over the app-wide ambient wash; the cover colour no longer stops at the footer edge. */
-        background: color-mix(in srgb, var(--bg-footer) 66%, transparent);
+        /* Glass over the live ambient bloom; the cover colour flows continuously behind the footer. */
+        background: color-mix(in srgb, var(--bg-footer) 56%, transparent);
         border-top: 1px solid var(--border-subtle);
         flex-shrink: 0;
         position: relative;
@@ -468,8 +485,8 @@
 
     .zone-center :global(.ctrl-btn) {
         position: relative;
-        width: 34px;
-        height: 34px;
+        width: 36px;
+        height: 36px;
         border-radius: 50%;
         display: grid;
         place-items: center;
@@ -519,8 +536,8 @@
     }
 
     .play-btn {
-        width: 42px;
-        height: 42px;
+        width: 40px;
+        height: 40px;
         border-radius: 50%;
         display: grid;
         place-items: center;
@@ -607,8 +624,8 @@
     }
 
     .playback-pane :global(.icon-btn) {
-        width: 32px;
-        height: 32px;
+        width: 36px;
+        height: 36px;
         border-radius: var(--radius-sm);
         display: grid;
         place-items: center;
@@ -748,15 +765,28 @@
 
         .mini-bloom {
             position: absolute;
-            inset: -45%;
+            inset: -36%;
             z-index: -1;
             pointer-events: none;
             background:
-                radial-gradient(circle at 18% 50%, color-mix(in oklab, var(--bloom-low) 56%, transparent), transparent 54%),
-                radial-gradient(circle at 75% 40%, color-mix(in oklab, var(--bloom-mid) 46%, transparent), transparent 56%),
-                radial-gradient(circle at 50% 90%, color-mix(in oklab, var(--bloom-high) 36%, transparent), transparent 56%);
-            filter: blur(22px);
-            opacity: 0.55;
+                radial-gradient(
+                    circle at 18% 50%,
+                    color-mix(in oklab, var(--bloom-low) 44%, transparent) 0%,
+                    color-mix(in oklab, var(--bloom-low) 16%, transparent) 38%,
+                    transparent 68%
+                ),
+                radial-gradient(
+                    circle at 76% 42%,
+                    color-mix(in oklab, var(--bloom-mid) 36%, transparent) 0%,
+                    color-mix(in oklab, var(--bloom-mid) 12%, transparent) 38%,
+                    transparent 68%
+                ),
+                radial-gradient(
+                    circle at 50% 88%,
+                    color-mix(in oklab, var(--bloom-high) 28%, transparent) 0%,
+                    transparent 64%
+                );
+            opacity: 0.62;
             transition: opacity 320ms var(--ease-out-soft);
         }
 

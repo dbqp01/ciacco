@@ -12,7 +12,6 @@
         MoreHorizontal,
         SlidersHorizontal,
         Square,
-        Star,
         Timer,
         X,
     } from 'lucide-svelte';
@@ -30,6 +29,7 @@
         toggleMaximizeWindow,
     } from '../api';
     import ArtistInfoPanel from '../components/ArtistInfoPanel.svelte';
+    import BloomCanvas from '../components/BloomCanvas.svelte';
     import CoverArt from '../components/CoverArt.svelte';
     import BlurredArt from '../components/BlurredArt.svelte';
     import PlaybackBar from '../components/PlaybackBar.svelte';
@@ -124,14 +124,10 @@
     }
 
     function onHeroCoverClick(e: MouseEvent) {
-        if (!wide.current) {
-            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            tapX = `${(((e.clientX - rect.left) / Math.max(1, rect.width)) * 100).toFixed(1)}%`;
-            tapY = `${(((e.clientY - rect.top) / Math.max(1, rect.height)) * 100).toFixed(1)}%`;
-            void appStore.togglePlayPause();
-            return;
-        }
-        if (backdropUrl) coverLightboxOpen = true;
+        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        tapX = `${(((e.clientX - rect.left) / Math.max(1, rect.width)) * 100).toFixed(1)}%`;
+        tapY = `${(((e.clientY - rect.top) / Math.max(1, rect.height)) * 100).toFixed(1)}%`;
+        void appStore.togglePlayPause();
     }
 
     async function copyTrackInfo() {
@@ -185,21 +181,6 @@
         };
     });
 
-    function rateTrack(event: MouseEvent, star: number) {
-        if (!track) return;
-        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-        const half = event.detail > 0 && event.clientX < rect.left + rect.width / 2;
-        const value = (star - 1) * 2 + (half ? 1 : 2);
-        void appStore.setTrackRatingValue(track, value === appStore.trackRating(track) ? 0 : value);
-    }
-
-    function starFill(star: number): number {
-        const rating = appStore.trackRating(track);
-        if (rating >= star * 2) return 100;
-        if (rating >= star * 2 - 1) return 50;
-        return 0;
-    }
-
     // "FLAC · 44.1 kHz · 900 kbps" — the technical detail an audiophile player owes.
     function audioQualityLabel(t: Track | null): string {
         if (!t) return '';
@@ -220,12 +201,9 @@
     // opacity 0 and translate are baked into the new-state screenshot.
     const enterAnimates = !appStore.viewTransitionActive;
 
-    // Music energy: backend RMS & 3 frequency bands eased at 60fps into CSS vars on the shell.
-    // Plain locals + direct DOM writes, so loudness never re-renders Svelte state.
+    // Music energy: backend RMS eased into --np-energy for PlayingBars & cover glow.
+    // Plain local + direct DOM write, so loudness never re-renders Svelte state.
     let energy = 0;
-    let eLow = 0;
-    let eMid = 0;
-    let eHigh = 0;
 
     $effect(() => {
         const playing = isPlaying; // dependency: re-arm on play/pause transitions
@@ -244,31 +222,18 @@
             const dt = Math.min(64, now - lastTs); // clamp after stalls/tab switches
             lastTs = now;
             const target = playing ? Math.min(1, appStore.playback.level * 2.6) : 0;
-            const tLow = playing ? Math.min(1, Math.pow(appStore.playback.levelLow * 3.8, 0.85)) : 0;
-            const tMid = playing ? Math.min(1, Math.pow(appStore.playback.levelMid * 4.2, 0.85)) : 0;
-            const tHigh = playing ? Math.min(1, Math.pow(appStore.playback.levelHigh * 5.2, 0.85)) : 0;
+            energy = reduceMotion.current
+                ? playing
+                    ? 0.55
+                    : 0
+                : easeBand(energy, target, dt, 100, 360);
 
-            if (reduceMotion.current) {
-                energy = playing ? 0.55 : 0;
-                eLow = playing ? 0.5 : 0;
-                eMid = playing ? 0.45 : 0;
-                eHigh = playing ? 0.4 : 0;
-            } else {
-                energy = easeBand(energy, target, dt, 100, 360);
-                eLow = easeBand(eLow, tLow, dt, 55, 220);
-                eMid = easeBand(eMid, tMid, dt, 65, 240);
-                eHigh = easeBand(eHigh, tHigh, dt, 50, 200);
-            }
-
-            const sig = Math.round((energy + eLow + eMid + eHigh) * 500);
+            const sig = Math.round(energy * 500);
             if (shellEl && sig !== lastWritten) {
                 lastWritten = sig;
                 shellEl.style.setProperty('--np-energy', energy.toFixed(3));
-                shellEl.style.setProperty('--e-low', eLow.toFixed(3));
-                shellEl.style.setProperty('--e-mid', eMid.toFixed(3));
-                shellEl.style.setProperty('--e-high', eHigh.toFixed(3));
             }
-            if (playing || energy > 0 || eLow > 0 || eMid > 0 || eHigh > 0) {
+            if (playing || energy > 0) {
                 raf = requestAnimationFrame(frame);
             } else {
                 raf = 0;
@@ -402,9 +367,18 @@
 {/snippet}
 
 {#snippet upRow(t: Track, index: number)}
-    <button
+    <div
         class="up-row"
+        role="button"
+        tabindex="0"
         onclick={() => void appStore.playFromQueue(index)}
+        onkeydown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                void appStore.playFromQueue(index);
+            }
+        }}
         oncontextmenu={(e) => appStore.openTrackContextMenu(e, t, appStore.playback.queue)}
     >
         <CoverArt artworkId={t.artworkId} size={40} rounded="sm" />
@@ -413,7 +387,18 @@
             <span class="up-artist truncate">{formatTrackArtist(t)}</span>
         </span>
         <span class="up-dur tabular-num">{formatDuration(t.durationMs)}</span>
-    </button>
+        <button
+            class="up-remove"
+            aria-label="Quitar de la cola"
+            title="Quitar de la cola"
+            onclick={(e) => {
+                e.stopPropagation();
+                appStore.removeFromQueue(index);
+            }}
+        >
+            <X size={14} />
+        </button>
+    </div>
 {/snippet}
 
 {#snippet lyricsBlock()}
@@ -464,11 +449,7 @@
         {/if}
 
         {#if appStore.nowPlayingBackdrop !== 'solid'}
-            <div class="np-bloom-stage" class:live={isPlaying}>
-                <span class="band-orb orb-low"></span>
-                <span class="band-orb orb-mid"></span>
-                <span class="band-orb orb-high"></span>
-            </div>
+            <BloomCanvas artworkSrc={backdropUrl} intensity="full" class="np-bloom-canvas" />
         {/if}
     </div>
 
@@ -610,15 +591,18 @@
             {:else}
                 <section class="np-hero">
                     <div class="hero-inner">
-                        <div class="cover-stage" class:paused={!isPlaying && !wide.current}>
+                        <div class="cover-stage" class:paused={!isPlaying}>
                             <div class="cover-glow" aria-hidden="true"></div>
                             <button
                                 class="hero-cover"
                                 style="--tap-x: {tapX}; --tap-y: {tapY};"
-                                title={wide.current ? 'Ver portada completa' : isPlaying ? 'Pausar' : 'Reproducir'}
-                                aria-label={wide.current ? 'Ver portada completa' : isPlaying ? 'Pausar' : 'Reproducir'}
+                                title={isPlaying ? 'Pausar (doble clic: portada completa)' : 'Reproducir (doble clic: portada completa)'}
+                                aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
                                 bind:this={coverBtnEl}
                                 onclick={onHeroCoverClick}
+                                ondblclick={() => {
+                                    if (wide.current && backdropUrl) coverLightboxOpen = true;
+                                }}
                             >
                                 {#key track.id}
                                     <div
@@ -641,13 +625,12 @@
                                         </div>
                                     </div>
                                 {/key}
-                                {#if !wide.current}
-                                    <span class="cover-wipe" aria-hidden="true">
-                                        <span class="cover-wipe-pill">
-                                            <PlayGlyph playing={false} size={28} />
-                                        </span>
+                                <span class="cover-wipe" aria-hidden="true">
+                                    <span class="cover-wipe-circle"></span>
+                                    <span class="cover-wipe-pill">
+                                        <PlayGlyph playing={false} size={28} />
                                     </span>
-                                {/if}
+                                </span>
                             </button>
                             <div class="cover-reflection" aria-hidden="true">
                                 {#if backdropUrl}
@@ -694,60 +677,20 @@
                                 </div>
                             </div>
 
-                            {#if !wide.current}
-                                <button
-                                    class="love-btn mobile-inline-love"
-                                    class:loved={appStore.trackLove(track) === 1}
-                                    aria-label="Me gusta"
-                                    title="Me gusta"
-                                    aria-pressed={appStore.trackLove(track) === 1}
-                                    onclick={() => void appStore.toggleTrackLove(track)}
-                                >
-                                    <Heart
-                                        size={24}
-                                        fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'}
-                                    />
-                                </button>
-                            {/if}
+                            <button
+                                class="love-btn inline-love"
+                                class:loved={appStore.trackLove(track) === 1}
+                                aria-label="Me gusta"
+                                title="Me gusta"
+                                aria-pressed={appStore.trackLove(track) === 1}
+                                onclick={() => void appStore.toggleTrackLove(track)}
+                            >
+                                <Heart
+                                    size={wide.current ? 22 : 24}
+                                    fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'}
+                                />
+                            </button>
                         </div>
-
-                        {#if wide.current}
-                            <div class="sc-actions">
-                                <div class="sc-rating" role="group" aria-label="Calificación">
-                                    {#each [1, 2, 3, 4, 5] as star (star)}
-                                        <button
-                                            class="star-btn"
-                                            aria-label={`Calificar con ${star} de 5 estrellas`}
-                                            onclick={(e) => rateTrack(e, star)}
-                                        >
-                                            <span class="star-glyph">
-                                                <Star size={18} />
-                                                <span
-                                                    class="star-full"
-                                                    style="width:{starFill(star)}%"
-                                                    aria-hidden="true"
-                                                >
-                                                    <Star size={18} fill="currentColor" />
-                                                </span>
-                                            </span>
-                                        </button>
-                                    {/each}
-                                </div>
-                                <button
-                                    class="love-btn"
-                                    class:loved={appStore.trackLove(track) === 1}
-                                    aria-label="Me gusta"
-                                    title="Me gusta"
-                                    aria-pressed={appStore.trackLove(track) === 1}
-                                    onclick={() => void appStore.toggleTrackLove(track)}
-                                >
-                                    <Heart
-                                        size={22}
-                                        fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'}
-                                    />
-                                </button>
-                            </div>
-                        {/if}
 
                         <div class="np-transport">
                             <PlaybackBar mode="now-playing" />
@@ -1038,11 +981,11 @@
     }
 
     .backdrop-layer :global(.backdrop-tile) {
-        --art-opacity: 0.7;
+        --art-opacity: 0.24;
     }
 
     .backdrop-layer :global(.backdrop-tile.light) {
-        --art-opacity: 0.32;
+        --art-opacity: 0.22;
     }
 
     .backdrop-scrim {
@@ -1077,62 +1020,9 @@
         background: var(--bg-primary);
     }
 
-    /* Live 3-band reactive bloom (lows / mids / highs): fades into pure #000 at bottom */
-    .np-bloom-stage {
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-        opacity: 0.32;
-        mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.78) 50%, transparent 86%);
-        -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.78) 50%, transparent 86%);
-        transition: opacity 420ms var(--ease-out-soft);
-    }
-
-    .np-bloom-stage.live {
-        opacity: 1;
-    }
-
-    .band-orb {
-        position: absolute;
-        border-radius: 50%;
-        filter: blur(56px);
-        will-change: transform, opacity;
-    }
-
-    .orb-low {
-        width: min(74vw, 340px);
-        height: min(74vw, 340px);
-        top: -6%;
-        left: -14%;
-        background: radial-gradient(circle, var(--bloom-low), transparent 72%);
-        opacity: calc(0.24 + var(--e-low) * 0.72);
-        transform: scale(calc(0.84 + var(--e-low) * 0.56));
-    }
-
-    .orb-mid {
-        width: min(64vw, 300px);
-        height: min(64vw, 300px);
-        top: 14%;
-        right: -14%;
-        background: radial-gradient(circle, var(--bloom-mid), transparent 72%);
-        opacity: calc(0.2 + var(--e-mid) * 0.68);
-        transform: scale(calc(0.86 + var(--e-mid) * 0.5));
-    }
-
-    .orb-high {
-        width: min(52vw, 240px);
-        height: min(52vw, 240px);
-        top: 2%;
-        left: 30%;
-        background: radial-gradient(circle, var(--bloom-high), transparent 72%);
-        opacity: calc(0.16 + var(--e-high) * 0.66);
-        transform: scale(calc(0.82 + var(--e-high) * 0.52));
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        .np-bloom-stage {
-            display: none;
-        }
+    /* GPU-upscaled 144fps reactive bloom canvas */
+    .backdrop-layer :global(.np-bloom-canvas) {
+        z-index: 2;
     }
 
     /* Top bar */
@@ -1398,9 +1288,10 @@
         width: 100%;
         height: 100%;
         display: block;
-        cursor: zoom-in;
+        cursor: pointer;
+        overflow: hidden;
         border-radius: var(--cover-radius-lg);
-        transition: transform 420ms var(--spring);
+        transition: transform 240ms var(--ease-out-quart);
         view-transition-name: np-art;
     }
 
@@ -1491,56 +1382,6 @@
         color: var(--accent-text);
         text-decoration: underline;
         text-underline-offset: 3px;
-    }
-
-    .sc-actions {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-    }
-
-    .sc-rating {
-        display: flex;
-        align-items: center;
-    }
-
-    .star-btn {
-        width: 34px;
-        height: 36px;
-        display: grid;
-        place-items: center;
-        color: var(--text-secondary);
-        transition: transform 260ms var(--spring);
-    }
-
-    .star-btn:hover {
-        transform: translateY(-1px) scale(1.1);
-    }
-
-    .star-btn:active {
-        transform: scale(0.86);
-    }
-
-    .star-glyph {
-        position: relative;
-        display: block;
-        width: 18px;
-        height: 18px;
-        pointer-events: none;
-    }
-
-    .star-glyph :global(svg) {
-        display: block;
-    }
-
-    .star-full {
-        position: absolute;
-        left: 0;
-        top: 0;
-        height: 100%;
-        overflow: hidden;
-        color: var(--accent-text);
     }
 
     .love-btn {
@@ -1675,17 +1516,42 @@
 
     .up-row {
         display: grid;
-        grid-template-columns: 40px minmax(0, 1fr) auto;
+        grid-template-columns: 40px minmax(0, 1fr) auto auto;
         align-items: center;
-        gap: 12px;
+        gap: 10px;
         padding: 6px 8px;
         border-radius: var(--radius-md);
         text-align: left;
+        cursor: pointer;
         transition: background-color var(--dur-fast) var(--ease-out-quart);
     }
 
     .up-row:hover {
         background: var(--bg-hover);
+    }
+
+    .up-remove {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        color: var(--text-muted);
+        opacity: 0;
+        transition:
+            opacity var(--dur-fast) ease,
+            color var(--dur-fast) ease,
+            background-color var(--dur-fast) ease;
+    }
+
+    .up-row:hover .up-remove,
+    .up-remove:focus-visible {
+        opacity: 1;
+    }
+
+    .up-remove:hover {
+        color: var(--text-primary);
+        background: var(--bg-active);
     }
 
     .up-meta {
@@ -1822,45 +1688,74 @@
         flex: 1;
     }
 
-    .mobile-inline-love {
+    .inline-love {
         flex-shrink: 0;
         width: 48px;
         height: 48px;
     }
 
     .cover-stage.paused .hero-cover {
-        transform: scale(0.95);
+        transform: scale(0.96);
     }
 
     .cover-stage.paused .cover-reflection {
         opacity: 0.08;
     }
 
+    /* GPU compositor-only circular wipe (transform + opacity only: 144Hz smooth on Android) */
     .cover-wipe {
         position: absolute;
         inset: 0;
         display: grid;
         place-items: center;
-        background: rgba(0, 0, 0, 0.52);
         border-radius: inherit;
-        clip-path: circle(0% at var(--tap-x, 50%) var(--tap-y, 50%));
-        transition: clip-path 280ms var(--ease-out-quart);
+        overflow: hidden;
         pointer-events: none;
     }
 
-    .cover-stage.paused .cover-wipe {
-        clip-path: circle(150% at var(--tap-x, 50%) var(--tap-y, 50%));
+    .cover-wipe-circle {
+        position: absolute;
+        left: var(--tap-x, 50%);
+        top: var(--tap-y, 50%);
+        width: 285%;
+        aspect-ratio: 1;
+        border-radius: 50%;
+        background: rgba(0, 0, 0, 0.56);
+        transform: translate(-50%, -50%) scale(0);
+        opacity: 0;
+        transition:
+            transform 160ms var(--ease-out-quart),
+            opacity 140ms ease;
+        will-change: transform, opacity;
+    }
+
+    .cover-stage.paused .cover-wipe-circle {
+        transform: translate(-50%, -50%) scale(1);
+        opacity: 1;
     }
 
     .cover-wipe-pill {
-        width: 64px;
-        height: 64px;
+        position: relative;
+        z-index: 1;
+        width: 62px;
+        height: 62px;
         border-radius: 50%;
         display: grid;
         place-items: center;
         background: var(--accent-color);
         color: var(--color-on-accent);
         box-shadow: var(--shadow-lg);
+        transform: scale(0.7);
+        opacity: 0;
+        transition:
+            transform 180ms var(--spring),
+            opacity 140ms ease;
+        will-change: transform, opacity;
+    }
+
+    .cover-stage.paused .cover-wipe-pill {
+        transform: scale(1);
+        opacity: 1;
     }
 
     /* Full-stage mobile Lyrics mode */

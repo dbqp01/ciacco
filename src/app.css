@@ -101,7 +101,7 @@
     --bloom-mid: #7d4bc4;
     --bloom-high: #38b8c4;
     --tap-min: 32px;
-    --footer-height: 80px;
+    --footer-height: 88px;
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --mobile-nav-height: 58px;
