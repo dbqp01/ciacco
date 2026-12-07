@@ -27,6 +27,17 @@
   <sub>The home view, with artwork and accents read from the local library.</sub>
 </div>
 
+<div align="center">
+  <a href="docs/screenshots/ciacco-now-playing.webp">
+    <img src="docs/screenshots/ciacco-now-playing.webp" alt="Now Playing with synced lyrics" width="49%" />
+  </a>
+  <a href="docs/screenshots/ciacco-library.webp">
+    <img src="docs/screenshots/ciacco-library.webp" alt="Album grid with a detail pane" width="49%" />
+  </a>
+  <br />
+  <sub>Now Playing with synced lyrics, and the album grid with its detail pane.</sub>
+</div>
+
 ## What it is
 
 Ciacco plays the music you already have. It scans your folders into a local SQLite library, decodes with Symphonia, outputs through CPAL, and renders the interface with Svelte 5 inside a Tauri 2 shell. There is no account system and no cloud library. The app goes online for optional lookups (lyrics, artist info, AutoEQ profiles) and update checks.
