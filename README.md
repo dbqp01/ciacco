@@ -1,86 +1,140 @@
 <div align="center">
-  <img src="src-tauri/icons/128x128@2x.png" alt="Ciacco" width="96" height="96" />
+  <img src="src-tauri/icons/128x128@2x.png" alt="Ciacco logo" width="96" height="96" />
   <h1>Ciacco</h1>
-  <p><strong>Lightweight, native local audio player for Desktop and Android.</strong><br/>Built with Rust, Tauri 2, and Svelte 5 — fast, low-memory, and designed around your own library.</p>
+  <p><strong>A fast, local-first music player for Desktop and Android.</strong><br />
+  Runs on Windows, macOS, Linux and Android.</p>
 
   <p>
     <a href="https://github.com/dbqp01/ciacco/releases/latest">
-      <img src="https://img.shields.io/github/v/release/dbqp01/ciacco?style=flat-square&color=18181b&label=Release" alt="Latest Release" />
+      <img src="https://img.shields.io/github/v/release/dbqp01/ciacco?style=flat-square&color=18181b&label=release" alt="Latest release" />
+    </a>
+    <a href="https://github.com/dbqp01/ciacco/releases">
+      <img src="https://img.shields.io/github/downloads/dbqp01/ciacco/total?style=flat-square&color=18181b&label=downloads" alt="Downloads" />
     </a>
     <a href="LICENSE">
-      <img src="https://img.shields.io/badge/License-MIT-18181b?style=flat-square" alt="MIT License" />
+      <img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square" alt="MIT license" />
     </a>
-    <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-18181b?style=flat-square" alt="Supported Platforms" />
-    <img src="https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20Svelte%205-18181b?style=flat-square" alt="Stack" />
+    <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-18181b?style=flat-square" alt="Platforms" />
+    <img src="https://img.shields.io/badge/stack-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20Svelte%205-18181b?style=flat-square" alt="Stack" />
   </p>
 </div>
 
----
+<div align="center">
+  <a href="docs/screenshots/ciacco-home.webp">
+    <img src="docs/screenshots/ciacco-home.webp" alt="Ciacco home screen" />
+  </a>
+  <br />
+  <sub>The home view, with artwork and accents read from the local library.</sub>
+</div>
 
-## Highlights
+## What it is
 
-- **Native Rust Audio Engine** — Gapless playback and configurable crossfade powered by `symphonia` and `cpal`, with ReplayGain support (`Off / Track / Album`), Hi-Res anti-aliasing resampler, and lock-free level metering.
-- **Wavelet-Style DSP & AutoEQ** — 10-band manual EQ alongside a separate up-to-20-biquad parametric AutoEQ chain (online `jaakkopasanen/AutoEq` search + `.txt` import), Bass Tuner, L/R balance, preamp, and soft limiter.
-- **PC → Mobile LAN Sync** — Opt-in local HTTP server with QR pairing and resumable `Range` transfers. Mirrors your audio library, portable `.m3u8` playlists, and listening stats (`playCount`, `skipCount`, `love`, `rating`) in **Original** (lossless) or **Compact Opus** (`192` / `256 kbps` via `ffmpeg`) modes.
-- **AMOLED Immersion & Synced Lyrics** — Pure black & light presets, cover-derived OKLCH accents, 3-band bass-reactive ambient bloom (**Off / Subtle / Intense**, honoring `prefers-reduced-motion` and background suspension), and `.lrc` / LRCLIB synced lyrics.
-- **Portable `.m3u8` Playlists & Fast Library** — Single-pass SQLite snapshot loading, virtualized album/artist/genre/track grids, and atomic `.m3u8` playlist persistence on disk.
-- **System Integrations & In-App Updates** — OS media controls (Windows SMTC, Linux MPRIS, macOS Now Playing, Android foreground MediaSession), tray icon, Discord Rich Presence, and signed in-app updates (Desktop `latest.json` + Android APK).
+Ciacco plays the music you already have. It scans your folders into a local SQLite library, decodes with Symphonia, outputs through CPAL, and renders the interface with Svelte 5 inside a Tauri 2 shell. There is no account system and no cloud library. The app goes online for optional lookups (lyrics, artist info, AutoEQ profiles) and update checks.
 
----
+Desktop and Android share the same Rust core. The interface adapts between a compact desktop layout and touch targets of at least 44 px on phones.
 
-## Architecture
+## Features
 
-| Layer | Technology |
+- **Playback:** FLAC, MP3, OGG, Opus, WAV, M4A, AAC and WMA. Gapless queue, configurable crossfade, ReplayGain (off, track, album), a Butterworth anti-aliasing filter when downsampling Hi-Res audio, and a soft limiter before the output.
+- **DSP:** a 10-band EQ with presets, plus a separate parametric AutoEQ chain of up to 20 biquads. Search the AutoEq database or import a Wavelet/AutoEQ `.txt`, then adjust Bass Tuner, L/R balance and preamp.
+- **Library:** single-pass SQLite snapshot, row-virtualized album, artist and genre grids, cover art cached on disk, and OKLCH accents derived from each cover.
+- **Lyrics:** `.lrc` sidecar files and LRCLIB lookups, with synced highlighting that reacts to the low band.
+- **LAN sync:** an opt-in HTTP server with QR pairing. Mirrors audio files, `.m3u8` playlists and play stats to Android over Wi-Fi, with resumable Range transfers. Choose Original (lossless) or Compacto Opus at 192 or 256 kbps.
+- **Desktop and Android integration:** Windows SMTC, Linux MPRIS and macOS Now Playing; media keys, tray icon and Discord Rich Presence; an Android foreground MediaSession; signed in-app updates on desktop and APK updates on Android.
+- **Themes:** pure-black AMOLED and light surfaces, eight presets (Ciacco, Zune, Naughty, Nord, Palenight, Sunset, Emerald, Rose Pine), and an optional 3-band bass bloom with Off, Subtle and Intense modes.
+
+## Install
+
+Download the asset for your platform from the [latest release](https://github.com/dbqp01/ciacco/releases/latest).
+
+| Platform | Asset |
 | --- | --- |
-| **Shell & Packaging** | Tauri 2 (Windows, macOS, Linux, Android) |
-| **Audio & DSP** | Rust, `symphonia`, `cpal`, biquad EQ / AutoEQ, Butterworth anti-aliasing |
-| **Storage & Indexing** | SQLite (`rusqlite`), `lofty` metadata parser, on-disk `.m3u8` playlists, JPEG cover cache |
-| **LAN Sync & Integrations** | `tokio` HTTP Range server/client, `sha2`, `qrcode`, `reqwest`, `discord-rich-presence`, `souvlaki` |
-| **Frontend** | Svelte 5 (Runes), TypeScript, Vite, `@tanstack/svelte-virtual`, `bits-ui`, `lucide-svelte` |
+| Windows | `Ciacco_*_x64-setup.exe` or `Ciacco_*_x64_en-US.msi` |
+| Android | `ciacco-android-arm64.apk` (arm64) |
+| Linux | `*.AppImage` or `*.deb` |
+| macOS | `*.dmg` (Apple silicon or Intel) |
 
----
+Desktop builds install signed updates from `latest.json`. On Android, the app downloads the next APK and hands it to the system installer.
 
-## Development
+The interface is currently in Spanish.
 
-### Prerequisites
+## Sync to Android
 
-- **Node.js** 20+
-- **Rust** stable toolchain
-- **Tauri 2 platform dependencies** (e.g., WebView2 & MSVC Build Tools on Windows; WebKitGTK & `libasound2-dev` on Linux)
-- *(Optional)* `ffmpeg` in `PATH` on Desktop when using **Compact Opus** LAN Sync profiles
+1. On the desktop, open **Ajustes → Sincronización LAN** and start the server.
+2. On Android, open the same panel and scan the QR code, or paste the URL and token.
+3. Choose **Original (sin pérdida)** to mirror files as they are, or **Compacto Opus** to transcode to 192 or 256 kbps. Compact mode needs `ffmpeg` on the desktop.
+4. Keep both devices on the same network. Transfers use HTTP Range, so an interrupted sync resumes from the last completed chunk.
 
-### Commands
+The mirror includes playlists and the stats for plays, skips, likes and ratings. Files deleted on the desktop are removed from the app's managed mirror folder on the phone.
 
-```bash
-# Install frontend dependencies
-npm install
+## Keyboard shortcuts
 
-# Run desktop app in development mode
-npm run tauri dev
+| Action | Keys |
+| --- | --- |
+| Play or pause | `Space` |
+| Next / previous track | `Ctrl+→` / `Ctrl+←` |
+| Seek 10 seconds | `Shift+→` / `Shift+←` |
+| Mute | `M` |
+| Now Playing | `F` |
+| Lyrics | `L` |
+| Equalizer | `E` |
+| Library search | `Ctrl+K` |
+| Shortcut overlay | `?` |
+| Close panel or Now Playing | `Esc` |
 
-# Type-check, run JS unit tests, and build frontend
-npm run check
-npm test
-npm run build
+On macOS, use `⌘` wherever the table says `Ctrl`.
 
-# Run Rust tests and Clippy lints
-cargo test --manifest-path src-tauri/Cargo.toml
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+## How it is built
 
-# Build production desktop installers
-npm run tauri build
+| Layer | Stack |
+| --- | --- |
+| Shell and installers | Tauri 2 (Windows, macOS, Linux, Android) |
+| Audio and DSP | Rust, Symphonia, CPAL, biquad EQ and AutoEQ, Butterworth resampling |
+| Library | SQLite (`rusqlite`), `lofty` metadata, portable `.m3u8` playlists, JPEG cover cache |
+| LAN sync | Tokio HTTP Range server and client, SHA-256 manifests, QR pairing, ffmpeg transcode cache |
+| Interface | Svelte 5 runes, TypeScript, Vite, `@tanstack/svelte-virtual`, `bits-ui`, `lucide-svelte` |
+| Integrations | `souvlaki` (SMTC, MPRIS, Now Playing), tray icon, Discord Rich Presence, `tauri-plugin-updater` |
+
+```
+src/                          Svelte interface: views, components, store, pure TS tests
+src-tauri/src/audio/          Decoder, resampler, EQ and AutoEQ, ring buffer, output
+src-tauri/src/db/             Schema, indexer, settings, .m3u8 playlists
+src-tauri/src/sync/           Manifest, LAN server, mirror client, transcode cache
+src-tauri/src/integrations/   Lyrics, AutoEQ, accents, Discord, updater
+.github/workflows/            Desktop installers and signed Android APK
 ```
 
-Production binaries and installers are written to `src-tauri/target/release/` and `src-tauri/target/release/bundle/`.
+## Build from source
 
----
+Requirements: Node.js 20+, a stable Rust toolchain, and the [Tauri 2 platform dependencies](https://v2.tauri.app/start/prerequisites/) for your OS. Android builds also need the Android SDK and NDK; the repository builds them in GitHub Actions.
+
+```bash
+git clone https://github.com/dbqp01/ciacco.git
+cd ciacco
+npm install
+npm run tauri dev
+```
+
+Checks and release builds:
+
+```bash
+npm run check          # svelte-check
+npm test               # queue, playlist, sleep timer and playback tests
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+
+npm run tauri build    # installers in src-tauri/target/release/bundle
+```
 
 ## Upgrading from Dafhi
 
-Ciacco automatically migrates legacy **Dafhi** config/database directories (`<config>/Dafhi` → `<config>/Ciacco`), playlists (`<Music>/Dafhi/Playlists` → `<Music>/Ciacco/Playlists`), and frontend session keys on first launch, and preserves the Android package ID (`com.dbqp01.dafhi`) so existing signed Android installs update cleanly in place.
+Ciacco migrates Dafhi data on first launch: the config and database folder (`<config>/Dafhi` to `<config>/Ciacco`), playlists (`<Music>/Dafhi/Playlists` to `<Music>/Ciacco/Playlists`), and browser session keys. The Android package ID stays `com.dbqp01.dafhi`, so signed Android installs update in place.
 
----
+## Roadmap
 
-## License
+The phase-by-phase plan and the known limits are in [ROADMAP.md](ROADMAP.md) (Spanish).
 
-Licensed under the [MIT](LICENSE) License. Inspired in spirit by [Dopamine](https://github.com/digimezzo/dopamine) with an independent Rust, Tauri 2, and Svelte 5 codebase.
+## License and credits
+
+MIT. Ciacco is an independent implementation inspired by [Dopamine](https://github.com/digimezzo/dopamine); the Rust, Tauri and Svelte codebase is its own. The icon and brand mark were made for this project.
