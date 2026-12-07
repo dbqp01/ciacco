@@ -742,7 +742,7 @@ fn launch_android_apk_installer(apk_path: &std::path::Path) -> Result<(), String
     let call_result = if is_activity {
         env.call_method(
             &context_obj,
-            "installApk",
+            "launchApkInstaller",
             "(Ljava/lang/String;)V",
             &[JValue::Object(&path_j)],
         )

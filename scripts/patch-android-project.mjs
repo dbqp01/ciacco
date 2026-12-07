@@ -785,7 +785,7 @@ class MainActivity : TauriActivity() {
 
         @JvmStatic
         fun installApk(path: String) {
-            currentActivity?.get()?.installApk(path)
+            currentActivity?.get()?.launchApkInstaller(path)
         }
 
         init {
@@ -837,12 +837,12 @@ class MainActivity : TauriActivity() {
             val pending = pendingApkPath
             pendingApkPath = null
             if (pending != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {
-                installApk(pending)
+                launchApkInstaller(pending)
             }
         }
     }
 
-    fun installApk(path: String) {
+    fun launchApkInstaller(path: String) {
         runOnUiThread {
             try {
                 val apkFile = File(path)
