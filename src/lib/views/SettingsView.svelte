@@ -5,6 +5,7 @@
     import { pickFolder } from '../api';
     import { THEME_PRESETS } from '../color';
     import FolderPickerModal from '../components/FolderPickerModal.svelte';
+    import { isAndroidUA } from '../mobile';
     import { appStore } from '../stores/app.svelte';
     import type { CoverStyle, NowPlayingBackdropMode, ReplayGainMode } from '../types';
 
@@ -364,15 +365,17 @@
         <section class="group" aria-labelledby="g-integraciones">
             <h2 id="g-integraciones" class="group-title">Integraciones</h2>
             <div class="group-surface">
-                <div class="row">
-                    <div class="row-text">
-                        <span class="row-label">Discord</span>
-                        <span class="row-hint">Muestra lo que estás escuchando</span>
+                {#if !isAndroidUA}
+                    <div class="row">
+                        <div class="row-text">
+                            <span class="row-label">Discord</span>
+                            <span class="row-hint">Muestra lo que estás escuchando</span>
+                        </div>
+                        {@render toggle(appStore.settings.enableDiscordRichPresence, 'Discord', (v) =>
+                            void appStore.updateSettings({ enableDiscordRichPresence: v }),
+                        )}
                     </div>
-                    {@render toggle(appStore.settings.enableDiscordRichPresence, 'Discord', (v) =>
-                        void appStore.updateSettings({ enableDiscordRichPresence: v }),
-                    )}
-                </div>
+                {/if}
 
                 <div class="row">
                     <div class="row-text">

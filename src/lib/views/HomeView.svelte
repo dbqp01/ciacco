@@ -594,7 +594,7 @@
 
         .more-links button {
             flex: none;
-            height: 36px;
+            height: 44px;
             padding: 0 16px;
             border-radius: 999px;
             font-size: 13.5px;

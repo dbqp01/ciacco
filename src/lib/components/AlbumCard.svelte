@@ -158,7 +158,7 @@
             width: 34px;
             height: 34px;
             opacity: 1;
-            background: color-mix(in srgb, var(--bg-app) 76%, transparent);
+            background: color-mix(in srgb, var(--bg-primary) 76%, transparent);
             color: var(--text-primary);
             border: 1px solid color-mix(in srgb, var(--text-primary) 18%, transparent);
         }

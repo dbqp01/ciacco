@@ -1,12 +1,19 @@
 <script lang="ts">
     import {
         ArrowLeft,
+        ChevronDown,
+        Copy,
         Disc3,
         Heart,
+        ListMusic,
+        ListPlus,
         Minimize2,
         Minus,
+        MoreHorizontal,
+        SlidersHorizontal,
         Square,
         Star,
+        Timer,
         X,
     } from 'lucide-svelte';
     import { onMount } from 'svelte';
@@ -26,9 +33,9 @@
     import CoverArt from '../components/CoverArt.svelte';
     import BlurredArt from '../components/BlurredArt.svelte';
     import PlaybackBar from '../components/PlaybackBar.svelte';
+    import PlayGlyph from '../components/PlayGlyph.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
     import QueueDrawer from '../components/QueueDrawer.svelte';
-    import SleepTimerMenu from '../components/SleepTimerMenu.svelte';
     import SyncedLyrics from '../components/SyncedLyrics.svelte';
     import { isAndroidUA } from '../mobile';
     import { appStore } from '../stores/app.svelte';
@@ -45,7 +52,6 @@
     ];
     // shortcut: Up next renders at most 50 rows unvirtualized, the full list lives in QueueDrawer.
     const UP_NEXT_LIMIT = 50;
-    const UP_NEXT_NARROW = 5;
 
     interface Props {
         onBack: () => void;
@@ -54,26 +60,93 @@
     let { onBack }: Props = $props();
 
     const wide = new MediaQuery('(min-width: 900px)');
-    const narrow = new MediaQuery('(max-width: 768px)');
     const reduceMotion = new MediaQuery('(prefers-reduced-motion: reduce)');
 
     let coverLightboxOpen = $state(false);
+    let mobileMode = $state<'music' | 'lyrics'>(appStore.nowPlayingTab === 'lyrics' ? 'lyrics' : 'music');
+    let moreSheetOpen = $state(false);
+    let moreSubView = $state<'main' | 'timer'>('main');
+    let morePlaylistsOpen = $state(false);
+    let pendingTimerMode = $state<'minutes' | 'track'>('minutes');
+    let pendingTimerMin = $state(20);
+    let tapX = $state('50%');
+    let tapY = $state('50%');
     // Focus the lightbox while it is open so it receives Escape itself; hand focus back on close.
     let coverBtnEl = $state<HTMLButtonElement | null>(null);
-    // Container that carries --np-energy; the only per-frame write in this view.
+    // Container that carries --np-energy & 3-band energy vars; the only per-frame write in this view.
     let shellEl = $state<HTMLDivElement | null>(null);
     let lightboxEl = $state<HTMLDivElement | null>(null);
     let lightboxWasOpen = false;
 
-    // Android hardware back closes the cover lightbox before returning to the collection.
-    // Mirrors the lightbox render condition; a stale flag must not eat the press.
+    // Android hardware back closes the options sheet, lyrics mode, or cover lightbox before returning.
     const viewBack = (): boolean => {
+        if (moreSheetOpen) {
+            if (moreSubView === 'timer') {
+                moreSubView = 'main';
+            } else {
+                moreSheetOpen = false;
+            }
+            return true;
+        }
+        if (!wide.current && mobileMode === 'lyrics') {
+            mobileMode = 'music';
+            return true;
+        }
         if (!coverLightboxOpen) return false;
         coverLightboxOpen = false;
         return Boolean(backdropUrl);
     };
     appStore.registerViewBack(viewBack);
     onDestroy(() => appStore.clearViewBack(viewBack));
+
+    function openMoreSheet() {
+        moreSubView = 'main';
+        morePlaylistsOpen = false;
+        if (appStore.sleepTimerMode === 'track') {
+            pendingTimerMode = 'track';
+        } else if (appStore.sleepTimerMode !== 'off') {
+            pendingTimerMode = 'minutes';
+            const n = Number(appStore.sleepTimerMode);
+            if (Number.isFinite(n) && n >= 5) pendingTimerMin = Math.min(120, Math.round(n));
+        } else {
+            pendingTimerMode = 'minutes';
+        }
+        moreSheetOpen = true;
+    }
+
+    function confirmSleepTimer() {
+        if (pendingTimerMode === 'track') {
+            appStore.setSleepTimer('track');
+        } else {
+            appStore.setSleepTimer(`${pendingTimerMin}`);
+        }
+        moreSheetOpen = false;
+    }
+
+    function onHeroCoverClick(e: MouseEvent) {
+        if (!wide.current) {
+            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            tapX = `${(((e.clientX - rect.left) / Math.max(1, rect.width)) * 100).toFixed(1)}%`;
+            tapY = `${(((e.clientY - rect.top) / Math.max(1, rect.height)) * 100).toFixed(1)}%`;
+            void appStore.togglePlayPause();
+            return;
+        }
+        if (backdropUrl) coverLightboxOpen = true;
+    }
+
+    async function copyTrackInfo() {
+        if (!track) return;
+        const info = `${track.title || track.fileName} — ${formatTrackArtist(track)}${
+            track.albumTitle ? ` (${track.albumTitle})` : ''
+        }`;
+        moreSheetOpen = false;
+        try {
+            await navigator.clipboard.writeText(info);
+            appStore.showToast('Título y artista copiados');
+        } catch {
+            appStore.showToast('Portapapeles no disponible');
+        }
+    }
 
     $effect(() => {
         if (coverLightboxOpen) {
@@ -147,36 +220,59 @@
     // opacity 0 and translate are baked into the new-state screenshot.
     const enterAnimates = !appStore.viewTransitionActive;
 
-    // Music energy: backend RMS (~4Hz) is eased at 60fps into --np-energy on the shell.
-    // Plain local + direct DOM write, so loudness never re-renders Svelte state.
+    // Music energy: backend RMS & 3 frequency bands eased at 60fps into CSS vars on the shell.
+    // Plain locals + direct DOM writes, so loudness never re-renders Svelte state.
     let energy = 0;
+    let eLow = 0;
+    let eMid = 0;
+    let eHigh = 0;
 
     $effect(() => {
         const playing = isPlaying; // dependency: re-arm on play/pause transitions
-        let lastWritten = energy;
+        let lastWritten = -1;
         let lastTs = performance.now();
         let raf = 0;
+
+        const easeBand = (cur: number, target: number, dt: number, attack: number, release: number) => {
+            const tau = target > cur ? attack : release;
+            let next = cur + (target - cur) * (1 - Math.exp(-dt / tau));
+            if (Math.abs(target - next) < 0.002) next = target;
+            return next;
+        };
 
         const frame = (now: number) => {
             const dt = Math.min(64, now - lastTs); // clamp after stalls/tab switches
             lastTs = now;
-            const target = playing ? Math.min(1, appStore.playback.level * 2.5) : 0;
+            const target = playing ? Math.min(1, appStore.playback.level * 2.6) : 0;
+            const tLow = playing ? Math.min(1, Math.pow(appStore.playback.levelLow * 3.8, 0.85)) : 0;
+            const tMid = playing ? Math.min(1, Math.pow(appStore.playback.levelMid * 4.2, 0.85)) : 0;
+            const tHigh = playing ? Math.min(1, Math.pow(appStore.playback.levelHigh * 5.2, 0.85)) : 0;
 
             if (reduceMotion.current) {
-                energy = playing ? 0.55 : 0; // static: a fixed glow, no pulse
+                energy = playing ? 0.55 : 0;
+                eLow = playing ? 0.5 : 0;
+                eMid = playing ? 0.45 : 0;
+                eHigh = playing ? 0.4 : 0;
             } else {
-                const tau = target > energy ? 120 : 400; // attack ~120ms, release ~400ms
-                energy += (target - energy) * (1 - Math.exp(-dt / tau));
-                if (Math.abs(target - energy) < 0.001) energy = target; // settle, stop writing
+                energy = easeBand(energy, target, dt, 100, 360);
+                eLow = easeBand(eLow, tLow, dt, 55, 220);
+                eMid = easeBand(eMid, tMid, dt, 65, 240);
+                eHigh = easeBand(eHigh, tHigh, dt, 50, 200);
             }
 
-            if (shellEl && energy !== lastWritten) {
-                lastWritten = energy;
+            const sig = Math.round((energy + eLow + eMid + eHigh) * 500);
+            if (shellEl && sig !== lastWritten) {
+                lastWritten = sig;
                 shellEl.style.setProperty('--np-energy', energy.toFixed(3));
+                shellEl.style.setProperty('--e-low', eLow.toFixed(3));
+                shellEl.style.setProperty('--e-mid', eMid.toFixed(3));
+                shellEl.style.setProperty('--e-high', eHigh.toFixed(3));
             }
-            // Keep animating while playing, or while the pause tail is still visible.
-            if (playing || energy > 0) raf = requestAnimationFrame(frame);
-            else raf = 0;
+            if (playing || energy > 0 || eLow > 0 || eMid > 0 || eHigh > 0) {
+                raf = requestAnimationFrame(frame);
+            } else {
+                raf = 0;
+            }
         };
 
         raf = requestAnimationFrame(frame);
@@ -197,27 +293,18 @@
         upNext = false;
     });
 
-    // Narrow layout: openNowPlaying('lyrics' | 'artist') scrolls to that section.
-    let sectionEls = $state<Partial<Record<Section, HTMLElement>>>({});
-
-    function scrollToSection(id: Section, smooth = true) {
-        sectionEls[id]?.scrollIntoView({
-            block: 'start',
-            behavior: smooth && !reduceMotion.current ? 'smooth' : 'auto',
-        });
-    }
-
-    let firstScroll = true;
     $effect(() => {
         if (wide.current) return;
-        scrollToSection(currentTab, !firstScroll);
-        firstScroll = false;
+        if (appStore.nowPlayingTab === 'lyrics') mobileMode = 'lyrics';
+        else if (appStore.nowPlayingTab === 'cover') mobileMode = 'music';
     });
 
     function selectSection(id: NowPlayingTab) {
         appStore.nowPlayingTab = id;
         upNext = false;
-        if (!wide.current) scrollToSection(id);
+        if (!wide.current) {
+            mobileMode = id === 'lyrics' ? 'lyrics' : 'music';
+        }
     }
 
     function selectPane(id: PaneTab) {
@@ -279,6 +366,11 @@
     let upNextStart = $derived((appStore.playback.queueIndex ?? -1) + 1);
     let upNextTracks = $derived(
         appStore.playback.queue.slice(upNextStart, upNextStart + UP_NEXT_LIMIT),
+    );
+    let progressRatio = $derived(
+        appStore.playback.durationMs > 0
+            ? Math.max(0, Math.min(1, appStore.playback.positionMs / appStore.playback.durationMs))
+            : 0,
     );
 </script>
 
@@ -357,7 +449,7 @@
     class:wide={wide.current}
     bind:this={shellEl}
 >
-    <!-- Backdrop modes: blurred cover (a tiny blurred tile scaled up), ambient gradient, minimal solid -->
+    <!-- Backdrop modes: blurred cover, ambient gradient, minimal solid + live 3-band reactive bloom -->
     <div class="backdrop-layer" aria-hidden="true">
         {#if appStore.nowPlayingBackdrop === 'blurred'}
             <div class="backdrop-base"></div>
@@ -370,6 +462,14 @@
         {:else}
             <div class="backdrop-solid"></div>
         {/if}
+
+        {#if appStore.nowPlayingBackdrop !== 'solid'}
+            <div class="np-bloom-stage" class:live={isPlaying}>
+                <span class="band-orb orb-low"></span>
+                <span class="band-orb orb-mid"></span>
+                <span class="band-orb orb-high"></span>
+            </div>
+        {/if}
     </div>
 
     <header class="np-topbar" class:android-ua={isAndroidUA}>
@@ -379,28 +479,49 @@
             aria-label="Volver"
             onclick={onBack}
         >
-            <ArrowLeft size={18} />
+            {#if !wide.current}
+                <ChevronDown size={22} />
+            {:else}
+                <ArrowLeft size={18} />
+            {/if}
         </button>
 
         {#if !wide.current && track}
-            <div class="np-context">
-                <span class="np-context-label">Reproduciendo</span>
-                <button
-                    class="np-context-name truncate np-link"
-                    title="Ir al álbum"
-                    onclick={() => appStore.goToAlbum(track.albumKey)}
-                    >{track.albumTitle || 'Álbum desconocido'}</button
-                >
+            <div class="mode-pill-wrap">
+                <div class="mode-pill" data-mode={mobileMode} role="tablist" aria-label="Modo de vista">
+                    <span class="mode-pill-thumb" aria-hidden="true"></span>
+                    <button
+                        class="mode-pill-btn"
+                        class:active={mobileMode === 'music'}
+                        role="tab"
+                        aria-selected={mobileMode === 'music'}
+                        onclick={() => (mobileMode = 'music')}
+                    >
+                        Música
+                    </button>
+                    <button
+                        class="mode-pill-btn"
+                        class:active={mobileMode === 'lyrics'}
+                        role="tab"
+                        aria-selected={mobileMode === 'lyrics'}
+                        onclick={() => (mobileMode = 'lyrics')}
+                    >
+                        Letra
+                    </button>
+                </div>
             </div>
         {/if}
 
         <div class="drag-region" data-tauri-drag-region></div>
 
-        <!-- On phones the footer transport hides zone-right, so the timer lives here. -->
-        {#if narrow.current && (track || appStore.sleepTimerMode !== 'off')}
-            <div class="np-timer-slot">
-                <SleepTimerMenu side="bottom" variant="topbar" />
-            </div>
+        {#if !wide.current && track}
+            <button
+                class="square-btn more-btn"
+                aria-label="Más opciones"
+                onclick={openMoreSheet}
+            >
+                <MoreHorizontal size={21} />
+            </button>
         {/if}
 
         {#if !isAndroidUA}
@@ -456,18 +577,48 @@
                         Ir a la colección
                     </button>
                 </div>
+            {:else if !wide.current && mobileMode === 'lyrics'}
+                <section class="mobile-lyrics-stage dp-view-enter">
+                    <div class="ml-header">
+                        <CoverArt
+                            artworkId={track.artworkId}
+                            alt={track.albumTitle || track.title}
+                            size={38}
+                            rounded="sm"
+                        />
+                        <div class="ml-meta">
+                            <div class="ml-title truncate">{track.title || track.fileName}</div>
+                            <div class="ml-sub truncate">
+                                {formatTrackArtist(track)} · {lyricsSourceLabel}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="ml-body">{@render lyricsBlock()}</div>
+                    <div class="ml-footer">
+                        <div class="ml-progress" aria-hidden="true">
+                            <div class="ml-progress-fill" style="transform: scaleX({progressRatio});"></div>
+                        </div>
+                        <button
+                            class="ml-play-btn accent-transition"
+                            aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
+                            onclick={() => void appStore.togglePlayPause()}
+                        >
+                            <PlayGlyph playing={isPlaying} size={22} />
+                        </button>
+                    </div>
+                </section>
             {:else}
-                <section class="np-hero" bind:this={sectionEls.cover}>
+                <section class="np-hero">
                     <div class="hero-inner">
-                        <div class="cover-stage">
+                        <div class="cover-stage" class:paused={!isPlaying && !wide.current}>
                             <div class="cover-glow" aria-hidden="true"></div>
                             <button
                                 class="hero-cover"
-                                title="Ver portada completa" aria-label="Ver portada completa"
+                                style="--tap-x: {tapX}; --tap-y: {tapY};"
+                                title={wide.current ? 'Ver portada completa' : isPlaying ? 'Pausar' : 'Reproducir'}
+                                aria-label={wide.current ? 'Ver portada completa' : isPlaying ? 'Pausar' : 'Reproducir'}
                                 bind:this={coverBtnEl}
-                                onclick={() => {
-                                    if (backdropUrl) coverLightboxOpen = true;
-                                }}
+                                onclick={onHeroCoverClick}
                             >
                                 {#key track.id}
                                     <div
@@ -490,6 +641,13 @@
                                         </div>
                                     </div>
                                 {/key}
+                                {#if !wide.current}
+                                    <span class="cover-wipe" aria-hidden="true">
+                                        <span class="cover-wipe-pill">
+                                            <PlayGlyph playing={false} size={28} />
+                                        </span>
+                                    </span>
+                                {/if}
                             </button>
                             <div class="cover-reflection" aria-hidden="true">
                                 {#if backdropUrl}
@@ -498,78 +656,98 @@
                             </div>
                         </div>
 
-                        <div class="hero-meta">
-                            <h1 class="sc-title" title={track.title || track.fileName}
-                                >{track.title || track.fileName}</h1
-                            >
-                            <div class="sc-artist-row">
-                                <PlayingBars paused={!isPlaying} size="md" energy />
-                                <span class="sc-artist">
-                                    {#if artistNames.length > 0}
-                                        {#each artistNames as name, i (name)}
-                                            <button
-                                                class="np-link"
-                                                title={`Ir a ${name}`}
-                                                onclick={() => appStore.goToArtist(name)}
-                                                >{name}</button
-                                            >{i < artistNames.length - 1 ? ', ' : ''}
-                                        {/each}
-                                    {:else}
-                                        {formatTrackArtist(track)}
-                                    {/if}
-                                </span>
-                            </div>
-                            <div class="sc-album">
-                                <button
-                                    class="np-link"
-                                    title="Ir al álbum"
-                                    onclick={() => appStore.goToAlbum(track.albumKey)}
-                                    >{track.albumTitle || 'Álbum desconocido'}</button
+                        <div class="hero-meta-row">
+                            <div class="hero-meta">
+                                <h1 class="sc-title" title={track.title || track.fileName}
+                                    >{track.title || track.fileName}</h1
                                 >
-                                {#if track.year > 0}
-                                    <span class="tabular-num">{track.year}</span>
-                                {/if}
-                                {#if audioQualityLabel(track)}
-                                    <span class="sc-quality tabular-num">{audioQualityLabel(track)}</span>
-                                {/if}
+                                <div class="sc-artist-row">
+                                    <PlayingBars paused={!isPlaying} size="md" energy />
+                                    <span class="sc-artist">
+                                        {#if artistNames.length > 0}
+                                            {#each artistNames as name, i (name)}
+                                                <button
+                                                    class="np-link"
+                                                    title={`Ir a ${name}`}
+                                                    onclick={() => appStore.goToArtist(name)}
+                                                    >{name}</button
+                                                >{i < artistNames.length - 1 ? ', ' : ''}
+                                            {/each}
+                                        {:else}
+                                            {formatTrackArtist(track)}
+                                        {/if}
+                                    </span>
+                                </div>
+                                <div class="sc-album">
+                                    <button
+                                        class="np-link"
+                                        title="Ir al álbum"
+                                        onclick={() => appStore.goToAlbum(track.albumKey)}
+                                        >{track.albumTitle || 'Álbum desconocido'}</button
+                                    >
+                                    {#if track.year > 0}
+                                        <span class="tabular-num">{track.year}</span>
+                                    {/if}
+                                    {#if audioQualityLabel(track)}
+                                        <span class="sc-quality tabular-num">{audioQualityLabel(track)}</span>
+                                    {/if}
+                                </div>
                             </div>
+
+                            {#if !wide.current}
+                                <button
+                                    class="love-btn mobile-inline-love"
+                                    class:loved={appStore.trackLove(track) === 1}
+                                    aria-label="Me gusta"
+                                    title="Me gusta"
+                                    aria-pressed={appStore.trackLove(track) === 1}
+                                    onclick={() => void appStore.toggleTrackLove(track)}
+                                >
+                                    <Heart
+                                        size={24}
+                                        fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'}
+                                    />
+                                </button>
+                            {/if}
                         </div>
 
-                        <div class="sc-actions">
-                            <div class="sc-rating" role="group" aria-label="Calificación">
-                                {#each [1, 2, 3, 4, 5] as star (star)}
-                                    <button
-                                        class="star-btn"
-                                        aria-label={`Calificar con ${star} de 5 estrellas`}
-                                        onclick={(e) => rateTrack(e, star)}
-                                    >
-                                        <span class="star-glyph">
-                                            <Star size={18} />
-                                            <span
-                                                class="star-full"
-                                                style="width:{starFill(star)}%"
-                                                aria-hidden="true"
-                                            >
-                                                <Star size={18} fill="currentColor" />
+                        {#if wide.current}
+                            <div class="sc-actions">
+                                <div class="sc-rating" role="group" aria-label="Calificación">
+                                    {#each [1, 2, 3, 4, 5] as star (star)}
+                                        <button
+                                            class="star-btn"
+                                            aria-label={`Calificar con ${star} de 5 estrellas`}
+                                            onclick={(e) => rateTrack(e, star)}
+                                        >
+                                            <span class="star-glyph">
+                                                <Star size={18} />
+                                                <span
+                                                    class="star-full"
+                                                    style="width:{starFill(star)}%"
+                                                    aria-hidden="true"
+                                                >
+                                                    <Star size={18} fill="currentColor" />
+                                                </span>
                                             </span>
-                                        </span>
-                                    </button>
-                                {/each}
+                                        </button>
+                                    {/each}
+                                </div>
+                                <button
+                                    class="love-btn"
+                                    class:loved={appStore.trackLove(track) === 1}
+                                    aria-label="Me gusta"
+                                    title="Me gusta"
+                                    aria-pressed={appStore.trackLove(track) === 1}
+                                    onclick={() => void appStore.toggleTrackLove(track)}
+                                >
+                                    <Heart
+                                        size={22}
+                                        fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'}
+                                    />
+                                </button>
                             </div>
-                            <button
-                                class="love-btn"
-                                class:loved={appStore.trackLove(track) === 1}
-                                aria-label="Me gusta"
-                                title="Me gusta"
-                                aria-pressed={appStore.trackLove(track) === 1}
-                                onclick={() => void appStore.toggleTrackLove(track)}
-                            >
-                                <Heart
-                                    size={22}
-                                    fill={appStore.trackLove(track) === 1 ? 'currentColor' : 'none'}
-                                />
-                            </button>
-                        </div>
+                        {/if}
 
                         <div class="np-transport">
                             <PlaybackBar mode="now-playing" />
@@ -606,38 +784,9 @@
                         </div>
                     </aside>
                 {:else}
-                    <section class="np-section">
+                    <section class="np-section artist-scroll-card">
                         <div class="section-head">
-                            <h2>A continuación</h2>
-                            <button
-                                class="text-btn"
-                                onclick={() => {
-                                    appStore.queueDrawerOpen = true;
-                                }}
-                            >
-                                Ver cola
-                            </button>
-                        </div>
-                        {#if upNextTracks.length === 0}
-                            <p class="up-next-empty">No hay nada en cola después de esta canción.</p>
-                        {:else}
-                            <div class="up-next">
-                                {#each upNextTracks.slice(0, UP_NEXT_NARROW) as t, j (`${t.id}-${upNextStart + j}`)}
-                                    {@render upRow(t, upNextStart + j)}
-                                {/each}
-                            </div>
-                        {/if}
-                    </section>
-                    <section class="np-section" bind:this={sectionEls.lyrics}>
-                        <div class="section-head">
-                            <h2>Letra</h2>
-                            <span class="pane-note">{lyricsSourceLabel}</span>
-                        </div>
-                        <div class="lyrics-box">{@render lyricsBlock()}</div>
-                    </section>
-                    <section class="np-section" bind:this={sectionEls.artist}>
-                        <div class="section-head">
-                            <h2>Artista</h2>
+                            <h2>Acerca del artista</h2>
                         </div>
                         {@render artistBlock()}
                     </section>
@@ -645,8 +794,195 @@
             {/if}
         </main>
 
+        {#if !wide.current && track}
+            <div class="mobile-queue-bar">
+                <button
+                    class="mobile-queue-pill"
+                    onclick={() => {
+                        appStore.queueDrawerOpen = true;
+                    }}
+                >
+                    <ListMusic size={17} />
+                    <span>A continuación</span>
+                    {#if upNextTracks.length > 0}
+                        <span class="mq-count tabular-num">{upNextTracks.length}</span>
+                    {/if}
+                </button>
+            </div>
+        {/if}
+
         <QueueDrawer />
     </div>
+
+    {#if moreSheetOpen && track}
+        <div
+            class="more-backdrop"
+            role="presentation"
+            onclick={() => {
+                moreSheetOpen = false;
+            }}
+        >
+            <div
+                class="more-sheet"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Opciones de reproducción"
+                tabindex="-1"
+                onclick={(e) => e.stopPropagation()}
+                onkeydown={(e) => {
+                    if (e.key === 'Escape') moreSheetOpen = false;
+                }}
+            >
+                {#if moreSubView === 'main'}
+                    <div class="more-head">
+                        <span>Opciones</span>
+                        <button
+                            class="more-close"
+                            aria-label="Cerrar opciones"
+                            onclick={() => {
+                                moreSheetOpen = false;
+                            }}
+                        >
+                            <X size={18} />
+                        </button>
+                    </div>
+
+                    <button
+                        class="more-row"
+                        onclick={() => {
+                            moreSheetOpen = false;
+                            appStore.eqModalOpen = true;
+                        }}
+                    >
+                        <span class="more-row-left"><SlidersHorizontal size={17} /><span>Ecualizador</span></span>
+                        <span class="more-row-val">{appStore.equalizer.enabled ? appStore.equalizer.preset : 'Apagado'}</span>
+                    </button>
+
+                    <button
+                        class="more-row"
+                        onclick={() => {
+                            moreSubView = 'timer';
+                        }}
+                    >
+                        <span class="more-row-left"><Timer size={17} /><span>Temporizador</span></span>
+                        <span class="more-row-val tabular-num">{appStore.sleepTimerBadge ?? 'Apagado'}</span>
+                    </button>
+
+                    <button
+                        class="more-row"
+                        onclick={() => {
+                            morePlaylistsOpen = !morePlaylistsOpen;
+                        }}
+                    >
+                        <span class="more-row-left"><ListPlus size={17} /><span>Guardar en playlist</span></span>
+                        <span class="more-row-val tabular-num">{appStore.customPlaylists.length}</span>
+                    </button>
+
+                    {#if morePlaylistsOpen}
+                        <div class="more-sublist">
+                            {#if appStore.customPlaylists.length === 0}
+                                <div class="more-empty">Todavía no hay playlists</div>
+                            {:else}
+                                {#each appStore.customPlaylists as pl (pl.id)}
+                                    <button
+                                        class="more-subrow truncate"
+                                        onclick={() => {
+                                            void appStore.addTrackToCustomPlaylist(pl.id, track.id);
+                                            moreSheetOpen = false;
+                                            appStore.showToast(`Guardada en "${pl.name}"`);
+                                        }}
+                                    >
+                                        + {pl.name}
+                                    </button>
+                                {/each}
+                            {/if}
+                        </div>
+                    {/if}
+
+                    <button class="more-row" onclick={() => void copyTrackInfo()}>
+                        <span class="more-row-left"><Copy size={17} /><span>Copiar título y artista</span></span>
+                    </button>
+                {:else}
+                    <div class="more-head">
+                        <button
+                            class="more-back"
+                            onclick={() => {
+                                moreSubView = 'main';
+                            }}
+                        >
+                            <ArrowLeft size={16} />
+                            <span>Volver</span>
+                        </button>
+                        <span>Temporizador</span>
+                        <span class="more-spacer"></span>
+                    </div>
+
+                    <div class="timer-display tabular-num">
+                        {pendingTimerMode === 'track' ? 'Fin de canción' : `${pendingTimerMin} min`}
+                    </div>
+
+                    <div class="timer-slider-wrap">
+                        <input
+                            type="range"
+                            min="5"
+                            max="120"
+                            step="5"
+                            value={pendingTimerMin}
+                            aria-label="Minutos del temporizador"
+                            oninput={(e) => {
+                                pendingTimerMode = 'minutes';
+                                pendingTimerMin = Number(e.currentTarget.value);
+                            }}
+                        />
+                        <div class="timer-ticks tabular-num">
+                            <span>5 min</span>
+                            <span>60 min</span>
+                            <span>120 min</span>
+                        </div>
+                    </div>
+
+                    <div class="timer-presets">
+                        {#each [15, 25, 45] as m (m)}
+                            <button
+                                class="timer-chip"
+                                class:selected={pendingTimerMode === 'minutes' && pendingTimerMin === m}
+                                onclick={() => {
+                                    pendingTimerMode = 'minutes';
+                                    pendingTimerMin = m;
+                                }}
+                            >
+                                {m} min
+                            </button>
+                        {/each}
+                        <button
+                            class="timer-chip"
+                            class:selected={pendingTimerMode === 'track'}
+                            onclick={() => {
+                                pendingTimerMode = 'track';
+                            }}
+                        >
+                            Fin canción
+                        </button>
+                    </div>
+
+                    <div class="timer-actions">
+                        <button
+                            class="timer-btn-ghost"
+                            onclick={() => {
+                                appStore.setSleepTimer('off');
+                                moreSheetOpen = false;
+                            }}
+                        >
+                            Apagar
+                        </button>
+                        <button class="timer-btn-primary" onclick={confirmSleepTimer}>
+                            Activar
+                        </button>
+                    </div>
+                {/if}
+            </div>
+        </div>
+    {/if}
 
     {#if coverLightboxOpen && backdropUrl}
         <div
@@ -681,6 +1017,9 @@
         overflow: hidden;
         background: var(--bg-primary);
         --np-energy: 0;
+        --e-low: 0;
+        --e-mid: 0;
+        --e-high: 0;
     }
 
     /* Backdrop */
@@ -738,6 +1077,64 @@
         background: var(--bg-primary);
     }
 
+    /* Live 3-band reactive bloom (lows / mids / highs): fades into pure #000 at bottom */
+    .np-bloom-stage {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        opacity: 0.32;
+        mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.78) 50%, transparent 86%);
+        -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.78) 50%, transparent 86%);
+        transition: opacity 420ms var(--ease-out-soft);
+    }
+
+    .np-bloom-stage.live {
+        opacity: 1;
+    }
+
+    .band-orb {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(56px);
+        will-change: transform, opacity;
+    }
+
+    .orb-low {
+        width: min(74vw, 340px);
+        height: min(74vw, 340px);
+        top: -6%;
+        left: -14%;
+        background: radial-gradient(circle, var(--bloom-low), transparent 72%);
+        opacity: calc(0.24 + var(--e-low) * 0.72);
+        transform: scale(calc(0.84 + var(--e-low) * 0.56));
+    }
+
+    .orb-mid {
+        width: min(64vw, 300px);
+        height: min(64vw, 300px);
+        top: 14%;
+        right: -14%;
+        background: radial-gradient(circle, var(--bloom-mid), transparent 72%);
+        opacity: calc(0.2 + var(--e-mid) * 0.68);
+        transform: scale(calc(0.86 + var(--e-mid) * 0.5));
+    }
+
+    .orb-high {
+        width: min(52vw, 240px);
+        height: min(52vw, 240px);
+        top: 2%;
+        left: 30%;
+        background: radial-gradient(circle, var(--bloom-high), transparent 72%);
+        opacity: calc(0.16 + var(--e-high) * 0.66);
+        transform: scale(calc(0.82 + var(--e-high) * 0.52));
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .np-bloom-stage {
+            display: none;
+        }
+    }
+
     /* Top bar */
     .np-topbar {
         position: relative;
@@ -779,13 +1176,6 @@
         flex: 1;
     }
 
-    .np-timer-slot {
-        display: flex;
-        align-items: center;
-        flex-shrink: 0;
-        padding-right: 4px;
-    }
-
     .square-btn {
         width: 46px;
         height: var(--titlebar-height);
@@ -804,30 +1194,6 @@
     .square-btn.close:hover {
         background: var(--color-danger);
         color: var(--color-on-danger);
-    }
-
-    /* Narrow top bar: centred context line, balanced against the back button. */
-    .np-context {
-        flex: 1;
-        min-width: 0;
-        margin-right: 44px;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        text-align: center;
-        line-height: 1.3;
-    }
-
-    .np-context-label {
-        font-size: 12px;
-        color: var(--text-secondary);
-    }
-
-    .np-context-name {
-        max-width: 100%;
-        font-size: 13.5px;
-        font-weight: 500;
-        color: var(--text-primary);
     }
 
     /* Tabs: text labels over a sliding accent underline */
@@ -1368,43 +1734,11 @@
         border-bottom: 1px solid var(--border-subtle);
     }
 
-    .text-btn {
-        min-height: 44px;
-        padding: 0 4px;
-        font-size: 13.5px;
-        font-weight: 500;
-        color: var(--text-secondary);
-        transition: color var(--dur-fast) var(--ease-out-quart);
-    }
-
-    .text-btn:hover {
-        color: var(--text-primary);
-    }
-
-    .np-section .up-next {
-        height: auto;
-        overflow: visible;
-        padding-right: 0;
-    }
-
-    .np-section .up-row {
-        min-height: 56px;
-    }
-
-    .np-section .up-next-empty {
-        padding-top: 8px;
-    }
-
     .section-head h2 {
         font-size: 20px;
         font-weight: 600;
         letter-spacing: -0.01em;
         color: var(--text-primary);
-    }
-
-    /* In-page lyrics: short window; the first line starts at the top, later ones settle in the centre. */
-    .lyrics-box {
-        height: min(44vh, 360px);
     }
 
     /* Lightbox */
@@ -1427,12 +1761,417 @@
         box-shadow: var(--shadow-lg);
     }
 
+    .mode-pill-wrap {
+        flex: 1;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-width: 0;
+    }
+
+    .mode-pill {
+        position: relative;
+        display: inline-grid;
+        grid-template-columns: 1fr 1fr;
+        padding: 3px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+        border: 1px solid var(--border-subtle);
+    }
+
+    .mode-pill-thumb {
+        position: absolute;
+        top: 3px;
+        bottom: 3px;
+        left: 3px;
+        width: calc(50% - 3px);
+        border-radius: 999px;
+        background: var(--accent-color);
+        transition: transform 240ms var(--spring);
+        z-index: 0;
+    }
+
+    .mode-pill[data-mode='lyrics'] .mode-pill-thumb {
+        transform: translateX(100%);
+    }
+
+    .mode-pill-btn {
+        position: relative;
+        z-index: 1;
+        height: 32px;
+        padding: 0 18px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-secondary);
+        transition: color var(--dur-fast) ease;
+    }
+
+    .mode-pill-btn.active {
+        color: var(--color-on-accent);
+    }
+
+    .hero-meta-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        min-width: 0;
+    }
+
+    .hero-meta-row .hero-meta {
+        flex: 1;
+    }
+
+    .mobile-inline-love {
+        flex-shrink: 0;
+        width: 48px;
+        height: 48px;
+    }
+
+    .cover-stage.paused .hero-cover {
+        transform: scale(0.95);
+    }
+
+    .cover-stage.paused .cover-reflection {
+        opacity: 0.08;
+    }
+
+    .cover-wipe {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: rgba(0, 0, 0, 0.52);
+        border-radius: inherit;
+        clip-path: circle(0% at var(--tap-x, 50%) var(--tap-y, 50%));
+        transition: clip-path 280ms var(--ease-out-quart);
+        pointer-events: none;
+    }
+
+    .cover-stage.paused .cover-wipe {
+        clip-path: circle(150% at var(--tap-x, 50%) var(--tap-y, 50%));
+    }
+
+    .cover-wipe-pill {
+        width: 64px;
+        height: 64px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+        box-shadow: var(--shadow-lg);
+    }
+
+    /* Full-stage mobile Lyrics mode */
+    .mobile-lyrics-stage {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        padding: 4px 20px calc(74px + var(--safe-bottom));
+        min-height: 0;
+    }
+
+    .ml-header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--border-subtle);
+        flex-shrink: 0;
+    }
+
+    .ml-meta {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .ml-title {
+        font-size: 14.5px;
+        font-weight: 600;
+        color: var(--text-primary);
+    }
+
+    .ml-sub {
+        font-size: 12.5px;
+        color: var(--text-secondary);
+    }
+
+    .ml-body {
+        flex: 1;
+        min-height: 0;
+        padding: 10px 0;
+    }
+
+    .ml-footer {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding-top: 8px;
+        flex-shrink: 0;
+    }
+
+    .ml-progress {
+        flex: 1;
+        height: 3px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--text-primary) 16%, transparent);
+        overflow: hidden;
+    }
+
+    .ml-progress-fill {
+        width: 100%;
+        height: 100%;
+        background: var(--accent-color);
+        transform-origin: left center;
+        will-change: transform;
+    }
+
+    .ml-play-btn {
+        width: 48px;
+        height: 48px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+        box-shadow: var(--shadow-md);
+        flex-shrink: 0;
+    }
+
+    /* Clean floating "A continuación" pill on mobile — no harsh black slab cutting off Artist scroll */
+    .mobile-queue-bar {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        padding: 8px 16px calc(12px + var(--safe-bottom));
+        display: flex;
+        justify-content: center;
+        pointer-events: none;
+        z-index: 15;
+    }
+
+    .mobile-queue-pill {
+        pointer-events: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 44px;
+        padding: 0 20px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--bg-primary) 82%, var(--text-primary) 10%);
+        border: 1px solid var(--border-strong);
+        color: var(--text-primary);
+        font-size: 13px;
+        font-weight: 600;
+        box-shadow: var(--shadow-md);
+        transition: transform var(--dur-fast) var(--spring), background-color var(--dur-fast) ease;
+    }
+
+    .mobile-queue-pill:active {
+        transform: scale(0.94);
+    }
+
+    .mq-count {
+        font-size: 12px;
+        color: var(--text-secondary);
+        padding-left: 2px;
+    }
+
+    /* Pure-black monochrome options & sleep timer sheet */
+    .more-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 140;
+        background: rgba(0, 0, 0, 0.72);
+        display: flex;
+        align-items: flex-end;
+    }
+
+    .more-sheet {
+        width: 100%;
+        max-height: 82vh;
+        overflow-y: auto;
+        background: var(--bg-primary);
+        border-top: 1px solid var(--border-strong);
+        border-radius: 24px 24px 0 0;
+        padding: 14px 16px calc(18px + var(--safe-bottom));
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        animation: dp-sheet-up 200ms var(--ease-out-quart) both;
+        outline: none;
+    }
+
+    .more-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 4px 10px;
+        border-bottom: 1px solid var(--border-subtle);
+        font-size: 15px;
+        font-weight: 600;
+    }
+
+    .more-close,
+    .more-back {
+        min-width: 44px;
+        height: 44px;
+        border-radius: 999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        color: var(--text-secondary);
+        font-size: 13.5px;
+    }
+
+    .more-spacer {
+        width: 44px;
+    }
+
+    .more-row {
+        width: 100%;
+        min-height: 48px;
+        padding: 0 10px;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 14.5px;
+        color: var(--text-primary);
+    }
+
+    .more-row:active {
+        background: var(--bg-active);
+    }
+
+    .more-row-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        min-width: 0;
+    }
+
+    .more-row-val {
+        font-size: 13px;
+        color: var(--text-secondary);
+        flex-shrink: 0;
+    }
+
+    .more-sublist {
+        display: flex;
+        flex-direction: column;
+        padding: 4px 0 4px 28px;
+        gap: 2px;
+    }
+
+    .more-subrow {
+        min-height: 44px;
+        padding: 0 10px;
+        border-radius: 10px;
+        text-align: left;
+        font-size: 14px;
+        color: var(--text-secondary);
+    }
+
+    .more-empty {
+        padding: 8px 10px;
+        font-size: 13px;
+        color: var(--text-muted);
+    }
+
+    .timer-display {
+        text-align: center;
+        font-size: 36px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        padding: 12px 0 4px;
+        color: var(--text-primary);
+    }
+
+    .timer-slider-wrap {
+        padding: 4px 6px 8px;
+    }
+
+    .timer-slider-wrap input[type='range'] {
+        width: 100%;
+        height: 36px;
+        accent-color: var(--accent-color);
+        cursor: pointer;
+    }
+
+    .timer-ticks {
+        display: flex;
+        justify-content: space-between;
+        font-size: 12px;
+        color: var(--text-muted);
+    }
+
+    .timer-presets {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+        padding: 6px 0 12px;
+    }
+
+    .timer-chip {
+        height: 40px;
+        padding: 0 16px;
+        border-radius: 999px;
+        border: 1px solid var(--border-strong);
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--text-secondary);
+    }
+
+    .timer-chip.selected {
+        background: var(--accent-color);
+        border-color: var(--accent-color);
+        color: var(--color-on-accent);
+        font-weight: 600;
+    }
+
+    .timer-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        padding-top: 4px;
+    }
+
+    .timer-btn-ghost,
+    .timer-btn-primary {
+        height: 48px;
+        border-radius: 999px;
+        font-size: 14px;
+        font-weight: 600;
+    }
+
+    .timer-btn-ghost {
+        border: 1px solid var(--border-strong);
+        color: var(--text-primary);
+    }
+
+    .timer-btn-primary {
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+    }
+
+    .artist-scroll-card {
+        padding-bottom: calc(84px + var(--safe-bottom)) !important;
+    }
+
     @media (max-width: 768px) {
         .np-topbar {
             height: calc(56px + var(--safe-top));
-            padding: var(--safe-top) 4px 0;
+            padding: var(--safe-top) 8px 0;
+            display: grid;
+            grid-template-columns: 44px minmax(0, 1fr) 44px;
             align-items: center;
-            gap: 2px;
+            gap: 4px;
         }
 
         /* The drawer lives inside this z-10 stacking context; lift it so the
@@ -1441,7 +2180,8 @@
             z-index: 30;
         }
 
-        .square-btn.back-btn {
+        .square-btn.back-btn,
+        .square-btn.more-btn {
             width: 44px;
             height: 44px;
             border-radius: 50%;
@@ -1452,26 +2192,6 @@
         .drag-region,
         .win-controls {
             display: none;
-        }
-
-        .np-context {
-            margin-right: 0;
-        }
-
-        .star-btn {
-            width: 40px;
-            height: 44px;
-        }
-
-        .love-btn {
-            width: 44px;
-            height: 44px;
-        }
-    }
-
-    @media (max-width: 380px) {
-        .star-btn {
-            width: 36px;
         }
     }
 </style>

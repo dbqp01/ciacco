@@ -20,7 +20,7 @@ export type NowPlayingBackdropMode = 'blurred' | 'gradient' | 'solid';
 
 export type CoverStyle = 'rounded' | 'square';
 
-export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'track';
+export type SleepTimerMode = 'off' | 'track' | `${number}`;
 
 export type FilterKind = 'peak' | 'lowShelf' | 'highShelf';
 
@@ -167,6 +167,9 @@ export interface PlaybackState {
     isMuted: boolean;
     /** Smoothed output RMS (0..1) for the reactive background. */
     level: number;
+    levelLow?: number;
+    levelMid?: number;
+    levelHigh?: number;
 }
 
 /** Light polling payload: no Track clone/serialization on every tick. */
@@ -177,6 +180,9 @@ export interface PlaybackProgress {
     positionMs: number;
     durationMs: number;
     level: number;
+    levelLow?: number;
+    levelMid?: number;
+    levelHigh?: number;
 }
 
 export interface LyricsLine {

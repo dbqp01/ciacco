@@ -1,7 +1,6 @@
 <script lang="ts">
-    import { onMount, untrack } from 'svelte';
+    import { onMount } from 'svelte';
     import { MediaQuery } from 'svelte/reactivity';
-    import { appStore } from '../stores/app.svelte';
 
     interface Props {
         positionMs: number;
@@ -48,7 +47,8 @@
 
     function refreshCachedColors() {
         if (typeof window === 'undefined') return;
-        const styles = getComputedStyle(document.documentElement);
+        // Read from the canvas' own ancestor so a local --accent-color override wins.
+        const styles = getComputedStyle(containerEl ?? document.documentElement);
         cachedAccent = styles.getPropertyValue('--accent-color').trim() || '#4883e0';
         cachedTrackColor =
             styles.getPropertyValue('--border-strong').trim() || 'rgba(255,255,255,0.13)';
@@ -147,6 +147,14 @@
         onVisibility();
         document.addEventListener('visibilitychange', onVisibility);
 
+        // applyThemeToDom writes the vars, then fires this: the canvas repaints with the
+        // accent that is actually on screen instead of racing the theme effect.
+        const onThemeApplied = () => {
+            refreshCachedColors();
+            drawWave(progressRatio, isPlaying && !reducedMotion);
+        };
+        window.addEventListener('dafhi:theme-applied', onThemeApplied);
+
         let io: IntersectionObserver | null = null;
         if (containerEl && typeof IntersectionObserver !== 'undefined') {
             io = new IntersectionObserver(([entry]) => {
@@ -159,18 +167,8 @@
             ro?.disconnect();
             io?.disconnect();
             document.removeEventListener('visibilitychange', onVisibility);
+            window.removeEventListener('dafhi:theme-applied', onThemeApplied);
         };
-    });
-
-    // Refresh cached CSS vars ONLY when theme, preset, or accent color changes
-    $effect(() => {
-        void appStore.effectiveTheme;
-        void appStore.themePresetId;
-        void appStore.activeAccentColor;
-        refreshCachedColors();
-        untrack(() => {
-            drawWave(progressRatio, isPlaying && !reducedMotion);
-        });
     });
 
     // Static redraw when ratio/hover/drag changes while NOT in the RAF loop
@@ -265,7 +263,7 @@
     class="wavy-flush"
     role="slider"
     tabindex="0"
-    aria-label="Seek playback position"
+    aria-label="Posición de reproducción"
     aria-valuemin={0}
     aria-valuemax={Math.round(durationMs / 1000)}
     aria-valuenow={Math.round(displayPositionMs / 1000)}
@@ -306,5 +304,13 @@
         width: 100%;
         height: 16px;
         display: block;
+    }
+
+    @media (max-width: 768px), (pointer: coarse) {
+        .wavy-flush {
+            height: 40px;
+            margin-top: -12px;
+            margin-bottom: -12px;
+        }
     }
 </style>

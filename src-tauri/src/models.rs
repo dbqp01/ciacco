@@ -158,6 +158,10 @@ pub struct PlaybackState {
     pub is_muted: bool,
     /// Smoothed RMS of the audio actually leaving the mixer (0..1), for reactive UI.
     pub level: f32,
+    /// Per-band smoothed RMS (0..1) for 3-band reactive bloom (lows / mids / highs).
+    pub level_low: f32,
+    pub level_mid: f32,
+    pub level_high: f32,
 }
 
 impl Default for PlaybackState {
@@ -171,6 +175,9 @@ impl Default for PlaybackState {
             volume: 0.75,
             is_muted: false,
             level: 0.0,
+            level_low: 0.0,
+            level_mid: 0.0,
+            level_high: 0.0,
         }
     }
 }
@@ -186,6 +193,9 @@ pub struct PlaybackProgress {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub level: f32,
+    pub level_low: f32,
+    pub level_mid: f32,
+    pub level_high: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

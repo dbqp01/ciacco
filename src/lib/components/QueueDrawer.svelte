@@ -1,6 +1,6 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
-    import { ChevronDown, ChevronUp, ListPlus, Trash2, X } from 'lucide-svelte';
+    import { ChevronDown, ChevronUp, GripVertical, ListPlus, Trash2, X } from 'lucide-svelte';
     import { untrack } from 'svelte';
     import { fade, fly } from 'svelte/transition';
     import { formatDuration, formatTrackArtist } from '../api';
@@ -25,7 +25,37 @@
 
     // "Reproducir todo" queues the whole library; render only the visible rows.
     let listEl = $state<HTMLDivElement | null>(null);
-    const rowHeight = () => (isMobile() ? 56 : 50);
+    const rowHeight = () => (isMobile() ? 60 : 50);
+
+    // Touch/pointer drag-to-reorder on the 6-dot mobile grip handle.
+    let dragIndex = $state<number | null>(null);
+    let dragStartY = 0;
+
+    function onGripPointerDown(e: PointerEvent, idx: number) {
+        e.stopPropagation();
+        dragIndex = idx;
+        dragStartY = e.clientY;
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    }
+
+    function onGripPointerMove(e: PointerEvent) {
+        if (dragIndex === null) return;
+        const step = rowHeight();
+        const delta = e.clientY - dragStartY;
+        if (delta >= step * 0.65 && dragIndex < appStore.playback.queue.length - 1) {
+            appStore.moveQueueItem(dragIndex, dragIndex + 1);
+            dragIndex += 1;
+            dragStartY += step;
+        } else if (delta <= -step * 0.65 && dragIndex > 0) {
+            appStore.moveQueueItem(dragIndex, dragIndex - 1);
+            dragIndex -= 1;
+            dragStartY -= step;
+        }
+    }
+
+    function onGripPointerEnd() {
+        dragIndex = null;
+    }
     const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
         count: 0,
         getScrollElement: () => listEl,
@@ -135,11 +165,22 @@
                     <div
                         class="queue-item"
                         class:current={isCurrent}
+                        class:dragging={dragIndex === i}
                         role="listitem"
                         style="height: {row.size - 2}px; transform: translate3d(0, {row.start}px, 0);"
                         oncontextmenu={(e) =>
                             appStore.openTrackContextMenu(e, track, appStore.playback.queue)}
                     >
+                        <button
+                            class="mobile-grip-btn"
+                            aria-label="Arrastrar para reordenar"
+                            onpointerdown={(e) => onGripPointerDown(e, i)}
+                            onpointermove={onGripPointerMove}
+                            onpointerup={onGripPointerEnd}
+                            onpointercancel={onGripPointerEnd}
+                        >
+                            <GripVertical size={19} />
+                        </button>
                         <button
                             class="item-main"
                             onclick={() => void appStore.playFromQueue(i)}
@@ -160,7 +201,7 @@
                         </button>
                         <div class="item-controls">
                             <button
-                                class="row-btn"
+                                class="row-btn desktop-only"
                                 disabled={i === 0}
                                 title="Subir"
                                 aria-label="Subir canción"
@@ -169,7 +210,7 @@
                                 <ChevronUp size={13} />
                             </button>
                             <button
-                                class="row-btn"
+                                class="row-btn desktop-only"
                                 disabled={i === appStore.playback.queue.length - 1}
                                 title="Bajar"
                                 aria-label="Bajar canción"
@@ -183,7 +224,7 @@
                                 aria-label="Quitar de la cola"
                                 onclick={() => appStore.removeFromQueue(i)}
                             >
-                                <X size={13} />
+                                <X size={16} />
                             </button>
                         </div>
                     </div>
@@ -418,6 +459,10 @@
         color: var(--color-danger);
     }
 
+    .mobile-grip-btn {
+        display: none;
+    }
+
     .queue-mobile-backdrop {
         display: none;
     }
@@ -428,7 +473,7 @@
             position: fixed;
             inset: 0;
             z-index: 120;
-            background: rgba(0, 0, 0, 0.48);
+            background: rgba(0, 0, 0, 0.72);
         }
 
         .queue-drawer {
@@ -438,33 +483,64 @@
             right: 0;
             bottom: 0;
             width: 100%;
-            height: 74vh;
-            max-height: 74vh;
+            height: 78vh;
+            max-height: 78vh;
             z-index: 130;
             border-left: none;
             border-top: 1px solid var(--border-strong);
-            border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-            background: var(--bg-elevated);
+            border-radius: 22px 22px 0 0;
+            background: var(--bg-primary);
             padding-bottom: var(--safe-bottom);
             box-shadow: var(--shadow-lg);
         }
 
         .drawer-header {
             padding: 14px 14px 10px;
+            border-bottom: 1px solid var(--border-subtle);
         }
 
         .icon-btn {
-            width: 40px;
-            height: 40px;
+            width: 44px;
+            height: 44px;
         }
 
         .text-btn {
-            min-height: 36px;
-            padding: 4px 10px;
+            min-height: 44px;
+            padding: 0 12px;
+            font-size: 13px;
         }
 
         .queue-item {
-            min-height: 54px;
+            min-height: 58px;
+            border-radius: 12px;
+        }
+
+        .queue-item.dragging {
+            background: var(--bg-active);
+            box-shadow: var(--shadow-md);
+            z-index: 4;
+        }
+
+        .mobile-grip-btn {
+            display: grid;
+            place-items: center;
+            width: 40px;
+            height: 44px;
+            border-radius: 10px;
+            color: var(--text-muted);
+            touch-action: none;
+            cursor: grab;
+            flex-shrink: 0;
+        }
+
+        .mobile-grip-btn:active {
+            color: var(--text-primary);
+            background: var(--bg-active);
+            cursor: grabbing;
+        }
+
+        .desktop-only {
+            display: none;
         }
 
         .item-controls {
@@ -473,8 +549,9 @@
         }
 
         .row-btn {
-            width: 34px;
-            height: 34px;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
         }
     }
 </style>

@@ -71,6 +71,32 @@ export function formatAlbumArtist(album: Pick<Album, 'albumArtists' | 'artists'>
     return formatArtists(album.albumArtists, album.artists);
 }
 
+/** Strips noisy parentheticals (feat., remaster, deluxe) and clamps overly long titles for compact bars. */
+export function formatCompactTrackTitle(title: string | null | undefined, fallback = ''): string {
+    const raw = (title || fallback).trim();
+    if (!raw) return 'Sin título';
+    const cleaned = raw
+        .replace(/\s*[\(\[]\s*(?:feat\.?|ft\.?|with|featuring|remaster(?:ed)?|deluxe|bonus|explicit|radio edit|version)[^\)\]]*[\)\]]/gi, '')
+        .replace(/\s+(?:feat\.?|ft\.?)\s+.+$/i, '')
+        .trim();
+    const out = cleaned || raw;
+    return out.length > 38 ? `${out.slice(0, 37).trimEnd()}…` : out;
+}
+
+/** Collapses long multi-artist / feat. lists into "Primary · +N más" for compact surfaces. */
+export function formatCompactTrackArtist(track: Pick<Track, 'artists' | 'albumArtists'>): string {
+    const list = (track.artists.length > 0 ? track.artists : track.albumArtists)
+        .flatMap((a) => a.split(/\s*(?:,|&|;|feat\.?|ft\.?|x)\s*/i))
+        .map((s) => s.trim())
+        .filter(Boolean);
+    if (list.length === 0) return 'Artista desconocido';
+    if (list.length === 1) return list[0];
+    if (list.length === 2 && list[0].length + list[1].length <= 28) {
+        return `${list[0]}, ${list[1]}`;
+    }
+    return `${list[0]} · +${list.length - 1} más`;
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
     if (!url) return;
     if (isTauriRuntime()) {

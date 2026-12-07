@@ -13,7 +13,12 @@
         Volume2,
         VolumeX,
     } from 'lucide-svelte';
-    import { formatDuration, formatTrackArtist } from '../api';
+    import {
+        formatCompactTrackArtist,
+        formatCompactTrackTitle,
+        formatDuration,
+        formatTrackArtist,
+    } from '../api';
     import PlayGlyph from './PlayGlyph.svelte';
     import { appStore } from '../stores/app.svelte';
     import CoverArt from './CoverArt.svelte';
@@ -48,7 +53,8 @@
 >
     {#if mode === 'collection' && track}
         <!-- Mobile floating mini bar (<= 768px only); hidden until something plays. -->
-        <div class="mobile-mini-strip">
+        <div class="mobile-mini-strip" class:playing={isPlaying}>
+            <div class="mini-bloom" aria-hidden="true"></div>
             <button
                 class="mini-strip-main"
                 aria-label="Abrir reproducción"
@@ -58,16 +64,16 @@
                     <CoverArt
                         artworkId={track?.artworkId ?? null}
                         alt={track?.albumTitle || track?.title || 'Nada en reproducción'}
-                        size={42}
+                        size={44}
                         rounded="sm"
                     />
                 </div>
                 <div class="mini-meta">
                     <div class="mini-title truncate">
-                        {track ? track.title || track.fileName : 'Nada en reproducción'}
+                        {track ? formatCompactTrackTitle(track.title, track.fileName) : 'Nada en reproducción'}
                     </div>
                     <div class="mini-artist truncate">
-                        {track ? formatTrackArtist(track) : 'Toca una canción para reproducirla'}
+                        {track ? formatCompactTrackArtist(track) : 'Toca una canción para reproducirla'}
                     </div>
                 </div>
             </button>
@@ -86,9 +92,8 @@
                     disabled={!track}
                     onclick={() => void appStore.nextTrack(true)}
                 >
-                    <SkipForward size={20} fill="currentColor" />
+                    <SkipForward size={23} fill="currentColor" />
                 </button>
-                <SleepTimerMenu side="top" variant="topbar" />
             </div>
             <div class="mini-progress-track" aria-hidden="true">
                 <div class="mini-progress-fill" style="transform: scaleX({progressRatio});"></div>
@@ -168,27 +173,27 @@
                         aria-pressed={appStore.playback.isShuffled}
                         onclick={() => appStore.toggleShuffle()}
                     >
-                        <Shuffle size={mode === 'now-playing' ? 20 : 16} />
+                        <Shuffle size={mode === 'now-playing' ? 23 : 16} />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
                         <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
-                            Shuffle
+                            Aleatorio
                         </Tooltip.Content>
                     </Tooltip.Portal>
                 </Tooltip.Root>
 
                 <Tooltip.Root>
                     <Tooltip.Trigger
-                        class="ctrl-btn"
+                        class="ctrl-btn skip-btn"
                         aria-label="Anterior"
                         disabled={!track}
                         onclick={() => void appStore.prevTrack()}
                     >
-                        <SkipBack size={mode === 'now-playing' ? 23 : 18} fill="currentColor" />
+                        <SkipBack size={mode === 'now-playing' ? 30 : 18} fill="currentColor" />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
                         <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
-                            Previous (Ctrl+←)
+                            Anterior (Ctrl+←)
                         </Tooltip.Content>
                     </Tooltip.Portal>
                 </Tooltip.Root>
@@ -199,21 +204,21 @@
                     disabled={!track}
                     onclick={() => void appStore.togglePlayPause()}
                 >
-                    <PlayGlyph playing={isPlaying} size={mode === 'now-playing' ? 26 : 22} />
+                    <PlayGlyph playing={isPlaying} size={mode === 'now-playing' ? 31 : 22} />
                 </button>
 
                 <Tooltip.Root>
                     <Tooltip.Trigger
-                        class="ctrl-btn"
+                        class="ctrl-btn skip-btn"
                         aria-label="Siguiente"
                         disabled={!track}
                         onclick={() => void appStore.nextTrack(true)}
                     >
-                        <SkipForward size={mode === 'now-playing' ? 23 : 18} fill="currentColor" />
+                        <SkipForward size={mode === 'now-playing' ? 30 : 18} fill="currentColor" />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
                         <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
-                            Next (Ctrl+→)
+                            Siguiente (Ctrl+→)
                         </Tooltip.Content>
                     </Tooltip.Portal>
                 </Tooltip.Root>
@@ -225,14 +230,14 @@
                         onclick={() => appStore.cycleLoopMode()}
                     >
                         {#if appStore.playback.loopMode === 'one'}
-                            <Repeat1 size={mode === 'now-playing' ? 20 : 16} />
+                            <Repeat1 size={mode === 'now-playing' ? 23 : 16} />
                         {:else}
-                            <Repeat size={mode === 'now-playing' ? 20 : 16} />
+                            <Repeat size={mode === 'now-playing' ? 23 : 16} />
                         {/if}
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
                         <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
-                            Repeat: {appStore.playback.loopMode}
+                            Repetir: {appStore.playback.loopMode === 'none' ? 'no' : appStore.playback.loopMode === 'one' ? 'una' : 'todo'}
                         </Tooltip.Content>
                     </Tooltip.Portal>
                 </Tooltip.Root>
@@ -272,7 +277,7 @@
                 </Tooltip.Trigger>
                 <Tooltip.Portal>
                     <Tooltip.Content class="dafhi-tooltip" side="top" sideOffset={8}>
-                        Playback queue
+                        Cola de reproducción
                     </Tooltip.Content>
                 </Tooltip.Portal>
             </Tooltip.Root>
@@ -708,12 +713,12 @@
     }
 
     @media (max-width: 768px) {
-        /* Flat strip that shares the bottom nav's surface, instead of a floating pill. */
+        /* Floating glass capsule that inherits the live album bloom above the bottom nav. */
         .playback-pane.mode-collection {
             height: var(--mobile-mini-bar-height);
-            padding: 0 12px;
-            background: var(--bg-footer);
-            border-top: 1px solid var(--border-subtle);
+            padding: 4px 10px 6px;
+            background: transparent;
+            border-top: none;
         }
 
         .playback-pane.mode-collection .controls-row {
@@ -731,17 +736,51 @@
             height: 100%;
             width: 100%;
             position: relative;
-            gap: 6px;
+            isolation: isolate;
+            overflow: hidden;
+            gap: 8px;
+            padding: 0 10px;
+            border-radius: 16px;
+            background: var(--bg-primary);
+            border: 1px solid var(--border-strong);
+            box-shadow: var(--shadow-md);
+        }
+
+        .mini-bloom {
+            position: absolute;
+            inset: -45%;
+            z-index: -1;
+            pointer-events: none;
+            background:
+                radial-gradient(circle at 18% 50%, color-mix(in oklab, var(--bloom-low) 56%, transparent), transparent 54%),
+                radial-gradient(circle at 75% 40%, color-mix(in oklab, var(--bloom-mid) 46%, transparent), transparent 56%),
+                radial-gradient(circle at 50% 90%, color-mix(in oklab, var(--bloom-high) 36%, transparent), transparent 56%);
+            filter: blur(22px);
+            opacity: 0.55;
+            transition: opacity 320ms var(--ease-out-soft);
+        }
+
+        .mobile-mini-strip.playing .mini-bloom {
+            opacity: 0.92;
+            animation: mini-bloom-drift 4.4s ease-in-out infinite alternate;
+        }
+
+        @keyframes mini-bloom-drift {
+            from {
+                transform: translate3d(-6%, 0, 0) scale(0.96);
+            }
+            to {
+                transform: translate3d(6%, 0, 0) scale(1.06);
+            }
         }
 
         .mini-progress-track {
             position: absolute;
-            left: 12px;
-            right: 12px;
+            left: 0;
+            right: 0;
             bottom: 0;
-            height: 2px;
-            border-radius: 999px;
-            background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+            height: 2.5px;
+            background: color-mix(in srgb, var(--text-primary) 12%, transparent);
             overflow: hidden;
             pointer-events: none;
         }
@@ -766,16 +805,17 @@
         }
 
         .mini-strip-main:active .mini-cover {
-            transform: scale(0.94);
+            transform: scale(0.93);
         }
 
         .mini-cover {
-            width: 42px;
-            height: 42px;
+            width: 44px;
+            height: 44px;
             flex-shrink: 0;
-            border-radius: var(--cover-radius-sm);
+            border-radius: 10px;
+            overflow: hidden;
             box-shadow: var(--picture-shadow);
-            transition: transform var(--dur-fast) var(--ease-out-quart);
+            transition: transform var(--dur-fast) var(--spring);
         }
 
         .mini-meta {
@@ -794,7 +834,7 @@
         }
 
         .mini-artist {
-            font-size: 12px;
+            font-size: 12.5px;
             line-height: 1.25;
             color: var(--text-secondary);
         }
@@ -802,29 +842,21 @@
         .mini-controls {
             display: flex;
             align-items: center;
-            gap: 2px;
+            gap: 4px;
             flex-shrink: 0;
         }
 
         .mini-ctrl-btn {
             position: relative;
-            width: 40px;
-            height: 40px;
+            width: 44px;
+            height: 44px;
             border-radius: 50%;
             display: grid;
             place-items: center;
-            color: var(--text-secondary);
+            color: var(--text-primary);
             transition:
-                transform var(--dur-fast) var(--ease-out-quart),
+                transform var(--dur-fast) var(--spring),
                 background-color var(--dur-fast) var(--ease-out-quart);
-        }
-
-        /* Keeps the visual glyph compact while the touch target stays 44px. */
-        .mini-ctrl-btn::after {
-            content: '';
-            position: absolute;
-            inset: -2px;
-            border-radius: 50%;
         }
 
         .mini-ctrl-btn.primary {
@@ -832,21 +864,15 @@
             color: var(--color-on-accent);
         }
 
-        .mobile-mini-strip :global(.sleep-timer-trigger.topbar) {
-            height: 40px;
-            min-height: 40px;
-            padding: 0 8px;
-        }
-
         .mini-ctrl-btn:active:not(:disabled) {
-            transform: scale(0.88);
+            transform: scale(0.86);
         }
 
-        /* Now Playing mode: spacious thumb-friendly transport bar */
+        /* Now Playing mode: spacious, responsive thumb-friendly transport bar (no gray circles) */
         .playback-pane.mode-np {
             height: auto;
-            padding: 6px 16px calc(16px + var(--safe-bottom));
-            background: var(--bg-footer);
+            padding: 4px 0 calc(8px + var(--safe-bottom));
+            background: transparent;
             border-top: 0;
         }
 
@@ -873,7 +899,7 @@
             grid-template-areas:
                 'wave wave'
                 'pos dur';
-            row-gap: 2px;
+            row-gap: 4px;
             padding: 0 2px;
         }
 
@@ -887,20 +913,36 @@
 
         .playback-pane.mode-np .transport {
             width: 100%;
-            max-width: 340px;
+            max-width: 420px;
             margin: 0 auto;
             justify-content: space-between;
-            gap: 8px;
+            gap: clamp(4px, 2vw, 14px);
         }
 
         .playback-pane.mode-np .zone-center :global(.ctrl-btn) {
-            width: 48px;
-            height: 48px;
+            width: clamp(46px, 12.5vw, 54px);
+            height: clamp(46px, 12.5vw, 54px);
+            background: transparent;
+            color: var(--text-secondary);
+        }
+
+        .playback-pane.mode-np .zone-center :global(.ctrl-btn.skip-btn) {
+            width: clamp(52px, 14.5vw, 62px);
+            height: clamp(52px, 14.5vw, 62px);
+            color: var(--text-primary);
+        }
+
+        .playback-pane.mode-np .zone-center :global(.ctrl-btn.toggle::after) {
+            width: 4px;
+            height: 4px;
+            margin-left: -2px;
+            bottom: 4px;
         }
 
         .playback-pane.mode-np .play-btn {
-            width: 62px;
-            height: 62px;
+            width: clamp(66px, 18.5vw, 76px);
+            height: clamp(66px, 18.5vw, 76px);
+            box-shadow: var(--shadow-md);
         }
     }
 </style>

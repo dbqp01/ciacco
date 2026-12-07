@@ -12,6 +12,7 @@
         UserRound,
     } from 'lucide-svelte';
     import { formatTrackArtist, revealInFolderCmd } from '../api';
+    import { isAndroidUA } from '../mobile';
     import { appStore } from '../stores/app.svelte';
 
     let track = $derived(appStore.contextMenuTrack);
@@ -183,7 +184,7 @@
                     playlistSubOpen = !playlistSubOpen;
                 }}
             >
-                <span class="item-left"><ListPlus size={13} /><span>Agregar a una lista</span></span>
+                <span class="item-left"><ListPlus size={13} /><span>Guardar en playlist</span></span>
                 <span class="ctx-hint">{appStore.customPlaylists.length}</span>
             </button>
 
@@ -244,13 +245,15 @@
 
             <div class="ctx-sep"></div>
 
-            <button
-                class="dafhi-menu-item ctx-item"
-                role="menuitem"
-                onclick={() => void handleShowInExplorer()}
-            >
-                <span class="item-left"><FolderOpen size={13} /><span>Mostrar en el Explorador</span></span>
-            </button>
+            {#if !isAndroidUA}
+                <button
+                    class="dafhi-menu-item ctx-item"
+                    role="menuitem"
+                    onclick={() => void handleShowInExplorer()}
+                >
+                    <span class="item-left"><FolderOpen size={13} /><span>Mostrar en el Explorador</span></span>
+                </button>
+            {/if}
             <button
                 class="dafhi-menu-item ctx-item"
                 role="menuitem"

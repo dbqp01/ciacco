@@ -131,6 +131,9 @@ class ReactivePlaybackState implements PlaybackState {
     volume = $state(0.75);
     isMuted = $state(false);
     level = $state(0);
+    levelLow = $state(0);
+    levelMid = $state(0);
+    levelHigh = $state(0);
     isShuffled = $state(false);
     loopMode = $state<LoopMode>('none');
     queue = $state.raw<Track[]>([]);
@@ -802,6 +805,12 @@ class AppStore {
         root.style.setProperty('--ambient', amb.ambient);
         root.style.setProperty('--ambient-2', amb.ambient2);
         root.style.setProperty('--ambient-soft', amb.ambientSoft);
+        root.style.setProperty('--bloom-low', amb.bloomLow);
+        root.style.setProperty('--bloom-mid', amb.bloomMid);
+        root.style.setProperty('--bloom-high', amb.bloomHigh);
+        // Canvas widgets cache --accent-color; tell them the vars are written, so they
+        // never read a stale accent when their effect runs before this one in a flush.
+        window.dispatchEvent(new Event('dafhi:theme-applied'));
     }
 
 
@@ -906,7 +915,12 @@ class AppStore {
             this.showToast('Se pausará al terminar esta canción');
             return;
         }
-        const minutes = Number(mode);
+        const minutes = Math.round(Number(mode));
+        if (!Number.isFinite(minutes) || minutes < 1) {
+            this.sleepTimerMode = 'off';
+            this.sleepTimerRemainingSec = 0;
+            return;
+        }
         this.sleepTimerEndsAtMs = Date.now() + minutes * 60_000;
         this.sleepTimerRemainingSec = minutes * 60;
         this.showToast(`Temporizador: ${minutes} min`);
@@ -1521,6 +1535,9 @@ class AppStore {
             this.playback.durationMs = state.durationMs;
         }
         this.playback.level = Number.isFinite(state.level) ? state.level : 0;
+        this.playback.levelLow = Number.isFinite(state.levelLow) ? state.levelLow! : this.playback.level;
+        this.playback.levelMid = Number.isFinite(state.levelMid) ? state.levelMid! : this.playback.level;
+        this.playback.levelHigh = Number.isFinite(state.levelHigh) ? state.levelHigh! : this.playback.level;
 
         const incoming = state.currentTrack;
         if (!incoming) return;
@@ -1908,6 +1925,15 @@ class AppStore {
                         : progress.positionMs;
                 if (progress.durationMs > 0) this.playback.durationMs = progress.durationMs;
                 this.playback.level = Number.isFinite(progress.level) ? progress.level : 0;
+                this.playback.levelLow = Number.isFinite(progress.levelLow)
+                    ? progress.levelLow!
+                    : this.playback.level;
+                this.playback.levelMid = Number.isFinite(progress.levelMid)
+                    ? progress.levelMid!
+                    : this.playback.level;
+                this.playback.levelHigh = Number.isFinite(progress.levelHigh)
+                    ? progress.levelHigh!
+                    : this.playback.level;
                 this.playback.isPlaying = progress.isPlaying;
                 this.playback.isPaused = progress.isPaused;
 

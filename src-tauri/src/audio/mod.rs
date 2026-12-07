@@ -169,6 +169,12 @@ struct SharedAudio {
     replay_gain_mode: AtomicU32,
     /// Smoothed post-gain RMS (f32 bits): written by the audio callback, read by the UI poll.
     level_bits: AtomicU32,
+    level_low_bits: AtomicU32,
+    level_mid_bits: AtomicU32,
+    level_high_bits: AtomicU32,
+    /// Single-pole filter state for the 3-band splitter, kept across audio callbacks.
+    band_lp_low_bits: AtomicU32,
+    band_lp_mid_bits: AtomicU32,
 }
 
 impl SharedAudio {
@@ -199,16 +205,33 @@ impl SharedAudio {
             crossfade_seconds: AtomicU32::new(0),
             replay_gain_mode: AtomicU32::new(ReplayGainMode::Off as u32),
             level_bits: AtomicU32::new(0.0_f32.to_bits()),
+            level_low_bits: AtomicU32::new(0.0_f32.to_bits()),
+            level_mid_bits: AtomicU32::new(0.0_f32.to_bits()),
+            level_high_bits: AtomicU32::new(0.0_f32.to_bits()),
+            band_lp_low_bits: AtomicU32::new(0.0_f32.to_bits()),
+            band_lp_mid_bits: AtomicU32::new(0.0_f32.to_bits()),
         }
     }
 
-    fn level(&self) -> f32 {
-        let raw = f32::from_bits(self.level_bits.load(Ordering::Relaxed));
+    fn load_unit(slot: &AtomicU32) -> f32 {
+        let raw = f32::from_bits(slot.load(Ordering::Relaxed));
         if raw.is_finite() {
             raw.clamp(0.0, 1.0)
         } else {
             0.0
         }
+    }
+
+    fn level(&self) -> f32 {
+        Self::load_unit(&self.level_bits)
+    }
+
+    fn band_levels(&self) -> (f32, f32, f32) {
+        (
+            Self::load_unit(&self.level_low_bits),
+            Self::load_unit(&self.level_mid_bits),
+            Self::load_unit(&self.level_high_bits),
+        )
     }
 
     fn set_volume(&self, volume: f32) {
@@ -320,11 +343,18 @@ fn live_state(state: &Mutex<PlaybackState>, shared: &SharedAudio) -> AudioResult
         };
     }
 
-    snapshot.level = if snapshot.is_playing {
-        shared.level()
+    if snapshot.is_playing {
+        snapshot.level = shared.level();
+        let (low, mid, high) = shared.band_levels();
+        snapshot.level_low = low;
+        snapshot.level_mid = mid;
+        snapshot.level_high = high;
     } else {
-        0.0
-    };
+        snapshot.level = 0.0;
+        snapshot.level_low = 0.0;
+        snapshot.level_mid = 0.0;
+        snapshot.level_high = 0.0;
+    }
 
     Ok(snapshot)
 }
@@ -506,6 +536,11 @@ impl AudioEngine {
         } else {
             snapshot.position_ms
         };
+        let (level_low, level_mid, level_high) = if is_playing {
+            self.shared.band_levels()
+        } else {
+            (0.0, 0.0, 0.0)
+        };
         Ok(PlaybackProgress {
             is_playing,
             is_paused: snapshot.is_paused,
@@ -513,6 +548,9 @@ impl AudioEngine {
             position_ms,
             duration_ms: snapshot.duration_ms,
             level: if is_playing { self.shared.level() } else { 0.0 },
+            level_low,
+            level_mid,
+            level_high,
         })
     }
 }
@@ -702,6 +740,20 @@ fn fill_audio_callback<T>(
     let mut scratch = [0.0_f32; 512];
     let mut total_frames_popped = 0u64;
     let mut sum_sq = 0.0_f32;
+    let mut sum_low_sq = 0.0_f32;
+    let mut sum_mid_sq = 0.0_f32;
+    let mut sum_high_sq = 0.0_f32;
+    let rate = shared.output_sample_rate.load(Ordering::Relaxed).max(8000) as f32;
+    let a_low = 1.0 - (-2.0 * std::f32::consts::PI * 220.0 / rate).exp();
+    let a_mid = 1.0 - (-2.0 * std::f32::consts::PI * 2400.0 / rate).exp();
+    let mut lp_low = {
+        let v = f32::from_bits(shared.band_lp_low_bits.load(Ordering::Relaxed));
+        if v.is_finite() { v } else { 0.0 }
+    };
+    let mut lp_mid = {
+        let v = f32::from_bits(shared.band_lp_mid_bits.load(Ordering::Relaxed));
+        if v.is_finite() { v } else { 0.0 }
+    };
 
     for out_chunk in data.chunks_mut(max_chunk) {
         let len = out_chunk.len();
@@ -715,6 +767,7 @@ fn fill_audio_callback<T>(
 
         for f in 0..frames_popped {
             let base = f * ch;
+            let mut frame_sum = 0.0_f32;
             for c in 0..ch {
                 let raw = scratch[base + c];
                 let bounded = if raw.is_finite() {
@@ -724,8 +777,18 @@ fn fill_audio_callback<T>(
                 };
                 let s = (bounded * gain).clamp(-1.0, 1.0);
                 sum_sq += s * s;
+                frame_sum += s;
                 out_chunk[base + c] = T::from_sample(s);
             }
+            let mono = frame_sum / (ch as f32);
+            lp_low += a_low * (mono - lp_low);
+            lp_mid += a_mid * (mono - lp_mid);
+            let low = lp_low;
+            let mid = lp_mid - lp_low;
+            let high = mono - lp_mid;
+            sum_low_sq += low * low;
+            sum_mid_sq += mid * mid;
+            sum_high_sq += high * high;
         }
 
         // Fill any underrun tail with silence.
@@ -735,17 +798,25 @@ fn fill_audio_callback<T>(
     }
 
     // Smooth the output energy for the UI: quick swell, slow fade. One atomic store per
-    // callback keeps this off the UI thread and out of the allocator.
+    // band keeps this off the UI thread and out of the allocator.
     if total_frames_popped > 0 {
-        let rms = (sum_sq / (total_frames_popped as f32 * ch as f32)).sqrt();
-        let previous = shared.level();
-        let tau = if rms > previous { 0.12 } else { 0.7 };
-        let rate = shared.output_sample_rate.load(Ordering::Relaxed).max(1) as f32;
-        let alpha = 1.0 - (-(total_frames_popped as f32) / (rate * tau)).exp();
-        let smoothed = (previous + (rms - previous) * alpha).clamp(0.0, 1.0);
-        shared
-            .level_bits
-            .store(smoothed.to_bits(), Ordering::Relaxed);
+        shared.band_lp_low_bits.store(lp_low.to_bits(), Ordering::Relaxed);
+        shared.band_lp_mid_bits.store(lp_mid.to_bits(), Ordering::Relaxed);
+
+        let frames_f = total_frames_popped as f32;
+        let smooth_band = |raw_rms: f32, slot: &AtomicU32, attack: f32, release: f32| {
+            let prev = SharedAudio::load_unit(slot);
+            let tau = if raw_rms > prev { attack } else { release };
+            let alpha = 1.0 - (-frames_f / (rate * tau)).exp();
+            let next = (prev + (raw_rms - prev) * alpha).clamp(0.0, 1.0);
+            slot.store(next.to_bits(), Ordering::Relaxed);
+        };
+
+        let rms = (sum_sq / (frames_f * ch as f32)).sqrt();
+        smooth_band(rms, &shared.level_bits, 0.12, 0.7);
+        smooth_band((sum_low_sq / frames_f).sqrt(), &shared.level_low_bits, 0.055, 0.24);
+        smooth_band((sum_mid_sq / frames_f).sqrt(), &shared.level_mid_bits, 0.06, 0.26);
+        smooth_band((sum_high_sq / frames_f).sqrt(), &shared.level_high_bits, 0.045, 0.22);
     }
 
     if total_frames_popped > 0 {

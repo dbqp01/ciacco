@@ -505,9 +505,20 @@ export function ambientTokens(rawHex: string, mode: 'dark' | 'light') {
     const L = mode === 'dark' ? 0.2 : 0.92;
     const a = oklchToSrgbGamutMapped({ l: L, c: chroma, h });
     const b = oklchToSrgbGamutMapped({ l: L - (mode === 'dark' ? 0.06 : -0.03), c: chroma * 0.8, h: (h + 40) % 360 });
+
+    // Vivid 3-band bloom stops derived from the cover hue (lows, mids, highs).
+    const bloomC = c < 0.035 ? 0 : Math.max(0.11, Math.min(0.2, c * 1.15));
+    const bloomL = mode === 'dark' ? 0.56 : 0.72;
+    const lowRgb = oklchToSrgbGamutMapped({ l: bloomL, c: bloomC, h });
+    const midRgb = oklchToSrgbGamutMapped({ l: bloomL + 0.04, c: bloomC * 0.95, h: (h + 38) % 360 });
+    const highRgb = oklchToSrgbGamutMapped({ l: bloomL + 0.08, c: bloomC * 0.9, h: (h - 36 + 360) % 360 });
+
     return {
         ambient: rgbToHex(a),
         ambient2: rgbToHex(b),
         ambientSoft: rgbaString(a, mode === 'dark' ? 0.55 : 0.6),
+        bloomLow: rgbToHex(lowRgb),
+        bloomMid: rgbToHex(midRgb),
+        bloomHigh: rgbToHex(highRgb),
     };
 }
