@@ -135,6 +135,15 @@ jobs:
             exit 1
           fi
 
+      - name: Verify JNI media bridge survives R8
+        run: |
+          APK=dist-android/dafhi-android-arm64.apk
+          if ! unzip -p "$APK" 'classes*.dex' | grep -a -q "updateFromRust"; then
+            echo "::error::PlaybackForegroundService.updateFromRust was stripped by R8; Android media notification would never start."
+            exit 1
+          fi
+          echo "JNI media bridge present in dex."
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:

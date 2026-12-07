@@ -889,7 +889,27 @@ function patchGradleSigning() {
     );
 }
 
+function patchProguardKeepRules() {
+    const proguardPath = path.join(path.dirname(gradleAppPath), 'proguard-rules.pro');
+    // R8 only sees Java/Kotlin callers. updateFromRust is called by name from Rust
+    // (src-tauri/src/audio/media_controls.rs), so the release build would strip it.
+    const keepRules = [
+        '-keep class com.dbqp01.dafhi.PlaybackForegroundService { *; }',
+        '-keep class com.dbqp01.dafhi.PlaybackForegroundService$Companion { *; }',
+    ].join('\n');
+
+    const existing = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, 'utf8') : '';
+    if (existing.includes('PlaybackForegroundService')) {
+        console.log('[patch-android] ProGuard keep rules already present');
+        return;
+    }
+
+    fs.writeFileSync(proguardPath, `${existing.trimEnd()}\n${keepRules}\n`, 'utf8');
+    console.log(`[patch-android] Added R8 keep rules to ${path.relative(repoRoot, proguardPath)}`);
+}
+
 patchIcons();
 patchManifest();
 patchKotlinSources();
 patchGradleSigning();
+patchProguardKeepRules();
