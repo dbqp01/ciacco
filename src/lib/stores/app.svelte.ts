@@ -59,6 +59,7 @@ import type {
     AppSettings,
     Artist,
     ArtistInfo,
+    AutoEqProfile,
     CoverStyle,
     CustomPlaylist,
     EqSettings,
@@ -99,6 +100,11 @@ export const DEFAULT_EQ: EqSettings = {
     enabled: false,
     preset: 'Flat',
     bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    autoEq: null,
+    autoEqEnabled: false,
+    bassGainDb: 0,
+    bassFrequencyHz: 105,
+    balance: 0,
 };
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -154,6 +160,63 @@ function saveStoredJson(key: string, value: unknown): void {
 function clampVolume(value: unknown, fallback = DEFAULT_SETTINGS.volume): number {
     if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
     return Math.max(0, Math.min(1, value));
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+    return Math.max(min, Math.min(max, value));
+}
+
+// Runs on every load and save so settings written before AutoEQ/Bass Tuner /
+// Balance existed still produce a complete EqSettings.
+function normalizeEq(eq: Partial<EqSettings> | null | undefined): EqSettings {
+    const source = eq ?? DEFAULT_EQ;
+    const bands = Array.isArray(source.bands)
+        ? source.bands
+              .slice(0, 10)
+              .map((band) =>
+                  Math.max(
+                      -12,
+                      Math.min(
+                          12,
+                          Math.round((Number.isFinite(band) ? band : 0) * 2) / 2,
+                      ),
+                  ),
+              )
+        : [];
+    while (bands.length < 10) bands.push(0);
+
+    const rawAuto = source.autoEq;
+    const autoEq: AutoEqProfile | null =
+        rawAuto && Array.isArray(rawAuto.filters) && rawAuto.filters.length > 0
+            ? {
+                  name:
+                      typeof rawAuto.name === 'string' && rawAuto.name.trim()
+                          ? rawAuto.name
+                          : 'AutoEQ',
+                  preampDb: clampNumber(rawAuto.preampDb, -24, 12, 0),
+                  filters: rawAuto.filters.slice(0, 20).map((filter) => ({
+                      kind:
+                          filter.kind === 'lowShelf' || filter.kind === 'highShelf'
+                              ? filter.kind
+                              : 'peak',
+                      frequency: clampNumber(filter.frequency, 10, 20000, 1000),
+                      gainDb: clampNumber(filter.gainDb, -24, 24, 0),
+                      q: clampNumber(filter.q, 0.1, 10, 1),
+                  })),
+              }
+            : null;
+
+    return {
+        enabled: !!source.enabled,
+        preset: typeof source.preset === 'string' && source.preset ? source.preset : 'Flat',
+        bands,
+        autoEq,
+        autoEqEnabled: !!source.autoEqEnabled && autoEq !== null,
+        bassGainDb: clampNumber(source.bassGainDb, -12, 12, 0),
+        bassFrequencyHz: clampNumber(source.bassFrequencyHz, 40, 250, 105),
+        balance: clampNumber(source.balance, -1, 1, 0),
+    };
 }
 
 // Fold accents and case so "cancion" matches "Canción". Memoized: the same
@@ -471,6 +534,11 @@ class AppStore {
             this.playback.volume = localVolume;
             this.playback.isMuted = localVolume === 0;
         }
+        // Old settings (and old backend JSON) lack the AutoEQ/Bass/Balance fields.
+        this.settings = {
+            ...this.settings,
+            equalizer: normalizeEq(this.settings.equalizer),
+        };
 
         // The old default cobalt was saved into settings; move those installs to the neutral default.
         if (this.settings.accentColor.toLowerCase() === '#4883e0') {
@@ -483,7 +551,7 @@ class AppStore {
         // Sync EQ & crossfade with backend if running in Tauri
         if (isTauriRuntime()) {
             try {
-                const backendEq = await getEqualizerCmd();
+                const backendEq = normalizeEq(await getEqualizerCmd());
                 if (!storedSettings?.equalizer) {
                     this.settings = { ...this.settings, equalizer: backendEq };
                 }
@@ -797,12 +865,7 @@ class AppStore {
     }
 
     async setEqualizer(eq: EqSettings): Promise<void> {
-        const normalized: EqSettings = {
-            enabled: eq.enabled,
-            preset: eq.preset,
-            bands: eq.bands.slice(0, 10).map((b) => Math.max(-12, Math.min(12, Math.round(b * 2) / 2))),
-        };
-        while (normalized.bands.length < 10) normalized.bands.push(0);
+        const normalized = normalizeEq(eq);
         this.settings = { ...this.settings, equalizer: normalized };
         saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
         try {

@@ -75,7 +75,7 @@ Objetivo: eliminar cuellos de botella en librerías grandes, limpiar código mue
 
 Objetivo: dar a Dafhi una identidad propia en sonido y sensación visual, funcionando igual en Desktop y Android sin sacrificar batería ni ligereza.
 
-### 2.1 DSP estilo Wavelet / AutoEQ en Rust
+### 2.1 DSP estilo Wavelet / AutoEQ en Rust — ✅ Hecho
 - **Objetivo:** ofrecer corrección por audífono (AutoEQ) + ajustes finos de audio directamente en el pipeline DSP propio de Dafhi.
 - **Archivos clave:** `src-tauri/src/audio/eq.rs`, `src-tauri/src/audio/mod.rs`, `src-tauri/src/models.rs`, `src-tauri/src/integrations/` (nuevo módulo `autoeq.rs`), `src/lib/components/EqualizerModal.svelte`, `src/lib/views/SettingsView.svelte`.
 - **Pasos:**
@@ -84,6 +84,8 @@ Objetivo: dar a Dafhi una identidad propia en sonido y sensación visual, funcio
   3. **Buscador online bajo demanda (`jaakkopasanen/AutoEq`):** descargar/cachear en `<appData>/Cache/AutoEq/` el índice de modelos y bajar el perfil elegido solo cuando el usuario lo selecciona (cero peso extra en el instalador/APK).
   4. **UI:** selector de perfil AutoEQ (buscar online o importar `.txt`), switch rápido activar/desactivar, y controles de Bass Tuner / Balance en el modal de ecualizador.
 - **Criterio de terminado:** importar un `.txt` real de Wavelet/AutoEQ o elegir un modelo del buscador aplica la curva sin glitches ni clipping en Desktop y Android; tests de parser y estabilidad de filtros en verde.
+- **Implementado:** `integrations/autoeq.rs` parsea `ParametricEQ` (`Preamp` + `PK`/`LSC`/`HSC` con `Fc`/`Gain`/`Q`) y `GraphicEQ` (curva de 127 puntos reducida a ≤20 filtros peaking equiespaciados en frecuencia logarítmica, con Q derivado del espaciado; aproximación, no reproducción exacta). El índice de `jaakkopasanen/AutoEq` se cachea 7 días en `<appData>/Cache/AutoEq/` con fallback al índice viejo si no hay red y cooldown de 60 s; el perfil elegido se descarga solo al seleccionarlo y el caché se limita a 64 archivos. `eq.rs` suma una cadena paramétrica opcional de hasta 20 biquads separada del EQ manual de 10 bandas, Bass Tuner (low shelf 40–250 Hz, Q 0.7), balance L/R, preamp y un único limitador suave al final; coeficientes en `f64`, estados resetean al cambiar filtros y valores hostiles se sanean para nunca producir NaN/infinitos. La publicación al callback realtime usa atomics + seqlock (sin locks ni asignaciones). La UI del modal permite buscar (debounce 300 ms), importar `.txt` vía `<input type=file>` (compatible con SAF de Android), activar/desactivar el perfil y ajustar Bass/Balance en vivo con persistencia normalizada en cliente y servidor.
+- **Límite conocido:** sin red la primera búsqueda falla (no hay índice); `GraphicEQ` es una reconstrucción aproximada de la curva, y los perfiles AutoEQ aplican su propio `Preamp` sobre la cadena, no sobre el volumen del sistema.
 
 ### 2.2 Inmersión global reactiva a bajos (solo en primer plano)
 - **Objetivo:** que la app se sienta viva e inmersa en la música (especialmente cantando con letras en Reproducción, y con un pulso sutil en el fondo `ambient-bloom` al navegar), sin consumir recursos en segundo plano.

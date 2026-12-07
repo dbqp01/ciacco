@@ -22,10 +22,36 @@ export type CoverStyle = 'rounded' | 'square';
 
 export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'track';
 
+export type FilterKind = 'peak' | 'lowShelf' | 'highShelf';
+
+export interface ParametricFilter {
+    kind: FilterKind;
+    frequency: number;
+    gainDb: number;
+    q: number;
+}
+
+export interface AutoEqProfile {
+    name: string;
+    preampDb: number;
+    filters: ParametricFilter[];
+}
+
+export interface AutoEqModel {
+    name: string;
+    /** URL-encoded directory path inside the AutoEq `results/` tree. */
+    path: string;
+}
+
 export interface EqSettings {
     enabled: boolean;
     preset: string;
     bands: number[]; // 10 bands, -12..12 dB
+    autoEq: AutoEqProfile | null;
+    autoEqEnabled: boolean;
+    bassGainDb: number; // -12..12 dB low shelf
+    bassFrequencyHz: number; // 40..250 Hz
+    balance: number; // -1 (left) .. 1 (right)
 }
 
 export interface Track {

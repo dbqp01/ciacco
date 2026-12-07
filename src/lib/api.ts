@@ -7,6 +7,8 @@ import type {
     Album,
     AppSettings,
     ArtistInfo,
+    AutoEqModel,
+    AutoEqProfile,
     CustomPlaylist,
     DirectoryListing,
     EqSettings,
@@ -335,7 +337,16 @@ export async function updateSettingsCmd(
 
 export async function getEqualizerCmd(): Promise<EqSettings> {
     if (!isTauriRuntime()) {
-        return { enabled: false, preset: 'Flat', bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+        return {
+            enabled: false,
+            preset: 'Flat',
+            bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            autoEq: null,
+            autoEqEnabled: false,
+            bassGainDb: 0,
+            bassFrequencyHz: 105,
+            balance: 0,
+        };
     }
     return invoke<EqSettings>('get_equalizer');
 }
@@ -345,6 +356,22 @@ export async function setEqualizerCmd(eq: EqSettings, persist = true): Promise<v
     if (!isTauriRuntime()) return;
     const settings = await getSettingsCmd();
     await updateSettingsCmd({ ...settings, equalizer: eq }, persist);
+}
+
+export async function searchAutoEqModels(query: string): Promise<AutoEqModel[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<AutoEqModel[]>('search_autoeq_models', { query });
+}
+
+export async function getAutoEqProfile(modelPath: string): Promise<AutoEqProfile> {
+    return invoke<AutoEqProfile>('get_autoeq_profile', { modelPath });
+}
+
+export async function importAutoEqProfile(
+    name: string,
+    content: string,
+): Promise<AutoEqProfile> {
+    return invoke<AutoEqProfile>('import_autoeq_profile', { name, content });
 }
 
 export async function recordTrackPlayCmd(trackId: number): Promise<void> {

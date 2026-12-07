@@ -223,12 +223,73 @@ pub struct ArtistInfo {
     pub similar_artists: Vec<SimilarArtist>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FilterKind {
+    #[default]
+    Peak,
+    LowShelf,
+    HighShelf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParametricFilter {
+    pub kind: FilterKind,
+    pub frequency: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+impl Default for ParametricFilter {
+    fn default() -> Self {
+        Self {
+            kind: FilterKind::Peak,
+            frequency: 1000.0,
+            gain_db: 0.0,
+            q: 1.0,
+        }
+    }
+}
+
+/// Parsed AutoEQ/Wavelet correction curve, applied as its own DSP chain so it
+/// never overwrites the manual 10-band equalizer.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoEqProfile {
+    pub name: String,
+    pub preamp_db: f32,
+    pub filters: Vec<ParametricFilter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoEqModel {
+    pub name: String,
+    /// URL-encoded directory path inside the AutoEq `results/` tree.
+    pub path: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EqSettings {
     pub enabled: bool,
     pub preset: String,
     pub bands: [f32; 10],
+    #[serde(default)]
+    pub auto_eq: Option<AutoEqProfile>,
+    #[serde(default)]
+    pub auto_eq_enabled: bool,
+    #[serde(default)]
+    pub bass_gain_db: f32,
+    #[serde(default = "default_bass_frequency_hz")]
+    pub bass_frequency_hz: f32,
+    #[serde(default)]
+    pub balance: f32,
+}
+
+fn default_bass_frequency_hz() -> f32 {
+    105.0
 }
 
 impl Default for EqSettings {
@@ -237,6 +298,11 @@ impl Default for EqSettings {
             enabled: false,
             preset: "Flat".to_string(),
             bands: [0.0; 10],
+            auto_eq: None,
+            auto_eq_enabled: false,
+            bass_gain_db: 0.0,
+            bass_frequency_hz: default_bass_frequency_hz(),
+            balance: 0.0,
         }
     }
 }

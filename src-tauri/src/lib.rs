@@ -53,8 +53,9 @@ use crate::audio::AudioEngine;
 use crate::db::{Database, Indexer};
 use crate::integrations::Integrations;
 use crate::models::{
-    AppSettings, ArtistInfo, CustomPlaylist, DirectoryEntry, DirectoryListing, EqSettings, Folder,
-    LibrarySnapshot, LyricsResult, PlaybackProgress, PlaybackState, Playlist, Track,
+    AppSettings, ArtistInfo, AutoEqModel, AutoEqProfile, CustomPlaylist, DirectoryEntry,
+    DirectoryListing, EqSettings, Folder, LibrarySnapshot, LyricsResult, PlaybackProgress,
+    PlaybackState, Playlist, Track,
 };
 
 pub struct AppState {
@@ -370,6 +371,35 @@ async fn get_artist_info(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn search_autoeq_models(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<AutoEqModel>, String> {
+    state
+        .integrations
+        .search_autoeq_models(&query)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_autoeq_profile(
+    state: State<'_, AppState>,
+    model_path: String,
+) -> Result<AutoEqProfile, String> {
+    state
+        .integrations
+        .get_autoeq_profile(&model_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_autoeq_profile(name: String, content: String) -> Result<AutoEqProfile, String> {
+    crate::integrations::autoeq::import_profile_text(&content, &name).map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 fn extract_accent_color(
     state: State<'_, AppState>,
@@ -433,7 +463,7 @@ fn update_settings(
 ) -> Result<AppSettings, String> {
     settings.volume = crate::audio::sanitize_volume(settings.volume);
     settings.crossfade_seconds = settings.crossfade_seconds.min(10);
-    settings.equalizer.bands = crate::audio::eq::clamp_bands(&settings.equalizer.bands);
+    crate::audio::eq::normalize_eq_settings(&mut settings.equalizer);
 
     let volume_changed = {
         let guard = state
@@ -988,6 +1018,9 @@ pub fn run() {
             get_equalizer,
             get_lyrics,
             get_artist_info,
+            search_autoeq_models,
+            get_autoeq_profile,
+            import_autoeq_profile,
             extract_accent_color,
             update_discord_presence,
             clear_discord_presence,

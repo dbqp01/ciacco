@@ -10,6 +10,7 @@
 
 pub mod accent;
 pub mod artist_info;
+pub mod autoeq;
 pub mod discord;
 pub mod lyrics;
 
@@ -19,8 +20,9 @@ use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use crate::integrations::artist_info::ArtistInfoCache;
+use crate::integrations::autoeq::AutoEqStore;
 use crate::integrations::discord::DiscordPresence;
-use crate::models::{ArtistInfo, LyricsResult, Track};
+use crate::models::{ArtistInfo, AutoEqModel, AutoEqProfile, LyricsResult, Track};
 
 /// Dafhi's Discord Application Client ID (registered app name: Dafhi).
 pub const DISCORD_CLIENT_ID: &str = "1578858998046785639";
@@ -69,6 +71,7 @@ pub struct Integrations {
     http: reqwest::Client,
     discord: DiscordPresence,
     artist_cache: ArtistInfoCache,
+    autoeq: AutoEqStore,
 }
 
 impl Integrations {
@@ -84,6 +87,7 @@ impl Integrations {
             http,
             discord: DiscordPresence::new(),
             artist_cache: ArtistInfoCache::in_app_data_dir(app_data_dir),
+            autoeq: AutoEqStore::in_app_data_dir(app_data_dir),
         }
     }
 
@@ -114,6 +118,14 @@ impl Integrations {
 
     pub async fn get_artist_info(&self, artist_name: &str) -> IntegrationsResult<ArtistInfo> {
         artist_info::get_artist_info(&self.http, &self.artist_cache, artist_name).await
+    }
+
+    pub async fn search_autoeq_models(&self, query: &str) -> IntegrationsResult<Vec<AutoEqModel>> {
+        self.autoeq.search(&self.http, query).await
+    }
+
+    pub async fn get_autoeq_profile(&self, model_path: &str) -> IntegrationsResult<AutoEqProfile> {
+        self.autoeq.profile(&self.http, model_path).await
     }
 
     pub fn extract_accent_color(&self, artwork_path: &str) -> IntegrationsResult<Option<String>> {

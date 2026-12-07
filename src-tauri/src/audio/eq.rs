@@ -6,6 +6,8 @@
 
 use std::f64::consts::PI;
 
+use crate::models::{EqSettings, FilterKind, ParametricFilter};
+
 pub const EQ_BAND_COUNT: usize = 10;
 pub const EQ_FREQUENCIES: [f64; EQ_BAND_COUNT] = [
     32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
@@ -13,6 +15,18 @@ pub const EQ_FREQUENCIES: [f64; EQ_BAND_COUNT] = [
 pub const EQ_Q: f64 = 1.41;
 pub const EQ_MIN_GAIN_DB: f32 = -12.0;
 pub const EQ_MAX_GAIN_DB: f32 = 12.0;
+
+/// AutoEQ curves are applied as a cascade of at most this many biquads.
+/// ParametricEQ files usually need 5–10; long GraphicEQ curves are downsampled to fit.
+pub const MAX_AUTOEQ_FILTERS: usize = 20;
+pub const AUTOEQ_MIN_GAIN_DB: f32 = -24.0;
+pub const AUTOEQ_MAX_GAIN_DB: f32 = 24.0;
+pub const AUTOEQ_MIN_FREQ_HZ: f32 = 10.0;
+pub const AUTOEQ_MAX_FREQ_HZ: f32 = 20_000.0;
+pub const BASS_MIN_FREQ_HZ: f32 = 40.0;
+pub const BASS_MAX_FREQ_HZ: f32 = 250.0;
+pub const BASS_DEFAULT_FREQ_HZ: f32 = 105.0;
+pub const BASS_Q: f64 = 0.7;
 
 /// Maximum number of interleaved output channels supported with zero heap allocation.
 const MAX_CHANNELS: usize = 8;
@@ -55,6 +69,57 @@ pub fn clamp_bands(bands: &[f32; EQ_BAND_COUNT]) -> [f32; EQ_BAND_COUNT] {
     out
 }
 
+#[inline]
+fn finite_clamped(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+pub fn clamp_auto_filter(filter: ParametricFilter) -> ParametricFilter {
+    ParametricFilter {
+        kind: filter.kind,
+        frequency: finite_clamped(
+            filter.frequency,
+            AUTOEQ_MIN_FREQ_HZ,
+            AUTOEQ_MAX_FREQ_HZ,
+            1000.0,
+        ),
+        gain_db: finite_clamped(filter.gain_db, AUTOEQ_MIN_GAIN_DB, AUTOEQ_MAX_GAIN_DB, 0.0),
+        q: finite_clamped(filter.q, 0.1, 10.0, 1.0),
+    }
+}
+
+/// Clamps every DSP-related field so values arriving from disk or the renderer
+/// can never destabilize the filters.
+pub fn normalize_eq_settings(eq: &mut EqSettings) {
+    eq.bands = clamp_bands(&eq.bands);
+    eq.bass_gain_db = clamp_band_gain(eq.bass_gain_db);
+    eq.bass_frequency_hz = finite_clamped(
+        eq.bass_frequency_hz,
+        BASS_MIN_FREQ_HZ,
+        BASS_MAX_FREQ_HZ,
+        BASS_DEFAULT_FREQ_HZ,
+    );
+    eq.balance = finite_clamped(eq.balance, -1.0, 1.0, 0.0);
+
+    match eq.auto_eq.as_mut() {
+        Some(profile) => {
+            profile.preamp_db = finite_clamped(profile.preamp_db, -24.0, 12.0, 0.0);
+            profile.filters.truncate(MAX_AUTOEQ_FILTERS);
+            for filter in &mut profile.filters {
+                *filter = clamp_auto_filter(*filter);
+            }
+            if profile.filters.is_empty() {
+                eq.auto_eq_enabled = false;
+            }
+        }
+        None => eq.auto_eq_enabled = false,
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct BiquadCoeffs {
     b0: f64,
@@ -76,15 +141,16 @@ impl BiquadCoeffs {
     };
 
     fn peaking(freq_hz: f64, sample_rate: u32, q: f64, gain_db: f32) -> Self {
-        let clamped_db = clamp_band_gain(gain_db) as f64;
-        let sr = sample_rate.max(1) as f64;
-
-        // Bypass flat bands and any band too close to or above Nyquist to remain stable.
-        if clamped_db.abs() < 1e-4 || freq_hz <= 0.0 || freq_hz >= sr * 0.49 {
+        let gain_db = if gain_db.is_finite() {
+            gain_db as f64
+        } else {
+            0.0
+        };
+        let Some(sr) = Self::ready(freq_hz, sample_rate, q, gain_db) else {
             return Self::IDENTITY;
-        }
+        };
 
-        let a = 10.0_f64.powf(clamped_db / 40.0);
+        let a = 10.0_f64.powf(gain_db / 40.0);
         let w0 = 2.0 * PI * freq_hz / sr;
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();
@@ -97,6 +163,87 @@ impl BiquadCoeffs {
         let a1 = -2.0 * cos_w0;
         let a2 = 1.0 - alpha / a;
 
+        Self::normalized(b0, b1, b2, a0, a1, a2)
+    }
+
+    fn low_shelf(freq_hz: f64, sample_rate: u32, q: f64, gain_db: f32) -> Self {
+        let gain_db = if gain_db.is_finite() {
+            gain_db as f64
+        } else {
+            0.0
+        };
+        let Some(sr) = Self::ready(freq_hz, sample_rate, q, gain_db) else {
+            return Self::IDENTITY;
+        };
+
+        let a = 10.0_f64.powf(gain_db / 40.0);
+        let w0 = 2.0 * PI * freq_hz / sr;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+
+        let b0 = a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha);
+        let b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0);
+        let b2 = a * ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha);
+        let a0 = (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
+        let a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0);
+        let a2 = (a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha;
+
+        Self::normalized(b0, b1, b2, a0, a1, a2)
+    }
+
+    fn high_shelf(freq_hz: f64, sample_rate: u32, q: f64, gain_db: f32) -> Self {
+        let gain_db = if gain_db.is_finite() {
+            gain_db as f64
+        } else {
+            0.0
+        };
+        let Some(sr) = Self::ready(freq_hz, sample_rate, q, gain_db) else {
+            return Self::IDENTITY;
+        };
+
+        let a = 10.0_f64.powf(gain_db / 40.0);
+        let w0 = 2.0 * PI * freq_hz / sr;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+
+        let b0 = a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha);
+        let b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0);
+        let b2 = a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha);
+        let a0 = (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
+        let a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cos_w0);
+        let a2 = (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha;
+
+        Self::normalized(b0, b1, b2, a0, a1, a2)
+    }
+
+    fn for_filter(filter: &ParametricFilter, sample_rate: u32) -> Self {
+        let freq = filter.frequency as f64;
+        let q = filter.q as f64;
+        match filter.kind {
+            FilterKind::Peak => Self::peaking(freq, sample_rate, q, filter.gain_db),
+            FilterKind::LowShelf => Self::low_shelf(freq, sample_rate, q, filter.gain_db),
+            FilterKind::HighShelf => Self::high_shelf(freq, sample_rate, q, filter.gain_db),
+        }
+    }
+
+    /// Rejects flat bands and frequencies too close to or above Nyquist.
+    fn ready(freq_hz: f64, sample_rate: u32, q: f64, gain_db: f64) -> Option<f64> {
+        let sr = sample_rate.max(1) as f64;
+        if gain_db.abs() < 1e-4
+            || !freq_hz.is_finite()
+            || freq_hz <= 0.0
+            || freq_hz >= sr * 0.49
+            || !q.is_finite()
+            || q <= 0.0
+        {
+            return None;
+        }
+        Some(sr)
+    }
+
+    fn normalized(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> Self {
         let inv_a0 = 1.0 / a0;
         Self {
             b0: b0 * inv_a0,
@@ -131,7 +278,9 @@ impl BiquadState {
     }
 }
 
-/// Zero-allocation 10-band stereo/multichannel graphic equalizer for real-time audio callbacks.
+/// Zero-allocation DSP chain for real-time audio callbacks: manual 10-band EQ,
+/// optional AutoEQ parametric chain, Bass Tuner low shelf, L/R balance and preamp,
+/// all followed by one soft limiter.
 #[derive(Debug, Clone)]
 pub struct TenBandEq {
     enabled: bool,
@@ -140,6 +289,21 @@ pub struct TenBandEq {
     coeffs: [BiquadCoeffs; EQ_BAND_COUNT],
     states: [[BiquadState; EQ_BAND_COUNT]; MAX_CHANNELS],
     all_flat: bool,
+    auto_enabled: bool,
+    auto_filter_count: usize,
+    auto_filters: [ParametricFilter; MAX_AUTOEQ_FILTERS],
+    auto_coeffs: [BiquadCoeffs; MAX_AUTOEQ_FILTERS],
+    auto_states: [[BiquadState; MAX_AUTOEQ_FILTERS]; MAX_CHANNELS],
+    auto_all_flat: bool,
+    bass_gain_db: f32,
+    bass_frequency_hz: f32,
+    bass_coeff: BiquadCoeffs,
+    bass_states: [BiquadState; MAX_CHANNELS],
+    preamp_db: f32,
+    preamp_linear: f64,
+    balance: f32,
+    left_gain: f32,
+    right_gain: f32,
 }
 
 impl TenBandEq {
@@ -151,6 +315,21 @@ impl TenBandEq {
             coeffs: [BiquadCoeffs::IDENTITY; EQ_BAND_COUNT],
             states: [[BiquadState::default(); EQ_BAND_COUNT]; MAX_CHANNELS],
             all_flat: true,
+            auto_enabled: false,
+            auto_filter_count: 0,
+            auto_filters: std::array::from_fn(|_| ParametricFilter::default()),
+            auto_coeffs: [BiquadCoeffs::IDENTITY; MAX_AUTOEQ_FILTERS],
+            auto_states: [[BiquadState::default(); MAX_AUTOEQ_FILTERS]; MAX_CHANNELS],
+            auto_all_flat: true,
+            bass_gain_db: 0.0,
+            bass_frequency_hz: BASS_DEFAULT_FREQ_HZ,
+            bass_coeff: BiquadCoeffs::IDENTITY,
+            bass_states: [BiquadState::default(); MAX_CHANNELS],
+            preamp_db: 0.0,
+            preamp_linear: 1.0,
+            balance: 0.0,
+            left_gain: 1.0,
+            right_gain: 1.0,
         }
     }
 
@@ -164,7 +343,7 @@ impl TenBandEq {
             self.enabled = enabled;
             if enabled {
                 // Clear stale delay lines when re-enabling to prevent clicks.
-                self.reset();
+                self.reset_manual_states();
             }
         }
     }
@@ -181,8 +360,101 @@ impl TenBandEq {
         self.bands_db
     }
 
+    pub fn set_auto_enabled(&mut self, enabled: bool) {
+        if self.auto_enabled != enabled {
+            self.auto_enabled = enabled;
+            if enabled {
+                self.reset_auto_states();
+            }
+        }
+    }
+
+    pub fn set_auto_filters(&mut self, filters: &[ParametricFilter]) {
+        let count = filters.len().min(MAX_AUTOEQ_FILTERS);
+        let mut next: [ParametricFilter; MAX_AUTOEQ_FILTERS] =
+            std::array::from_fn(|_| ParametricFilter::default());
+        let mut changed = count != self.auto_filter_count;
+        for i in 0..count {
+            next[i] = clamp_auto_filter(filters[i]);
+            if next[i] != self.auto_filters[i] {
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let previous_count = self.auto_filter_count;
+        self.auto_filters = next;
+        self.auto_filter_count = count;
+        // Delay lines stay valid across a coefficient swap; zeroing all of them
+        // turns a profile change into an audible pop. Only slots entering
+        // service start clean.
+        if count > previous_count {
+            for channel in &mut self.auto_states {
+                for state in &mut channel[previous_count..count] {
+                    state.reset();
+                }
+            }
+        }
+        self.recompute_auto_coeffs();
+    }
+
+    pub fn set_bass(&mut self, gain_db: f32, frequency_hz: f32) {
+        let gain = clamp_band_gain(gain_db);
+        let frequency = finite_clamped(
+            frequency_hz,
+            BASS_MIN_FREQ_HZ,
+            BASS_MAX_FREQ_HZ,
+            BASS_DEFAULT_FREQ_HZ,
+        );
+        if (gain - self.bass_gain_db).abs() < 1e-4
+            && (frequency - self.bass_frequency_hz).abs() < 1e-3
+        {
+            return;
+        }
+        self.bass_gain_db = gain;
+        self.bass_frequency_hz = frequency;
+        self.bass_coeff = BiquadCoeffs::low_shelf(frequency as f64, self.sample_rate, BASS_Q, gain);
+        if self.bass_coeff.bypass {
+            self.bass_states = [BiquadState::default(); MAX_CHANNELS];
+        }
+    }
+
+    pub fn set_preamp_db(&mut self, db: f32) {
+        let db = finite_clamped(db, -24.0, 12.0, 0.0);
+        if (db - self.preamp_db).abs() < 1e-4 {
+            return;
+        }
+        self.preamp_db = db;
+        self.preamp_linear = 10.0_f64.powf(db as f64 / 20.0);
+    }
+
+    pub fn set_balance(&mut self, balance: f32) {
+        let balance = finite_clamped(balance, -1.0, 1.0, 0.0);
+        if (balance - self.balance).abs() < 1e-4 {
+            return;
+        }
+        self.balance = balance;
+        self.left_gain = if balance > 0.0 { 1.0 - balance } else { 1.0 };
+        self.right_gain = if balance < 0.0 { 1.0 + balance } else { 1.0 };
+    }
+
     pub fn reset(&mut self) {
+        self.reset_manual_states();
+        self.reset_auto_states();
+        self.bass_states = [BiquadState::default(); MAX_CHANNELS];
+    }
+
+    fn reset_manual_states(&mut self) {
         for ch in &mut self.states {
+            for st in ch.iter_mut() {
+                st.reset();
+            }
+        }
+    }
+
+    fn reset_auto_states(&mut self) {
+        for ch in &mut self.auto_states {
             for st in ch.iter_mut() {
                 st.reset();
             }
@@ -191,26 +463,48 @@ impl TenBandEq {
 
     fn recompute_coeffs(&mut self) {
         let mut all_flat = true;
-        for i in 0..EQ_BAND_COUNT {
+        for (i, coeff) in self.coeffs.iter_mut().enumerate() {
             let c =
                 BiquadCoeffs::peaking(EQ_FREQUENCIES[i], self.sample_rate, EQ_Q, self.bands_db[i]);
             if !c.bypass {
                 all_flat = false;
             }
-            self.coeffs[i] = c;
+            *coeff = c;
         }
         self.all_flat = all_flat;
     }
 
+    fn recompute_auto_coeffs(&mut self) {
+        let mut all_flat = true;
+        for i in 0..self.auto_filter_count {
+            let c = BiquadCoeffs::for_filter(&self.auto_filters[i], self.sample_rate);
+            if !c.bypass {
+                all_flat = false;
+            }
+            self.auto_coeffs[i] = c;
+        }
+        for c in self.auto_coeffs[self.auto_filter_count..].iter_mut() {
+            *c = BiquadCoeffs::IDENTITY;
+        }
+        self.auto_all_flat = all_flat;
+    }
+
     /// Processes an interleaved `f32` buffer in-place with zero heap allocations.
-    /// When disabled (or all bands are flat 0 dB), returns immediately at zero cost.
+    /// Returns immediately when every stage is inactive.
     #[inline]
     pub fn process_interleaved(&mut self, samples: &mut [f32], channels: usize) {
-        if !self.enabled || self.all_flat {
+        let manual_active = self.enabled && !self.all_flat;
+        let auto_active = self.auto_enabled && self.auto_filter_count > 0 && !self.auto_all_flat;
+        let bass_active = !self.bass_coeff.bypass;
+        let preamp_active = (self.preamp_linear - 1.0).abs() > 1e-9;
+        let ch = channels.max(1);
+        // Balance only makes sense with distinct left/right channels; a mono
+        // stream must not be treated as a fully panned left channel.
+        let balance_active = self.balance.abs() > 1e-4 && ch >= 2;
+        if !manual_active && !auto_active && !bass_active && !preamp_active && !balance_active {
             return;
         }
 
-        let ch = channels.max(1);
         let active_ch = ch.min(MAX_CHANNELS);
         let frames = samples.len() / ch;
 
@@ -218,16 +512,40 @@ impl TenBandEq {
             let base = f * ch;
             for c in 0..active_ch {
                 let mut x = samples[base + c] as f64;
-                // A single NaN/Inf sample would otherwise poison the band delay lines
+                // A single NaN/Inf sample would otherwise poison the delay lines
                 // and mute the channel until the next reset.
                 if !x.is_finite() {
                     x = 0.0;
                 }
-                for band in 0..EQ_BAND_COUNT {
-                    let coeff = &self.coeffs[band];
-                    if !coeff.bypass {
-                        x = self.states[c][band].process(x, coeff);
+                if manual_active {
+                    for band in 0..EQ_BAND_COUNT {
+                        let coeff = self.coeffs[band];
+                        if !coeff.bypass {
+                            x = self.states[c][band].process(x, &coeff);
+                        }
                     }
+                }
+                if auto_active {
+                    for i in 0..self.auto_filter_count {
+                        let coeff = self.auto_coeffs[i];
+                        if !coeff.bypass {
+                            x = self.auto_states[c][i].process(x, &coeff);
+                        }
+                    }
+                }
+                if bass_active {
+                    let coeff = self.bass_coeff;
+                    x = self.bass_states[c].process(x, &coeff);
+                }
+                if preamp_active {
+                    x *= self.preamp_linear;
+                }
+                if balance_active {
+                    x *= match c {
+                        0 => self.left_gain as f64,
+                        1 => self.right_gain as f64,
+                        _ => 1.0,
+                    };
                 }
                 samples[base + c] = soft_clip(x);
             }
@@ -393,5 +711,214 @@ mod tests {
                 "EQ output exceeded [-1.0, 1.0]: {s}"
             );
         }
+    }
+
+    #[test]
+    fn auto_eq_peak_boosts_target_frequency_without_touching_manual_bands() {
+        let sr = 48_000;
+        let mut eq = TenBandEq::new(sr);
+        eq.set_auto_filters(&[ParametricFilter {
+            kind: FilterKind::Peak,
+            frequency: 1000.0,
+            gain_db: 6.0,
+            q: 1.41,
+        }]);
+        eq.set_auto_enabled(true);
+
+        let input = generate_stereo_sine(1000.0, sr, 4800, 0.2);
+        let mut output = input.clone();
+        eq.process_interleaved(&mut output, 2);
+
+        let ratio = rms(&output[output.len() / 2..]) / rms(&input[input.len() / 2..]);
+        assert!(
+            (ratio - 1.995).abs() < 0.1,
+            "AutoEQ +6 dB should roughly double 1 kHz, got {ratio:.3}x"
+        );
+    }
+
+    #[test]
+    fn bass_shelf_and_preamp_shape_low_end_as_configured() {
+        let sr = 48_000;
+        let mut eq = TenBandEq::new(sr);
+        eq.set_bass(6.0, 200.0);
+        eq.set_preamp_db(-6.1);
+
+        let low = generate_stereo_sine(100.0, sr, 9600, 0.2);
+        let mut low_out = low.clone();
+        eq.process_interleaved(&mut low_out, 2);
+        let low_ratio = rms(&low_out[low_out.len() / 2..]) / rms(&low[low.len() / 2..]);
+
+        let high = generate_stereo_sine(4000.0, sr, 9600, 0.2);
+        let mut high_out = high.clone();
+        eq.process_interleaved(&mut high_out, 2);
+        let high_ratio = rms(&high_out[high_out.len() / 2..]) / rms(&high[high.len() / 2..]);
+
+        assert!(
+            low_ratio > high_ratio * 1.5,
+            "bass shelf should favor 100 Hz: low {low_ratio:.3}x vs high {high_ratio:.3}x"
+        );
+        assert!(
+            (high_ratio - 0.495).abs() < 0.05,
+            "preamp -6.1 dB should give ~0.5x at 4 kHz, got {high_ratio:.3}x"
+        );
+    }
+
+    #[test]
+    fn balance_attenuates_only_the_opposite_channel() {
+        let mut eq = TenBandEq::new(48_000);
+        eq.set_balance(1.0);
+
+        let mut buf = generate_stereo_sine(1000.0, 48_000, 2048, 0.5);
+        eq.process_interleaved(&mut buf, 2);
+
+        let left_peak = buf.iter().step_by(2).fold(0.0_f32, |m, s| m.max(s.abs()));
+        let right_peak = buf
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(
+            left_peak < 1e-6,
+            "left channel should be muted: {left_peak}"
+        );
+        assert!(right_peak > 0.4, "right channel should pass: {right_peak}");
+    }
+
+    #[test]
+    fn balance_does_not_mute_a_mono_stream() {
+        let mut eq = TenBandEq::new(48_000);
+        eq.set_balance(1.0);
+
+        let mut buf: Vec<f32> = (0..1024)
+            .map(|i| 0.4 * (2.0 * F32_PI * 1000.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let original = buf.clone();
+        eq.process_interleaved(&mut buf, 1);
+
+        assert_eq!(buf, original, "mono audio must ignore balance");
+    }
+
+    #[test]
+    fn extreme_auto_filters_stay_finite_and_bounded() {
+        let mut eq = TenBandEq::new(48_000);
+        eq.set_auto_filters(&[
+            ParametricFilter {
+                kind: FilterKind::Peak,
+                frequency: 10.0,
+                gain_db: 24.0,
+                q: 10.0,
+            },
+            ParametricFilter {
+                kind: FilterKind::LowShelf,
+                frequency: 30.0,
+                gain_db: -24.0,
+                q: 0.1,
+            },
+            ParametricFilter {
+                kind: FilterKind::HighShelf,
+                frequency: 19_000.0,
+                gain_db: 24.0,
+                q: 0.7,
+            },
+        ]);
+        eq.set_auto_enabled(true);
+
+        let mut buf = generate_stereo_sine(60.0, 48_000, 24_000, 0.9);
+        for i in (0..buf.len()).step_by(3001) {
+            buf[i] = f32::NAN;
+        }
+        eq.process_interleaved(&mut buf, 2);
+
+        assert!(
+            buf.iter()
+                .all(|s| s.is_finite() && (-1.0..=1.0).contains(s)),
+            "extreme AutoEQ chain produced an out-of-bounds sample"
+        );
+    }
+
+    #[test]
+    fn profile_swap_keeps_shared_filter_states() {
+        let mut eq = TenBandEq::new(48_000);
+        eq.set_auto_filters(&[
+            ParametricFilter {
+                kind: FilterKind::Peak,
+                frequency: 1000.0,
+                gain_db: 6.0,
+                q: 1.0,
+            },
+            ParametricFilter {
+                kind: FilterKind::Peak,
+                frequency: 3000.0,
+                gain_db: -4.0,
+                q: 1.0,
+            },
+        ]);
+        eq.set_auto_enabled(true);
+
+        let mut buf = generate_stereo_sine(1000.0, 48_000, 4096, 0.3);
+        eq.process_interleaved(&mut buf, 2);
+        assert!(
+            eq.auto_states[0][0].z1.abs() > 0.0 || eq.auto_states[0][0].z2.abs() > 0.0,
+            "processing should populate the filter state"
+        );
+
+        eq.set_auto_filters(&[
+            ParametricFilter {
+                kind: FilterKind::Peak,
+                frequency: 1200.0,
+                gain_db: 5.0,
+                q: 1.2,
+            },
+            ParametricFilter {
+                kind: FilterKind::Peak,
+                frequency: 2800.0,
+                gain_db: -3.0,
+                q: 1.2,
+            },
+        ]);
+        assert!(
+            eq.auto_states[0][0].z1.abs() > 0.0 || eq.auto_states[0][0].z2.abs() > 0.0,
+            "delay lines must survive a same-count profile swap to avoid a pop"
+        );
+    }
+
+    #[test]
+    fn normalize_eq_settings_clamps_hostile_values_and_filter_count() {
+        let mut eq = EqSettings {
+            bass_gain_db: 99.0,
+            bass_frequency_hz: f32::NAN,
+            balance: -5.0,
+            auto_eq_enabled: true,
+            auto_eq: Some(crate::models::AutoEqProfile {
+                name: "Hostile".to_string(),
+                preamp_db: -99.0,
+                filters: (0..30)
+                    .map(|i| ParametricFilter {
+                        kind: FilterKind::Peak,
+                        frequency: if i == 0 {
+                            f32::INFINITY
+                        } else {
+                            100.0 * i as f32
+                        },
+                        gain_db: f32::NAN,
+                        q: 99.0,
+                    })
+                    .collect(),
+            }),
+            ..EqSettings::default()
+        };
+
+        normalize_eq_settings(&mut eq);
+
+        assert_eq!(eq.bass_gain_db, 12.0);
+        assert_eq!(eq.bass_frequency_hz, BASS_DEFAULT_FREQ_HZ);
+        assert_eq!(eq.balance, -1.0);
+        let profile = eq.auto_eq.expect("profile stays loaded");
+        assert_eq!(profile.preamp_db, -24.0);
+        assert_eq!(profile.filters.len(), MAX_AUTOEQ_FILTERS);
+        assert_eq!(profile.filters[0].frequency, 1000.0);
+        assert_eq!(profile.filters[0].gain_db, 0.0);
+        assert_eq!(profile.filters[0].q, 10.0);
+        assert!(eq.auto_eq_enabled);
     }
 }

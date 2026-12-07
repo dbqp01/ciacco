@@ -12,7 +12,7 @@ pub mod ring_buffer;
 
 use std::f32::consts::FRAC_PI_2;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -22,10 +22,13 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use thiserror::Error;
 
-use crate::models::{EqSettings, PlaybackProgress, PlaybackState, ReplayGainMode, Track};
+use crate::models::{
+    EqSettings, FilterKind, ParametricFilter, PlaybackProgress, PlaybackState, ReplayGainMode,
+    Track,
+};
 
 use decoder::SymphoniaDecoder;
-use eq::{clamp_bands, soft_clip, TenBandEq, EQ_BAND_COUNT};
+use eq::{normalize_eq_settings, soft_clip, TenBandEq, EQ_BAND_COUNT, MAX_AUTOEQ_FILTERS};
 use media_controls::{MediaEvent, OsMediaControls};
 use resampler::Resampler;
 use ring_buffer::PcmRingBuffer;
@@ -125,6 +128,18 @@ fn gain_ratio(values: ReplayGainValues, from: ReplayGainMode, to: ReplayGainMode
     }
 }
 
+struct SharedEqConfig {
+    enabled: bool,
+    bands: [f32; EQ_BAND_COUNT],
+    auto_enabled: bool,
+    filter_count: usize,
+    filters: [ParametricFilter; MAX_AUTOEQ_FILTERS],
+    preamp_db: f32,
+    bass_gain_db: f32,
+    bass_frequency_hz: f32,
+    balance: f32,
+}
+
 /// Lock-free shared state accessed by the real-time `cpal` callback and the engine.
 struct SharedAudio {
     pcm_ring: PcmRingBuffer,
@@ -140,6 +155,14 @@ struct SharedAudio {
     track_transition_count: AtomicU64,
     eq_enabled: AtomicBool,
     eq_bands_bits: [AtomicU32; EQ_BAND_COUNT],
+    eq_auto_enabled: AtomicBool,
+    eq_auto_count: AtomicU32,
+    /// `[kind, frequency, gain_db, q]` per AutoEQ filter slot.
+    eq_auto_filters: [[AtomicU32; 4]; MAX_AUTOEQ_FILTERS],
+    eq_preamp_bits: AtomicU32,
+    eq_bass_gain_bits: AtomicU32,
+    eq_bass_frequency_bits: AtomicU32,
+    eq_balance_bits: AtomicU32,
     eq_generation: AtomicU64,
     eq_reset_generation: AtomicU64,
     crossfade_seconds: AtomicU32,
@@ -164,6 +187,13 @@ impl SharedAudio {
             track_transition_count: AtomicU64::new(0),
             eq_enabled: AtomicBool::new(false),
             eq_bands_bits: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
+            eq_auto_enabled: AtomicBool::new(false),
+            eq_auto_count: AtomicU32::new(0),
+            eq_auto_filters: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
+            eq_preamp_bits: AtomicU32::new(0.0_f32.to_bits()),
+            eq_bass_gain_bits: AtomicU32::new(0.0_f32.to_bits()),
+            eq_bass_frequency_bits: AtomicU32::new(105.0_f32.to_bits()),
+            eq_balance_bits: AtomicU32::new(0.0_f32.to_bits()),
             eq_generation: AtomicU64::new(0),
             eq_reset_generation: AtomicU64::new(0),
             crossfade_seconds: AtomicU32::new(0),
@@ -194,16 +224,76 @@ impl SharedAudio {
         }
     }
 
-    fn apply_equalizer(&self, enabled: bool, bands: &[f32; EQ_BAND_COUNT]) {
-        for (slot, &gain) in self.eq_bands_bits.iter().zip(bands.iter()) {
+    /// Publishes a complete DSP snapshot. `eq_generation` is a seqlock: odd while the
+    /// engine is writing, even when the callback may copy the whole snapshot. A torn
+    /// read is discarded and retried on the next callback.
+    fn apply_equalizer(&self, eq: &EqSettings) {
+        self.eq_generation.fetch_add(1, Ordering::AcqRel);
+        for (slot, &gain) in self.eq_bands_bits.iter().zip(eq.bands.iter()) {
             slot.store(gain.to_bits(), Ordering::Relaxed);
         }
-        self.eq_enabled.store(enabled, Ordering::Release);
-        self.eq_generation.fetch_add(1, Ordering::AcqRel);
+        self.eq_enabled.store(eq.enabled, Ordering::Relaxed);
+
+        let profile = eq.auto_eq.as_ref().filter(|_| eq.auto_eq_enabled);
+        let filters = profile.map(|p| p.filters.as_slice()).unwrap_or(&[]);
+        let count = filters.len().min(MAX_AUTOEQ_FILTERS);
+        for (i, filter) in filters.iter().take(count).enumerate() {
+            let kind = match filter.kind {
+                FilterKind::Peak => 0,
+                FilterKind::LowShelf => 1,
+                FilterKind::HighShelf => 2,
+            };
+            let slots = &self.eq_auto_filters[i];
+            slots[0].store(kind, Ordering::Relaxed);
+            slots[1].store(filter.frequency.to_bits(), Ordering::Relaxed);
+            slots[2].store(filter.gain_db.to_bits(), Ordering::Relaxed);
+            slots[3].store(filter.q.to_bits(), Ordering::Relaxed);
+        }
+        self.eq_auto_count.store(count as u32, Ordering::Relaxed);
+        self.eq_auto_enabled
+            .store(profile.is_some() && count > 0, Ordering::Relaxed);
+        self.eq_preamp_bits.store(
+            profile.map(|p| p.preamp_db).unwrap_or(0.0).to_bits(),
+            Ordering::Relaxed,
+        );
+        self.eq_bass_gain_bits
+            .store(eq.bass_gain_db.to_bits(), Ordering::Relaxed);
+        self.eq_bass_frequency_bits
+            .store(eq.bass_frequency_hz.to_bits(), Ordering::Relaxed);
+        self.eq_balance_bits
+            .store(eq.balance.to_bits(), Ordering::Relaxed);
+        self.eq_generation.fetch_add(1, Ordering::Release);
     }
 
-    fn load_eq_bands(&self) -> [f32; EQ_BAND_COUNT] {
-        std::array::from_fn(|i| f32::from_bits(self.eq_bands_bits[i].load(Ordering::Relaxed)))
+    fn load_eq_config(&self) -> SharedEqConfig {
+        let filter_count =
+            (self.eq_auto_count.load(Ordering::Relaxed) as usize).min(MAX_AUTOEQ_FILTERS);
+        let mut filters: [ParametricFilter; MAX_AUTOEQ_FILTERS] =
+            std::array::from_fn(|_| ParametricFilter::default());
+        for (i, filter) in filters.iter_mut().take(filter_count).enumerate() {
+            let slots = &self.eq_auto_filters[i];
+            filter.kind = match slots[0].load(Ordering::Relaxed) {
+                1 => FilterKind::LowShelf,
+                2 => FilterKind::HighShelf,
+                _ => FilterKind::Peak,
+            };
+            filter.frequency = f32::from_bits(slots[1].load(Ordering::Relaxed));
+            filter.gain_db = f32::from_bits(slots[2].load(Ordering::Relaxed));
+            filter.q = f32::from_bits(slots[3].load(Ordering::Relaxed));
+        }
+        SharedEqConfig {
+            enabled: self.eq_enabled.load(Ordering::Relaxed),
+            bands: std::array::from_fn(|i| {
+                f32::from_bits(self.eq_bands_bits[i].load(Ordering::Relaxed))
+            }),
+            auto_enabled: self.eq_auto_enabled.load(Ordering::Relaxed),
+            filter_count,
+            filters,
+            preamp_db: f32::from_bits(self.eq_preamp_bits.load(Ordering::Relaxed)),
+            bass_gain_db: f32::from_bits(self.eq_bass_gain_bits.load(Ordering::Relaxed)),
+            bass_frequency_hz: f32::from_bits(self.eq_bass_frequency_bits.load(Ordering::Relaxed)),
+            balance: f32::from_bits(self.eq_balance_bits.load(Ordering::Relaxed)),
+        }
     }
 
     fn position_ms(&self) -> u64 {
@@ -308,12 +398,12 @@ impl AudioEngine {
         }
     }
 
-    /// Updates the 10-band graphic equalizer settings (clamped to `-12..=12` dB)
-    /// and publishes them lock-free to the real-time audio callback.
+    /// Sanitizes the whole DSP chain (manual bands, AutoEQ, Bass Tuner, balance)
+    /// and publishes it lock-free to the real-time audio callback.
     pub fn set_equalizer(&self, mut eq: EqSettings) {
-        eq.bands = clamp_bands(&eq.bands);
-        self.shared.apply_equalizer(eq.enabled, &eq.bands);
+        normalize_eq_settings(&mut eq);
         if let Ok(mut guard) = self.eq_settings.lock() {
+            self.shared.apply_equalizer(&eq);
             *guard = eq;
         }
     }
@@ -577,17 +667,23 @@ fn fill_audio_callback<T>(
         return;
     }
 
-    let eq_enabled = shared.eq_enabled.load(Ordering::Acquire);
-    if eq_enabled {
-        eq.set_enabled(true);
-        let latest_gen = shared.eq_generation.load(Ordering::Acquire);
-        if latest_gen != *eq_gen {
-            let bands = shared.load_eq_bands();
-            eq.set_bands(&bands);
+    let latest_gen = shared.eq_generation.load(Ordering::Acquire);
+    if latest_gen != *eq_gen && latest_gen.is_multiple_of(2) {
+        let config = shared.load_eq_config();
+        // Seqlock read side: without this load-load barrier, a weakly ordered
+        // CPU (arm64) can let the payload loads above land after the
+        // validating generation load and accept a torn snapshot.
+        fence(Ordering::Acquire);
+        if shared.eq_generation.load(Ordering::Acquire) == latest_gen {
+            eq.set_enabled(config.enabled);
+            eq.set_bands(&config.bands);
+            eq.set_auto_enabled(config.auto_enabled);
+            eq.set_auto_filters(&config.filters[..config.filter_count]);
+            eq.set_preamp_db(config.preamp_db);
+            eq.set_bass(config.bass_gain_db, config.bass_frequency_hz);
+            eq.set_balance(config.balance);
             *eq_gen = latest_gen;
         }
-    } else if eq.is_enabled() {
-        eq.set_enabled(false);
     }
 
     let gain = if shared.is_muted.load(Ordering::Acquire) {
@@ -613,7 +709,7 @@ fn fill_audio_callback<T>(
         let frames_popped = popped / ch;
         total_frames_popped += frames_popped as u64;
 
-        if eq_enabled && frames_popped > 0 {
+        if frames_popped > 0 {
             eq.process_interleaved(&mut scratch[..frames_popped * ch], ch);
         }
 
@@ -1973,6 +2069,7 @@ mod tests {
             enabled: true,
             preset: "bass-boost".to_string(),
             bands: [20.0, 6.0, 3.0, 0.0, -2.0, -20.0, 1.5, 0.0, f32::NAN, 4.0],
+            ..EqSettings::default()
         });
         let eq = engine.get_equalizer();
         assert!(eq.enabled);
@@ -2195,7 +2292,11 @@ mod tests {
         let _ = fs::remove_file(wav_next);
 
         // 3. Max +12 dB EQ across all 10 bands + master volume = 0.25 and 1.0
-        shared.apply_equalizer(true, &[12.0; EQ_BAND_COUNT]);
+        shared.apply_equalizer(&EqSettings {
+            enabled: true,
+            bands: [12.0; EQ_BAND_COUNT],
+            ..EqSettings::default()
+        });
         let sine: Vec<f32> = (0..1024)
             .map(|i| (2.0 * PI * 1000.0 * (i / 2) as f32 / 48_000.0).sin())
             .collect();
