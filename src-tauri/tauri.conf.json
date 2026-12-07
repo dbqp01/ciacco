@@ -38,6 +38,64 @@
         "active": true,
         "targets": "all",
         "createUpdaterArtifacts": true,
+        "fileAssociations": [
+            {
+                "ext": ["flac"],
+                "name": "Ciacco.flac",
+                "description": "FLAC audio file",
+                "mimeType": "audio/flac",
+                "role": "Viewer"
+            },
+            {
+                "ext": ["mp3"],
+                "name": "Ciacco.mp3",
+                "description": "MP3 audio file",
+                "mimeType": "audio/mpeg",
+                "role": "Viewer"
+            },
+            {
+                "ext": ["ogg"],
+                "name": "Ciacco.ogg",
+                "description": "OGG audio file",
+                "mimeType": "audio/ogg",
+                "role": "Viewer"
+            },
+            {
+                "ext": ["opus"],
+                "name": "Ciacco.opus",
+                "description": "Opus audio file",
+                "mimeType": "audio/opus",
+                "role": "Viewer"
+            },
+            {
+                "ext": ["wav"],
+                "name": "Ciacco.wav",
+                "description": "WAV audio file",
+                "mimeType": "audio/wav",
+                "role": "Viewer"
+            },
+            {
+                "ext": ["m4a"],
+                "name": "Ciacco.m4a",
+                "description": "M4A audio file",
+                "mimeType": "audio/mp4",
+                "role": "Viewer"
+            },
+            {
+                "ext": ["aac"],
+                "name": "Ciacco.aac",
+                "description": "AAC audio file",
+                "mimeType": "audio/aac",
+                "role": "Viewer"
+            },
+            {
+                "ext": ["wma"],
+                "name": "Ciacco.wma",
+                "description": "WMA audio file",
+                "mimeType": "audio/x-ms-wma",
+                "role": "Viewer"
+            }
+        ],
         "icon": [
             "icons/32x32.png",
             "icons/128x128.png",

@@ -254,6 +254,12 @@ export async function setTrackLove(trackId: number, love: number): Promise<void>
     return invoke<void>('set_track_love', { trackId, love });
 }
 
+/// Files queued by an OS file association or a second app launch.
+export async function takePendingOpenFilesCmd(): Promise<string[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<string[]>('take_pending_open_files');
+}
+
 // --- Audio Engine IPC ---
 
 export async function playTrackCmd(track: Track): Promise<PlaybackState> {

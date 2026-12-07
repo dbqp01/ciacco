@@ -19,6 +19,33 @@ use tauri::{Emitter, Manager, State};
 static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+/// Audio files opened through the OS (file association or a second launch) before
+/// the webview can consume them. The frontend drains this queue once it is ready.
+struct PendingOpenFiles(Mutex<Vec<String>>);
+
+fn audio_file_args<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
+    args.into_iter()
+        .filter(|arg| {
+            let path = Path::new(arg);
+            path.is_file() && crate::db::indexer::is_supported_audio_file(path)
+        })
+        .collect()
+}
+
+fn queue_open_files(app: &tauri::AppHandle, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    if let Some(pending) = app.try_state::<PendingOpenFiles>() {
+        if let Ok(mut queued) = pending.0.lock() {
+            queued.extend(paths);
+        }
+    }
+    let _ = app.emit("open-audio-files", ());
+    #[cfg(not(target_os = "android"))]
+    show_main_window(app);
+}
+
 /// Emits a `"media-control-action"` event to the Svelte frontend so queue, UI,
 /// and native OS / Android media session controls stay in sync.
 pub fn emit_media_control_action(action: &str) {
@@ -816,6 +843,20 @@ fn window_toggle_maximize(window: tauri::Window) -> Result<(), String> {
     }
 }
 
+/// Drains files queued by an OS file association or a second app launch.
+#[tauri::command]
+fn take_pending_open_files(app: tauri::AppHandle) -> Vec<String> {
+    app.try_state::<PendingOpenFiles>()
+        .and_then(|pending| {
+            pending
+                .0
+                .lock()
+                .ok()
+                .map(|mut queued| std::mem::take(&mut *queued))
+        })
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 fn window_close(window: tauri::Window) -> Result<(), String> {
     // Closing keeps the app (and the music) running in the tray; "Salir" in the tray quits.
@@ -971,7 +1012,17 @@ fn resolve_app_data_dir(app: &tauri::App) -> PathBuf {
 pub fn run() {
     init_logging();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // Registered first: a second launch (including "Open with") forwards its argv
+    // to the running instance and exits.
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        queue_open_files(app, audio_file_args(argv));
+        show_main_window(app);
+    }));
+
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
@@ -988,6 +1039,7 @@ pub fn run() {
         })
         .setup(|app| {
             let _ = APP_HANDLE.set(app.handle().clone());
+            app.manage(PendingOpenFiles(Mutex::new(Vec::new())));
             let app_data_dir = resolve_app_data_dir(app);
             let _ = APP_DATA_DIR.set(app_data_dir.clone());
             crate::db::migrate_legacy_layout(&app_data_dir);
@@ -1047,6 +1099,14 @@ pub fn run() {
 
             app.manage(app_state);
 
+            // A file path passed on the first launch (Windows/Linux file association).
+            let initial_files = audio_file_args(
+                std::env::args_os()
+                    .skip(1)
+                    .filter_map(|arg| arg.into_string().ok()),
+            );
+            queue_open_files(app.handle(), initial_files);
+
             #[cfg(not(target_os = "android"))]
             setup_tray(app)?;
 
@@ -1082,6 +1142,7 @@ pub fn run() {
             delete_playlist,
             set_track_rating,
             set_track_love,
+            take_pending_open_files,
             record_track_play,
             record_track_skip,
             get_recently_played,
@@ -1121,8 +1182,21 @@ pub fn run() {
             window_close,
             update_tray,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Ciacco");
+        .build(tauri::generate_context!())
+        .expect("error while building Ciacco")
+        .run(|app, event| {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            if let tauri::RunEvent::Opened { urls } = event {
+                let paths = urls
+                    .into_iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect();
+                queue_open_files(app, audio_file_args(paths));
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            let _ = (app, event);
+        });
 }
 
 #[cfg(test)]

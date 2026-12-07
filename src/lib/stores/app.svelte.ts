@@ -43,6 +43,7 @@ import {
     startLanSyncServerCmd,
     stopLanSyncServerCmd,
     stopPlaybackCmd,
+    takePendingOpenFilesCmd,
     updateDiscordPresenceCmd,
     updateSettingsCmd,
 } from '../api';
@@ -384,6 +385,7 @@ class AppStore {
     private unlistenPlaybackStateChanged: UnlistenFn | null = null;
     private unlistenUpdateProgress: UnlistenFn | null = null;
     private unlistenSyncProgress: UnlistenFn | null = null;
+    private unlistenOpenAudioFiles: UnlistenFn | null = null;
     private updateCheckTimer: ReturnType<typeof setTimeout> | null = null;
     private listenerCleanups: (() => void)[] = [];
 
@@ -718,6 +720,14 @@ class AppStore {
                 // Event listener unavailable in non-Tauri / restricted environments
             }
             try {
+                this.unlistenOpenAudioFiles?.();
+                this.unlistenOpenAudioFiles = await listen('open-audio-files', () => {
+                    void this.consumeOpenedAudioFiles();
+                });
+            } catch {
+                // Event listener unavailable in non-Tauri / restricted environments
+            }
+            try {
                 this.syncServer = await getLanSyncStatusCmd();
             } catch {
                 // Sync status unavailable; keep default stopped state
@@ -735,7 +745,8 @@ class AppStore {
         this.restorePlaybackSession();
         // Android can recreate the WebView while the engine keeps playing: adopt the live
         // state instead of the saved session, or the next Play restarts the song.
-        void this.resyncAfterBackground();
+        await this.resyncAfterBackground();
+        await this.consumeOpenedAudioFiles();
 
         // Android WebView can be killed without any unload hook; flush while hidden too.
         if (typeof window !== 'undefined') {
@@ -1541,6 +1552,60 @@ class AppStore {
     }
 
     // --- Playback & Queue ---
+
+    private trackFromPath(path: string): Track {
+        const fileName = path.split(/[\\/]/).pop() ?? path;
+        return {
+            id: 0,
+            path,
+            fileName,
+            title: fileName.replace(/\.[^.]+$/, ''),
+            artists: [],
+            albumTitle: '',
+            albumArtists: [],
+            albumKey: '',
+            genres: [],
+            trackNumber: 0,
+            trackCount: 0,
+            discNumber: 0,
+            discCount: 0,
+            durationMs: 0,
+            year: 0,
+            bitRate: 0,
+            sampleRate: 0,
+            fileSize: 0,
+            mimeType: '',
+            rating: 0,
+            love: 0,
+            playCount: 0,
+            skipCount: 0,
+            dateAdded: 0,
+            dateLastPlayed: 0,
+            hasLyrics: false,
+            artworkId: null,
+            replayGainTrackGain: null,
+            replayGainTrackPeak: null,
+            replayGainAlbumGain: null,
+            replayGainAlbumPeak: null,
+        };
+    }
+
+    private async consumeOpenedAudioFiles(): Promise<void> {
+        let paths: string[] = [];
+        try {
+            paths = await takePendingOpenFilesCmd();
+        } catch {
+            return;
+        }
+        if (paths.length === 0) return;
+        const byPath = new Map(
+            this.tracks.map((track) => [this.normalizeTrackPath(track.path), track]),
+        );
+        const opened = paths.map(
+            (path) => byPath.get(this.normalizeTrackPath(path)) ?? this.trackFromPath(path),
+        );
+        await this.playTracks(opened, 0);
+    }
 
     async playTracks(list: Track[], startIndex = 0): Promise<void> {
         if (list.length === 0) return;
@@ -3109,6 +3174,8 @@ class AppStore {
         this.unlistenUpdateProgress = null;
         this.unlistenSyncProgress?.();
         this.unlistenSyncProgress = null;
+        this.unlistenOpenAudioFiles?.();
+        this.unlistenOpenAudioFiles = null;
         this.stopPolling();
         if (this.volumeRaf) {
             cancelAnimationFrame(this.volumeRaf);

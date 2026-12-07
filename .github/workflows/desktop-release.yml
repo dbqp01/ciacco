@@ -81,6 +81,18 @@ jobs:
         with:
           tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
           releaseName: "Ciacco ${{ github.ref_name }}"
+          releaseBody: |
+            **Downloads**
+
+            | Platform | Asset |
+            | --- | --- |
+            | Windows | `Ciacco_*_x64-setup.exe` or `Ciacco_*_x64_en-US.msi` |
+            | macOS (Apple silicon) | `Ciacco_*_aarch64.dmg` |
+            | macOS (Intel) | `Ciacco_*_x64.dmg` |
+            | Linux | `Ciacco_*_amd64.AppImage`, `.deb` or `.rpm` |
+            | Android | `ciacco-android-arm64.apk` |
+
+            Files ending in `.sig` or `.tar.gz`, and `latest.json`, are used by the in-app updater.
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
