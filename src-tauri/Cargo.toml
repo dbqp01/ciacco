@@ -1,6 +1,6 @@
 [package]
 name = "dafhi"
-version = "2.6.0"
+version = "2.7.0"
 description = "Dafhi audio player (Tauri 2 + Rust + Svelte 5)"
 authors = ["dbqp01"]
 license = "MIT"
