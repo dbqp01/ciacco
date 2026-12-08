@@ -170,6 +170,7 @@ export interface PlaybackState {
     levelLow?: number;
     levelMid?: number;
     levelHigh?: number;
+    stereoPan?: number;
 }
 
 /** Light polling payload: no Track clone/serialization on every tick. */
@@ -183,6 +184,7 @@ export interface PlaybackProgress {
     levelLow?: number;
     levelMid?: number;
     levelHigh?: number;
+    stereoPan?: number;
 }
 
 export interface LyricsLine {

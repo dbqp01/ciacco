@@ -172,6 +172,7 @@ struct SharedAudio {
     level_low_bits: AtomicU32,
     level_mid_bits: AtomicU32,
     level_high_bits: AtomicU32,
+    stereo_pan_bits: AtomicU32,
     /// Single-pole filter state for the 3-band splitter, kept across audio callbacks.
     band_lp_low_bits: AtomicU32,
     band_lp_mid_bits: AtomicU32,
@@ -208,6 +209,7 @@ impl SharedAudio {
             level_low_bits: AtomicU32::new(0.0_f32.to_bits()),
             level_mid_bits: AtomicU32::new(0.0_f32.to_bits()),
             level_high_bits: AtomicU32::new(0.0_f32.to_bits()),
+            stereo_pan_bits: AtomicU32::new(0.0_f32.to_bits()),
             band_lp_low_bits: AtomicU32::new(0.0_f32.to_bits()),
             band_lp_mid_bits: AtomicU32::new(0.0_f32.to_bits()),
         }
@@ -222,8 +224,21 @@ impl SharedAudio {
         }
     }
 
+    fn load_signed(slot: &AtomicU32) -> f32 {
+        let raw = f32::from_bits(slot.load(Ordering::Relaxed));
+        if raw.is_finite() {
+            raw.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
     fn level(&self) -> f32 {
         Self::load_unit(&self.level_bits)
+    }
+
+    fn stereo_pan(&self) -> f32 {
+        Self::load_signed(&self.stereo_pan_bits)
     }
 
     fn band_levels(&self) -> (f32, f32, f32) {
@@ -349,11 +364,13 @@ fn live_state(state: &Mutex<PlaybackState>, shared: &SharedAudio) -> AudioResult
         snapshot.level_low = low;
         snapshot.level_mid = mid;
         snapshot.level_high = high;
+        snapshot.stereo_pan = shared.stereo_pan();
     } else {
         snapshot.level = 0.0;
         snapshot.level_low = 0.0;
         snapshot.level_mid = 0.0;
         snapshot.level_high = 0.0;
+        snapshot.stereo_pan = 0.0;
     }
 
     Ok(snapshot)
@@ -551,6 +568,7 @@ impl AudioEngine {
             level_low,
             level_mid,
             level_high,
+            stereo_pan: if is_playing { self.shared.stereo_pan() } else { 0.0 },
         })
     }
 }
@@ -743,9 +761,11 @@ fn fill_audio_callback<T>(
     let mut sum_low_sq = 0.0_f32;
     let mut sum_mid_sq = 0.0_f32;
     let mut sum_high_sq = 0.0_f32;
+    let mut sum_left_sq = 0.0_f32;
+    let mut sum_right_sq = 0.0_f32;
     let rate = shared.output_sample_rate.load(Ordering::Relaxed).max(8000) as f32;
-    let a_low = 1.0 - (-2.0 * std::f32::consts::PI * 220.0 / rate).exp();
-    let a_mid = 1.0 - (-2.0 * std::f32::consts::PI * 2400.0 / rate).exp();
+    let a_low = 1.0 - (-2.0 * std::f32::consts::PI * 165.0 / rate).exp();
+    let a_mid = 1.0 - (-2.0 * std::f32::consts::PI * 2500.0 / rate).exp();
     let mut lp_low = {
         let v = f32::from_bits(shared.band_lp_low_bits.load(Ordering::Relaxed));
         if v.is_finite() { v } else { 0.0 }
@@ -768,6 +788,8 @@ fn fill_audio_callback<T>(
         for f in 0..frames_popped {
             let base = f * ch;
             let mut frame_sum = 0.0_f32;
+            let mut left_s = 0.0_f32;
+            let mut right_s = 0.0_f32;
             for c in 0..ch {
                 let raw = scratch[base + c];
                 let bounded = if raw.is_finite() {
@@ -776,6 +798,11 @@ fn fill_audio_callback<T>(
                     0.0
                 };
                 let s = (bounded * gain).clamp(-1.0, 1.0);
+                if c == 0 {
+                    left_s = s;
+                } else if c == 1 {
+                    right_s = s;
+                }
                 sum_sq += s * s;
                 frame_sum += s;
                 out_chunk[base + c] = T::from_sample(s);
@@ -789,6 +816,13 @@ fn fill_audio_callback<T>(
             sum_low_sq += low * low;
             sum_mid_sq += mid * mid;
             sum_high_sq += high * high;
+            if ch >= 2 {
+                // Subtract mono bass so pan reflects stereo mid/high placement.
+                let ml = left_s - lp_low;
+                let mr = right_s - lp_low;
+                sum_left_sq += ml * ml;
+                sum_right_sq += mr * mr;
+            }
         }
 
         // Fill any underrun tail with silence.
@@ -814,9 +848,23 @@ fn fill_audio_callback<T>(
 
         let rms = (sum_sq / (frames_f * ch as f32)).sqrt();
         smooth_band(rms, &shared.level_bits, 0.12, 0.7);
-        smooth_band((sum_low_sq / frames_f).sqrt(), &shared.level_low_bits, 0.055, 0.24);
-        smooth_band((sum_mid_sq / frames_f).sqrt(), &shared.level_mid_bits, 0.06, 0.26);
-        smooth_band((sum_high_sq / frames_f).sqrt(), &shared.level_high_bits, 0.045, 0.22);
+        smooth_band((sum_low_sq / frames_f).sqrt(), &shared.level_low_bits, 0.018, 0.15);
+        smooth_band((sum_mid_sq / frames_f).sqrt(), &shared.level_mid_bits, 0.025, 0.17);
+        smooth_band((sum_high_sq / frames_f).sqrt(), &shared.level_high_bits, 0.015, 0.11);
+        if ch >= 2 {
+            let rms_l = (sum_left_sq / frames_f).sqrt();
+            let rms_r = (sum_right_sq / frames_f).sqrt();
+            let denom = rms_l + rms_r;
+            let raw_pan = if denom > 1e-4 {
+                ((rms_r - rms_l) / denom).clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            let prev_pan = SharedAudio::load_signed(&shared.stereo_pan_bits);
+            let alpha = 1.0 - (-frames_f / (rate * 0.045)).exp();
+            let next_pan = (prev_pan + (raw_pan - prev_pan) * alpha).clamp(-1.0, 1.0);
+            shared.stereo_pan_bits.store(next_pan.to_bits(), Ordering::Relaxed);
+        }
     }
 
     if total_frames_popped > 0 {

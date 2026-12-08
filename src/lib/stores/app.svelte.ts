@@ -155,6 +155,7 @@ class ReactivePlaybackState implements PlaybackState {
     levelLow = $state(0);
     levelMid = $state(0);
     levelHigh = $state(0);
+    stereoPan = $state(0);
     isShuffled = $state(false);
     loopMode = $state<LoopMode>('none');
     queue = $state.raw<Track[]>([]);
@@ -372,6 +373,7 @@ class AppStore {
     private pendingVolume: number | null = null;
     private originalQueue: Track[] = [];
     private pollTimer: ReturnType<typeof setInterval> | null = null;
+    private pollInFlight = false;
     private autoIndexTimer: ReturnType<typeof setTimeout> | null = null;
     private lastTickMs = 0;
     private lastDiscordSyncMs = 0;
@@ -1860,6 +1862,7 @@ class AppStore {
         this.playback.levelLow = Number.isFinite(state.levelLow) ? state.levelLow! : this.playback.level;
         this.playback.levelMid = Number.isFinite(state.levelMid) ? state.levelMid! : this.playback.level;
         this.playback.levelHigh = Number.isFinite(state.levelHigh) ? state.levelHigh! : this.playback.level;
+        this.playback.stereoPan = Number.isFinite(state.stereoPan) ? state.stereoPan! : 0;
 
         const incoming = state.currentTrack;
         if (!incoming) return;
@@ -2233,9 +2236,10 @@ class AppStore {
         if (this.pollTimer !== null) return;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         this.lastTickMs = performance.now();
+        // ~18 Hz keeps reactive bloom & synced lyrics locked to kicks without saturating IPC.
         this.pollTimer = setInterval(() => {
             void this.pollPlaybackTick();
-        }, 250);
+        }, 55);
     }
 
     private stopPolling(): void {
@@ -2243,9 +2247,11 @@ class AppStore {
             clearInterval(this.pollTimer);
             this.pollTimer = null;
         }
+        this.pollInFlight = false;
     }
 
     private async pollPlaybackTick(): Promise<void> {
+        if (this.pollInFlight) return;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
             this.stopPolling();
             return;
@@ -2256,6 +2262,7 @@ class AppStore {
         }
 
         if (isTauriRuntime()) {
+            this.pollInFlight = true;
             try {
                 const epoch = this.playEpoch;
                 // Light poll: position + level only. The full PlaybackState (with the
@@ -2284,6 +2291,9 @@ class AppStore {
                 this.playback.levelHigh = Number.isFinite(progress.levelHigh)
                     ? progress.levelHigh!
                     : this.playback.level;
+                this.playback.stereoPan = Number.isFinite(progress.stereoPan)
+                    ? progress.stereoPan!
+                    : 0;
                 this.playback.isPlaying = progress.isPlaying;
                 this.playback.isPaused = progress.isPaused;
 
@@ -2312,6 +2322,8 @@ class AppStore {
                 this.maybeSavePlaybackSession();
             } catch {
                 // ignore transient poll errors
+            } finally {
+                this.pollInFlight = false;
             }
         } else {
             const now = performance.now();

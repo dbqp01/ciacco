@@ -162,6 +162,8 @@ pub struct PlaybackState {
     pub level_low: f32,
     pub level_mid: f32,
     pub level_high: f32,
+    /// Smoothed mid/high stereo balance (-1 = left, +1 = right) for spatial blooms.
+    pub stereo_pan: f32,
 }
 
 impl Default for PlaybackState {
@@ -178,6 +180,7 @@ impl Default for PlaybackState {
             level_low: 0.0,
             level_mid: 0.0,
             level_high: 0.0,
+            stereo_pan: 0.0,
         }
     }
 }
@@ -196,6 +199,7 @@ pub struct PlaybackProgress {
     pub level_low: f32,
     pub level_mid: f32,
     pub level_high: f32,
+    pub stereo_pan: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
