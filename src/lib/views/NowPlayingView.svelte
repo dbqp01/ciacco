@@ -63,7 +63,6 @@
     const wide = new MediaQuery('(min-width: 769px)');
     const reduceMotion = new MediaQuery('(prefers-reduced-motion: reduce)');
 
-    let coverLightboxOpen = $state(false);
     let mobileMode = $state<'music' | 'lyrics'>(appStore.nowPlayingTab === 'lyrics' ? 'lyrics' : 'music');
     let moreSheetOpen = $state(false);
     let moreSubView = $state<'main' | 'timer'>('main');
@@ -73,17 +72,13 @@
     let isHidden = $state(
         typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
     );
-    // Focus the lightbox while it is open so it receives Escape itself; hand focus back on close.
-    let coverBtnEl = $state<HTMLButtonElement | null>(null);
     // Container that carries --np-energy & 3-band energy vars; the only per-frame write in this view.
     let shellEl = $state<HTMLDivElement | null>(null);
-    let lightboxEl = $state<HTMLDivElement | null>(null);
-    let lightboxWasOpen = false;
     let moreBtnEl = $state<HTMLButtonElement | null>(null);
     let moreSheetEl = $state<HTMLDivElement | null>(null);
     let moreSheetWasOpen = false;
 
-    // Android hardware back closes the options sheet, lyrics mode, or cover lightbox before returning.
+    // Android hardware back closes the options sheet or lyrics mode before returning.
     const viewBack = (): boolean => {
         if (moreSheetOpen) {
             if (moreSubView === 'timer') {
@@ -97,9 +92,7 @@
             mobileMode = 'music';
             return true;
         }
-        if (!coverLightboxOpen) return false;
-        coverLightboxOpen = false;
-        return Boolean(backdropUrl);
+        return false;
     };
     appStore.registerViewBack(viewBack);
     onDestroy(() => appStore.clearViewBack(viewBack));
@@ -130,15 +123,6 @@
             appStore.showToast('Portapapeles no disponible');
         }
     }
-
-    $effect(() => {
-        if (coverLightboxOpen) {
-            lightboxEl?.focus();
-        } else if (lightboxWasOpen) {
-            coverBtnEl?.focus();
-        }
-        lightboxWasOpen = coverLightboxOpen;
-    });
 
     $effect(() => {
         const open = moreSheetOpen && Boolean(track);
@@ -189,7 +173,7 @@
         if (chromeIdle) chromeIdle = false;
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
-            if (!appStore.queueDrawerOpen && !appStore.eqModalOpen && !coverLightboxOpen) {
+            if (!appStore.queueDrawerOpen && !appStore.eqModalOpen) {
                 chromeIdle = true;
             }
         }, IDLE_MS);
@@ -689,13 +673,9 @@
                             <button
                                 class="hero-cover"
                                 style="--tap-x: {tapX}; --tap-y: {tapY};"
-                                title={isPlaying ? 'Pausar (doble clic: portada completa)' : 'Reproducir (doble clic: portada completa)'}
+                                title={isPlaying ? 'Pausar' : 'Reproducir'}
                                 aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
-                                bind:this={coverBtnEl}
                                 onclick={onHeroCoverClick}
-                                ondblclick={() => {
-                                    if (wide.current && backdropUrl) coverLightboxOpen = true;
-                                }}
                             >
                                 {#key track.id}
                                     <div
@@ -968,27 +948,6 @@
         </div>
     {/if}
 
-    {#if coverLightboxOpen && backdropUrl}
-        <div
-            class="lightbox"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Vista previa de la portada"
-            tabindex="-1"
-            bind:this={lightboxEl}
-            onclick={() => {
-                coverLightboxOpen = false;
-            }}
-            onkeydown={(e) => {
-                if (e.key === 'Escape') {
-                    e.stopPropagation();
-                    coverLightboxOpen = false;
-                }
-            }}
-        >
-            <img src={backdropUrl} alt={track?.albumTitle || 'Portada'} draggable="false" />
-        </div>
-    {/if}
 </div>
 
 <style>
@@ -1636,26 +1595,6 @@
         font-weight: 600;
         letter-spacing: -0.01em;
         color: var(--text-primary);
-    }
-
-    /* Lightbox */
-    .lightbox {
-        position: fixed;
-        inset: 0;
-        z-index: 100;
-        background: var(--lightbox-bg);
-        display: grid;
-        place-items: center;
-        cursor: zoom-out;
-        padding: 40px;
-    }
-
-    .lightbox img {
-        max-width: min(86vw, 680px);
-        max-height: 82vh;
-        border-radius: var(--radius-lg);
-        object-fit: contain;
-        box-shadow: var(--shadow-lg);
     }
 
     .mode-pill-wrap {

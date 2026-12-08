@@ -38,7 +38,7 @@
         else if (appStore.eqModalOpen) appStore.eqModalOpen = false;
         else if (appStore.queueDrawerOpen) appStore.queueDrawerOpen = false;
         else if (appStore.miniPlayerMode) appStore.setMiniPlayerMode(false);
-        // The mounted view closes its detail pane / cover lightbox before any section change.
+        // The mounted view closes its own detail panes before any section change.
         else if (appStore.runViewBack()) return true;
         else if (appStore.activeSection === 'now-playing') exitNowPlaying();
         else if (appStore.activeSection === 'settings') appStore.setSection(lastCollectionSection);
