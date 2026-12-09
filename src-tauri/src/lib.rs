@@ -375,7 +375,8 @@ fn get_equalizer(state: State<'_, AppState>) -> Result<EqSettings, String> {
     Ok(state.audio.get_equalizer())
 }
 
-#[tauri::command]
+// Enumeration can take seconds (WASAPI probes every endpoint): keep it off the main thread.
+#[tauri::command(async)]
 fn list_output_devices() -> Result<Vec<String>, String> {
     Ok(crate::audio::list_output_devices())
 }

@@ -407,6 +407,10 @@ enum EngineCommand {
         device: Option<String>,
         reply: Sender<AudioResult<()>>,
     },
+    /// Sent by the watchdog thread only when the system default endpoint changed.
+    DeviceWatch {
+        default_name: Option<String>,
+    },
     InitMediaControls {
         /// Native window handle (`HWND` on Windows) as an integer so the command stays `Send`.
         hwnd: Option<usize>,
@@ -423,6 +427,8 @@ pub struct AudioEngine {
     eq_settings: Mutex<EqSettings>,
     cmd_tx: Sender<EngineCommand>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    watchdog_stop: Sender<()>,
+    watchdog: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AudioEngine {
@@ -441,12 +447,23 @@ impl AudioEngine {
             })
             .expect("failed to spawn Ciacco audio engine thread");
 
+        // Endpoint enumeration can take seconds (WASAPI queries every device), so it runs
+        // here and never on the audio worker thread, which must keep pumping samples.
+        let (watchdog_stop, watchdog_stop_rx) = mpsc::channel::<()>();
+        let watchdog_cmd_tx = cmd_tx.clone();
+        let watchdog = thread::Builder::new()
+            .name("ciacco-audio-watchdog".to_string())
+            .spawn(move || run_output_device_watchdog(watchdog_cmd_tx, watchdog_stop_rx))
+            .expect("failed to spawn Ciacco audio watchdog thread");
+
         Self {
             state,
             shared,
             eq_settings: Mutex::new(EqSettings::default()),
             cmd_tx,
             worker: Mutex::new(Some(handle)),
+            watchdog_stop,
+            watchdog: Mutex::new(Some(watchdog)),
         }
     }
 
@@ -591,6 +608,12 @@ impl Default for AudioEngine {
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
+        let _ = self.watchdog_stop.send(());
+        if let Ok(mut guard) = self.watchdog.lock() {
+            if let Some(handle) = guard.take() {
+                let _ = handle.join();
+            }
+        }
         let _ = self.cmd_tx.send(EngineCommand::Shutdown);
         if let Ok(mut guard) = self.worker.lock() {
             if let Some(handle) = guard.take() {
@@ -1076,7 +1099,6 @@ struct WorkerContext {
     output_device_name: String,
     /// User-selected device; `None` follows the system default.
     preferred_device: Option<String>,
-    last_device_check: Instant,
     decoder: Option<SymphoniaDecoder>,
     preloaded: Option<(SymphoniaDecoder, Track)>,
     active_crossfade: Option<ActiveCrossfade>,
@@ -1406,6 +1428,11 @@ impl WorkerContext {
         self._stream = Some(stream);
         self.output_rate = rate;
         self.output_channels = channels;
+        if self.preferred_device.as_deref().is_some_and(|p| p != name) {
+            // Selected device is gone and we fell back to the default.
+            // shortcut: reselecting it on hotplug would need re-enumeration; retried next launch.
+            self.preferred_device = None;
+        }
         self.output_device_name = name;
         let (src_rate, src_channels) = self
             .decoder
@@ -1437,29 +1464,16 @@ impl WorkerContext {
         }
     }
 
-    /// True when the device that *should* be playing (the user's pick if still present,
-    /// else the system default) differs from the one the stream is open on.
-    fn target_device_changed(&self) -> bool {
-        if self.output_device_name.is_empty() {
-            return false;
+    /// Default endpoint changed on the system (headphones in/out, Bluetooth, HDMI).
+    /// Only follows it while no device is explicitly selected.
+    fn handle_device_watch(&mut self, default_name: Option<String>) {
+        if self.preferred_device.is_some() || self.output_device_name.is_empty() {
+            return;
         }
-        let host = cpal::default_host();
-        let wanted = match self.preferred_device.as_deref() {
-            // Common case: one endpoint query instead of enumerating every device.
-            None => host.default_output_device().and_then(|d| d.name().ok()),
-            Some(preferred) => host
-                .output_devices()
-                .ok()
-                .and_then(|devices| {
-                    devices
-                        .filter_map(|d| d.name().ok())
-                        .find(|n| n == preferred)
-                })
-                .or_else(|| host.default_output_device().and_then(|d| d.name().ok())),
-        };
-        match wanted {
-            Some(name) => name != self.output_device_name,
-            None => false,
+        let Some(name) = default_name else { return };
+        if name != self.output_device_name {
+            log::info!("[AudioEngine] System default output changed to '{name}', reopening stream");
+            self.reopen_output_stream();
         }
     }
 
@@ -1861,6 +1875,32 @@ impl WorkerContext {
     }
 }
 
+/// Polls the system default output endpoint and tells the worker when it changes
+/// (headphones in/out, Bluetooth, HDMI). Never touches the audio worker thread:
+/// a hotplug can stall even the single-endpoint query.
+fn run_output_device_watchdog(cmd_tx: Sender<EngineCommand>, stop: Receiver<()>) {
+    let host = cpal::default_host();
+    let mut last: Option<Option<String>> = None;
+    loop {
+        let current = host.default_output_device().and_then(|d| d.name().ok());
+        if last.as_ref() != Some(&current) {
+            last = Some(current.clone());
+            if cmd_tx
+                .send(EngineCommand::DeviceWatch {
+                    default_name: current,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+        match stop.recv_timeout(Duration::from_secs(2)) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 fn run_audio_worker(
     cmd_rx: Receiver<EngineCommand>,
     state: Arc<Mutex<PlaybackState>>,
@@ -1882,7 +1922,6 @@ fn run_audio_worker(
         output_channels,
         output_device_name,
         preferred_device: None,
-        last_device_check: Instant::now(),
         decoder: None,
         preloaded: None,
         active_crossfade: None,
@@ -1911,15 +1950,6 @@ fn run_audio_worker(
     loop {
         if ctx.shared.stream_active.load(Ordering::Acquire) {
             last_reopen = None;
-            // Follow the system default endpoint (headphones plugged in/unplugged,
-            // Bluetooth connected) and recover a selected device that showed up late.
-            if ctx.last_device_check.elapsed() >= Duration::from_secs(2) {
-                ctx.last_device_check = Instant::now();
-                if ctx.target_device_changed() {
-                    log::info!("[AudioEngine] Output device changed, reopening stream");
-                    ctx.reopen_output_stream();
-                }
-            }
         } else if ctx.shared.is_playing.load(Ordering::Acquire) || ctx.decoder.is_some() {
             if last_reopen.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 last_reopen = Some(Instant::now());
@@ -2014,6 +2044,9 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         EngineCommand::SetOutputDevice { device, reply } => {
             let _ = reply.send(ctx.handle_set_output_device(device));
         }
+        EngineCommand::DeviceWatch { default_name } => {
+            ctx.handle_device_watch(default_name);
+        }
         EngineCommand::InitMediaControls { hwnd, reply } => {
             if ctx.media_controls.is_none() {
                 ctx.media_controls = Some(OsMediaControls::try_new_with_hwnd(
@@ -2050,7 +2083,6 @@ mod tests {
             output_channels: 2,
             output_device_name: String::new(),
             preferred_device: None,
-            last_device_check: Instant::now(),
             decoder: None,
             preloaded: None,
             active_crossfade: None,
