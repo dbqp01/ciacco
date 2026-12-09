@@ -402,6 +402,11 @@ enum EngineCommand {
         track: Option<Track>,
         reply: Sender<AudioResult<()>>,
     },
+    SetOutputDevice {
+        /// Device name to open; `None` follows the system default.
+        device: Option<String>,
+        reply: Sender<AudioResult<()>>,
+    },
     InitMediaControls {
         /// Native window handle (`HWND` on Windows) as an integer so the command stays `Send`.
         hwnd: Option<usize>,
@@ -532,6 +537,11 @@ impl AudioEngine {
         self.request(|reply| EngineCommand::PreloadNext { track, reply })
     }
 
+    /// Opens the given output device (by name) or the system default when `None`.
+    pub fn set_output_device(&self, device: Option<String>) -> AudioResult<()> {
+        self.request(|reply| EngineCommand::SetOutputDevice { device, reply })
+    }
+
     pub fn get_state(&self) -> AudioResult<PlaybackState> {
         live_state(&self.state, &self.shared)
     }
@@ -592,15 +602,50 @@ impl Drop for AudioEngine {
 
 // --- Audio Output Stream (cpal) ---
 
-fn open_output_stream(shared: Arc<SharedAudio>) -> Option<(Stream, u32, usize)> {
+/// Names of the available output devices, as `cpal` reports them.
+pub fn list_output_devices() -> Vec<String> {
     let host = cpal::default_host();
-    let device = match host.default_output_device() {
+    match host.output_devices() {
+        Ok(devices) => {
+            let mut names = Vec::new();
+            for name in devices.filter_map(|d| d.name().ok()) {
+                // WASAPI can expose duplicates (e.g. per-session endpoints); the name is
+                // our only selector, so keep each one once.
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names
+        }
+        Err(err) => {
+            log::warn!("[AudioEngine] Failed to enumerate output devices: {}", err);
+            Vec::new()
+        }
+    }
+}
+
+/// Resolves `preferred` by name (falling back to the system default) and opens a
+/// stream on it. Returns the stream, its format and the resolved device name.
+fn open_output_stream(
+    shared: Arc<SharedAudio>,
+    preferred: Option<&str>,
+) -> Option<(Stream, u32, usize, String)> {
+    let host = cpal::default_host();
+    let device = preferred
+        .and_then(|name| {
+            host.output_devices()
+                .ok()?
+                .find(|d| d.name().is_ok_and(|n| n == name))
+        })
+        .or_else(|| host.default_output_device());
+    let device = match device {
         Some(d) => d,
         None => {
-            log::warn!("[AudioEngine] No default audio output device found");
+            log::warn!("[AudioEngine] No audio output device found");
             return None;
         }
     };
+    let device_name = device.name().unwrap_or_default();
 
     let supported = match device.default_output_config() {
         Ok(cfg) => cfg,
@@ -644,12 +689,13 @@ fn open_output_stream(shared: Arc<SharedAudio>) -> Option<(Stream, u32, usize)> 
             }
             shared.stream_active.store(true, Ordering::Release);
             log::info!(
-                "[AudioEngine] Output stream started ({} Hz, {} ch, {:?})",
+                "[AudioEngine] Output stream started on '{}' ({} Hz, {} ch, {:?})",
+                device_name,
                 sample_rate,
                 channels,
                 sample_format
             );
-            Some((stream, sample_rate, channels))
+            Some((stream, sample_rate, channels, device_name))
         }
         Err(err) => {
             log::warn!("[AudioEngine] Failed to build cpal output stream: {}", err);
@@ -1026,6 +1072,11 @@ struct WorkerContext {
     _stream: Option<Stream>,
     output_rate: u32,
     output_channels: usize,
+    /// Name of the device the current stream was opened on (empty when unknown).
+    output_device_name: String,
+    /// User-selected device; `None` follows the system default.
+    preferred_device: Option<String>,
+    last_device_check: Instant,
     decoder: Option<SymphoniaDecoder>,
     preloaded: Option<(SymphoniaDecoder, Track)>,
     active_crossfade: Option<ActiveCrossfade>,
@@ -1342,15 +1393,20 @@ impl WorkerContext {
         }
     }
 
-    /// Replaces a dead/missing output stream and re-anchors playback at the new device format.
-    fn reopen_output_stream(&mut self) {
+    /// Replaces the output stream (new device or fresh default) and re-anchors playback
+    /// at the new device format.
+    fn reopen_output_stream(&mut self) -> bool {
         self._stream = None;
-        let Some((stream, rate, channels)) = open_output_stream(Arc::clone(&self.shared)) else {
-            return;
+        self.shared.stream_active.store(false, Ordering::Release);
+        let Some((stream, rate, channels, name)) =
+            open_output_stream(Arc::clone(&self.shared), self.preferred_device.as_deref())
+        else {
+            return false;
         };
         self._stream = Some(stream);
         self.output_rate = rate;
         self.output_channels = channels;
+        self.output_device_name = name;
         let (src_rate, src_channels) = self
             .decoder
             .as_ref()
@@ -1360,6 +1416,50 @@ impl WorkerContext {
             // Buffered audio and frame counters were built for the old rate; seek re-syncs both.
             let pos = self.state.lock().map(|g| g.position_ms).unwrap_or(0);
             let _ = self.handle_seek(pos);
+        }
+        true
+    }
+
+    fn handle_set_output_device(&mut self, device: Option<String>) -> AudioResult<()> {
+        self.preferred_device = device;
+        if self.reopen_output_stream() {
+            return Ok(());
+        }
+        // The selected device vanished (unplugged/disabled): fall back to the default
+        // endpoint instead of leaving playback silent.
+        self.preferred_device = None;
+        if self.reopen_output_stream() {
+            Ok(())
+        } else {
+            Err(AudioError::Message(
+                "Failed to open the selected output device".into(),
+            ))
+        }
+    }
+
+    /// True when the device that *should* be playing (the user's pick if still present,
+    /// else the system default) differs from the one the stream is open on.
+    fn target_device_changed(&self) -> bool {
+        if self.output_device_name.is_empty() {
+            return false;
+        }
+        let host = cpal::default_host();
+        let wanted = match self.preferred_device.as_deref() {
+            // Common case: one endpoint query instead of enumerating every device.
+            None => host.default_output_device().and_then(|d| d.name().ok()),
+            Some(preferred) => host
+                .output_devices()
+                .ok()
+                .and_then(|devices| {
+                    devices
+                        .filter_map(|d| d.name().ok())
+                        .find(|n| n == preferred)
+                })
+                .or_else(|| host.default_output_device().and_then(|d| d.name().ok())),
+        };
+        match wanted {
+            Some(name) => name != self.output_device_name,
+            None => false,
         }
     }
 
@@ -1766,10 +1866,11 @@ fn run_audio_worker(
     state: Arc<Mutex<PlaybackState>>,
     shared: Arc<SharedAudio>,
 ) {
-    let (stream, output_rate, output_channels) = match open_output_stream(Arc::clone(&shared)) {
-        Some((s, r, c)) => (Some(s), r, c),
-        None => (None, DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS),
-    };
+    let (stream, output_rate, output_channels, output_device_name) =
+        match open_output_stream(Arc::clone(&shared), None) {
+            Some((s, r, c, name)) => (Some(s), r, c, name),
+            None => (None, DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS, String::new()),
+        };
 
     let (media_tx, media_rx) = mpsc::channel::<MediaEvent>();
 
@@ -1779,6 +1880,9 @@ fn run_audio_worker(
         _stream: stream,
         output_rate,
         output_channels,
+        output_device_name,
+        preferred_device: None,
+        last_device_check: Instant::now(),
         decoder: None,
         preloaded: None,
         active_crossfade: None,
@@ -1807,6 +1911,15 @@ fn run_audio_worker(
     loop {
         if ctx.shared.stream_active.load(Ordering::Acquire) {
             last_reopen = None;
+            // Follow the system default endpoint (headphones plugged in/unplugged,
+            // Bluetooth connected) and recover a selected device that showed up late.
+            if ctx.last_device_check.elapsed() >= Duration::from_secs(2) {
+                ctx.last_device_check = Instant::now();
+                if ctx.target_device_changed() {
+                    log::info!("[AudioEngine] Output device changed, reopening stream");
+                    ctx.reopen_output_stream();
+                }
+            }
         } else if ctx.shared.is_playing.load(Ordering::Acquire) || ctx.decoder.is_some() {
             if last_reopen.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 last_reopen = Some(Instant::now());
@@ -1898,6 +2011,9 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         EngineCommand::PreloadNext { track, reply } => {
             let _ = reply.send(ctx.handle_preload_next(track));
         }
+        EngineCommand::SetOutputDevice { device, reply } => {
+            let _ = reply.send(ctx.handle_set_output_device(device));
+        }
         EngineCommand::InitMediaControls { hwnd, reply } => {
             if ctx.media_controls.is_none() {
                 ctx.media_controls = Some(OsMediaControls::try_new_with_hwnd(
@@ -1932,6 +2048,9 @@ mod tests {
             _stream: None,
             output_rate: 48_000,
             output_channels: 2,
+            output_device_name: String::new(),
+            preferred_device: None,
+            last_device_check: Instant::now(),
             decoder: None,
             preloaded: None,
             active_crossfade: None,

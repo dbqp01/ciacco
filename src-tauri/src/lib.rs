@@ -375,6 +375,11 @@ fn get_equalizer(state: State<'_, AppState>) -> Result<EqSettings, String> {
     Ok(state.audio.get_equalizer())
 }
 
+#[tauri::command]
+fn list_output_devices() -> Result<Vec<String>, String> {
+    Ok(crate::audio::list_output_devices())
+}
+
 #[tauri::command(async)]
 fn set_equalizer(
     state: State<'_, AppState>,
@@ -580,6 +585,7 @@ fn update_settings(
         .lock()
         .map_err(|_| "Settings lock poisoned".to_string())?;
     let volume_changed = (guard.volume - settings.volume).abs() > f32::EPSILON;
+    let device_changed = guard.output_device != settings.output_device;
 
     if persist.unwrap_or(true) {
         state
@@ -591,6 +597,11 @@ fn update_settings(
     state.audio.set_equalizer(settings.equalizer.clone());
     state.audio.set_crossfade(settings.crossfade_seconds);
     state.audio.set_replay_gain_mode(settings.replay_gain_mode);
+    if device_changed {
+        if let Err(err) = state.audio.set_output_device(settings.output_device.clone()) {
+            log::warn!("Failed to switch audio output device: {err}");
+        }
+    }
     if volume_changed {
         state
             .audio
@@ -1079,6 +1090,11 @@ pub fn run() {
             loaded_settings.equalizer = audio.get_equalizer();
             audio.set_crossfade(loaded_settings.crossfade_seconds);
             audio.set_replay_gain_mode(loaded_settings.replay_gain_mode);
+            if loaded_settings.output_device.is_some() {
+                if let Err(err) = audio.set_output_device(loaded_settings.output_device.clone()) {
+                    log::warn!("Failed to restore audio output device: {err}");
+                }
+            }
             // Windows SMTC (media keys, volume flyout) needs the main window's HWND.
             #[cfg(target_os = "windows")]
             let hwnd = app
@@ -1160,6 +1176,7 @@ pub fn run() {
             get_playback_progress,
             get_equalizer,
             set_equalizer,
+            list_output_devices,
             get_lyrics,
             get_artist_info,
             search_autoeq_models,

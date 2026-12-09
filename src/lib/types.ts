@@ -291,4 +291,6 @@ export interface AppSettings {
     replayGainMode?: ReplayGainMode;
     bloomIntensity?: BloomIntensity;
     autoCheckUpdates?: boolean;
+    /** Nombre del dispositivo de salida; null sigue el predeterminado del sistema. */
+    outputDevice?: string | null;
 }

@@ -377,6 +377,11 @@ export async function setEqualizerCmd(eq: EqSettings, persist = true): Promise<v
     return invoke<void>('set_equalizer', { equalizer: eq, persist });
 }
 
+export async function listOutputDevicesCmd(): Promise<string[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<string[]>('list_output_devices');
+}
+
 export async function searchAutoEqModels(query: string): Promise<AutoEqModel[]> {
     if (!isTauriRuntime()) return [];
     return invoke<AutoEqModel[]>('search_autoeq_models', { query });

@@ -2,7 +2,7 @@
     import { Select, Slider, Switch } from 'bits-ui';
     import { onDestroy } from 'svelte';
     import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FolderPlus, RefreshCw, Trash2, Wifi, X } from 'lucide-svelte';
-    import { openExternalUrl, pickFolder } from '../api';
+    import { isTauriRuntime, listOutputDevicesCmd, openExternalUrl, pickFolder } from '../api';
     import { THEME_PRESETS } from '../color';
     import FolderPickerModal from '../components/FolderPickerModal.svelte';
     import { isAndroidUA } from '../mobile';
@@ -104,6 +104,30 @@
         { id: 'copying', label: 'Copiando' },
         { id: 'applying', label: 'Aplicando' },
     ];
+
+    let outputDevices = $state<string[]>([]);
+    $effect(() => {
+        if (!isTauriRuntime() || isAndroidUA) return;
+        void listOutputDevicesCmd()
+            .then((devices) => (outputDevices = devices))
+            .catch(() => {});
+    });
+
+    // Keep the saved pick in the list even while it is unplugged, so the selection
+    // stays visible and the engine can re-open it when it shows up again.
+    let outputDeviceItems = $derived(
+        Array.from(
+            new Set([
+                ...(appStore.settings.outputDevice ? [appStore.settings.outputDevice] : []),
+                ...outputDevices,
+            ]),
+        ).map((name) => ({ value: name, label: name })),
+    );
+    let outputDeviceLabel = $derived(
+        appStore.settings.outputDevice
+            ? appStore.settings.outputDevice
+            : 'Predeterminado del sistema',
+    );
 
     let syncProfileLabel = $derived(
         syncProfileItems.find((i) => i.value === appStore.syncServer.profile)?.label ??
@@ -452,6 +476,22 @@
         <section class="group" aria-labelledby="g-sonido">
             <h2 id="g-sonido" class="group-title">Sonido</h2>
             <div class="group-surface">
+                {#if isTauriRuntime() && !isAndroidUA}
+                    <div class="row">
+                        <div class="row-text">
+                            <span class="row-label">Salida de audio</span>
+                            <span class="row-hint">Auriculares, altavoces o Bluetooth</span>
+                        </div>
+                        {@render picker(
+                            appStore.settings.outputDevice ?? '',
+                            [{ value: '', label: 'Predeterminado del sistema' }, ...outputDeviceItems],
+                            outputDeviceLabel,
+                            'Salida de audio',
+                            (v) => void appStore.updateSettings({ outputDevice: v || null }),
+                        )}
+                    </div>
+                {/if}
+
                 <button class="row row-link" onclick={() => (appStore.eqModalOpen = true)}>
                     <span class="row-label">Ecualizador</span>
                     <span class="row-value">

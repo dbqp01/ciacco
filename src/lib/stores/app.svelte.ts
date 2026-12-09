@@ -141,6 +141,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     replayGainMode: 'off',
     bloomIntensity: 'intense',
     autoCheckUpdates: true,
+    outputDevice: null,
 };
 
 class ReactivePlaybackState implements PlaybackState {

@@ -366,6 +366,9 @@ pub struct AppSettings {
     pub bloom_intensity: BloomIntensity,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    /// Preferred audio output device name; `None` follows the system default.
+    #[serde(default)]
+    pub output_device: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -385,6 +388,7 @@ impl Default for AppSettings {
             replay_gain_mode: ReplayGainMode::Off,
             bloom_intensity: BloomIntensity::Intense,
             auto_check_updates: true,
+            output_device: None,
         }
     }
 }
