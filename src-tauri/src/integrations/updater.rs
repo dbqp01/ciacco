@@ -60,6 +60,9 @@ fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
+            // Bounds stalled body reads (APK download, artist info): without it a
+            // dropped connection keeps the install guard held forever.
+            .read_timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
@@ -142,7 +145,8 @@ pub(crate) struct SemVer {
 
 impl Ord for SemVer {
     fn cmp(&self, other: &Self) -> Ordering {
-        let core = (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
+        let core =
+            (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
         if core != Ordering::Equal {
             return core;
         }
@@ -259,7 +263,11 @@ impl TargetPlatform {
         {
             Self::MacOs
         }
-        #[cfg(all(not(target_os = "android"), not(target_os = "windows"), not(target_os = "macos")))]
+        #[cfg(all(
+            not(target_os = "android"),
+            not(target_os = "windows"),
+            not(target_os = "macos")
+        ))]
         {
             Self::Linux
         }
@@ -579,7 +587,10 @@ async fn install_desktop_update(app: &AppHandle) -> Result<String, String> {
         .await
         .map_err(|e| format!("Failed to download or verify update: {e}"))?;
 
-    Ok("Update installed. Restart the application if it does not relaunch automatically.".to_string())
+    Ok(
+        "Update installed. Restart the application if it does not relaunch automatically."
+            .to_string(),
+    )
 }
 
 #[cfg(target_os = "android")]
@@ -713,7 +724,12 @@ fn launch_android_apk_installer(apk_path: &std::path::Path) -> Result<(), String
 
     let context_obj = unsafe { JObject::from_raw(context_ptr.cast()) };
     let class_loader = env
-        .call_method(&context_obj, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+        .call_method(
+            &context_obj,
+            "getClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            &[],
+        )
         .and_then(|v| v.l())
         .map_err(|e| format!("getClassLoader failed: {e}"))?;
 
@@ -944,9 +960,8 @@ mod tests {
 
     #[test]
     fn tauri_conf_enables_updater_artifacts_and_plugin_config() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../../tauri.conf.json"))
-                .expect("valid tauri.conf.json");
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json"))
+            .expect("valid tauri.conf.json");
         assert_eq!(
             conf.get("bundle")
                 .and_then(|b| b.get("createUpdaterArtifacts"))

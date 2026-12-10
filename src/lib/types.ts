@@ -187,9 +187,16 @@ export interface PlaybackProgress {
     stereoPan?: number;
 }
 
+export interface LyricWord {
+    timeMs: number;
+    endMs: number | null;
+    text: string;
+}
+
 export interface LyricsLine {
     timeMs: number;
     text: string;
+    words: LyricWord[];
 }
 
 export interface LyricsResult {
@@ -282,6 +289,11 @@ export interface AppSettings {
     followAlbumCoverColor: boolean;
     volume: number;
     enableDiscordRichPresence: boolean;
+    discordShowCover: boolean;
+    discordShowTechnical: boolean;
+    discordShowButtons: boolean;
+    discordStatusDisplay: 'details' | 'state' | 'name';
+    discordIdlePresence: boolean;
     downloadLyricsOnline: boolean;
     saveLyricsToLrc: boolean;
     downloadArtistInformation: boolean;

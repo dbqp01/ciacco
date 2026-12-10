@@ -36,6 +36,20 @@ fn queue_open_files(app: &tauri::AppHandle, paths: Vec<String>) {
     if paths.is_empty() {
         return;
     }
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut opened) = state.opened_paths.lock() {
+            for path in &paths {
+                let key = crate::db::schema::safe_path(path);
+                if !opened.iter().any(|existing| existing == &key) {
+                    opened.push(key);
+                }
+            }
+            if opened.len() > 128 {
+                let excess = opened.len() - 128;
+                opened.drain(..excess);
+            }
+        }
+    }
     if let Some(pending) = app.try_state::<PendingOpenFiles>() {
         if let Ok(mut queued) = pending.0.lock() {
             queued.extend(paths);
@@ -102,6 +116,10 @@ pub struct AppState {
     pub integrations: Integrations,
     pub settings: Mutex<AppSettings>,
     pub sync: SyncManager,
+    /// `safe_path` of files the OS launched us with (file association / second
+    /// launch). They may be played without being inside a configured library folder;
+    /// only these exact paths are allowed, so the WebView still cannot pick others.
+    pub opened_paths: Mutex<Vec<String>>,
 }
 
 // --- Library / Database IPC commands ---
@@ -299,6 +317,15 @@ fn ensure_library_path_db(db: &Database, path: &str) -> Result<(), String> {
 }
 
 fn ensure_library_path(state: &State<'_, AppState>, path: &str) -> Result<(), String> {
+    let key = crate::db::schema::safe_path(path);
+    let opened_from_os = state
+        .opened_paths
+        .lock()
+        .map(|opened| opened.iter().any(|existing| existing == &key))
+        .unwrap_or(false);
+    if opened_from_os {
+        return Ok(());
+    }
     ensure_library_path_db(&state.db, path)
 }
 
@@ -413,12 +440,21 @@ async fn get_lyrics(
     force: bool,
 ) -> Result<LyricsResult, String> {
     // The renderer supplies the path; only trust it inside a configured library folder
-    // so it cannot read or write .lrc files elsewhere on disk.
-    let db = state.db.clone();
+    // (or an exact file the OS launched us with) so it cannot read or write .lrc files
+    // elsewhere on disk.
     let track_path = track.path.clone();
-    tokio::task::spawn_blocking(move || ensure_library_path_db(&db, &track_path))
-        .await
-        .map_err(|e| e.to_string())??;
+    let key = crate::db::schema::safe_path(&track_path);
+    let opened_from_os = state
+        .opened_paths
+        .lock()
+        .map(|opened| opened.iter().any(|existing| existing == &key))
+        .unwrap_or(false);
+    if !opened_from_os {
+        let db = state.db.clone();
+        tokio::task::spawn_blocking(move || ensure_library_path_db(&db, &track_path))
+            .await
+            .map_err(|e| e.to_string())??;
+    }
     state
         .integrations
         .get_lyrics(&track, allow_online, save_lrc, force)
@@ -491,13 +527,31 @@ fn extract_accent_color(
 #[tauri::command]
 async fn update_discord_presence(
     state: State<'_, AppState>,
-    track: Track,
+    track: Option<Track>,
     is_playing: bool,
     position_ms: u64,
+    source: Option<String>,
 ) -> Result<(), String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock poisoned".to_string())?
+        .clone();
+    let options = integrations::discord::DiscordOptions {
+        show_cover: settings.discord_show_cover,
+        show_technical: settings.discord_show_technical,
+        show_buttons: settings.discord_show_buttons,
+        status_display: settings.discord_status_display,
+    };
     state
         .integrations
-        .update_discord_presence(&track, is_playing, position_ms)
+        .update_discord_presence(
+            track.as_ref(),
+            is_playing,
+            position_ms,
+            source.as_deref(),
+            options,
+        )
         .await
         .map_err(|e| e.to_string())
 }
@@ -599,7 +653,10 @@ fn update_settings(
     state.audio.set_crossfade(settings.crossfade_seconds);
     state.audio.set_replay_gain_mode(settings.replay_gain_mode);
     if device_changed {
-        if let Err(err) = state.audio.set_output_device(settings.output_device.clone()) {
+        if let Err(err) = state
+            .audio
+            .set_output_device(settings.output_device.clone())
+        {
             log::warn!("Failed to switch audio output device: {err}");
         }
     }
@@ -1056,7 +1113,7 @@ pub fn run() {
             let app_data_dir = resolve_app_data_dir(app);
             let _ = APP_DATA_DIR.set(app_data_dir.clone());
             crate::db::migrate_legacy_layout(&app_data_dir);
-            let db = Database::open_at(app_data_dir.clone()).map_err(|err| {
+            let db = Database::open_at_recovering(app_data_dir.clone()).map_err(|err| {
                 log::error!("Failed to initialize Ciacco database handle: {err}");
                 err
             })?;
@@ -1113,6 +1170,7 @@ pub fn run() {
                 integrations: Integrations::with_app_data_dir(&app_data_dir),
                 settings: Mutex::new(loaded_settings),
                 sync: SyncManager::new(),
+                opened_paths: Mutex::new(Vec::new()),
             };
 
             app.manage(app_state);

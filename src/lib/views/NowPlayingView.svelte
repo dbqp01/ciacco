@@ -453,6 +453,7 @@
             lyrics={appStore.lyrics}
             loading={appStore.lyricsLoading}
             positionMs={appStore.playback.positionMs}
+            isPlaying={isPlaying}
             levelLow={appStore.playback.levelLow}
             onSeek={(ms) => void appStore.seek(ms)}
             onRefresh={() => void appStore.fetchLyricsForTrack(track, true)}

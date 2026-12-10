@@ -9,7 +9,7 @@ use lofty::probe::Probe;
 use serde::Deserialize;
 
 use crate::integrations::{json_body, IntegrationsResult, LRCLIB_BASE_URL};
-use crate::models::{LyricsLine, LyricsResult, LyricsSource, Track};
+use crate::models::{LyricWord, LyricsLine, LyricsResult, LyricsSource, Track};
 
 /// Required `Lrclib-Client` header value.
 pub const LRCLIB_CLIENT_HEADER: &str = concat!(
@@ -47,10 +47,21 @@ pub fn lrc_path_for_track(track_path: &str) -> Option<PathBuf> {
     Some(path.with_extension("lrc"))
 }
 
+/// Cap local sidecars at the same size as remote lyrics responses: a corrupt or
+/// planted multi-hundred-MB `.lrc` must not be read into memory on every track load.
+pub(crate) const MAX_LRC_BYTES: u64 = 2 * 1024 * 1024;
+
 /// Read a `.lrc` sidecar as text: honor a UTF-16 LE/BE BOM (Windows Notepad),
 /// otherwise decode as UTF-8 lossily so legacy encodings still yield text.
 fn read_lrc_file(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_LRC_BYTES {
+        return None;
+    }
     let bytes = std::fs::read(path).ok()?;
+    if bytes.len() as u64 > MAX_LRC_BYTES {
+        return None;
+    }
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units: Vec<u16> = rest
             .as_chunks::<2>()
@@ -94,8 +105,9 @@ fn read_embedded_lyrics(track_path: &str) -> Option<String> {
 /// Parse LRC content containing `[mm:ss.xx]` (or `[mm:ss.xxx]` / `[mm:ss]`) timestamps
 /// into a sorted `Vec<LyricsLine>`.
 ///
-/// Supports multiple timestamps per line (e.g. `[00:12.00][01:02.50]Chorus`) and
-/// optional `[offset:ms]` metadata tags.
+/// Supports multiple timestamps per line (e.g. `[00:12.00][01:02.50]Chorus`),
+/// optional `[offset:ms]` metadata tags, and A2-style `<mm:ss.xx>` word timings
+/// (e.g. `[00:12.00]<00:12.00>Hello <00:12.40>world`) for karaoke.
 pub fn parse_lrc(content: &str) -> Vec<LyricsLine> {
     let cleaned = content.strip_prefix('\u{feff}').unwrap_or(content);
     let mut offset_ms: i64 = 0;
@@ -138,18 +150,213 @@ pub fn parse_lrc(content: &str) -> Vec<LyricsLine> {
             continue;
         }
 
-        let text = cursor.trim().to_string();
+        let (text, words) = parse_line_words(cursor);
+        let first_ts = timestamps[0] as i64;
         for ts in timestamps {
+            // A2 word tags are absolute for the first timestamp; a repeated chorus
+            // (`[00:05][01:02]<00:05>...`) must move its words by the same delta.
+            let shift = ts as i64 - first_ts;
             let adjusted = (ts as i64).saturating_sub(offset_ms).max(0) as u64;
             parsed.push(LyricsLine {
                 time_ms: adjusted,
                 text: text.clone(),
+                words: words
+                    .iter()
+                    .map(|word| LyricWord {
+                        time_ms: (word.time_ms as i64 + shift - offset_ms).max(0) as u64,
+                        end_ms: word
+                            .end_ms
+                            .map(|end| (end as i64 + shift - offset_ms).max(0) as u64),
+                        text: word.text.clone(),
+                    })
+                    .collect(),
             });
         }
     }
 
     parsed.sort_by_key(|l| l.time_ms);
+    synthesize_word_timings(&mut parsed);
     parsed
+}
+
+/// Longest span a line may cover when distributing its words. Instrumental gaps
+/// and missing next-line timestamps must not stretch a wipe for minutes.
+const MAX_LINE_SPAN_MS: u64 = 10_000;
+/// Span assumed for the last line of the song (no following timestamp).
+const LAST_LINE_SPAN_MS: u64 = 4_000;
+
+/// Give line-level lyrics per-word timings so karaoke works without A2 tags.
+/// Words are distributed across [line start, next line start] weighted by length;
+/// real A2 timings (or future AI alignment) always win.
+fn synthesize_word_timings(lines: &mut [LyricsLine]) {
+    for i in 0..lines.len() {
+        if !lines[i].words.is_empty() {
+            continue;
+        }
+        let text = lines[i].text.trim();
+        if text.is_empty() || text.chars().all(|c| c == '♪' || c.is_whitespace()) {
+            continue;
+        }
+        let tokens = tokenize_line(text);
+        if tokens.len() < 2 {
+            continue;
+        }
+        let start = lines[i].time_ms;
+        let end = lines[i + 1..]
+            .iter()
+            .find(|line| line.time_ms > start)
+            .map(|line| line.time_ms)
+            .unwrap_or(start.saturating_add(LAST_LINE_SPAN_MS));
+        let span = end.saturating_sub(start).min(MAX_LINE_SPAN_MS);
+        if span == 0 {
+            continue;
+        }
+
+        let weights: Vec<u64> = tokens
+            .iter()
+            .map(|token| token.chars().count().max(1) as u64)
+            .collect();
+        let total: u64 = weights.iter().sum();
+        let mut cumulative = 0u64;
+        let mut words: Vec<LyricWord> = tokens
+            .into_iter()
+            .zip(weights)
+            .map(|(token, weight)| {
+                let t = start + span.saturating_mul(cumulative) / total;
+                cumulative += weight;
+                LyricWord {
+                    time_ms: t.min(start.saturating_add(span).saturating_sub(1)),
+                    end_ms: None,
+                    text: token,
+                }
+            })
+            .collect();
+        for index in 0..words.len().saturating_sub(1) {
+            let next_start = words[index + 1].time_ms;
+            words[index].end_ms = Some(next_start);
+        }
+        lines[i].words = words;
+    }
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32,
+        0x3040..=0x30FF   // Hiragana + Katakana
+        | 0x3400..=0x4DBF // CJK Extension A
+        | 0x4E00..=0x9FFF // CJK Unified Ideographs
+        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+        | 0x20000..=0x2FA1F // CJK Extensions B-F and compatibility supplement
+    )
+}
+
+/// CJK punctuation has no spaces around it; attach it to the previous token.
+fn is_cjk_punctuation(c: char) -> bool {
+    matches!(c as u32, 0x3000..=0x303F | 0xFF01..=0xFF65)
+}
+
+/// Split a line into per-word tokens: whitespace-separated scripts keep their
+/// words; Han/Kana are emitted per character so word wipes stay meaningful.
+fn tokenize_line(text: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for c in text.chars() {
+        if c.is_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+        } else if is_cjk(c) {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            tokens.push(c.to_string());
+        } else if is_cjk_punctuation(c) {
+            if let Some(last) = tokens.last_mut() {
+                last.push(c);
+            } else {
+                current.push(c);
+            }
+        } else {
+            current.push(c);
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Split a line body into plain text and A2-style `<mm:ss.xx>` word timings.
+/// Bodies that do not start with a valid word tag are treated as plain text.
+fn parse_line_words(body: &str) -> (String, Vec<LyricWord>) {
+    let body = body.trim();
+    let Some((first_time, mut rest)) = leading_word_tag(body) else {
+        return (body.to_string(), Vec::new());
+    };
+
+    let mut text = String::new();
+    let mut words: Vec<LyricWord> = Vec::new();
+    let mut pending = first_time;
+
+    loop {
+        let (chunk, next_tag) = split_at_word_tag(rest);
+        // Keep the original spacing in the joined line; trim only the word text.
+        text.push_str(chunk);
+        let piece = chunk.trim();
+        if piece.is_empty() {
+            // A tag with no text after it marks the end of the previous word
+            // (held vowels such as "holaaaaaa" and pauses before the next word).
+            if let Some(last) = words.last_mut() {
+                if last.end_ms.is_none() && pending > last.time_ms {
+                    last.end_ms = Some(pending);
+                }
+            }
+        } else {
+            words.push(LyricWord {
+                time_ms: pending,
+                end_ms: None,
+                text: piece.to_string(),
+            });
+        }
+        match next_tag {
+            Some((time, remainder)) => {
+                pending = time;
+                rest = remainder;
+            }
+            None => break,
+        }
+    }
+
+    for index in 0..words.len().saturating_sub(1) {
+        let next_start = words[index + 1].time_ms;
+        if words[index].end_ms.is_none() {
+            words[index].end_ms = Some(next_start);
+        }
+    }
+
+    (text.trim().to_string(), words)
+}
+
+fn leading_word_tag(body: &str) -> Option<(u64, &str)> {
+    let after = body.strip_prefix('<')?;
+    let (tag, rest) = after.split_once('>')?;
+    Some((parse_lrc_timestamp(tag)?, rest))
+}
+
+/// Find the next valid `<mm:ss.xx>` tag; invalid `<...>` chunks stay as text.
+fn split_at_word_tag(text: &str) -> (&str, Option<(u64, &str)>) {
+    let mut search_from = 0;
+    while let Some(open_rel) = text[search_from..].find('<') {
+        let open = search_from + open_rel;
+        let Some(close_rel) = text[open..].find('>') else {
+            break;
+        };
+        let close = open + close_rel;
+        if let Some(ts) = parse_lrc_timestamp(&text[open + 1..close]) {
+            return (&text[..open], Some((ts, &text[close + 1..])));
+        }
+        search_from = open + 1;
+    }
+    (text, None)
 }
 
 /// Parse a single LRC timestamp body (inside `[...]`), e.g. `01:23.45`, `01:23.456`, `01:23`.
@@ -266,7 +473,27 @@ fn write_lrc_sidecar(path: &Path, contents: &str, force: bool, title: &str, arti
     };
     can_replace
         && path.parent().map(|parent| parent.is_dir()).unwrap_or(false)
-        && std::fs::write(path, contents).is_ok()
+        && write_lrc_atomic(path, contents)
+}
+
+/// Write via a sibling temp file + rename so a failed or interrupted write never
+/// truncates an existing (possibly hand-edited) sidecar.
+fn write_lrc_atomic(path: &Path, contents: &str) -> bool {
+    static LRC_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let seq = LRC_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{file_name}.{seq}.tmp"));
+    if std::fs::write(&tmp, contents).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    true
 }
 
 /// Moves a forced-out local sidecar aside so it stops winning on the next play.
@@ -758,6 +985,130 @@ mod tests {
         assert_eq!(lines[0].text, "Clamped");
         assert_eq!(lines[1].time_ms, 500);
         assert_eq!(lines[1].text, "Hello");
+    }
+
+    #[test]
+    fn parses_enhanced_lrc_word_timings() {
+        let sample = "[00:10.00]<00:10.00>Hola <00:10.50>mundo <00:11.20>cruel";
+        let lines = parse_lrc(sample);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Hola mundo cruel");
+        let times: Vec<u64> = lines[0].words.iter().map(|w| w.time_ms).collect();
+        assert_eq!(times, vec![10_000, 10_500, 11_200]);
+        assert_eq!(lines[0].words[2].text, "cruel");
+    }
+
+    #[test]
+    fn parses_word_end_tags_for_sustained_vowels() {
+        let lines = parse_lrc("[00:10.00]<00:10.00>Hola<00:13.50> <00:13.50>mundo<00:14.00>");
+        assert_eq!(lines[0].words[0].end_ms, Some(13_500));
+        assert_eq!(lines[0].words[1].end_ms, Some(14_000));
+    }
+
+    #[test]
+    fn infers_missing_word_ends_from_the_next_word() {
+        let lines = parse_lrc("[00:10.00]<00:10.00>Hola <00:12.00>mundo");
+        assert_eq!(lines[0].words[0].end_ms, Some(12_000));
+        assert_eq!(lines[0].words[1].end_ms, None);
+    }
+
+    #[test]
+    fn plain_lrc_synthesizes_word_timings() {
+        let lines = parse_lrc("[00:01.00]Plain line");
+        assert_eq!(lines[0].text, "Plain line");
+        assert_eq!(lines[0].words.len(), 2);
+        assert_eq!(lines[0].words[0].time_ms, 1_000);
+        assert!(lines[0].words[1].time_ms > lines[0].words[0].time_ms);
+    }
+
+    #[test]
+    fn synthesized_words_span_until_the_next_line() {
+        let lines = parse_lrc("[00:10.00]one two three\n[00:15.00]next");
+        let words = &lines[0].words;
+        assert_eq!(words.len(), 3);
+        assert_eq!(words[0].time_ms, 10_000);
+        assert!(words.iter().all(|w| w.time_ms < 15_000));
+        assert!(words
+            .windows(2)
+            .all(|pair| pair[0].time_ms <= pair[1].time_ms));
+        let joined = words
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(joined, "one two three");
+    }
+
+    #[test]
+    fn synthesized_words_cap_long_instrumental_gaps() {
+        let lines = parse_lrc("[00:00.00]one two\n[01:00.00]next");
+        assert!(lines[0].words.iter().all(|w| w.time_ms < 10_000));
+    }
+
+    #[test]
+    fn last_line_uses_a_four_second_span() {
+        let lines = parse_lrc("[00:10.00]one two three four");
+        assert_eq!(lines[0].words.len(), 4);
+        assert!(lines[0].words.iter().all(|w| w.time_ms < 14_000));
+    }
+
+    #[test]
+    fn instrumental_lines_are_skipped() {
+        let lines = parse_lrc("[00:01.00]♪\n[00:02.00]sing me");
+        assert!(lines[0].words.is_empty());
+        assert_eq!(lines[1].words.len(), 2);
+    }
+
+    #[test]
+    fn cjk_lines_split_per_character() {
+        let lines = parse_lrc("[00:01.00]こんにちは");
+        let words = &lines[0].words;
+        assert_eq!(words.len(), 5);
+        assert_eq!(
+            words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+            vec!["こ", "ん", "に", "ち", "は"]
+        );
+    }
+
+    #[test]
+    fn rtl_words_keep_logical_order() {
+        let lines = parse_lrc("[00:01.00]שלום עולם");
+        assert_eq!(lines[0].words[0].text, "שלום");
+        assert_eq!(lines[0].words[1].text, "עולם");
+    }
+
+    #[test]
+    fn synthesized_words_respect_offset() {
+        let lines = parse_lrc("[offset:500]\n[00:01.00]one two");
+        assert_eq!(lines[0].time_ms, 500);
+        assert_eq!(lines[0].words[0].time_ms, 500);
+    }
+
+    #[test]
+    fn enhanced_lrc_applies_offset_to_words() {
+        let lines = parse_lrc("[offset:250]\n[00:02.00]<00:02.00>Hi <00:02.40>there");
+        assert_eq!(lines[0].time_ms, 1_750);
+        assert_eq!(lines[0].words[0].time_ms, 1_750);
+        assert_eq!(lines[0].words[1].time_ms, 2_150);
+    }
+
+    #[test]
+    fn multi_timestamp_a2_words_are_reanchored() {
+        let lines = parse_lrc("[00:05.00][00:20.00]<00:05.00>Hola <00:05.50>mundo");
+        assert_eq!(lines[0].time_ms, 5_000);
+        assert_eq!(lines[0].words[0].time_ms, 5_000);
+        assert_eq!(lines[0].words[1].time_ms, 5_500);
+        assert_eq!(lines[1].time_ms, 20_000);
+        assert_eq!(lines[1].words[0].time_ms, 20_000);
+        assert_eq!(lines[1].words[1].time_ms, 20_500);
+    }
+
+    #[test]
+    fn non_timestamp_angle_brackets_stay_literal() {
+        let lines = parse_lrc("[00:01.00]I <3 you");
+        assert_eq!(lines[0].text, "I <3 you");
+        assert_eq!(lines[0].words.len(), 3);
+        assert_eq!(lines[0].words[0].time_ms, 1_000);
     }
 
     #[tokio::test]

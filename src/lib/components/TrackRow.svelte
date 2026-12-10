@@ -210,6 +210,7 @@
         place-items: center;
         color: var(--text-muted);
         opacity: 0;
+        pointer-events: none;
         flex-shrink: 0;
     }
 
@@ -217,6 +218,7 @@
     .track-row:focus-within .action-btn,
     .action-btn.loved {
         opacity: 1;
+        pointer-events: auto;
     }
 
     .love-btn.loved {
@@ -231,12 +233,14 @@
         place-items: center;
         color: var(--text-muted);
         opacity: 0;
+        pointer-events: none;
         flex-shrink: 0;
     }
 
     .track-row:hover .rm-btn,
     .track-row:focus-within .rm-btn {
         opacity: 1;
+        pointer-events: auto;
     }
 
     .rm-btn:hover {
@@ -254,7 +258,8 @@
         }
     }
 
-    @media (max-width: 768px) {
+    /* Touch devices have no hover, whatever their CSS width: show the touch actions. */
+    @media (max-width: 768px), (hover: none) {
         .track-row {
             min-height: 52px;
             padding: 6px 4px 6px 8px;
@@ -275,6 +280,7 @@
 
         .rm-btn {
             opacity: 1;
+            pointer-events: auto;
             width: 44px;
             height: 44px;
         }

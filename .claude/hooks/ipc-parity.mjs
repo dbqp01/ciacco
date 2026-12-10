@@ -18,7 +18,10 @@ process.stdin.on('end', () => {
         const start = rust.indexOf(marker);
         const end = rust.indexOf(']', start);
         if (start < 0 || end < 0) process.exit(0);
-        const handlers = new Set(rust.slice(start + marker.length, end).match(/[a-z_][a-z0-9_]*/g) ?? []);
+        const handlers = new Set(
+            (rust.slice(start + marker.length, end).match(/(?:[a-z_][a-z0-9_]*::)*[a-z_][a-z0-9_]*/g) ?? [])
+                .map((name) => name.split('::').pop()),
+        );
 
         const api = readFileSync(`${root}/src/lib/api.ts`, 'utf8');
         const invokes = new Set(Array.from(api.matchAll(/invoke(?:<[^>]*>)?\(\s*['"]([a-z0-9_]+)['"]/g), (m) => m[1]));

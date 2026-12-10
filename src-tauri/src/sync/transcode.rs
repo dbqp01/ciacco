@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
@@ -25,6 +26,21 @@ pub const fn profile_kbps(profile: SyncProfile) -> Option<u32> {
 
 pub fn transcode_cache_dir(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("Cache").join("SyncTranscode")
+}
+
+/// Cache identity for a source file. The manifest's partial hash only covers the
+/// first/last 64 KiB and size, so two different files can share it; mix in the path
+/// to avoid serving one file's Opus audio under another file's name.
+pub fn transcode_cache_key(src: &Path, source_hash: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(src.to_string_lossy().as_bytes());
+    let digest = hasher.finalize();
+    let mut tag = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut tag, "{b:02x}");
+    }
+    format!("{source_hash}-{tag}")
 }
 
 pub fn cached_opus_path(cache_dir: &Path, source_hash: &str, kbps: u32) -> PathBuf {
@@ -136,7 +152,7 @@ pub(crate) async fn transcode_to_opus_with_bin(
 ) -> Result<PathBuf, String> {
     let kbps = profile_kbps(profile)
         .ok_or_else(|| "Compact Opus transcode requested for Original profile".to_string())?;
-    let out_path = cached_opus_path(cache_dir, source_hash, kbps);
+    let out_path = cached_opus_path(cache_dir, &transcode_cache_key(src, source_hash), kbps);
 
     if is_nonempty_file(&out_path).await {
         return Ok(out_path);
@@ -243,7 +259,8 @@ mod tests {
 
     #[test]
     fn temp_file_guard_removes_file_on_drop_unless_disarmed() {
-        let dir = std::env::temp_dir().join(format!("dafhi-transcode-guard-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("dafhi-transcode-guard-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dropped_path = dir.join("aborted.tmp.opus");
         let kept_path = dir.join("kept.opus");

@@ -61,13 +61,6 @@
                 "role": "Viewer"
             },
             {
-                "ext": ["opus"],
-                "name": "Ciacco.opus",
-                "description": "Opus audio file",
-                "mimeType": "audio/opus",
-                "role": "Viewer"
-            },
-            {
                 "ext": ["wav"],
                 "name": "Ciacco.wav",
                 "description": "WAV audio file",
@@ -86,13 +79,6 @@
                 "name": "Ciacco.aac",
                 "description": "AAC audio file",
                 "mimeType": "audio/aac",
-                "role": "Viewer"
-            },
-            {
-                "ext": ["wma"],
-                "name": "Ciacco.wma",
-                "description": "WMA audio file",
-                "mimeType": "audio/x-ms-wma",
                 "role": "Viewer"
             }
         ],

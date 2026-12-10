@@ -48,6 +48,9 @@ const FOLDER_COVER_CANDIDATES: &[&str] = &[
 ];
 
 const COVER_MAX_DIMENSION: u32 = 360;
+/// Sources above this are rejected before decoding: `image` otherwise accepts up to a
+/// 512 MiB allocation per artwork worker.
+const MAX_COVER_SOURCE_DIMENSION: u32 = 4096;
 const COVER_JPEG_QUALITY: u8 = 80;
 const MAX_SCAN_THREADS: usize = 6;
 
@@ -658,6 +661,16 @@ static COVER_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Resizes raw image bytes to a JPEG under `<cover_art_dir>/<ArtworkID>.jpg`.
 fn save_cover_bytes(raw_bytes: &[u8], album_key: &str, cover_art_dir: &Path) -> Option<String> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(raw_bytes))
+        .with_guessed_format()
+        .ok()?;
+    let (width, height) = reader.into_dimensions().ok()?;
+    if width > MAX_COVER_SOURCE_DIMENSION || height > MAX_COVER_SOURCE_DIMENSION {
+        log::warn!(
+            "[Indexer] Skipping oversized cover art {width}x{height} for album '{album_key}'"
+        );
+        return None;
+    }
     let decoded = image::load_from_memory(raw_bytes).ok()?;
     let resized = if decoded.width() > COVER_MAX_DIMENSION || decoded.height() > COVER_MAX_DIMENSION
     {

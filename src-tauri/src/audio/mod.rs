@@ -595,7 +595,11 @@ impl AudioEngine {
             level_low,
             level_mid,
             level_high,
-            stereo_pan: if is_playing { self.shared.stereo_pan() } else { 0.0 },
+            stereo_pan: if is_playing {
+                self.shared.stereo_pan()
+            } else {
+                0.0
+            },
         })
     }
 }
@@ -739,11 +743,9 @@ where
     let err_shared = Arc::clone(&shared);
     let err_fn = move |err: cpal::StreamError| {
         log::error!("[AudioEngine] cpal stream error: {}", err);
-        // Only a lost device needs a reopen; other backend errors are transient and a
-        // reopen + re-seek on each one is audible as stutter.
-        if matches!(err, cpal::StreamError::DeviceNotAvailable) {
-            err_shared.stream_active.store(false, Ordering::Release);
-        }
+        // Every cpal 0.15 StreamError ends the stream's render loop, so always let the
+        // worker reopen the device instead of leaving a dead stream marked active.
+        err_shared.stream_active.store(false, Ordering::Release);
     };
 
     let sample_rate = config.sample_rate.0.max(1);
@@ -837,11 +839,19 @@ fn fill_audio_callback<T>(
     let a_mid = 1.0 - (-2.0 * std::f32::consts::PI * 2500.0 / rate).exp();
     let mut lp_low = {
         let v = f32::from_bits(shared.band_lp_low_bits.load(Ordering::Relaxed));
-        if v.is_finite() { v } else { 0.0 }
+        if v.is_finite() {
+            v
+        } else {
+            0.0
+        }
     };
     let mut lp_mid = {
         let v = f32::from_bits(shared.band_lp_mid_bits.load(Ordering::Relaxed));
-        if v.is_finite() { v } else { 0.0 }
+        if v.is_finite() {
+            v
+        } else {
+            0.0
+        }
     };
 
     for out_chunk in data.chunks_mut(max_chunk) {
@@ -903,8 +913,12 @@ fn fill_audio_callback<T>(
     // Smooth the output energy for the UI: quick swell, slow fade. One atomic store per
     // band keeps this off the UI thread and out of the allocator.
     if total_frames_popped > 0 {
-        shared.band_lp_low_bits.store(lp_low.to_bits(), Ordering::Relaxed);
-        shared.band_lp_mid_bits.store(lp_mid.to_bits(), Ordering::Relaxed);
+        shared
+            .band_lp_low_bits
+            .store(lp_low.to_bits(), Ordering::Relaxed);
+        shared
+            .band_lp_mid_bits
+            .store(lp_mid.to_bits(), Ordering::Relaxed);
 
         let frames_f = total_frames_popped as f32;
         let smooth_band = |raw_rms: f32, slot: &AtomicU32, attack: f32, release: f32| {
@@ -917,9 +931,24 @@ fn fill_audio_callback<T>(
 
         let rms = (sum_sq / (frames_f * ch as f32)).sqrt();
         smooth_band(rms, &shared.level_bits, 0.12, 0.7);
-        smooth_band((sum_low_sq / frames_f).sqrt(), &shared.level_low_bits, 0.018, 0.15);
-        smooth_band((sum_mid_sq / frames_f).sqrt(), &shared.level_mid_bits, 0.025, 0.17);
-        smooth_band((sum_high_sq / frames_f).sqrt(), &shared.level_high_bits, 0.015, 0.11);
+        smooth_band(
+            (sum_low_sq / frames_f).sqrt(),
+            &shared.level_low_bits,
+            0.018,
+            0.15,
+        );
+        smooth_band(
+            (sum_mid_sq / frames_f).sqrt(),
+            &shared.level_mid_bits,
+            0.025,
+            0.17,
+        );
+        smooth_band(
+            (sum_high_sq / frames_f).sqrt(),
+            &shared.level_high_bits,
+            0.015,
+            0.11,
+        );
         if ch >= 2 {
             let rms_l = (sum_left_sq / frames_f).sqrt();
             let rms_r = (sum_right_sq / frames_f).sqrt();
@@ -932,7 +961,9 @@ fn fill_audio_callback<T>(
             let prev_pan = SharedAudio::load_signed(&shared.stereo_pan_bits);
             let alpha = 1.0 - (-frames_f / (rate * 0.045)).exp();
             let next_pan = (prev_pan + (raw_pan - prev_pan) * alpha).clamp(-1.0, 1.0);
-            shared.stereo_pan_bits.store(next_pan.to_bits(), Ordering::Relaxed);
+            shared
+                .stereo_pan_bits
+                .store(next_pan.to_bits(), Ordering::Relaxed);
         }
     }
 
@@ -952,7 +983,14 @@ fn fill_audio_callback<T>(
                 .store(u64::MAX, Ordering::Release);
             shared.track_transition_count.fetch_add(1, Ordering::AcqRel);
         } else {
-            shared.played_frames.store(next, Ordering::Release);
+            // compare_exchange so a concurrent rebase by seek/play/stop wins: a plain
+            // store here can overwrite the worker's new frame base with a stale one.
+            let _ = shared.played_frames.compare_exchange(
+                prev,
+                next,
+                Ordering::Release,
+                Ordering::Relaxed,
+            );
         }
     }
 }
@@ -1310,6 +1348,34 @@ impl WorkerContext {
 
         let was_playing = self.shared.is_playing.load(Ordering::Acquire);
         self.shared.is_playing.store(false, Ordering::Release);
+
+        // After a gapless EOF the decoder already holds the *next* track while
+        // PlaybackState still shows the outgoing one. Seeking the swapped decoder would
+        // play the next track from the sought position under the old UI state, so reopen
+        // the displayed track before seeking.
+        if self.pending_gapless_track.is_some() {
+            let displayed = self
+                .state
+                .lock()
+                .ok()
+                .and_then(|guard| guard.current_track.clone());
+            if let Some(track) = displayed {
+                match SymphoniaDecoder::open(&track.path) {
+                    Ok(dec) => {
+                        self.resampler
+                            .reconfigure(dec.sample_rate(), dec.channels());
+                        self.decoder = Some(dec);
+                        self.replay_gain = ReplayGainValues::from_track(&track);
+                        self.current_track_duration_ms = track.duration_ms;
+                    }
+                    Err(err) => {
+                        self.shared.is_playing.store(was_playing, Ordering::Release);
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
         self.flush_buffers();
 
         let actual_ms = if let Some(dec) = self.decoder.as_mut() {
@@ -1822,6 +1888,14 @@ impl WorkerContext {
                 if self.active_crossfade.is_some() {
                     self.decoder_eof = true;
                     return true;
+                }
+
+                // A previous gapless boundary has not been observed yet, so this EOF is on a
+                // different frame base. Installing another transition would mix the counters;
+                // let this track's ring drain and finalize normally instead.
+                if self.pending_gapless_track.is_some() {
+                    self.decoder_eof = true;
+                    return false;
                 }
 
                 // Current track hit EOF: seamlessly switch to preloaded track for exact gapless playback!

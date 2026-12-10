@@ -362,6 +362,15 @@ interface CalibratedAccentTokens {
 }
 
 /**
+ * Chroma below this reads as gray. Pale paper/cream casts sit at .03–.045 in
+ * OKLCH; visible colours start above ~.05.
+ */
+export const ACHROMATIC_CHROMA = 0.05;
+
+/** Accent used for covers with no usable colour, so surfaces stay hue-free. */
+export const NEUTRAL_ACCENT = '#8a8a8a';
+
+/**
  * Calibrate any raw accent hex (from album art or user selection) in OKLCH so it
  * always reads as refined, legible, and harmonious on dark or light surfaces.
  */
@@ -384,7 +393,7 @@ export function calibrateAccentTokens(
 
     // Achromatic source (B&W covers, the default theme): a neutral near-white/near-black accent.
     // Inventing a hue here produced the blue that clashed with monochrome artwork.
-    const neutral = c < 0.035;
+    const neutral = c < ACHROMATIC_CHROMA;
     if (neutral) {
         l = mode === 'dark' ? 0.94 : 0.24;
         c = 0;
@@ -501,13 +510,15 @@ export function inkFloor(ink: string, minAlpha: number): string {
 export function ambientTokens(rawHex: string, mode: 'dark' | 'light') {
     const { c, h } = rgbToOklch(parseHex(rawHex) ?? parseHex('#4883e0')!);
     // Kept low: the wash should tint the black, not paint it.
-    const chroma = c < 0.035 ? 0 : Math.max(0.03, Math.min(0.075, c * 0.6));
+    const chroma =
+        c < ACHROMATIC_CHROMA ? 0 : Math.max(0.03, Math.min(0.075, c * 0.6));
     const L = mode === 'dark' ? 0.2 : 0.92;
     const a = oklchToSrgbGamutMapped({ l: L, c: chroma, h });
     const b = oklchToSrgbGamutMapped({ l: L - (mode === 'dark' ? 0.06 : -0.03), c: chroma * 0.8, h: (h + 40) % 360 });
 
     // Vivid 3-band bloom stops derived from the cover hue (lows, mids, highs).
-    const bloomC = c < 0.035 ? 0 : Math.max(0.11, Math.min(0.2, c * 1.15));
+    const bloomC =
+        c < ACHROMATIC_CHROMA ? 0 : Math.min(0.2, Math.max(0.06, c * 1.15));
     const bloomL = mode === 'dark' ? 0.56 : 0.72;
     const lowRgb = oklchToSrgbGamutMapped({ l: bloomL, c: bloomC, h });
     const midRgb = oklchToSrgbGamutMapped({ l: bloomL + 0.04, c: bloomC * 0.95, h: (h + 38) % 360 });

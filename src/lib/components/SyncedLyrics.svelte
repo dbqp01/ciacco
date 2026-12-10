@@ -1,19 +1,77 @@
 <script lang="ts">
     import { RefreshCw } from 'lucide-svelte';
-    import { onMount } from 'svelte';
+    import { onMount, untrack } from 'svelte';
     import { MediaQuery } from 'svelte/reactivity';
-    import type { LyricsResult } from '../types';
+    import type { LyricsLine, LyricsResult } from '../types';
 
     interface Props {
         lyrics: LyricsResult | null;
         loading: boolean;
         positionMs: number;
+        isPlaying?: boolean;
         levelLow?: number;
         onSeek: (positionMs: number) => void;
         onRefresh: () => void;
     }
 
-    let { lyrics, loading, positionMs, levelLow = 0, onSeek, onRefresh }: Props = $props();
+    let {
+        lyrics,
+        loading,
+        positionMs,
+        isPlaying = false,
+        levelLow = 0,
+        onSeek,
+        onRefresh,
+    }: Props = $props();
+
+    // One persistent clock: rAF predicts the position between backend samples and
+    // each sample nudges the anchor instead of restarting it (no 55 ms micro-steps).
+    let smoothPositionMs = $state(untrack(() => positionMs));
+    let clockAnchorMs = untrack(() => positionMs);
+    let clockAnchorAt = 0;
+
+    $effect(() => {
+        const playing = isPlaying;
+        if (!playing) {
+            clockAnchorMs = positionMs;
+            clockAnchorAt = performance.now();
+            smoothPositionMs = positionMs;
+            return;
+        }
+        if (clockAnchorAt === 0) {
+            clockAnchorMs = positionMs;
+            clockAnchorAt = performance.now();
+        }
+        let frame = requestAnimationFrame(function tick(now) {
+            const predicted = clockAnchorMs + (now - clockAnchorAt);
+            if (predicted >= untrack(() => smoothPositionMs)) {
+                smoothPositionMs = predicted;
+            }
+            frame = requestAnimationFrame(tick);
+        });
+        return () => cancelAnimationFrame(frame);
+    });
+
+    $effect(() => {
+        const sample = positionMs;
+        if (!isPlaying) return;
+        const now = performance.now();
+        const predicted = clockAnchorMs + (now - clockAnchorAt);
+        const error = sample - predicted;
+        if (Math.abs(error) > 400) {
+            // Seek, track change or resume: snap instead of easing.
+            clockAnchorMs = sample;
+            smoothPositionMs = sample;
+        } else {
+            clockAnchorMs = predicted + error * 0.12;
+        }
+        clockAnchorAt = now;
+        // rAF smooths while the window paints, but samples still advance the clock
+        // when frames are throttled (occluded window, background, limited WebView).
+        if (clockAnchorMs >= untrack(() => smoothPositionMs)) {
+            smoothPositionMs = clockAnchorMs;
+        }
+    });
 
     let scrollContainer = $state<HTMLDivElement | null>(null);
     let manualScrollPaused = $state(false);
@@ -32,7 +90,7 @@
         const lines = lyrics.lines;
         let active = -1;
         for (let i = 0; i < lines.length; i++) {
-            if (positionMs + 120 >= lines[i].timeMs) {
+            if (smoothPositionMs >= lines[i].timeMs) {
                 active = i;
             } else {
                 break;
@@ -41,9 +99,200 @@
         return active;
     });
 
+    let activeWordIndex = $derived.by(() => {
+        const lineIdx = activeLineIndex;
+        if (!lyrics || lineIdx < 0) return -1;
+        const words = lineWords[lineIdx] ?? [];
+        let active = -1;
+        for (let i = 0; i < words.length; i++) {
+            if (smoothPositionMs >= words[i].timeMs) {
+                active = i;
+            } else {
+                break;
+            }
+        }
+        return active;
+    });
+
+    let activeWordProgress = $derived.by(() => {
+        const lineIdx = activeLineIndex;
+        const wordIdx = activeWordIndex;
+        if (!lyrics || lineIdx < 0 || wordIdx < 0) return 0;
+        const words = lineWords[lineIdx] ?? [];
+        const start = words[wordIdx].timeMs;
+        // A2 only carries starts. Cap the wipe so a word before a pause finishes
+        // and holds instead of crawling until the next word.
+        const nextWord = wordIdx + 1 < words.length ? words[wordIdx + 1].timeMs : undefined;
+        const nextLine = lyrics.lines[lineIdx + 1]?.timeMs;
+        const end = nextWord ?? Math.min(nextLine ?? start + 600, start + 600);
+        const span = Math.max(1, Math.min(end - start, 600));
+        return Math.min(1, Math.max(0, (smoothPositionMs - start) / span));
+    });
+
+    // CJK has no spaces between characters; keep Latin spacing, drop it for CJK
+    // and before closing punctuation.
+    const CJK_CHAR = /[⺀-鿿豈-﫿︰-﹏＀-￯]/;
+    const CLOSING_PUNCT = /^[,.;:!?%)\]}>»”’…、。，！？」』】]/;
+
+    function wordGap(previous: string, next: string): string {
+        if (!previous || !next) return '';
+        const last = previous[previous.length - 1];
+        if (CJK_CHAR.test(last) || CJK_CHAR.test(next[0]) || CLOSING_PUNCT.test(next)) {
+            return '';
+        }
+        return ' ';
+    }
+
+    interface DisplayWord {
+        timeMs: number;
+        text: string;
+        synthetic: boolean;
+    }
+
+    /** Split a line like the Rust parser: spacing scripts by word, Han/Kana per char. */
+    function tokenizeLine(text: string): string[] {
+        const tokens: string[] = [];
+        let current = '';
+        for (const char of text) {
+            if (/\s/.test(char)) {
+                if (current) tokens.push(current);
+                current = '';
+            } else if (CJK_CHAR.test(char)) {
+                if (current) tokens.push(current);
+                current = '';
+                tokens.push(char);
+            } else if (/[　-〿！-･]/.test(char)) {
+                if (tokens.length > 0) tokens[tokens.length - 1] += char;
+                else current += char;
+            } else {
+                current += char;
+            }
+        }
+        if (current) tokens.push(current);
+        return tokens;
+    }
+
+    /**
+     * Words to render for a line. A2 lyrics carry real timings; plain line-level
+     * lyrics get deterministic weights across the line span, so karaoke still
+     * follows the voice (approximate but smooth) even without a Rust rebuild.
+     */
+    function displayWords(line: LyricsLine, lineIndex: number): DisplayWord[] {
+        if (line.words.length > 0) {
+            return line.words.map((word) => ({
+                timeMs: word.timeMs,
+                text: word.text,
+                synthetic: false,
+            }));
+        }
+        if (!lyrics) return [];
+        const tokens = tokenizeLine(line.text);
+        if (tokens.length < 2) return [];
+        const start = line.timeMs;
+        const next = lyrics.lines[lineIndex + 1]?.timeMs ?? start + 4_000;
+        const span = Math.min(Math.max(0, next - start), 10_000);
+        if (span <= 0) return [];
+        const weights = tokens.map((token) => Math.max(1, [...token].length));
+        const total = weights.reduce((sum, weight) => sum + weight, 0);
+        let cumulative = 0;
+        return tokens.map((text, index) => {
+            const timeMs = Math.min(
+                start + Math.floor((span * cumulative) / total),
+                start + span - 1,
+            );
+            cumulative += weights[index];
+            return { timeMs, text, synthetic: true };
+        });
+    }
+
+    // Computed once per lyrics change, never per animation frame.
+    let lineWords = $derived.by<DisplayWord[][]>(() =>
+        lyrics ? lyrics.lines.map((line, index) => displayWords(line, index)) : [],
+    );
+
+    // Per-letter bob: vertical only. Scaling each letter made the word visibly
+    // re-settle as the wave moved through it, which read as a glitch.
+    function buildCharSpring(): Keyframe[] {
+        const frames: Keyframe[] = [];
+        const total = 0.48;
+        const dt = 1 / 120;
+        let y = 0;
+        let velocity = -50;
+        const stiffness = 150;
+        const damping = 16;
+        for (let time = 0; time <= total + dt / 2; time += dt) {
+            frames.push({
+                transform: `translateY(${y.toFixed(2)}px)`,
+                offset: Math.min(1, time / total),
+            });
+            velocity += (-stiffness * y - damping * velocity) * dt;
+            y += velocity * dt;
+        }
+        frames.push({ transform: 'translateY(0)', offset: 1 });
+        return frames;
+    }
+
+    const CHAR_SPRING = buildCharSpring();
+    let charAnimations: Animation[] = [];
+
+    function cancelCharAnimations() {
+        for (const animation of charAnimations) animation.cancel();
+        charAnimations = [];
+    }
+
+    // Starts one short vertical wave per word, letter by letter, when the word
+    // becomes current. A seek mid-word skips the wave; a normal word boundary
+    // starts it on time.
+    $effect(() => {
+        const lineIdx = activeLineIndex;
+        const wordIdx = activeWordIndex;
+        const playing = isPlaying;
+        const rm = reducedMotion;
+        const container = scrollContainer;
+        charAnimations = charAnimations.filter((animation) => animation.playState === 'running');
+        if (!playing || rm || lineIdx < 0 || wordIdx < 0 || !container) {
+            cancelCharAnimations();
+            return;
+        }
+        const word = lineWords[lineIdx]?.[wordIdx];
+        if (!word) return;
+        const next =
+            lineWords[lineIdx]?.[wordIdx + 1]?.timeMs ?? lyrics?.lines[lineIdx + 1]?.timeMs;
+        const current = untrack(() => smoothPositionMs);
+        const delta = current - word.timeMs;
+        if (delta > 160) {
+            cancelCharAnimations();
+            return;
+        }
+        if (delta < -120) return;
+        const span = Math.min(600, Math.max(1, (next ?? word.timeMs + 600) - word.timeMs));
+        if (span < 140) return;
+        const wordEl = container.querySelector<HTMLElement>(
+            `[data-line-index="${lineIdx}"] [data-word-index="${wordIdx}"]`,
+        );
+        const chars = wordEl?.querySelectorAll<HTMLElement>('.word-lit .char');
+        if (!chars?.length) return;
+        const step = span / chars.length;
+        chars.forEach((charEl, index) => {
+            charEl.getAnimations().forEach((animation) => animation.cancel());
+            const animation = charEl.animate(CHAR_SPRING, {
+                duration: 480,
+                delay: Math.max(-470, index * step - delta),
+                easing: 'linear',
+            });
+            charAnimations.push(animation);
+        });
+    });
+
+    function wordEdgeStyle(): string {
+        const percent = activeWordProgress * 100;
+        return `--word-edge: calc(${percent.toFixed(1)}% + ${((activeWordProgress * 2 - 1) * 8).toFixed(1)}px)`;
+    }
+
     onMount(() => () => {
         if (manualResumeTimer) clearTimeout(manualResumeTimer);
         if (replaceTimer) clearTimeout(replaceTimer);
+        cancelCharAnimations();
     });
 
     function handleReplace() {
@@ -69,6 +318,8 @@
         }, 3000);
     }
 
+    let hasPositioned = false;
+
     $effect(() => {
         const idx = activeLineIndex;
         const paused = manualScrollPaused;
@@ -82,15 +333,37 @@
         lastAutoScrolledIndex = idx;
         // No top spacer: early lines clamp at 0 and sit at the top; later ones settle in the centre.
         const targetTop = el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
+        // The first positioning after opening mid-song must not animate a long scroll.
+        const instant = !hasPositioned || reducedMotion;
+        hasPositioned = true;
         container.scrollTo({
             top: Math.max(0, targetTop),
-            behavior: reducedMotion ? 'auto' : 'smooth',
+            behavior: instant ? 'auto' : 'smooth',
         });
     });
 
     $effect(() => {
         void lyrics;
         lastAutoScrolledIndex = -1;
+        hasPositioned = false;
+    });
+
+    // Re-centre on rotation/resize without waiting for the next line change.
+    $effect(() => {
+        const container = scrollContainer;
+        if (!container) return;
+        const observer = new ResizeObserver(() => {
+            const idx = activeLineIndex;
+            if (idx < 0) return;
+            const el = container.querySelector<HTMLButtonElement>(
+                `[data-line-index="${idx}"]`,
+            );
+            if (!el) return;
+            const targetTop = el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
+            container.scrollTop = Math.max(0, targetTop);
+        });
+        observer.observe(container);
+        return () => observer.disconnect();
     });
 </script>
 
@@ -114,18 +387,53 @@
             {#each lyrics.lines as line, i (`${line.timeMs}-${i}`)}
                 {@const isActive = i === activeLineIndex}
                 {@const isPast = activeLineIndex >= 0 && i < activeLineIndex}
+                {@const words = lineWords[i] ?? []}
+                <!-- The active line and its neighbours keep per-letter spans so a
+                     line never changes its metrics when it becomes current. -->
+                {@const detailed = Math.abs(i - activeLineIndex) <= 2}
                 <button
                     data-line-index={i}
                     class="lyric-line"
                     class:active={isActive}
                     class:past={isPast}
-                    onclick={() => {
+                    aria-current={isActive ? 'true' : undefined}
+                    dir="auto"
+                    onclick={(event) => {
                         manualScrollPaused = false;
                         if (manualResumeTimer) clearTimeout(manualResumeTimer);
-                        onSeek(line.timeMs);
+                        // Clicking a word seeks to that word; the rest of the line
+                        // still seeks to the line start.
+                        const wordEl = (event.target as HTMLElement | null)?.closest('[data-word-ms]');
+                        const wordMs =
+                            wordEl instanceof HTMLElement ? Number(wordEl.dataset.wordMs) : NaN;
+                        onSeek(Number.isFinite(wordMs) ? wordMs : line.timeMs);
                     }}
                 >
-                    {line.text || '♪'}
+                    {#if words.length > 0}
+                        {#each words as word, wi}
+                            {@const isCurrentWord = isActive && wi === activeWordIndex}
+                            <span
+                                class="word"
+                                class:word-past={isActive && wi < activeWordIndex}
+                                class:word-current={isCurrentWord}
+                                data-word-index={wi}
+                                data-word-ms={word.synthetic ? undefined : word.timeMs}
+                            ><span class="word-base"
+                                    >{#if detailed}{#each [...word.text] as char, ci (ci)}<span
+                                                class="char">{char}</span
+                                            >{/each}{:else}{word.text}{/if}</span
+                                ><span
+                                    class="word-lit"
+                                    aria-hidden="true"
+                                    style={isCurrentWord ? wordEdgeStyle() : undefined}
+                                    >{#if detailed}{#each [...word.text] as char, ci (ci)}<span
+                                                class="char">{char}</span
+                                            >{/each}{:else}{word.text}{/if}</span
+                                ></span>{wordGap(word.text, words[wi + 1]?.text ?? '')}
+                        {/each}
+                    {:else}
+                        {line.text || '♪'}
+                    {/if}
                 </button>
             {/each}
             <div class="lyrics-spacer"></div>
@@ -222,35 +530,110 @@
         letter-spacing: -0.02em;
         color: var(--text-primary);
         padding: 4px 0;
-        opacity: 0.62;
-        transform: scale(0.96);
-        transform-origin: left center;
-        will-change: transform, opacity;
-        transition:
-            transform 260ms var(--ease-out-quart),
-            opacity 260ms ease;
+        opacity: 0.44;
+        transition: opacity 260ms ease;
     }
 
     .lyric-line:hover {
-        opacity: 0.85;
+        opacity: 0.68;
     }
 
     .lyric-line.past {
-        opacity: 0.64;
+        opacity: 0.3;
     }
 
     .lyric-line.active {
-        opacity: calc(0.94 + var(--lyric-bass, 0) * 0.06);
-        font-weight: 600;
-        transform: scale(calc(1.02 + var(--lyric-bass, 0) * 0.03));
+        opacity: calc(0.97 + var(--lyric-bass, 0) * 0.03);
         color: var(--text-primary);
-        text-shadow: 0 2px 26px var(--accent-color-muted);
+    }
+
+    .word {
+        position: relative;
+        display: inline-block;
+        color: inherit;
+        transition: color 220ms ease;
+    }
+
+    .char {
+        display: inline-block;
+    }
+
+    /* The base word is dimmed on the active line; the accent copy on top is
+       revealed from left to right as the word is sung. Past lines keep the
+       full accent copy, so a line never loses its colour when it stops being
+       current — that was the white-to-gray flash. */
+    .word-lit {
+        position: absolute;
+        inset: 0;
+        /* The sung ink borrows the cover's accent; --accent-text is the same hue
+           calibrated for AA contrast on either theme's ground. */
+        color: var(--accent-text);
+        text-shadow:
+            0 0 6px color-mix(in oklab, currentColor 42%, transparent),
+            0 0 16px color-mix(in oklab, currentColor 14%, transparent);
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 220ms ease;
+        --word-edge: calc(0% - 8px);
+        -webkit-mask-image: linear-gradient(
+            90deg,
+            #000000 calc(var(--word-edge) - 8px),
+            transparent calc(var(--word-edge) + 8px)
+        );
+        mask-image: linear-gradient(
+            90deg,
+            #000000 calc(var(--word-edge) - 8px),
+            transparent calc(var(--word-edge) + 8px)
+        );
+    }
+
+    .lyric-line.active .word {
+        color: color-mix(in oklab, var(--text-primary) 56%, var(--bg-primary));
+    }
+
+    .lyric-line.active .word-lit {
+        opacity: 1;
+    }
+
+    .lyric-line.active .word-past .word-lit {
+        --word-edge: calc(100% + 8px);
+    }
+
+    .lyric-line.past .word-lit {
+        opacity: 1;
+        -webkit-mask-image: none;
+        mask-image: none;
+    }
+
+    /* A glow reads as light on a dark ground; on paper it would only muddy
+       the ink. The accent text token already swaps to a dark ramp. */
+    :global(:root[data-theme='light']) .word-lit {
+        text-shadow: none;
+    }
+
+    .lyric-line:dir(rtl) .word-lit {
+        -webkit-mask-image: linear-gradient(
+            270deg,
+            #000000 calc(var(--word-edge) - 8px),
+            transparent calc(var(--word-edge) + 8px)
+        );
+        mask-image: linear-gradient(
+            270deg,
+            #000000 calc(var(--word-edge) - 8px),
+            transparent calc(var(--word-edge) + 8px)
+        );
     }
 
     @media (prefers-reduced-motion: reduce) {
-        .lyric-line.active {
+        .lyric-line.active .word-lit {
+            opacity: 0;
+            -webkit-mask-image: none;
+            mask-image: none;
+        }
+
+        .lyric-line.active .word-current .word-lit,
+        .lyric-line.active .word-past .word-lit {
             opacity: 1;
-            transform: scale(1.02);
         }
     }
 

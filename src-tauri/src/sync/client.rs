@@ -21,26 +21,37 @@ pub(crate) use crate::db::schema::canonicalize_clean;
 use crate::db::schema::is_path_under_folder;
 use crate::db::{default_music_dir, Database, Indexer};
 use crate::integrations::encode_url_segment;
+use crate::integrations::lyrics::MAX_LRC_BYTES;
 use crate::models::{SyncProfile, SyncProgress, SyncResult, SyncTrackStats};
 use crate::sync::manifest::{
-    compute_partial_sha256, SyncManifest, SyncPlaylistEntry, SyncTrackEntry,
+    compute_full_sha256, compute_partial_sha256, SyncLyricsEntry, SyncManifest, SyncPlaylistEntry,
+    SyncTrackEntry,
 };
 use crate::sync::{decode_url_component, emit_sync_progress, is_safe_rel_path};
 
 const SYNC_INDEX_FILE: &str = ".ciacco-sync-index.json";
 const LEGACY_SYNC_INDEX_FILE: &str = ".dafhi-sync-index.json";
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
+const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct LocalSyncIndex {
     entries: HashMap<String, CachedMirrorFile>,
+    #[serde(default)]
+    lyrics: HashMap<String, CachedLyricsFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedMirrorFile {
     profile: SyncProfile,
     source_sha256_partial: String,
+    local_size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedLyricsFile {
+    sha256: String,
     local_size: u64,
 }
 
@@ -84,7 +95,11 @@ pub fn parse_pairing_input(
 
     let query_token = query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
-        (k == "token").then(|| decode_url_component(v)).transpose().ok().flatten()
+        (k == "token")
+            .then(|| decode_url_component(v))
+            .transpose()
+            .ok()
+            .flatten()
     });
 
     let token = token_override
@@ -128,7 +143,10 @@ pub fn resolve_confined_mirror_path(
         if let Ok(meta) = fs::symlink_metadata(&cur) {
             if meta.file_type().is_symlink() {
                 let target_canon = canonicalize_clean(&cur).map_err(|e| {
-                    format!("Failed resolving symlink inside mirror {}: {e}", cur.display())
+                    format!(
+                        "Failed resolving symlink inside mirror {}: {e}",
+                        cur.display()
+                    )
                 })?;
                 if !target_canon.starts_with(mirror_root_canon) {
                     return Err(format!(
@@ -163,8 +181,12 @@ pub fn delete_confined_file(mirror_root_canon: &Path, candidate: &Path) -> Resul
             candidate.display()
         ));
     }
-    fs::remove_file(&canon)
-        .map_err(|e| format!("Failed deleting removed mirror track {}: {e}", canon.display()))?;
+    fs::remove_file(&canon).map_err(|e| {
+        format!(
+            "Failed deleting removed mirror track {}: {e}",
+            canon.display()
+        )
+    })?;
     Ok(true)
 }
 
@@ -280,7 +302,10 @@ pub fn apply_synced_playlists(
             .map_err(|e| format!("Failed writing temp playlist {}: {e}", tmp.display()))?;
         if let Err(err) = fs::rename(&tmp, &dest) {
             let _ = fs::remove_file(&tmp);
-            return Err(format!("Failed finalizing playlist {}: {err}", dest.display()));
+            return Err(format!(
+                "Failed finalizing playlist {}: {err}",
+                dest.display()
+            ));
         }
         applied += 1;
     }
@@ -396,11 +421,14 @@ async fn run_lan_sync_client_inner(
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
+        // Bounds every body read: without it a lost Wi-Fi link leaves the sync
+        // future pending forever and the cancel flag is never observed.
+        .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| format!("Failed creating HTTP client: {e}"))?;
 
     let manifest_url = format!("{base_url}/manifest");
-    let resp = client
+    let mut resp = client
         .get(&manifest_url)
         .header(AUTHORIZATION, format!("Bearer {token}"))
         .send()
@@ -414,10 +442,27 @@ async fn run_lan_sync_client_inner(
         ));
     }
 
-    let manifest_bytes = resp
-        .bytes()
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_MANIFEST_BYTES as u64)
+    {
+        return Err(format!(
+            "Sync manifest exceeds {MAX_MANIFEST_BYTES} bytes; refusing to download it"
+        ));
+    }
+    let mut manifest_bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| format!("Failed reading sync manifest response: {e}"))?;
+        .map_err(|e| format!("Failed reading sync manifest response: {e}"))?
+    {
+        if manifest_bytes.len() + chunk.len() > MAX_MANIFEST_BYTES {
+            return Err(format!(
+                "Sync manifest exceeds {MAX_MANIFEST_BYTES} bytes; refusing to download it"
+            ));
+        }
+        manifest_bytes.extend_from_slice(&chunk);
+    }
     let manifest: SyncManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| format!("Failed decoding sync manifest: {e}"))?;
 
@@ -454,7 +499,40 @@ async fn run_lan_sync_client_inner(
         }
     }
 
-    let total_files = to_download.len();
+    // Lyrics sidecars travel next to their mirrored audio. They are small and
+    // independent: every failure is non-fatal for the rest of the sync.
+    let audio_serve_paths: HashSet<&str> = manifest
+        .tracks
+        .iter()
+        .map(|track| track.serve_rel_path.as_str())
+        .collect();
+    let mut lyrics_to_download: Vec<(SyncLyricsEntry, PathBuf)> = Vec::new();
+    for entry in &manifest.lyrics {
+        check_cancelled(cancel_flag)?;
+        if audio_serve_paths.contains(entry.serve_rel_path.as_str()) {
+            log::warn!(
+                "[SyncClient] Skipping lyrics path that collides with audio: {}",
+                entry.serve_rel_path
+            );
+            continue;
+        }
+        let dest = match resolve_confined_mirror_path(&mirror_root, &entry.serve_rel_path) {
+            Ok(dest) => dest,
+            Err(err) => {
+                log::warn!(
+                    "[SyncClient] Skipping unsafe lyrics path {}: {err}",
+                    entry.serve_rel_path
+                );
+                continue;
+            }
+        };
+        if is_mirror_lyrics_up_to_date(&dest, entry) {
+            continue;
+        }
+        lyrics_to_download.push((entry.clone(), dest));
+    }
+
+    let total_files = to_download.len() + lyrics_to_download.len();
     let mut copied = 0usize;
     let mut bytes_transferred: u64 = 0;
     let transfer_start = Instant::now();
@@ -520,7 +598,9 @@ async fn run_lan_sync_client_inner(
         );
         index_guard.dirty = true;
         copied += 1;
-        if copied.is_multiple_of(10) && save_local_sync_index(&mirror_root, &index_guard.index).is_ok() {
+        if copied.is_multiple_of(10)
+            && save_local_sync_index(&mirror_root, &index_guard.index).is_ok()
+        {
             index_guard.dirty = false;
         }
 
@@ -540,20 +620,126 @@ async fn run_lan_sync_client_inner(
         last_emit = Instant::now();
     }
 
-    // Prune index entries for removed tracks.
+    let mut lyrics_copied = 0usize;
+    for (entry, dest) in &lyrics_to_download {
+        check_cancelled(cancel_flag)?;
+        match download_lyrics_file(
+            &client,
+            &base_url,
+            &token,
+            entry,
+            dest,
+            cancel_flag,
+            &mut bytes_transferred,
+        )
+        .await
+        {
+            Ok(size) => {
+                index_guard.index.lyrics.insert(
+                    entry.serve_rel_path.clone(),
+                    CachedLyricsFile {
+                        sha256: entry.sha256.clone(),
+                        local_size: size,
+                    },
+                );
+                index_guard.dirty = true;
+                lyrics_copied += 1;
+                if (copied + lyrics_copied).is_multiple_of(10)
+                    && save_local_sync_index(&mirror_root, &index_guard.index).is_ok()
+                {
+                    index_guard.dirty = false;
+                }
+            }
+            // A missing or rejected sidecar must not fail the audio sync.
+            Err(err) => log::warn!(
+                "[SyncClient] Lyrics {} skipped: {err}",
+                entry.serve_rel_path
+            ),
+        }
+
+        emit_sync_progress(
+            app,
+            &SyncProgress {
+                running: true,
+                stage: "copying".to_string(),
+                completed_files: copied + lyrics_copied,
+                total_files,
+                bytes_transferred,
+                bytes_per_sec: calc_rate(bytes_transferred, transfer_start),
+                current_file: Some(entry.serve_rel_path.clone()),
+                error: None,
+            },
+        );
+    }
+
+    // Delete only files this mirror downloaded (tracked in .ciacco-sync-index.json),
+    // never arbitrary audio the user keeps inside the selected mirror folder.
     let active_serve_set: HashSet<&str> = manifest
         .tracks
         .iter()
         .map(|t| t.serve_rel_path.as_str())
         .collect();
+    let expected_norm: HashSet<String> = expected_paths
+        .iter()
+        .map(|p| path_comparison_key(p))
+        .collect();
+
+    let mut stale_paths: Vec<PathBuf> = Vec::new();
+    for tracked_rel in index_guard.index.entries.keys() {
+        if active_serve_set.contains(tracked_rel.as_str()) {
+            continue;
+        }
+        let Ok(dest) = resolve_confined_mirror_path(&mirror_root, tracked_rel) else {
+            continue;
+        };
+        // A case-only rename of the same file on a case-insensitive filesystem is not a removal.
+        if !expected_norm.contains(&path_comparison_key(&dest)) {
+            stale_paths.push(dest);
+        }
+    }
     index_guard
         .index
         .entries
         .retain(|k, _| active_serve_set.contains(k.as_str()));
+
+    // Lyrics are pruned only when sync wrote them and they are unchanged since;
+    // a hand-edited phone-side file is kept (its bookkeeping entry is dropped).
+    let active_lyrics_set: HashSet<&str> = manifest
+        .lyrics
+        .iter()
+        .map(|entry| entry.serve_rel_path.as_str())
+        .collect();
+    let mut stale_lyrics: Vec<PathBuf> = Vec::new();
+    for (tracked_rel, cached) in index_guard.index.lyrics.iter() {
+        if active_lyrics_set.contains(tracked_rel.as_str()) {
+            continue;
+        }
+        let Ok(dest) = resolve_confined_mirror_path(&mirror_root, tracked_rel) else {
+            continue;
+        };
+        if compute_full_sha256(&dest).ok().as_deref() == Some(cached.sha256.as_str()) {
+            stale_lyrics.push(dest);
+        }
+    }
+    index_guard
+        .index
+        .lyrics
+        .retain(|k, _| active_lyrics_set.contains(k.as_str()));
     save_local_sync_index(&mirror_root, &index_guard.index)?;
     index_guard.dirty = false;
 
-    let deleted = prune_removed_mirror_tracks(&mirror_root, &expected_paths)?;
+    let mut deleted = 0usize;
+    for stale in stale_paths {
+        if delete_confined_file(&mirror_root, &stale)? {
+            deleted += 1;
+        }
+    }
+    for stale in stale_lyrics {
+        if delete_confined_file(&mirror_root, &stale)? {
+            deleted += 1;
+        }
+    }
+    prune_empty_subdirs(&mirror_root);
 
     check_cancelled(cancel_flag)?;
     emit_sync_progress(
@@ -596,7 +782,8 @@ async fn run_lan_sync_client_inner(
     }
 
     let playlists_dir = db.custom_playlists_dir();
-    let playlists_applied = apply_synced_playlists(&manifest.playlists, &playlists_dir, &mirror_root)?;
+    let playlists_applied =
+        apply_synced_playlists(&manifest.playlists, &playlists_dir, &mirror_root)?;
 
     indexer.index_all(db).await.map_err(|e| e.to_string())?;
 
@@ -676,10 +863,7 @@ pub(crate) fn sync_temp_path(
     profile: SyncProfile,
     source_sha256_partial: &str,
 ) -> PathBuf {
-    let file_name = dest
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("track");
+    let file_name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("track");
     let profile_tag = match profile {
         SyncProfile::Original => "orig",
         SyncProfile::Compact192 => "c192",
@@ -741,7 +925,10 @@ async fn download_file_resumable<F: FnMut(u64)>(
 
     let tmp_path = sync_temp_path(dest, profile, &entry.sha256_partial);
     cleanup_stale_sync_temps(dest, &tmp_path);
-    let url = format!("{base_url}/file?rel={}", encode_url_segment(&entry.serve_rel_path));
+    let url = format!(
+        "{base_url}/file?rel={}",
+        encode_url_segment(&entry.serve_rel_path)
+    );
 
     let mut attempt_resume = fs::metadata(&tmp_path)
         .ok()
@@ -800,10 +987,7 @@ async fn download_file_resumable<F: FnMut(u64)>(
 
         let is_append = status == StatusCode::PARTIAL_CONTENT && attempt_resume > 0;
         let file = if is_append {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&tmp_path)
+            OpenOptions::new().create(true).append(true).open(&tmp_path)
         } else {
             attempt_resume = 0;
             OpenOptions::new()
@@ -817,11 +1001,23 @@ async fn download_file_resumable<F: FnMut(u64)>(
         let mut writer = BufWriter::new(file);
         let mut written_this_attempt = attempt_resume;
 
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("Failed reading chunk for {}: {e}", entry.serve_rel_path))?
-        {
+        let mut cancel_tick = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                _ = cancel_tick.tick() => {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        let _ = writer.flush();
+                        return Err("Sync cancelled".to_string());
+                    }
+                    continue;
+                }
+                chunk = resp.chunk() => chunk
+                    .map_err(|e| format!("Failed reading chunk for {}: {e}", entry.serve_rel_path))?,
+            };
+            let Some(chunk) = chunk else {
+                break;
+            };
             if cancel_flag.load(Ordering::SeqCst) {
                 let _ = writer.flush();
                 return Err("Sync cancelled".to_string());
@@ -872,6 +1068,135 @@ async fn download_file_resumable<F: FnMut(u64)>(
     ))
 }
 
+/// Downloads one small `.lrc` sidecar, always verifying exact size and full SHA-256.
+/// No range resume: the file is at most 2 MiB and a failure simply retries next sync.
+async fn download_lyrics_file(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    entry: &SyncLyricsEntry,
+    dest: &Path,
+    cancel_flag: &AtomicBool,
+    bytes_transferred: &mut u64,
+) -> Result<u64, String> {
+    if entry.size == 0 || entry.size > MAX_LRC_BYTES {
+        return Err(format!(
+            "Sidecar {} is outside the 2 MiB limit",
+            entry.serve_rel_path
+        ));
+    }
+    let Some(parent) = dest.parent() else {
+        return Err(format!("Invalid lyrics destination {}", dest.display()));
+    };
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed creating mirror dir {}: {e}", parent.display()))?;
+
+    let file_name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("lyrics.lrc");
+    let tmp_path = dest.with_file_name(format!(
+        ".{file_name}.{}.sync.tmp",
+        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let url = format!(
+        "{base_url}/file?rel={}",
+        encode_url_segment(&entry.serve_rel_path)
+    );
+
+    let write_result: Result<(), String> = async {
+        let mut resp = client
+            .get(&url)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .send()
+            .await
+            .map_err(|e| format!("Failed downloading {}: {e}", entry.serve_rel_path))?;
+        if resp.status() != StatusCode::OK {
+            return Err(format!(
+                "Server returned HTTP {} for {}",
+                resp.status(),
+                entry.serve_rel_path
+            ));
+        }
+        if resp.content_length().is_some_and(|len| len > entry.size) {
+            return Err(format!(
+                "Server announced more bytes than declared for {}",
+                entry.serve_rel_path
+            ));
+        }
+
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("Failed opening temp file {}: {e}", tmp_path.display()))?;
+        let mut writer = BufWriter::new(file);
+        let mut written: u64 = 0;
+        let mut cancel_tick = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                _ = cancel_tick.tick() => {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        return Err("Sync cancelled".to_string());
+                    }
+                    continue;
+                }
+                chunk = resp.chunk() => chunk.map_err(|e| {
+                    format!("Failed reading chunk for {}: {e}", entry.serve_rel_path)
+                })?,
+            };
+            let Some(chunk) = chunk else {
+                break;
+            };
+            if cancel_flag.load(Ordering::SeqCst) {
+                return Err("Sync cancelled".to_string());
+            }
+            written += chunk.len() as u64;
+            if written > entry.size || written > MAX_LRC_BYTES {
+                return Err(format!(
+                    "Lyrics {} exceeded its declared size",
+                    entry.serve_rel_path
+                ));
+            }
+            writer
+                .write_all(&chunk)
+                .map_err(|e| format!("Failed writing temp file {}: {e}", tmp_path.display()))?;
+            *bytes_transferred += chunk.len() as u64;
+        }
+        writer
+            .flush()
+            .map_err(|e| format!("Failed flushing temp file {}: {e}", tmp_path.display()))?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let written = fs::metadata(&tmp_path).map(|meta| meta.len()).unwrap_or(0);
+    if written != entry.size {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Size mismatch for {}: expected {} bytes, got {written}",
+            entry.serve_rel_path, entry.size
+        ));
+    }
+    if compute_full_sha256(&tmp_path).ok().as_deref() != Some(entry.sha256.as_str()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Checksum mismatch for {} after download",
+            entry.serve_rel_path
+        ));
+    }
+    fs::rename(&tmp_path, dest)
+        .map_err(|e| format!("Failed finalizing {}: {e}", dest.display()))?;
+    Ok(written)
+}
+
 fn parse_unsatisfied_total(header_val: &str) -> Option<u64> {
     let suffix = header_val.trim().strip_prefix("bytes */")?;
     suffix.trim().parse().ok()
@@ -893,8 +1218,7 @@ fn is_mirror_track_up_to_date(
 
     if profile == SyncProfile::Original {
         return local_size == entry.size
-            && compute_partial_sha256(dest).ok().as_deref()
-                == Some(entry.sha256_partial.as_str());
+            && compute_partial_sha256(dest).ok().as_deref() == Some(entry.sha256_partial.as_str());
     }
 
     if let (Some(served_size), Some(served_hash)) =
@@ -913,6 +1237,18 @@ fn is_mirror_track_up_to_date(
     false
 }
 
+fn is_mirror_lyrics_up_to_date(dest: &Path, entry: &SyncLyricsEntry) -> bool {
+    if entry.size == 0 || entry.size > MAX_LRC_BYTES {
+        return false;
+    }
+    let Ok(meta) = fs::metadata(dest) else {
+        return false;
+    };
+    meta.is_file()
+        && meta.len() == entry.size
+        && compute_full_sha256(dest).ok().as_deref() == Some(entry.sha256.as_str())
+}
+
 fn load_local_sync_index(mirror_root: &Path) -> LocalSyncIndex {
     let path = mirror_root.join(SYNC_INDEX_FILE);
     let bytes = fs::read(path).or_else(|_| fs::read(mirror_root.join(LEGACY_SYNC_INDEX_FILE)));
@@ -928,10 +1264,9 @@ fn save_local_sync_index(mirror_root: &Path, index: &LocalSyncIndex) -> Result<(
         "{SYNC_INDEX_FILE}.{}.tmp",
         TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    let bytes = serde_json::to_vec(index)
-        .map_err(|e| format!("Failed serializing sync index: {e}"))?;
-    fs::write(&tmp, bytes)
-        .map_err(|e| format!("Failed writing temp sync index: {e}"))?;
+    let bytes =
+        serde_json::to_vec(index).map_err(|e| format!("Failed serializing sync index: {e}"))?;
+    fs::write(&tmp, bytes).map_err(|e| format!("Failed writing temp sync index: {e}"))?;
     if let Err(err) = fs::rename(&tmp, &path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Failed saving sync index: {err}"));
@@ -944,6 +1279,17 @@ fn check_cancelled(cancel_flag: &AtomicBool) -> Result<(), String> {
         Err("Sync cancelled".to_string())
     } else {
         Ok(())
+    }
+}
+
+/// Case-normalized path key so a case-only rename is not treated as a removal on
+/// case-insensitive filesystems (Windows/macOS).
+fn path_comparison_key(path: &Path) -> String {
+    let key = path.to_string_lossy().into_owned();
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
+        key.to_lowercase()
+    } else {
+        key
     }
 }
 

@@ -8,14 +8,15 @@ use reqwest::header::{AUTHORIZATION, RANGE};
 use reqwest::StatusCode;
 
 use crate::db::{Database, Indexer};
+use crate::integrations::lyrics::MAX_LRC_BYTES;
 use crate::models::{SyncProfile, SyncTrackStats};
 use crate::sync::client::{
     apply_synced_playlists, canonicalize_clean, delete_confined_file, parse_pairing_input,
-    prune_removed_mirror_tracks, resolve_confined_mirror_path, run_lan_sync_client,
-    sync_temp_path,
+    prune_removed_mirror_tracks, resolve_confined_mirror_path, run_lan_sync_client, sync_temp_path,
 };
 use crate::sync::manifest::{
-    build_sync_manifest, compute_partial_sha256, SyncPlaylistEntry,
+    build_sync_manifest, compute_full_sha256, compute_partial_sha256, ManifestServeKind,
+    SyncPlaylistEntry,
 };
 use crate::sync::server::{parse_http_range, start_sync_server_on};
 use crate::sync::transcode::{
@@ -141,7 +142,10 @@ fn manifest_generation_normalizes_playlists_stats_and_opus_paths() {
     let indexer = Indexer::new();
     indexer.index_all_sync(&db).unwrap();
 
-    let t1 = db.get_track_by_path(&track1.to_string_lossy()).unwrap().unwrap();
+    let t1 = db
+        .get_track_by_path(&track1.to_string_lossy())
+        .unwrap()
+        .unwrap();
     db.set_track_rating(t1.id, 9).unwrap();
     db.set_track_love(t1.id, 1).unwrap();
     db.record_track_play(t1.id).unwrap();
@@ -157,10 +161,17 @@ fn manifest_generation_normalizes_playlists_stats_and_opus_paths() {
     );
     fs::write(custom_dir.join("Favorites.m3u8"), m3u).unwrap();
 
-    let (manifest_orig, serve_orig) = build_sync_manifest(&db, SyncProfile::Original, None).unwrap();
+    let (manifest_orig, serve_orig) =
+        build_sync_manifest(&db, SyncProfile::Original, None).unwrap();
     assert_eq!(manifest_orig.tracks.len(), 2);
-    assert_eq!(manifest_orig.tracks[0].rel_path, "Artist/Album/01 Intro.wav");
-    assert_eq!(manifest_orig.tracks[0].serve_rel_path, "Artist/Album/01 Intro.wav");
+    assert_eq!(
+        manifest_orig.tracks[0].rel_path,
+        "Artist/Album/01 Intro.wav"
+    );
+    assert_eq!(
+        manifest_orig.tracks[0].serve_rel_path,
+        "Artist/Album/01 Intro.wav"
+    );
     assert!(serve_orig.contains_key("Artist/Album/01 Intro.wav"));
 
     assert_eq!(manifest_orig.playlists.len(), 1);
@@ -174,7 +185,10 @@ fn manifest_generation_normalizes_playlists_stats_and_opus_paths() {
     assert!(pl.content.contains("Artist/Album/02 Outro.wav"));
     assert!(!pl.content.contains("ghost.wav"));
 
-    let stats = manifest_orig.stats.get("Artist/Album/01 Intro.wav").unwrap();
+    let stats = manifest_orig
+        .stats
+        .get("Artist/Album/01 Intro.wav")
+        .unwrap();
     assert_eq!(stats.rating, 9);
     assert_eq!(stats.love, 1);
     assert_eq!(stats.play_count, 1);
@@ -190,6 +204,49 @@ fn manifest_generation_normalizes_playlists_stats_and_opus_paths() {
     assert!(manifest_opus.playlists[0]
         .content
         .contains("Artist/Album/01 Intro.opus"));
+}
+
+#[test]
+fn manifest_includes_lyrics_sidecars_and_skips_oversized_files() {
+    let tmp = TempDirGuard::new("manifest-lyrics");
+    let db = open_test_db(tmp.path(), "pc");
+    let music = tmp.path().join("Music");
+    let track = music.join("Artist").join("01 Song.wav");
+    write_test_wav(&track, 4410, 1);
+    let lrc = track.with_extension("lrc");
+    fs::write(&lrc, "[00:01.00]<00:01.00>Hola <00:01.40>mundo\n").unwrap();
+
+    let oversized = music.join("Artist").join("02 Big.wav");
+    write_test_wav(&oversized, 4410, 2);
+    fs::write(
+        oversized.with_extension("lrc"),
+        vec![b'a'; (MAX_LRC_BYTES + 1) as usize],
+    )
+    .unwrap();
+
+    db.add_folder(&music.to_string_lossy()).unwrap();
+    Indexer::new().index_all_sync(&db).unwrap();
+
+    let (manifest, serve) = build_sync_manifest(&db, SyncProfile::Original, None).unwrap();
+    assert_eq!(manifest.lyrics.len(), 1, "oversized sidecar is excluded");
+    let entry = &manifest.lyrics[0];
+    assert_eq!(entry.track_serve_rel_path, "Artist/01 Song.wav");
+    assert_eq!(entry.serve_rel_path, "Artist/01 Song.lrc");
+    assert_eq!(entry.size, fs::metadata(&lrc).unwrap().len());
+    assert_eq!(entry.sha256, compute_full_sha256(&lrc).unwrap());
+    let item = serve
+        .get("Artist/01 Song.lrc")
+        .expect("lyrics in serve map");
+    assert_eq!(item.kind, ManifestServeKind::Lyrics);
+    assert_eq!(item.mime_type, "text/plain; charset=utf-8");
+
+    let (manifest_opus, _) = build_sync_manifest(&db, SyncProfile::Compact192, None).unwrap();
+    assert_eq!(manifest_opus.lyrics.len(), 1);
+    assert_eq!(
+        manifest_opus.lyrics[0].track_serve_rel_path,
+        "Artist/01 Song.opus"
+    );
+    assert_eq!(manifest_opus.lyrics[0].serve_rel_path, "Artist/01 Song.lrc");
 }
 
 #[test]
@@ -299,11 +356,17 @@ fn apply_sync_stats_snapshot_updates_db_in_one_transaction() {
 fn parse_pairing_and_http_range_parsing() {
     assert_eq!(
         parse_pairing_input("ciacco-sync://192.168.1.42:5555?token=secret123", None).unwrap(),
-        ("http://192.168.1.42:5555".to_string(), "secret123".to_string())
+        (
+            "http://192.168.1.42:5555".to_string(),
+            "secret123".to_string()
+        )
     );
     assert_eq!(
         parse_pairing_input("dafhi-sync://192.168.1.42:5555?token=secret123", None).unwrap(),
-        ("http://192.168.1.42:5555".to_string(), "secret123".to_string())
+        (
+            "http://192.168.1.42:5555".to_string(),
+            "secret123".to_string()
+        )
     );
     assert_eq!(
         parse_pairing_input("10.0.0.5:8080", Some("override")).unwrap(),
@@ -361,7 +424,10 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
     pc_db.add_folder(&pc_music.to_string_lossy()).unwrap();
     Indexer::new().index_all(&pc_db).await.unwrap();
 
-    let t1 = pc_db.get_track_by_path(&track1.to_string_lossy()).unwrap().unwrap();
+    let t1 = pc_db
+        .get_track_by_path(&track1.to_string_lossy())
+        .unwrap()
+        .unwrap();
     pc_db.set_track_rating(t1.id, 10).unwrap();
     pc_db.record_track_play(t1.id).unwrap();
 
@@ -372,6 +438,13 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
         format!("#EXTM3U\n#EXTINF:2,First\n{}\n", track1.display()),
     )
     .unwrap();
+
+    // UTF-16 LE sidecar: bytes must travel verbatim (the phone reader honors the BOM).
+    let mut lrc_bytes = vec![0xFF, 0xFE];
+    for unit in "[00:01.00]<00:01.00>Hola <00:01.40>mundo\r\n".encode_utf16() {
+        lrc_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(track1.with_extension("lrc"), &lrc_bytes).unwrap();
 
     let server = start_sync_server_on(&pc_db, SyncProfile::Original, "127.0.0.1:0")
         .await
@@ -429,7 +502,8 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
     let mobile_mirror = tmp.path().join("mobile_mirror");
     let track1_hash = compute_partial_sha256(&track1).unwrap();
     let mobile_track1_dest = mobile_mirror.join("Artist").join("01 First.wav");
-    let mobile_track1_tmp = sync_temp_path(&mobile_track1_dest, SyncProfile::Original, &track1_hash);
+    let mobile_track1_tmp =
+        sync_temp_path(&mobile_track1_dest, SyncProfile::Original, &track1_hash);
     fs::create_dir_all(mobile_track1_tmp.parent().unwrap()).unwrap();
     let original_t1_bytes = fs::read(&track1).unwrap();
     fs::write(&mobile_track1_tmp, &original_t1_bytes[..4096]).unwrap();
@@ -480,6 +554,10 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
     assert!(!stale_tmp.exists());
     assert!(mobile_track2.exists());
 
+    // Lyrics sidecar mirrored byte-for-byte next to its audio.
+    let mobile_lrc = mobile_mirror.join("Artist").join("01 First.lrc");
+    assert_eq!(fs::read(&mobile_lrc).unwrap(), lrc_bytes);
+
     // Playlist rewritten to point to local mirror path
     let mobile_playlists = mobile_db.get_custom_playlists().unwrap();
     assert_eq!(mobile_playlists.len(), 1);
@@ -511,6 +589,7 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
     assert_eq!(res2.copied, 0);
     assert_eq!(res2.skipped, 2);
     assert_eq!(res2.deleted, 0);
+    assert_eq!(fs::read(&mobile_lrc).unwrap(), lrc_bytes);
 
     server.stop().await;
 
@@ -540,6 +619,7 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
     assert_eq!(res3.deleted, 1);
     assert!(!mobile_track2.exists());
     assert!(mobile_track1.exists());
+    assert_eq!(fs::read(&mobile_lrc).unwrap(), lrc_bytes);
 
     server2.stop().await;
 }
@@ -572,8 +652,12 @@ async fn sync_reenables_hidden_mirror_folder_and_saves_index_on_mid_sync_cancel(
     Indexer::new().index_all(&pc_db).await.unwrap();
 
     // Serve a Compact192-shaped manifest (served_size = None) where file 2 cancels sync mid-stream.
-    let mut manifest = build_sync_manifest(&pc_db, SyncProfile::Compact192, None).unwrap().0;
-    manifest.tracks.sort_by(|a, b| a.serve_rel_path.cmp(&b.serve_rel_path));
+    let mut manifest = build_sync_manifest(&pc_db, SyncProfile::Compact192, None)
+        .unwrap()
+        .0;
+    manifest
+        .tracks
+        .sort_by(|a, b| a.serve_rel_path.cmp(&b.serve_rel_path));
     let manifest_json = serde_json::to_vec(&manifest).unwrap();
     let t1_bytes = fs::read(&t1).unwrap();
     let cancel_flag = Arc::new(AtomicBool::new(false));

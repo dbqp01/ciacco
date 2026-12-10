@@ -13,9 +13,10 @@ use walkdir::WalkDir;
 use crate::db::indexer::is_supported_audio_file;
 use crate::db::schema::safe_path;
 use crate::db::Database;
+use crate::integrations::lyrics::MAX_LRC_BYTES;
 use crate::models::{SyncProfile, SyncTrackStats};
 use crate::sync::is_safe_rel_path;
-use crate::sync::transcode::{cached_opus_path, profile_kbps};
+use crate::sync::transcode::{cached_opus_path, profile_kbps, transcode_cache_key};
 
 pub const PARTIAL_HASH_CHUNK_BYTES: usize = 64 * 1024;
 pub const MANIFEST_VERSION: u32 = 1;
@@ -27,6 +28,8 @@ pub struct SyncManifest {
     pub profile: SyncProfile,
     pub generated_at: i64,
     pub tracks: Vec<SyncTrackEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lyrics: Vec<SyncLyricsEntry>,
     pub playlists: Vec<SyncPlaylistEntry>,
     pub stats: HashMap<String, SyncTrackStats>,
 }
@@ -47,10 +50,26 @@ pub struct SyncTrackEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct SyncLyricsEntry {
+    pub track_serve_rel_path: String,
+    pub serve_rel_path: String,
+    pub size: u64,
+    pub mtime: i64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncPlaylistEntry {
     pub name: String,
     pub file_name: String,
     pub content: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestServeKind {
+    Audio,
+    Lyrics,
 }
 
 #[derive(Debug, Clone)]
@@ -58,8 +77,10 @@ pub struct ManifestServeItem {
     pub source_path: PathBuf,
     pub rel_path: String,
     pub serve_rel_path: String,
+    /// Full SHA-256 for lyrics sidecars (≤2 MiB); partial hash for audio.
     pub sha256_partial: String,
     pub mime_type: String,
+    pub kind: ManifestServeKind,
 }
 
 /// Computes a fast partial SHA-256 over the first 64 KiB, last 64 KiB, and `u64` file size.
@@ -99,6 +120,15 @@ pub fn compute_partial_sha256(path: &Path) -> Result<String, String> {
     Ok(format_hex_lower(&digest))
 }
 
+/// Full SHA-256 of a small file (lyrics sidecars, ≤ 2 MiB).
+pub fn compute_full_sha256(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path)
+        .map_err(|e| format!("Failed reading {} for hashing: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Ok(format_hex_lower(&hasher.finalize()))
+}
+
 fn format_hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -124,6 +154,8 @@ pub fn build_sync_manifest(
     let folder_prefixes = compute_folder_prefixes(&active_folders);
 
     let mut tracks = Vec::new();
+    let mut lyrics = Vec::new();
+    let mut used_lyric_paths: HashSet<String> = HashSet::new();
     let mut serve_map: HashMap<String, ManifestServeItem> = HashMap::new();
     let mut seen_safe_paths: HashSet<String> = HashSet::new();
     let mut seen_rel_paths: HashSet<String> = HashSet::new();
@@ -134,14 +166,19 @@ pub fn build_sync_manifest(
     for (folder, prefix) in active_folders.iter().zip(folder_prefixes.iter()) {
         let folder_path = Path::new(&folder.path);
         if !folder_path.is_dir() {
-            continue;
+            return Err(format!(
+                "Library folder '{}' is unavailable; refusing to build a partial sync manifest",
+                folder.path
+            ));
         }
 
-        for entry in WalkDir::new(folder_path)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
+        for entry in WalkDir::new(folder_path).follow_links(false).into_iter() {
+            let entry = entry.map_err(|e| {
+                format!(
+                    "Failed scanning library folder '{}' for sync: {e}",
+                    folder.path
+                )
+            })?;
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -195,22 +232,26 @@ pub fn build_sync_manifest(
                 }
             };
 
-            let (served_size, served_sha256_partial) = match (profile_kbps(profile), transcode_cache_dir)
-            {
-                (Some(kbps), Some(cache_dir)) => {
-                    let cached = cached_opus_path(cache_dir, &sha256_partial, kbps);
-                    if let Ok(meta) = fs::metadata(&cached) {
-                        if meta.is_file() && meta.len() > 0 {
-                            (Some(meta.len()), compute_partial_sha256(&cached).ok())
+            let (served_size, served_sha256_partial) =
+                match (profile_kbps(profile), transcode_cache_dir) {
+                    (Some(kbps), Some(cache_dir)) => {
+                        let cached = cached_opus_path(
+                            cache_dir,
+                            &transcode_cache_key(path, &sha256_partial),
+                            kbps,
+                        );
+                        if let Ok(meta) = fs::metadata(&cached) {
+                            if meta.is_file() && meta.len() > 0 {
+                                (Some(meta.len()), compute_partial_sha256(&cached).ok())
+                            } else {
+                                (None, None)
+                            }
                         } else {
                             (None, None)
                         }
-                    } else {
-                        (None, None)
                     }
-                }
-                _ => (None, None),
-            };
+                    _ => (None, None),
+                };
 
             let mime_type = mime_for_serve_path(&serve_rel_path, profile);
 
@@ -225,8 +266,16 @@ pub fn build_sync_manifest(
                     serve_rel_path: serve_rel_path.clone(),
                     sha256_partial: sha256_partial.clone(),
                     mime_type,
+                    kind: ManifestServeKind::Audio,
                 },
             );
+
+            if let Some((lyric_entry, lyric_item)) =
+                lyrics_entry_for_track(path, &serve_rel_path, &mut used_lyric_paths)
+            {
+                serve_map.insert(lyric_item.serve_rel_path.clone(), lyric_item);
+                lyrics.push(lyric_entry);
+            }
 
             tracks.push(SyncTrackEntry {
                 rel_path,
@@ -241,6 +290,7 @@ pub fn build_sync_manifest(
     }
 
     tracks.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    lyrics.sort_by(|a, b| a.serve_rel_path.cmp(&b.serve_rel_path));
 
     let playlists = collect_normalized_playlists(&db.custom_playlists_dir(), &safe_to_serve_rel)?;
 
@@ -263,11 +313,69 @@ pub fn build_sync_manifest(
             profile,
             generated_at,
             tracks,
+            lyrics,
             playlists,
             stats,
         },
         serve_map,
     ))
+}
+
+/// Sidecar lyrics for a track, as long as it is a small regular file (never a symlink).
+fn lyrics_entry_for_track(
+    audio_path: &Path,
+    track_serve_rel_path: &str,
+    used: &mut HashSet<String>,
+) -> Option<(SyncLyricsEntry, ManifestServeItem)> {
+    let lrc_path = audio_path.with_extension("lrc");
+    let meta = fs::symlink_metadata(&lrc_path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let size = meta.len();
+    if size == 0 || size > MAX_LRC_BYTES {
+        return None;
+    }
+    let serve_rel_path = lyric_serve_rel_path(track_serve_rel_path)?;
+    if !used.insert(serve_rel_path.clone()) {
+        return None;
+    }
+    let sha256 = compute_full_sha256(&lrc_path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Some((
+        SyncLyricsEntry {
+            track_serve_rel_path: track_serve_rel_path.to_string(),
+            serve_rel_path: serve_rel_path.clone(),
+            size,
+            mtime,
+            sha256: sha256.clone(),
+        },
+        ManifestServeItem {
+            source_path: lrc_path,
+            rel_path: track_serve_rel_path.to_string(),
+            serve_rel_path,
+            sha256_partial: sha256,
+            mime_type: "text/plain; charset=utf-8".to_string(),
+            kind: ManifestServeKind::Lyrics,
+        },
+    ))
+}
+
+/// `<dir>/<stem>.<audio ext>` -> `<dir>/<stem>.lrc` on the wire (`/` separators).
+fn lyric_serve_rel_path(track_serve_rel_path: &str) -> Option<String> {
+    let slash = track_serve_rel_path.rfind('/').map_or(0, |i| i + 1);
+    let dot = track_serve_rel_path[slash..].rfind('.').map(|i| slash + i);
+    let stem = match dot {
+        Some(dot) => &track_serve_rel_path[..dot],
+        None => track_serve_rel_path,
+    };
+    let candidate = format!("{stem}.lrc");
+    is_safe_rel_path(&candidate).then_some(candidate)
 }
 
 fn compute_folder_prefixes(folders: &[crate::models::Folder]) -> Vec<String> {
@@ -387,8 +495,12 @@ fn collect_normalized_playlists(
         return Ok(Vec::new());
     }
 
-    let entries = fs::read_dir(custom_dir)
-        .map_err(|e| format!("Failed reading custom playlists dir {}: {e}", custom_dir.display()))?;
+    let entries = fs::read_dir(custom_dir).map_err(|e| {
+        format!(
+            "Failed reading custom playlists dir {}: {e}",
+            custom_dir.display()
+        )
+    })?;
     let mut out = Vec::new();
 
     for entry in entries.flatten() {

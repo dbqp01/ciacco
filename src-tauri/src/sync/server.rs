@@ -20,10 +20,10 @@ use tokio::sync::watch;
 use crate::db::schema::is_path_under_folder;
 use crate::db::Database;
 use crate::models::{SyncProfile, SyncServerInfo};
-use crate::sync::manifest::{build_sync_manifest, ManifestServeItem, SyncManifest};
-use crate::sync::transcode::{
-    ensure_ffmpeg_available, transcode_cache_dir, transcode_to_opus,
+use crate::sync::manifest::{
+    build_sync_manifest, ManifestServeItem, ManifestServeKind, SyncManifest,
 };
+use crate::sync::transcode::{ensure_ffmpeg_available, transcode_cache_dir, transcode_to_opus};
 use crate::sync::{decode_url_component, is_safe_rel_path};
 
 static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -279,8 +279,13 @@ async fn handle_connection(stream: TcpStream, ctx: ServerContext) -> Result<(), 
     }
 
     if method != "GET" && method != "HEAD" {
-        write_simple_response(&mut writer, 405, "Method Not Allowed", "Only GET is supported")
-            .await?;
+        write_simple_response(
+            &mut writer,
+            405,
+            "Method Not Allowed",
+            "Only GET is supported",
+        )
+        .await?;
         return Ok(());
     }
 
@@ -336,7 +341,10 @@ async fn read_limited_line<R: tokio::io::AsyncBufRead + Unpin>(
 fn is_authorized(headers: &HashMap<String, String>, query: &str, expected_token: &str) -> bool {
     if let Some(auth) = headers.get("authorization") {
         let trimmed = auth.trim();
-        if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+        if trimmed
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("bearer "))
+        {
             let provided = trimmed[7..].trim();
             if constant_time_eq(provided.as_bytes(), expected_token.as_bytes()) {
                 return true;
@@ -416,8 +424,7 @@ async fn serve_file<W: AsyncWriteExt + Unpin>(
     }
 
     let Some(item) = ctx.serve_map.get(&rel) else {
-        return write_simple_response(writer, 404, "Not Found", "File not in sync manifest")
-            .await;
+        return write_simple_response(writer, 404, "Not Found", "File not in sync manifest").await;
     };
 
     let src_str = item.source_path.to_string_lossy();
@@ -435,23 +442,24 @@ async fn serve_file<W: AsyncWriteExt + Unpin>(
         .await;
     }
 
-    let file_to_serve = if ctx.profile == SyncProfile::Original {
-        item.source_path.clone()
-    } else {
-        match transcode_to_opus(
-            &item.source_path,
-            &item.sha256_partial,
-            ctx.profile,
-            &ctx.cache_dir,
-        )
-        .await
-        {
-            Ok(p) => p,
-            Err(err) => {
-                return write_simple_response(writer, 500, "Internal Server Error", &err).await;
+    let file_to_serve =
+        if ctx.profile == SyncProfile::Original || item.kind == ManifestServeKind::Lyrics {
+            item.source_path.clone()
+        } else {
+            match transcode_to_opus(
+                &item.source_path,
+                &item.sha256_partial,
+                ctx.profile,
+                &ctx.cache_dir,
+            )
+            .await
+            {
+                Ok(p) => p,
+                Err(err) => {
+                    return write_simple_response(writer, 500, "Internal Server Error", &err).await;
+                }
             }
-        }
-    };
+        };
 
     let mut file = match tokio::fs::File::open(&file_to_serve).await {
         Ok(f) => f,
@@ -551,7 +559,10 @@ pub(crate) fn parse_http_range(header: &str, total_len: u64) -> Option<(u64, u64
         return None;
     }
     let trimmed = header.trim();
-    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes=") {
+    if !trimmed
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("bytes="))
+    {
         return None;
     }
     let spec = trimmed[6..].trim();
@@ -605,4 +616,17 @@ async fn write_simple_response<W: AsyncWriteExt + Unpin>(
         .flush()
         .await
         .map_err(|e| format!("Socket flush failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multibyte_headers_are_rejected_without_panicking() {
+        let mut headers = HashMap::new();
+        headers.insert("authorization".to_string(), "aaaaaaé".to_string());
+        assert!(!is_authorized(&headers, "", "token"));
+        assert_eq!(parse_http_range("bytesé", 100), None);
+    }
 }

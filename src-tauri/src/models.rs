@@ -204,9 +204,21 @@ pub struct PlaybackProgress {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct LyricWord {
+    pub time_ms: u64,
+    /// End of the word when the singer holds it (sustained vowels) or pauses.
+    #[serde(default)]
+    pub end_ms: Option<u64>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct LyricsLine {
     pub time_ms: u64,
     pub text: String,
+    #[serde(default)]
+    pub words: Vec<LyricWord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -339,6 +351,16 @@ pub enum BloomIntensity {
     Intense,
 }
 
+/// Which activity field Discord shows in the member list ("Listening to …").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscordStatusDisplay {
+    #[default]
+    Details,
+    State,
+    Name,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -351,6 +373,17 @@ pub struct AppSettings {
     pub follow_album_cover_color: bool,
     pub volume: f32,
     pub enable_discord_rich_presence: bool,
+    // Mandatory defaults: settings files written before these fields must keep loading.
+    #[serde(default = "default_true")]
+    pub discord_show_cover: bool,
+    #[serde(default = "default_true")]
+    pub discord_show_technical: bool,
+    #[serde(default = "default_true")]
+    pub discord_show_buttons: bool,
+    #[serde(default)]
+    pub discord_status_display: DiscordStatusDisplay,
+    #[serde(default)]
+    pub discord_idle_presence: bool,
     pub download_lyrics_online: bool,
     pub save_lyrics_to_lrc: bool,
     pub download_artist_information: bool,
@@ -379,6 +412,11 @@ impl Default for AppSettings {
             follow_album_cover_color: true,
             volume: 0.75,
             enable_discord_rich_presence: true,
+            discord_show_cover: true,
+            discord_show_technical: true,
+            discord_show_buttons: true,
+            discord_status_display: DiscordStatusDisplay::Details,
+            discord_idle_presence: false,
             download_lyrics_online: true,
             save_lyrics_to_lrc: true,
             download_artist_information: true,

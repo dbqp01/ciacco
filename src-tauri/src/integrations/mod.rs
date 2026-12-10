@@ -108,12 +108,14 @@ impl Integrations {
 
     pub async fn update_discord_presence(
         &self,
-        track: &Track,
+        track: Option<&Track>,
         is_playing: bool,
         position_ms: u64,
+        source: Option<&str>,
+        options: discord::DiscordOptions,
     ) -> IntegrationsResult<()> {
         self.discord
-            .update(&self.http, track, is_playing, position_ms)
+            .update(&self.http, track, is_playing, position_ms, source, options)
             .await
             .map_err(IntegrationsError::Message)
     }

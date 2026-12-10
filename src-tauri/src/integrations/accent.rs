@@ -50,17 +50,24 @@ pub fn extract_accent_color_from_image(img: &DynamicImage) -> Option<String> {
     type ColorBuckets = HashMap<(u8, u8, u8), (u32, u64, u64, u64)>;
     let mut buckets: ColorBuckets = HashMap::new();
 
+    let mut colorful_pixels: u64 = 0;
+    let mut opaque_pixels: u64 = 0;
+
     for pixel in small.pixels() {
         let [r, g, b, a] = pixel.0;
         if a < 128 {
             continue;
         }
+        opaque_pixels += 1;
 
-        let (_h, s, l) = rgb_to_hsl(r, g, b);
-        // Reject near-black, near-white, and near-gray pixels.
-        if l < 0.14 || l > 0.88 || s < 0.18 {
+        let (_h, _s, l) = rgb_to_hsl(r, g, b);
+        // Absolute sRGB chroma: HSL saturation is inflated near white, so pale
+        // paper/cream casts would otherwise pass as colourful.
+        let spread = (r.max(g).max(b) as f32 - r.min(g).min(b) as f32) / 255.0;
+        if l < 0.14 || l > 0.88 || spread < 0.15 {
             continue;
         }
+        colorful_pixels += 1;
 
         let key = (r >> 3, g >> 3, b >> 3);
         let entry = buckets.entry(key).or_insert((0, 0, 0, 0));
@@ -68,6 +75,11 @@ pub fn extract_accent_color_from_image(img: &DynamicImage) -> Option<String> {
         entry.1 += r as u64;
         entry.2 += g as u64;
         entry.3 += b as u64;
+    }
+
+    // A tiny coloured logo must not paint a grayscale cover.
+    if colorful_pixels * 100 < opaque_pixels * 6 {
+        return None;
     }
 
     let mut best_score = 0.0_f64;
@@ -182,5 +194,47 @@ mod tests {
         let img = ImageBuffer::from_pixel(32, 32, Rgb([128u8, 128u8, 128u8]));
         let dyn_img = DynamicImage::ImageRgb8(img);
         assert_eq!(extract_accent_color_from_image(&dyn_img), None);
+    }
+
+    #[test]
+    fn returns_none_for_pale_paper_casts() {
+        // Visually white, but HSL saturation is inflated near white.
+        for (r, g, b) in [(240u8, 208u8, 216u8), (232u8, 220u8, 200u8)] {
+            let img = ImageBuffer::from_pixel(32, 32, Rgb([r, g, b]));
+            let dyn_img = DynamicImage::ImageRgb8(img);
+            assert_eq!(
+                extract_accent_color_from_image(&dyn_img),
+                None,
+                "pale cast #{r:02x}{g:02x}{b:02x} must stay neutral"
+            );
+        }
+    }
+
+    #[test]
+    fn ignores_a_tiny_colour_patch_on_a_gray_cover() {
+        let mut img = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(32, 32);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            *pixel = if x < 4 && y < 4 {
+                Rgb([29, 125, 212])
+            } else {
+                Rgb([128, 128, 128])
+            };
+        }
+        let dyn_img = DynamicImage::ImageRgb8(img);
+        assert_eq!(extract_accent_color_from_image(&dyn_img), None);
+    }
+
+    #[test]
+    fn accepts_a_large_colour_region_on_a_gray_cover() {
+        let mut img = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(32, 32);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            *pixel = if x < 16 && y < 16 {
+                Rgb([29, 125, 212])
+            } else {
+                Rgb([128, 128, 128])
+            };
+        }
+        let dyn_img = DynamicImage::ImageRgb8(img);
+        assert!(extract_accent_color_from_image(&dyn_img).is_some());
     }
 }

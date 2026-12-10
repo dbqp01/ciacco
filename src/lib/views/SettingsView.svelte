@@ -92,6 +92,17 @@
         { value: 'album', label: 'Por álbum' },
     ];
 
+    const discordStatusItems: { value: string; label: string }[] = [
+        { value: 'details', label: 'Pista' },
+        { value: 'state', label: 'Artista' },
+        { value: 'name', label: 'Ciacco' },
+    ];
+
+    let discordStatusLabel = $derived(
+        discordStatusItems.find((item) => item.value === appStore.settings.discordStatusDisplay)
+            ?.label ?? 'Pista',
+    );
+
     const syncProfileItems: { value: SyncProfile; label: string }[] = [
         { value: 'original', label: 'Original (sin pérdida)' },
         { value: 'compact192', label: 'Compacto Opus 192 kbps' },
@@ -623,6 +634,71 @@
                             void appStore.updateSettings({ enableDiscordRichPresence: v }),
                         )}
                     </div>
+                    {#if appStore.settings.enableDiscordRichPresence}
+                        <div class="row">
+                            <div class="row-text">
+                                <span class="row-label">Carátula del álbum</span>
+                                <span class="row-hint">Se busca en Deezer y, si falla, en iTunes</span>
+                            </div>
+                            {@render toggle(
+                                appStore.settings.discordShowCover,
+                                'Carátula del álbum en Discord',
+                                (v) => void appStore.updateSettings({ discordShowCover: v }),
+                            )}
+                        </div>
+                        <div class="row">
+                            <div class="row-text">
+                                <span class="row-label">Detalles técnicos</span>
+                                <span class="row-hint">Formato y calidad (FLAC · 44 kHz, MP3 · 320 kbps)</span>
+                            </div>
+                            {@render toggle(
+                                appStore.settings.discordShowTechnical,
+                                'Detalles técnicos en Discord',
+                                (v) => void appStore.updateSettings({ discordShowTechnical: v }),
+                            )}
+                        </div>
+                        <div class="row">
+                            <div class="row-text">
+                                <span class="row-label">Botones</span>
+                                <span class="row-hint">Buscar en YouTube y abrir el repositorio</span>
+                            </div>
+                            {@render toggle(
+                                appStore.settings.discordShowButtons,
+                                'Botones en Discord',
+                                (v) => void appStore.updateSettings({ discordShowButtons: v }),
+                            )}
+                        </div>
+                        <div class="row">
+                            <div class="row-text">
+                                <span class="row-label">Nombre en Discord</span>
+                                <span class="row-hint">Lo que muestra tu perfil al escuchar</span>
+                            </div>
+                            {@render picker(
+                                appStore.settings.discordStatusDisplay,
+                                discordStatusItems,
+                                discordStatusLabel,
+                                'Nombre en Discord',
+                                (v) =>
+                                    void appStore.updateSettings({
+                                        discordStatusDisplay: v as
+                                            | 'details'
+                                            | 'state'
+                                            | 'name',
+                                    }),
+                            )}
+                        </div>
+                        <div class="row">
+                            <div class="row-text">
+                                <span class="row-label">Mostrar al estar inactivo</span>
+                                <span class="row-hint">«Explorando la biblioteca» con la app abierta</span>
+                            </div>
+                            {@render toggle(
+                                appStore.settings.discordIdlePresence,
+                                'Presencia inactiva en Discord',
+                                (v) => void appStore.updateSettings({ discordIdlePresence: v }),
+                            )}
+                        </div>
+                    {/if}
                 {/if}
 
                 <div class="row">

@@ -283,7 +283,7 @@
             <button class="m-search-cancel" onclick={closeMobileSearch}>Cancelar</button>
         </div>
 
-        {#if mobileViewport.current}
+        {#if appStore.searchOpen}
             <div class="mobile-search-results">
                 {#if !searchTerm}
                     <p class="ms-hint">Escribe para buscar artistas, álbumes o canciones en toda tu biblioteca.</p>
@@ -779,7 +779,10 @@
         .win-controls {
             display: none;
         }
+    }
 
+    /* The search overlay opens at 1000px, so its results must render from there too. */
+    @media (max-width: 1000px) {
         .mobile-search-shell {
             inset: 0;
             background: var(--bg-primary);

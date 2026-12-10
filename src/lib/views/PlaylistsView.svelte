@@ -77,6 +77,9 @@
         mobileDetailOpen = true;
         showTrackPicker = false;
         backendLoading = true;
+        // Never let the previous playlist's tracks answer for the new one while its
+        // entries load (Import/Play buttons render from backendTracks).
+        backendTracks = [];
         const request = ++backendRequest;
         try {
             const entries = await getPlaylistEntries(playlist.path);
@@ -253,7 +256,8 @@
                         const list = pl.trackPaths
                             .map((path) => trackByPath.get(pathKey(path)))
                             .filter((t): t is Track => t !== undefined);
-                        if (list.length > 0) void appStore.playTracks(list, 0);
+                        if (list.length > 0)
+                            void appStore.playTracks(list, 0, `Lista · ${pl.name}`);
                     }}
                     onkeydown={(e) => {
                         if (e.target !== e.currentTarget) return;
@@ -366,7 +370,12 @@
                             </button>
                             <button
                                 class="play-btn accent-transition"
-                                onclick={() => void appStore.playTracks(backendTracks, 0)}
+                                onclick={() =>
+                                    void appStore.playTracks(
+                                        backendTracks,
+                                        0,
+                                        `Lista · ${selectedBackend.name}`,
+                                    )}
                             >
                                 <Play size={13} fill="currentColor" />
                                 <span>Reproducir</span>
@@ -375,7 +384,11 @@
                                 class="shuffle-icon"
                                 title="Reproducir lista en aleatorio"
                                 aria-label="Reproducir lista en aleatorio"
-                                onclick={() => appStore.shufflePlay(backendTracks)}
+                                onclick={() =>
+                                    appStore.shufflePlay(
+                                        backendTracks,
+                                        `Lista · ${selectedBackend.name}`,
+                                    )}
                             >
                                 <Shuffle size={14} />
                             </button>
@@ -401,7 +414,12 @@
                         {#if selectedTracks.length > 0}
                             <button
                                 class="play-btn accent-transition"
-                                onclick={() => void appStore.playTracks(selectedTracks, 0)}
+                                onclick={() =>
+                                    void appStore.playTracks(
+                                        selectedTracks,
+                                        0,
+                                        `Lista · ${selectedCustom.name}`,
+                                    )}
                             >
                                 <Play size={13} fill="currentColor" />
                                 <span>Reproducir</span>
@@ -410,7 +428,11 @@
                                 class="shuffle-icon"
                                 title="Reproducir lista en aleatorio"
                                 aria-label="Reproducir lista en aleatorio"
-                                onclick={() => appStore.shufflePlay(selectedTracks)}
+                                onclick={() =>
+                                    appStore.shufflePlay(
+                                        selectedTracks,
+                                        `Lista · ${selectedCustom.name}`,
+                                    )}
                             >
                                 <Shuffle size={14} />
                             </button>

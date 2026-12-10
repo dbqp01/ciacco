@@ -9,13 +9,25 @@ use crate::db::DbResult;
 
 pub const LEGACY_SCHEMA_VERSION: i32 = 14;
 /// Schema version this build writes. Bump it with a `POST_LEGACY_MIGRATIONS` step.
-pub const CURRENT_SCHEMA_VERSION: i32 = 14;
+pub const CURRENT_SCHEMA_VERSION: i32 = 15;
 pub const COLUMN_VALUE_DELIMITER: char = ';';
 
 pub(crate) type SchemaMigration = (i32, fn(&Connection) -> DbResult<()>);
 
-/// Ordered, once-only steps for versions above 14. Empty until the schema changes.
-const POST_LEGACY_MIGRATIONS: &[SchemaMigration] = &[];
+/// Ordered, once-only steps for versions above 14.
+const POST_LEGACY_MIGRATIONS: &[SchemaMigration] = &[(15, add_track_statistic_new_rating)];
+
+/// Tracks the exact half-star rating (0..10); `Rating` only holds whole stars, so a
+/// restored track used to round 4.5 stars up to 5.
+fn add_track_statistic_new_rating(conn: &Connection) -> DbResult<()> {
+    if !get_table_columns(conn, "TrackStatistic")?.contains("NewRating") {
+        conn.execute_batch("ALTER TABLE TrackStatistic ADD COLUMN NewRating INTEGER;")?;
+    }
+    conn.execute_batch(
+        "UPDATE TrackStatistic SET NewRating = COALESCE(Rating, 0) * 2 WHERE NewRating IS NULL;",
+    )?;
+    Ok(())
+}
 
 /// Initializes a new or existing SQLite connection with WAL mode,
 /// foreign keys, busy timeout, and the full Migration 1–14 schema if not yet created.

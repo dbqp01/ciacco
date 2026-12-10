@@ -1,43 +1,67 @@
-//! Discord Rich Presence (`discord-rich-presence`) with Deezer album cover lookup,
-//! in-memory LRU/TTL cache, and non-blocking background IPC handling.
+//! Discord Rich Presence (`discord-rich-presence`) with Deezer/iTunes album cover
+//! lookup, in-memory LRU/TTL cache, playback-source context, technical badges,
+//! buttons, idle presence and a self-healing background IPC worker.
 //! On Android, provides a clean no-op `DiscordPresence` stub.
+
+use crate::models::DiscordStatusDisplay;
+
+/// Presentation options resolved from `AppSettings` for each presence update.
+#[derive(Debug, Clone, Copy)]
+pub struct DiscordOptions {
+    pub show_cover: bool,
+    pub show_technical: bool,
+    pub show_buttons: bool,
+    pub status_display: DiscordStatusDisplay,
+}
+
+impl Default for DiscordOptions {
+    fn default() -> Self {
+        Self {
+            show_cover: true,
+            show_technical: true,
+            show_buttons: true,
+            status_display: DiscordStatusDisplay::Details,
+        }
+    }
+}
 
 #[cfg(not(target_os = "android"))]
 mod desktop {
     use std::collections::HashMap;
-    use std::sync::mpsc::{self, Sender};
+    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
     use std::sync::Mutex;
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use discord_rich_presence::activity::{
-        Activity, ActivityType, Assets, StatusDisplayType, Timestamps,
+        Activity, ActivityType, Assets, Button, StatusDisplayType, Timestamps,
     };
     use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
     use serde::de::DeserializeOwned;
     use serde::Deserialize;
 
-    use crate::integrations::{json_body, DISCORD_CLIENT_ID};
-    use crate::models::Track;
+    use crate::integrations::discord::DiscordOptions;
+    use crate::integrations::{encode_url_segment, json_body, DISCORD_CLIENT_ID};
+    use crate::models::{DiscordStatusDisplay, Track};
 
     const COVER_CACHE_MAX_ENTRIES: usize = 200;
     const COVER_HIT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
     const COVER_MISS_TTL: Duration = Duration::from_secs(10 * 60);
     const DEEZER_TIMEOUT: Duration = Duration::from_secs(3);
     const RECONNECT_BACKOFF: Duration = Duration::from_secs(15);
+    /// How often the worker retries a dropped IPC connection with the last activity.
+    const HEARTBEAT: Duration = Duration::from_secs(20);
     const FALLBACK_ICON: &str = "icon";
     const SMALL_IMAGE_PLAY: &str = "play";
     const SMALL_IMAGE_PAUSE: &str = "pause";
+    const GITHUB_URL: &str = "https://github.com/dbqp01/ciacco";
+    const YOUTUBE_SEARCH_URL: &str = "https://www.youtube.com/results?search_query=";
+    const IDLE_DETAILS: &str = "Explorando la biblioteca";
+    const IDLE_STATE: &str = "Ciacco · Reproductor local";
 
     enum DiscordCommand {
         Update {
-            title: String,
-            artist: String,
-            album: String,
-            cover_url: String,
-            is_playing: bool,
-            position_ms: u64,
-            duration_ms: u64,
+            activity: PreparedActivity,
             captured_at: SystemTime,
         },
         Clear,
@@ -191,7 +215,7 @@ mod desktop {
             }
 
             let fetched =
-                fetch_deezer_album_cover(http, artist_trimmed, album_trimmed, title_trimmed).await;
+                fetch_remote_cover(http, artist_trimmed, album_trimmed, title_trimmed).await;
             let (url, is_hit) = match fetched {
                 Some(u) if !u.is_empty() => (u, true),
                 _ => (FALLBACK_ICON.to_string(), false),
@@ -218,12 +242,25 @@ mod desktop {
         pub async fn update(
             &self,
             http: &reqwest::Client,
-            track: &Track,
+            track: Option<&Track>,
             is_playing: bool,
             position_ms: u64,
+            source: Option<&str>,
+            options: DiscordOptions,
         ) -> Result<(), String> {
-            // Capture wall-clock time before Deezer cover lookup so HTTP latency does not skew timestamps.
+            // Capture wall-clock time before the cover lookup so HTTP latency does not skew timestamps.
             let captured_at = SystemTime::now();
+
+            let Some(track) = track else {
+                return self.queue_command(
+                    DiscordCommand::Update {
+                        activity: PreparedActivity::idle(options),
+                        captured_at,
+                    },
+                    true,
+                );
+            };
+
             let title = if track.title.trim().is_empty() {
                 track.file_name.trim().to_string()
             } else {
@@ -244,19 +281,29 @@ mod desktop {
                 .unwrap_or_default();
             let album = track.album_title.trim().to_string();
 
-            let cover_url = self
-                .resolve_cover_url(http, cover_artist, &album, &title)
-                .await;
+            let cover_url = if options.show_cover {
+                self.resolve_cover_url(http, cover_artist, &album, &title)
+                    .await
+            } else {
+                FALLBACK_ICON.to_string()
+            };
+
+            let activity = PreparedActivity::from_update(
+                track,
+                &title,
+                &artist,
+                &album,
+                &cover_url,
+                is_playing,
+                position_ms,
+                captured_at,
+                source,
+                options,
+            );
 
             self.queue_command(
                 DiscordCommand::Update {
-                    title,
-                    artist,
-                    album,
-                    cover_url,
-                    is_playing,
-                    position_ms,
-                    duration_ms: track.duration_ms,
+                    activity,
                     captured_at,
                 },
                 true,
@@ -278,6 +325,8 @@ mod desktop {
     struct DeezerAlbumItem {
         #[serde(default)]
         title: String,
+        #[serde(default)]
+        artist: Option<DeezerArtistItem>,
         #[serde(default)]
         cover_big: String,
         #[serde(default)]
@@ -392,6 +441,42 @@ mod desktop {
         }
     }
 
+    /// Loose match key: drops bracketed suffixes, "feat." credits and punctuation.
+    fn normalize_for_match(value: &str) -> String {
+        let mut unbracketed = String::with_capacity(value.len());
+        let mut depth = 0u32;
+        for c in value.chars() {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => unbracketed.push(c),
+                _ => {}
+            }
+        }
+        let lower = unbracketed.to_lowercase();
+        let cut = lower
+            .find(" feat")
+            .or_else(|| lower.find(" ft"))
+            .unwrap_or(lower.len());
+        lower[..cut]
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect()
+    }
+
+    async fn fetch_remote_cover(
+        http: &reqwest::Client,
+        artist: &str,
+        album: &str,
+        title: &str,
+    ) -> Option<String> {
+        if let Some(cover) = fetch_deezer_album_cover(http, artist, album, title).await {
+            return Some(cover);
+        }
+        log::debug!("[Discord] Deezer artwork unavailable; trying iTunes");
+        fetch_itunes_cover(http, artist, album, title).await
+    }
+
     async fn fetch_deezer_album_cover(
         http: &reqwest::Client,
         artist: &str,
@@ -411,30 +496,30 @@ mod desktop {
             )
             .await
             {
-                let title_lower = title.to_lowercase();
-                let artist_lower = artist.to_lowercase();
-                let album_lower = album.to_lowercase();
+                let title_key = normalize_for_match(title);
+                let artist_key = normalize_for_match(artist);
+                let album_key = normalize_for_match(album);
                 let matching_artist = |item: &DeezerTrackItem| {
-                    artist_lower.is_empty()
+                    artist_key.is_empty()
                         || item
                             .artist
                             .as_ref()
-                            .is_some_and(|value| value.name.trim().to_lowercase() == artist_lower)
+                            .is_some_and(|value| normalize_for_match(&value.name) == artist_key)
                 };
                 let chosen = parsed
                     .data
                     .iter()
                     .find(|item| {
-                        item.title.trim().to_lowercase() == title_lower
+                        normalize_for_match(&item.title) == title_key
                             && matching_artist(item)
-                            && (album_lower.is_empty()
+                            && (album_key.is_empty()
                                 || item.album.as_ref().is_some_and(|value| {
-                                    value.title.trim().to_lowercase() == album_lower
+                                    normalize_for_match(&value.title) == album_key
                                 }))
                     })
                     .or_else(|| {
                         parsed.data.iter().find(|item| {
-                            item.title.trim().to_lowercase() == title_lower && matching_artist(item)
+                            normalize_for_match(&item.title) == title_key && matching_artist(item)
                         })
                     });
 
@@ -456,12 +541,115 @@ mod desktop {
         };
         let parsed: DeezerAlbumSearchResponse =
             fetch_deezer_search(http, "https://api.deezer.com/search/album", &query).await?;
-        let album_lower = album.to_lowercase();
-        let chosen = parsed
-            .data
-            .iter()
-            .find(|item| item.title.trim().to_lowercase() == album_lower)?;
+        let album_key = normalize_for_match(album);
+        let artist_key = normalize_for_match(artist);
+        let chosen = parsed.data.iter().find(|item| {
+            normalize_for_match(&item.title) == album_key
+                && (artist_key.is_empty()
+                    || normalize_for_match(
+                        item.artist
+                            .as_ref()
+                            .map_or("", |artist| artist.name.as_str()),
+                    ) == artist_key)
+        })?;
         chosen.best_cover()
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct ItunesSearchResponse {
+        #[serde(default)]
+        results: Vec<ItunesItem>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct ItunesItem {
+        #[serde(default, rename = "trackName")]
+        track_name: String,
+        #[serde(default, rename = "artistName")]
+        artist_name: String,
+        #[serde(default, rename = "artworkUrl100")]
+        artwork_url_100: String,
+    }
+
+    /// iTunes Search API fallback, no key required. Strict title+artist match only.
+    async fn fetch_itunes_cover(
+        http: &reqwest::Client,
+        artist: &str,
+        album: &str,
+        title: &str,
+    ) -> Option<String> {
+        let title_key = normalize_for_match(title);
+        if title_key.is_empty() {
+            return None;
+        }
+        let query = [artist, album, title]
+            .iter()
+            .filter(|part| !part.trim().is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let response = match http
+            .get("https://itunes.apple.com/search")
+            .timeout(DEEZER_TIMEOUT)
+            .query(&[("term", query.as_str()), ("entity", "song"), ("limit", "5")])
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                log::warn!(
+                    "[Discord] iTunes artwork request failed: {}",
+                    error.without_url()
+                );
+                return None;
+            }
+        };
+        if !response.status().is_success() {
+            log::warn!(
+                "[Discord] iTunes artwork request returned HTTP {}",
+                response.status()
+            );
+            return None;
+        }
+        let parsed: ItunesSearchResponse = json_body(response).await?;
+        let artist_key = normalize_for_match(artist);
+        let chosen = parsed.results.iter().find(|item| {
+            normalize_for_match(&item.track_name) == title_key
+                && (artist_key.is_empty() || normalize_for_match(&item.artist_name) == artist_key)
+        })?;
+        // The CDN serves the same artwork at 600x600 by swapping the size segment.
+        let url = chosen.artwork_url_100.trim();
+        if url.is_empty() {
+            return None;
+        }
+        Some(
+            url.replace("100x100bb", "600x600bb")
+                .replace("100x100", "600x600"),
+        )
+    }
+
+    /// Open a fresh IPC connection and send `prepared`; returns whether it went through.
+    fn connect_and_send(
+        client: &mut Option<DiscordIpcClient>,
+        prepared: &PreparedActivity,
+    ) -> bool {
+        let mut fresh = DiscordIpcClient::new(DISCORD_CLIENT_ID);
+        match fresh.connect() {
+            Ok(()) => match fresh.set_activity(prepared.to_activity()) {
+                Ok(()) => {
+                    *client = Some(fresh);
+                    true
+                }
+                Err(error) => {
+                    log::warn!("[Discord] Activity update on a fresh connection failed: {error:?}");
+                    false
+                }
+            },
+            Err(error) => {
+                log::debug!("[Discord] IPC connection unavailable: {error:?}");
+                false
+            }
+        }
     }
 
     fn discord_worker_loop(rx: mpsc::Receiver<DiscordCommand>) {
@@ -469,8 +657,28 @@ mod desktop {
         let mut connected = false;
         let mut last_connect_attempt: Option<Instant> = None;
         let mut last_applied_captured_at: Option<SystemTime> = None;
+        let mut last_activity: Option<PreparedActivity> = None;
 
-        while let Ok(mut cmd) = rx.recv() {
+        loop {
+            let mut cmd = match rx.recv_timeout(HEARTBEAT) {
+                Ok(cmd) => cmd,
+                Err(RecvTimeoutError::Timeout) => {
+                    // Discord may have started or restarted after the last update:
+                    // retry the last activity so presence returns without a new command.
+                    let retry_due = last_connect_attempt
+                        .map(|t| t.elapsed() >= RECONNECT_BACKOFF)
+                        .unwrap_or(true);
+                    if !connected && retry_due {
+                        if let Some(prepared) = last_activity.as_ref() {
+                            last_connect_attempt = Some(Instant::now());
+                            connected = connect_and_send(&mut client, prepared);
+                        }
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+
             // Coalesce rapid updates so only the latest command is sent to Discord.
             while let Ok(newer) = rx.try_recv() {
                 cmd = newer;
@@ -478,6 +686,7 @@ mod desktop {
 
             match cmd {
                 DiscordCommand::Clear => {
+                    last_activity = None;
                     if connected {
                         if let Some(ref mut c) = client {
                             if let Err(error) = c.clear_activity() {
@@ -488,13 +697,7 @@ mod desktop {
                     }
                 }
                 DiscordCommand::Update {
-                    title,
-                    artist,
-                    album,
-                    cover_url,
-                    is_playing,
-                    position_ms,
-                    duration_ms,
+                    activity,
                     captured_at,
                 } => {
                     // A newer update was already accepted; never let a slower, older
@@ -503,6 +706,11 @@ mod desktop {
                         continue;
                     }
                     last_applied_captured_at = Some(captured_at);
+                    last_activity = Some(activity);
+
+                    let Some(prepared) = last_activity.as_ref() else {
+                        continue;
+                    };
 
                     if !connected {
                         let should_try = last_connect_attempt
@@ -512,45 +720,25 @@ mod desktop {
                             continue;
                         }
                         last_connect_attempt = Some(Instant::now());
-
-                        let mut new_client = DiscordIpcClient::new(DISCORD_CLIENT_ID);
-                        match new_client.connect() {
-                            Ok(()) => {
-                                client = Some(new_client);
-                                connected = true;
-                            }
-                            Err(error) => {
-                                log::debug!("[Discord] IPC connection unavailable: {error:?}");
-                                continue;
-                            }
-                        }
+                        connected = connect_and_send(&mut client, prepared);
+                        continue;
                     }
 
-                    let Some(ref mut c) = client else {
+                    let Some(c) = client.as_mut() else {
                         connected = false;
                         continue;
                     };
 
-                    let prepared = PreparedActivity::from_update(
-                        &title,
-                        &artist,
-                        &album,
-                        &cover_url,
-                        is_playing,
-                        position_ms,
-                        duration_ms,
-                        captured_at,
-                    );
-                    let activity = prepared.to_activity();
-
-                    if let Err(error) = c.set_activity(activity.clone()) {
+                    if let Err(error) = c.set_activity(prepared.to_activity()) {
                         log::warn!("[Discord] Failed to update activity; reconnecting: {error:?}");
                         last_connect_attempt = Some(Instant::now());
                         let recovered = match c.reconnect() {
-                            Ok(()) => match c.set_activity(activity.clone()) {
+                            Ok(()) => match c.set_activity(prepared.to_activity()) {
                                 Ok(()) => true,
                                 Err(error) => {
-                                    log::warn!("[Discord] Activity update after reconnect failed: {error:?}");
+                                    log::warn!(
+                                        "[Discord] Activity update after reconnect failed: {error:?}"
+                                    );
                                     false
                                 }
                             },
@@ -564,24 +752,8 @@ mod desktop {
                             continue;
                         }
 
-                        let mut fresh = DiscordIpcClient::new(DISCORD_CLIENT_ID);
-                        match fresh.connect() {
-                            Ok(()) => match fresh.set_activity(activity) {
-                                Ok(()) => {
-                                    client = Some(fresh);
-                                    connected = true;
-                                    continue;
-                                }
-                                Err(error) => log::warn!(
-                                "[Discord] Activity update on a fresh connection failed: {error:?}"
-                            ),
-                            },
-                            Err(error) => {
-                                log::warn!("[Discord] Fresh IPC connection failed: {error:?}");
-                            }
-                        }
                         client = None;
-                        connected = false;
+                        connected = connect_and_send(&mut client, prepared);
                     }
                 }
             }
@@ -599,74 +771,210 @@ mod desktop {
         state: String,
         large_image: String,
         large_text: String,
-        small_image: &'static str,
-        small_text: &'static str,
+        small_image: Option<&'static str>,
+        small_text: Option<String>,
         timestamps: Option<(i64, i64)>,
+        status_display: DiscordStatusDisplay,
+        buttons: Vec<(String, String)>,
     }
 
     impl PreparedActivity {
+        /// Presence shown while the app is open with nothing playing.
+        fn idle(options: DiscordOptions) -> Self {
+            let buttons = if options.show_buttons {
+                vec![("Ciacco en GitHub".to_string(), GITHUB_URL.to_string())]
+            } else {
+                Vec::new()
+            };
+            Self {
+                details: IDLE_DETAILS.to_string(),
+                state: IDLE_STATE.to_string(),
+                large_image: FALLBACK_ICON.to_string(),
+                large_text: "Ciacco".to_string(),
+                small_image: None,
+                small_text: None,
+                timestamps: None,
+                status_display: options.status_display,
+                buttons,
+            }
+        }
+
         #[allow(clippy::too_many_arguments)]
         fn from_update(
+            track: &Track,
             title: &str,
             artist: &str,
             album: &str,
             cover_url: &str,
             is_playing: bool,
             position_ms: u64,
-            duration_ms: u64,
             captured_at: SystemTime,
+            source: Option<&str>,
+            options: DiscordOptions,
         ) -> Self {
             let details = clamp_discord_field(title, "Unknown Title");
-            let state = if is_playing {
-                clamp_discord_field(artist, "Ciacco")
-            } else if artist.trim().is_empty() {
-                "Paused".to_string()
+
+            let mut state_parts: Vec<String> = Vec::new();
+            let artist_trimmed = artist.trim();
+            state_parts.push(if artist_trimmed.is_empty() {
+                "Ciacco".to_string()
             } else {
-                clamp_discord_field(&format!("{} (Paused)", artist.trim()), "Paused")
-            };
-            let large_text = clamp_discord_field(album, "Ciacco");
-            let large_image = if cover_url.trim().is_empty() {
-                FALLBACK_ICON.to_string()
+                artist_trimmed.to_string()
+            });
+            if let Some(source) = source.map(str::trim).filter(|s| !s.is_empty()) {
+                state_parts.push(source.to_string());
+            }
+            if !is_playing {
+                state_parts.push("En pausa".to_string());
+            }
+            let state = clamp_discord_field(&state_parts.join(" · "), "Ciacco");
+
+            let mut album_parts: Vec<String> = Vec::new();
+            let album_trimmed = album.trim();
+            if !album_trimmed.is_empty() {
+                album_parts.push(album_trimmed.to_string());
+            }
+            if track.year > 0 {
+                album_parts.push(track.year.to_string());
+            }
+            if let Some(genre) = track
+                .genres
+                .iter()
+                .map(|genre| genre.trim())
+                .find(|genre| !genre.is_empty())
+            {
+                album_parts.push(genre.to_string());
+            }
+            let large_text = clamp_discord_field(&album_parts.join(" · "), "Ciacco");
+
+            let (small_image, fallback_text) = if is_playing {
+                (Some(SMALL_IMAGE_PLAY), "Reproduciendo")
             } else {
-                cover_url.trim().to_string()
+                (Some(SMALL_IMAGE_PAUSE), "En pausa")
             };
-            let (small_image, small_text) = if is_playing {
-                (SMALL_IMAGE_PLAY, "Playing")
+            let small_text = match (options.show_technical, technical_badge(track)) {
+                (true, Some(badge)) => Some(badge),
+                _ => Some(fallback_text.to_string()),
+            };
+
+            let timestamps =
+                compute_timestamps(is_playing, position_ms, track.duration_ms, captured_at);
+            let buttons = if options.show_buttons {
+                build_buttons(title, artist)
             } else {
-                (SMALL_IMAGE_PAUSE, "Paused")
+                Vec::new()
             };
-            let timestamps = compute_timestamps(is_playing, position_ms, duration_ms, captured_at);
 
             Self {
                 details,
                 state,
-                large_image,
+                large_image: if cover_url.trim().is_empty() {
+                    FALLBACK_ICON.to_string()
+                } else {
+                    cover_url.trim().to_string()
+                },
                 large_text,
                 small_image,
                 small_text,
                 timestamps,
+                status_display: options.status_display,
+                buttons,
             }
         }
 
         fn to_activity(&self) -> Activity<'_> {
+            let mut assets = Assets::new()
+                .large_image(self.large_image.as_str())
+                .large_text(self.large_text.as_str());
+            if let Some(image) = self.small_image {
+                assets = assets.small_image(image);
+            }
+            if let Some(text) = self.small_text.as_deref() {
+                assets = assets.small_text(text);
+            }
+
             let mut activity = Activity::new()
                 .activity_type(ActivityType::Listening)
-                .status_display_type(StatusDisplayType::Details)
-                .details(&self.details)
-                .state(&self.state)
-                .assets(
-                    Assets::new()
-                        .large_image(&self.large_image)
-                        .large_text(&self.large_text)
-                        .small_image(self.small_image)
-                        .small_text(self.small_text),
-                );
+                .status_display_type(status_display_type(self.status_display))
+                .details(self.details.as_str())
+                .state(self.state.as_str())
+                .assets(assets);
 
             if let Some((start, end)) = self.timestamps {
                 activity = activity.timestamps(Timestamps::new().start(start).end(end));
             }
+            if !self.buttons.is_empty() {
+                activity = activity.buttons(
+                    self.buttons
+                        .iter()
+                        .map(|(label, url)| Button::new(label.as_str(), url.as_str()))
+                        .collect(),
+                );
+            }
 
             activity
+        }
+    }
+
+    fn status_display_type(display: DiscordStatusDisplay) -> StatusDisplayType {
+        match display {
+            DiscordStatusDisplay::Details => StatusDisplayType::Details,
+            DiscordStatusDisplay::State => StatusDisplayType::State,
+            DiscordStatusDisplay::Name => StatusDisplayType::Name,
+        }
+    }
+
+    /// Up to two buttons: a dynamic YouTube search for the track plus the repo.
+    fn build_buttons(title: &str, artist: &str) -> Vec<(String, String)> {
+        let mut buttons = Vec::with_capacity(2);
+        let query = format!("{} {}", artist.trim(), title.trim())
+            .trim()
+            .to_string();
+        if !query.is_empty() {
+            let url = format!("{YOUTUBE_SEARCH_URL}{}", encode_url_segment(&query));
+            // Discord rejects button URLs longer than 512 characters.
+            if url.len() <= 512 {
+                buttons.push(("Buscar en YouTube".to_string(), url));
+            }
+        }
+        buttons.push(("Ciacco en GitHub".to_string(), GITHUB_URL.to_string()));
+        buttons
+    }
+
+    /// Format/quality badge for the small-image tooltip: "FLAC · 96 kHz", "MP3 · 320 kbps".
+    fn technical_badge(track: &Track) -> Option<String> {
+        let mime = track.mime_type.to_lowercase();
+        let ext = track
+            .file_name
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_lowercase();
+        let format = if mime.contains("flac") || ext == "flac" {
+            "FLAC"
+        } else if mime.contains("mpeg") || ext == "mp3" {
+            "MP3"
+        } else if mime.contains("mp4") || mime.contains("aac") || ext == "m4a" || ext == "aac" {
+            "AAC"
+        } else if mime.contains("opus") || ext == "opus" {
+            "Opus"
+        } else if mime.contains("ogg") || ext == "ogg" {
+            "OGG"
+        } else if mime.contains("wav") || ext == "wav" {
+            "WAV"
+        } else if mime.contains("aiff") || ext == "aiff" || ext == "aif" {
+            "AIFF"
+        } else {
+            return None;
+        };
+        let lossless = matches!(format, "FLAC" | "WAV" | "AIFF");
+        if lossless && track.sample_rate > 0 {
+            Some(format!("{format} · {} kHz", track.sample_rate / 1000))
+        } else if !lossless && track.bit_rate > 0 {
+            // The indexer stores lofty's kbps value, not bps.
+            Some(format!("{format} · {} kbps", track.bit_rate))
+        } else {
+            Some(format.to_string())
         }
     }
 
@@ -723,32 +1031,77 @@ mod desktop {
     mod tests {
         use super::*;
 
+        fn track_fixture() -> Track {
+            Track {
+                id: 1,
+                path: "C:\\music\\track.flac".to_string(),
+                file_name: "track.flac".to_string(),
+                title: "Never Gonna Give You Up".to_string(),
+                artists: vec!["Rick Astley".to_string()],
+                album_title: "Whenever You Need Somebody".to_string(),
+                album_artists: vec!["Rick Astley".to_string()],
+                album_key: "whenever you need somebody".to_string(),
+                genres: vec!["Pop".to_string()],
+                track_number: 1,
+                track_count: 10,
+                disc_number: 1,
+                disc_count: 1,
+                duration_ms: 213_000,
+                year: 1987,
+                bit_rate: 320,
+                sample_rate: 44_100,
+                file_size: 0,
+                mime_type: "audio/flac".to_string(),
+                rating: 0,
+                love: 0,
+                play_count: 0,
+                skip_count: 0,
+                date_added: 0,
+                date_last_played: 0,
+                has_lyrics: false,
+                artwork_id: None,
+                replay_gain_track_gain: None,
+                replay_gain_track_peak: None,
+                replay_gain_album_gain: None,
+                replay_gain_album_peak: None,
+            }
+        }
+
         #[test]
         fn playing_activity_serializes_listening_status_display_type_assets_and_timestamps() {
             let now_secs = 1_796_266_500u64;
             let captured_at = UNIX_EPOCH + Duration::from_secs(now_secs);
             let cover_url = "https://cdn-images.dzcdn.net/images/cover/abc/500x500.jpg";
+            let track = track_fixture();
 
             let prepared = PreparedActivity::from_update(
+                &track,
                 "Never Gonna Give You Up",
                 "Rick Astley",
                 "Whenever You Need Somebody",
                 cover_url,
                 true,
                 30_000,
-                213_000,
                 captured_at,
+                Some("Álbum · Whenever You Need Somebody"),
+                DiscordOptions::default(),
             );
             let value = serde_json::to_value(prepared.to_activity()).expect("serialize Activity");
 
             assert_eq!(value["type"], 2);
             assert_eq!(value["status_display_type"], 2);
             assert_eq!(value["details"], "Never Gonna Give You Up");
-            assert_eq!(value["state"], "Rick Astley");
+            assert_eq!(
+                value["state"],
+                "Rick Astley · Álbum · Whenever You Need Somebody"
+            );
             assert_eq!(value["assets"]["large_image"], cover_url);
-            assert_eq!(value["assets"]["large_text"], "Whenever You Need Somebody");
+            assert_eq!(
+                value["assets"]["large_text"],
+                "Whenever You Need Somebody · 1987 · Pop"
+            );
             assert_eq!(value["assets"]["small_image"], "play");
-            assert_eq!(value["assets"]["small_text"], "Playing");
+            assert_eq!(value["assets"]["small_text"], "FLAC · 44 kHz");
 
             let start = value["timestamps"]["start"]
                 .as_i64()
@@ -757,32 +1110,115 @@ mod desktop {
             assert_eq!(start, (now_secs - 30) as i64);
             assert_eq!(end, (now_secs - 30 + 213) as i64);
             assert!(end > start);
+
+            let buttons = value["buttons"].as_array().expect("buttons");
+            assert_eq!(buttons.len(), 2);
+            assert_eq!(buttons[0]["label"], "Buscar en YouTube");
+            assert_eq!(
+                buttons[0]["url"],
+                "https://www.youtube.com/results?search_query=Rick%20Astley%20Never%20Gonna%20Give%20You%20Up"
+            );
+            assert_eq!(buttons[1]["label"], "Ciacco en GitHub");
         }
 
         #[test]
         fn paused_activity_omits_timestamps_and_falls_back_to_icon() {
             let captured_at = UNIX_EPOCH + Duration::from_secs(1_796_266_500);
+            let track = track_fixture();
             let prepared = PreparedActivity::from_update(
+                &track,
                 "Midnight City",
                 "M83",
-                "",
+                "Hurry Up, We're Dreaming",
                 "",
                 false,
                 45_000,
-                243_000,
                 captured_at,
+                None,
+                DiscordOptions::default(),
             );
             let value = serde_json::to_value(prepared.to_activity()).expect("serialize Activity");
 
             assert_eq!(value["type"], 2);
             assert_eq!(value["status_display_type"], 2);
             assert_eq!(value["details"], "Midnight City");
-            assert_eq!(value["state"], "M83 (Paused)");
+            assert_eq!(value["state"], "M83 · En pausa");
             assert!(value.get("timestamps").is_none());
             assert_eq!(value["assets"]["large_image"], "icon");
-            assert_eq!(value["assets"]["large_text"], "Ciacco");
+            assert_eq!(
+                value["assets"]["large_text"],
+                "Hurry Up, We're Dreaming · 1987 · Pop"
+            );
             assert_eq!(value["assets"]["small_image"], "pause");
-            assert_eq!(value["assets"]["small_text"], "Paused");
+            assert_eq!(value["assets"]["small_text"], "FLAC · 44 kHz");
+        }
+
+        #[test]
+        fn options_control_technical_badge_buttons_and_status_display() {
+            let captured_at = UNIX_EPOCH + Duration::from_secs(1_796_266_500);
+            let track = track_fixture();
+            let options = DiscordOptions {
+                show_cover: false,
+                show_technical: false,
+                show_buttons: false,
+                status_display: DiscordStatusDisplay::Name,
+            };
+            let prepared = PreparedActivity::from_update(
+                &track,
+                "Never Gonna Give You Up",
+                "Rick Astley",
+                "Whenever You Need Somebody",
+                "icon",
+                false,
+                0,
+                captured_at,
+                None,
+                options,
+            );
+            let value = serde_json::to_value(prepared.to_activity()).expect("serialize Activity");
+
+            assert_eq!(value["status_display_type"], 0);
+            assert_eq!(value["assets"]["small_text"], "En pausa");
+            assert!(value.get("buttons").is_none());
+        }
+
+        #[test]
+        fn idle_activity_is_a_quiet_presence_with_a_single_github_button() {
+            let prepared = PreparedActivity::idle(DiscordOptions::default());
+            let value = serde_json::to_value(prepared.to_activity()).expect("serialize Activity");
+
+            assert_eq!(value["type"], 2);
+            assert_eq!(value["details"], "Explorando la biblioteca");
+            assert_eq!(value["state"], "Ciacco · Reproductor local");
+            assert_eq!(value["assets"]["large_image"], "icon");
+            assert!(value.get("timestamps").is_none());
+            let buttons = value["buttons"].as_array().expect("buttons");
+            assert_eq!(buttons.len(), 1);
+            assert_eq!(buttons[0]["label"], "Ciacco en GitHub");
+        }
+
+        #[test]
+        fn technical_badge_reports_lossless_and_lossy_formats() {
+            let mut track = track_fixture();
+            assert_eq!(technical_badge(&track).as_deref(), Some("FLAC · 44 kHz"));
+
+            track.mime_type = "audio/mpeg".to_string();
+            track.file_name = "track.mp3".to_string();
+            assert_eq!(technical_badge(&track).as_deref(), Some("MP3 · 320 kbps"));
+
+            track.mime_type = String::new();
+            track.file_name = "no-extension".to_string();
+            assert_eq!(technical_badge(&track), None);
+        }
+
+        #[test]
+        fn normalize_for_match_drops_brackets_credits_and_punctuation() {
+            assert_eq!(
+                normalize_for_match("Song (Remastered 2011) feat. Someone"),
+                "song"
+            );
+            assert_eq!(normalize_for_match("Don't Stop Me Now!"), "dontstopmenow");
+            assert_eq!(normalize_for_match("Song - Live [Bonus Track]"), "songlive");
         }
 
         #[test]
@@ -888,6 +1324,7 @@ pub use desktop::DiscordPresence;
 
 #[cfg(target_os = "android")]
 mod android {
+    use super::DiscordOptions;
     use crate::models::Track;
 
     /// No-op Discord Rich Presence stub on Android.
@@ -917,9 +1354,11 @@ mod android {
         pub async fn update(
             &self,
             _http: &reqwest::Client,
-            _track: &Track,
+            _track: Option<&Track>,
             _is_playing: bool,
             _position_ms: u64,
+            _source: Option<&str>,
+            _options: DiscordOptions,
         ) -> Result<(), String> {
             Ok(())
         }

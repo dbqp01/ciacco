@@ -77,7 +77,13 @@ pub fn migrate_legacy_layout(app_data_dir: &Path) {
     migrate_legacy_layout_with_music(app_data_dir, default_music_dir().as_deref());
 }
 
-fn copy_sqlite_snapshot(legacy_db: &Path, new_db: &Path, legacy_dir: &Path, legacy_db_file: &str, app_data_dir: &Path) {
+fn copy_sqlite_snapshot(
+    legacy_db: &Path,
+    new_db: &Path,
+    legacy_dir: &Path,
+    legacy_db_file: &str,
+    app_data_dir: &Path,
+) -> bool {
     // A consistent snapshot even if the legacy app is running and writing its WAL.
     let snapshot =
         Connection::open_with_flags(legacy_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -85,15 +91,38 @@ fn copy_sqlite_snapshot(legacy_db: &Path, new_db: &Path, legacy_dir: &Path, lega
                 conn.execute("VACUUM INTO ?1", [new_db.to_string_lossy().as_ref()])?;
                 Ok(())
             });
-    if snapshot.is_err() {
-        let _ = fs::copy(legacy_db, new_db);
-        for suffix in ["-wal", "-shm"] {
-            let _ = fs::copy(
-                legacy_dir.join(format!("{legacy_db_file}{suffix}")),
-                app_data_dir.join(format!("{DB_FILE}{suffix}")),
-            );
+    if snapshot.is_ok() {
+        return true;
+    }
+    if fs::copy(legacy_db, new_db).is_err() {
+        return false;
+    }
+    // A rollback journal is part of the snapshot too; skipping it can copy a torn DB.
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let src = legacy_dir.join(format!("{legacy_db_file}{suffix}"));
+        if src.exists() {
+            let _ = fs::copy(src, app_data_dir.join(format!("{DB_FILE}{suffix}")));
         }
     }
+    true
+}
+
+/// True when the file starts with SQLite's 16-byte header.
+fn looks_like_sqlite_file(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 16];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .map(|_| header == *b"SQLite format 3\0")
+        .unwrap_or(false)
+}
+
+/// True when SQLite can open the file and `PRAGMA quick_check` reports it healthy.
+fn sqlite_snapshot_is_usable(path: &Path) -> bool {
+    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|conn| conn.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0)))
+        .map(|result| result.eq_ignore_ascii_case("ok"))
+        .unwrap_or(false)
 }
 
 fn migrate_app_data_from_dir(legacy_dir: &Path, legacy_db_file: &str, app_data_dir: &Path) -> bool {
@@ -103,7 +132,32 @@ fn migrate_app_data_from_dir(legacy_dir: &Path, legacy_db_file: &str, app_data_d
     }
     let _ = fs::create_dir_all(app_data_dir);
     let new_db = app_data_dir.join(DB_FILE);
-    copy_sqlite_snapshot(&legacy_db, &new_db, legacy_dir, legacy_db_file, app_data_dir);
+    // A previous attempt may have left a partial snapshot behind.
+    let _ = fs::remove_file(&new_db);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = fs::remove_file(app_data_dir.join(format!("{DB_FILE}{suffix}")));
+    }
+
+    // Never report a failed or corrupt copy as migrated: startup would then open the
+    // broken file and panic on every launch.
+    if !copy_sqlite_snapshot(
+        &legacy_db,
+        &new_db,
+        legacy_dir,
+        legacy_db_file,
+        app_data_dir,
+    ) || (looks_like_sqlite_file(&new_db) && !sqlite_snapshot_is_usable(&new_db))
+    {
+        log::warn!(
+            "[Database] Legacy migration from '{}' failed; starting with a fresh database",
+            legacy_db.display()
+        );
+        let _ = fs::remove_file(&new_db);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let _ = fs::remove_file(app_data_dir.join(format!("{DB_FILE}{suffix}")));
+        }
+        return false;
+    }
 
     if legacy_dir != app_data_dir {
         let dest_settings = app_data_dir.join("v2-settings.json");
@@ -322,6 +376,49 @@ impl Database {
             playlists_dir,
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// Opens the database, but if an existing file is unusable (corrupt, interrupted
+    /// migration) moves it aside as `Ciacco.db.corrupt*` and starts fresh instead of
+    /// letting setup panic on every launch.
+    pub fn open_at_recovering(app_data_dir: PathBuf) -> DbResult<Self> {
+        match Self::open_at(app_data_dir.clone()) {
+            Ok(db) => Ok(db),
+            Err(err) => {
+                let db_path = app_data_dir.join(DB_FILE);
+                if !db_path.exists() {
+                    return Err(err);
+                }
+                let mut backup = app_data_dir.join(format!("{DB_FILE}.corrupt"));
+                let mut n = 1;
+                while backup.exists() {
+                    backup = app_data_dir.join(format!("{DB_FILE}.corrupt-{n}"));
+                    n += 1;
+                }
+                if let Err(rename_err) = fs::rename(&db_path, &backup) {
+                    log::error!("[Database] Failed to move unusable database aside: {rename_err}");
+                    return Err(err);
+                }
+                let backup_name = backup
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("{DB_FILE}.corrupt"));
+                for suffix in ["-wal", "-shm", "-journal"] {
+                    let sidecar = app_data_dir.join(format!("{DB_FILE}{suffix}"));
+                    if sidecar.exists() {
+                        let _ = fs::rename(
+                            &sidecar,
+                            app_data_dir.join(format!("{backup_name}{suffix}")),
+                        );
+                    }
+                }
+                log::error!(
+                    "[Database] Database unusable ({err}); moved to '{}' and starting fresh",
+                    backup.display()
+                );
+                Self::open_at(app_data_dir)
+            }
+        }
     }
 
     /// Opens an in-memory SQLite database initialized with the legacy schema.
@@ -638,9 +735,9 @@ impl Database {
             params![clamped_legacy, new_rating, track_id],
         )?;
         tx.execute(
-            "UPDATE TrackStatistic SET Rating = ?1
-             WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?2)",
-            params![clamped_legacy, track_id],
+            "UPDATE TrackStatistic SET Rating = ?1, NewRating = ?2
+             WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?3)",
+            params![clamped_legacy, new_rating, track_id],
         )?;
         tx.commit()?;
         Ok(())
@@ -742,7 +839,10 @@ impl Database {
     }
 
     /// Applies synced track stats (`(local_abs_path, stats)`) inside a single SQLite transaction.
-    pub fn apply_sync_stats_snapshot(&self, entries: &[(String, SyncTrackStats)]) -> DbResult<usize> {
+    pub fn apply_sync_stats_snapshot(
+        &self,
+        entries: &[(String, SyncTrackStats)],
+    ) -> DbResult<usize> {
         if entries.is_empty() {
             return Ok(0);
         }
@@ -763,12 +863,12 @@ impl Database {
             )?;
             let mut update_stat = tx.prepare(
                 "UPDATE TrackStatistic
-                 SET Rating = ?1, Love = ?2, PlayCount = ?3, SkipCount = ?4, DateLastPlayed = ?5
-                 WHERE TrackStatisticID = ?6",
+                 SET Rating = ?1, NewRating = ?2, Love = ?3, PlayCount = ?4, SkipCount = ?5, DateLastPlayed = ?6
+                 WHERE TrackStatisticID = ?7",
             )?;
             let mut insert_stat = tx.prepare(
-                "INSERT INTO TrackStatistic (Path, SafePath, Rating, Love, PlayCount, SkipCount, DateLastPlayed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO TrackStatistic (Path, SafePath, Rating, NewRating, Love, PlayCount, SkipCount, DateLastPlayed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             let mut canon_track_map: Option<HashMap<String, (i64, String, String)>> = None;
 
@@ -794,11 +894,7 @@ impl Database {
                                     "SELECT TrackID, COALESCE(Path, ''), COALESCE(SafePath, '') FROM Track",
                                 )?;
                                 let rows = all_stmt.query_map([], |row| {
-                                    Ok((
-                                        col_i64(row, 0)?,
-                                        col_string(row, 1)?,
-                                        col_string(row, 2)?,
-                                    ))
+                                    Ok((col_i64(row, 0)?, col_string(row, 1)?, col_string(row, 2)?))
                                 })?;
                                 for row in rows {
                                     let (tid, tpath, tsp) = row?;
@@ -848,6 +944,7 @@ impl Database {
                 if let Some(id) = stat_id {
                     update_stat.execute(params![
                         legacy_rating,
+                        new_rating,
                         love,
                         play_count,
                         skip_count,
@@ -859,6 +956,7 @@ impl Database {
                         db_path,
                         db_sp,
                         legacy_rating,
+                        new_rating,
                         love,
                         play_count,
                         skip_count,
@@ -1364,7 +1462,8 @@ impl Database {
                     COALESCE((SELECT PlayCount FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
                     COALESCE((SELECT SkipCount FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
                     COALESCE((SELECT DateLastPlayed FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0),
-                    COALESCE((SELECT Rating * 2 FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0), ?25, ?26,
+                    COALESCE((SELECT NewRating FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1),
+                             (SELECT Rating * 2 FROM TrackStatistic WHERE SafePath = ?7 LIMIT 1), 0), ?25, ?26,
                     ?27, ?28, ?29
                 )",
             )?;
@@ -1642,8 +1741,8 @@ struct GenreAccumulator {
 /// the track getting a new row. Call before updating Track so the copy holds the old values.
 fn ensure_track_statistic(conn: &Connection, track_id: i64) -> DbResult<()> {
     conn.execute(
-        "INSERT INTO TrackStatistic (Path, SafePath, Rating, Love, PlayCount, SkipCount, DateLastPlayed)
-         SELECT Path, SafePath, Rating, Love, PlayCount, SkipCount, DateLastPlayed
+        "INSERT INTO TrackStatistic (Path, SafePath, Rating, NewRating, Love, PlayCount, SkipCount, DateLastPlayed)
+         SELECT Path, SafePath, Rating, COALESCE(NewRating, COALESCE(Rating, 0) * 2), Love, PlayCount, SkipCount, DateLastPlayed
          FROM Track
          WHERE TrackID = ?1
            AND NOT EXISTS (SELECT 1 FROM TrackStatistic s WHERE s.SafePath = Track.SafePath)",

@@ -17,6 +17,7 @@ import type {
     LyricsResult,
     PlaybackProgress,
     PlaybackState,
+    Playlist,
     SyncProfile,
     SyncResult,
     SyncServerInfo,
@@ -204,6 +205,21 @@ export async function indexLibrary(): Promise<number> {
     return invoke<number>('index_library');
 }
 
+export async function getFoldersCmd(): Promise<Folder[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Folder[]>('get_folders');
+}
+
+export async function getTracksCmd(search?: string | null): Promise<Track[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Track[]>('get_tracks', { search: search ?? null });
+}
+
+export async function getPlaylistsCmd(): Promise<Playlist[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<Playlist[]>('get_playlists');
+}
+
 export async function getLibrarySnapshot(): Promise<LibrarySnapshot> {
     if (!isTauriRuntime()) {
         return {
@@ -323,15 +339,17 @@ export async function extractAccentColorCmd(artworkPath: string): Promise<string
 }
 
 export async function updateDiscordPresenceCmd(
-    track: Track,
+    track: Track | null,
     isPlaying: boolean,
     positionMs: number,
+    source: string | null,
 ): Promise<void> {
     if (!isTauriRuntime()) return;
     return invoke<void>('update_discord_presence', {
         track,
         isPlaying,
         positionMs: Math.max(0, Math.round(positionMs)),
+        source,
     });
 }
 

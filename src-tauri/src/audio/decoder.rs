@@ -81,10 +81,18 @@ impl SymphoniaDecoder {
 
         let track_id = track.id;
         let codec_params = track.codec_params.clone();
-        let sample_rate = codec_params
-            .sample_rate
-            .filter(|rate| *rate > 0)
-            .unwrap_or(44_100);
+        // Reject absurd rates from malformed headers: a 1 Hz rate would make the
+        // resampler allocate gigabytes for a single packet.
+        let sample_rate = match codec_params.sample_rate {
+            Some(rate) if rate > 0 && !(8_000..=384_000).contains(&rate) => {
+                return Err(AudioError::Message(format!(
+                    "Unsupported sample rate {rate} Hz in '{}'",
+                    path
+                )))
+            }
+            Some(rate) if rate > 0 => rate,
+            _ => 44_100,
+        };
         let channels = codec_params.channels.map(|c| c.count()).unwrap_or(2).max(1);
         let time_base = codec_params.time_base;
 
@@ -189,6 +197,12 @@ impl SymphoniaDecoder {
                     }
 
                     let spec = *decoded.spec();
+                    if !(8_000..=384_000).contains(&spec.rate) {
+                        return Err(AudioError::Message(format!(
+                            "Unsupported sample rate {} Hz in '{}'",
+                            spec.rate, self.path
+                        )));
+                    }
                     self.sample_rate = spec.rate;
                     self.channels = spec.channels.count().max(1);
 

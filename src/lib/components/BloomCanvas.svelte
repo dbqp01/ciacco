@@ -144,17 +144,32 @@
 
     function readFallbackPalette(): HslColor[] {
         const cs = typeof document !== 'undefined' ? getComputedStyle(document.documentElement) : null;
-        const lows = parseHexRgb(cs?.getPropertyValue('--bloom-low') ?? '') ?? [34, 54, 176];
-        const mids = parseHexRgb(cs?.getPropertyValue('--bloom-mid') ?? '') ?? [134, 56, 168];
-        const highs = parseHexRgb(cs?.getPropertyValue('--bloom-high') ?? '') ?? [200, 100, 150];
+        // Theme tokens are authoritative; the neutral defaults only cover a missing root.
+        const lows = parseHexRgb(cs?.getPropertyValue('--bloom-low') ?? '') ?? [107, 107, 107];
+        const mids = parseHexRgb(cs?.getPropertyValue('--bloom-mid') ?? '') ?? [154, 154, 154];
+        const highs = parseHexRgb(cs?.getPropertyValue('--bloom-high') ?? '') ?? [200, 200, 200];
         const [h0, s0, l0] = rgbToHsl(lows[0], lows[1], lows[2]);
         const [h1, s1, l1] = rgbToHsl(mids[0], mids[1], mids[2]);
         const [h2, s2, l2] = rgbToHsl(highs[0], highs[1], highs[2]);
         return [
-            { h: h0, s: Math.max(0.4, s0), l: Math.min(0.58, Math.max(0.38, l0)), w: 0.48 },
-            { h: h1, s: Math.max(0.4, s1), l: Math.min(0.6, Math.max(0.4, l1)), w: 0.32 },
-            { h: h2, s: Math.max(0.4, s2), l: Math.min(0.64, Math.max(0.42, l2)), w: 0.2 },
+            { h: h0, s: s0, l: Math.min(0.58, Math.max(0.38, l0)), w: 0.48 },
+            { h: h1, s: s1, l: Math.min(0.6, Math.max(0.4, l1)), w: 0.32 },
+            { h: h2, s: s2, l: Math.min(0.64, Math.max(0.42, l2)), w: 0.2 },
         ];
+    }
+
+    /** Grayscale covers bloom in the theme's own light, never in an invented hue. */
+    function readNeutralPalette(): HslColor[] {
+        const light =
+            typeof document !== 'undefined' &&
+            document.documentElement.dataset.theme === 'light';
+        const stops = light ? [0.4, 0.48, 0.56] : [0.55, 0.62, 0.68];
+        return stops.map((l, index) => ({
+            h: 0,
+            s: 0,
+            l,
+            w: [0.48, 0.32, 0.2][index],
+        }));
     }
 
     function extractWeightedPaletteFromImage(img: HTMLImageElement): HslColor[] {
@@ -170,7 +185,7 @@
         try {
             data = ctx.getImageData(0, 0, S, S).data;
         } catch {
-            return readFallbackPalette();
+            return readNeutralPalette();
         }
 
         const buckets = Array.from({ length: 24 }, () => ({
@@ -181,29 +196,34 @@
             lSum: 0,
         }));
         let colorfulPixels = 0;
+        let opaquePixels = 0;
 
         for (let i = 0; i < data.length; i += 4) {
             if (data[i + 3] < 128) continue;
-            const [h, s, l] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
-            if (l < 0.06 || l > 0.94 || s < 0.14) continue;
+            opaquePixels++;
+            const r = data[i];
+            const g = data[i + 1];
+            const b = data[i + 2];
+            const [h, s, l] = rgbToHsl(r, g, b);
+            // Absolute sRGB chroma: HSL saturation is inflated near white, so pale
+            // paper/cream casts would otherwise pass as “colorful”.
+            const spread = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+            if (l < 0.06 || l > 0.94 || spread < 0.15) continue;
             colorfulPixels++;
             const idx = Math.floor(h / 15) % 24;
             const weight = (0.35 + s * 1.45) * (1 - Math.abs(l - 0.5) * 0.85);
-            const b = buckets[idx];
+            const bucket = buckets[idx];
             const rad = (h * Math.PI) / 180;
-            b.score += weight;
-            b.hSin += Math.sin(rad) * weight;
-            b.hCos += Math.cos(rad) * weight;
-            b.sSum += s * weight;
-            b.lSum += l * weight;
+            bucket.score += weight;
+            bucket.hSin += Math.sin(rad) * weight;
+            bucket.hCos += Math.cos(rad) * weight;
+            bucket.sSum += s * weight;
+            bucket.lSum += l * weight;
         }
 
-        if (colorfulPixels < 20) {
-            return [
-                { h: 225, s: 0.24, l: 0.48, w: 0.55 },
-                { h: 250, s: 0.2, l: 0.56, w: 0.3 },
-                { h: 200, s: 0.16, l: 0.64, w: 0.15 },
-            ];
+        // A tiny saturated logo must not paint a whole white cover.
+        if (colorfulPixels < 20 || colorfulPixels * 100 < opaquePixels * 6) {
+            return readNeutralPalette();
         }
 
         const candidates = buckets
@@ -211,7 +231,7 @@
             .map((b) => {
                 let h = (Math.atan2(b.hSin, b.hCos) * 180) / Math.PI;
                 if (h < 0) h += 360;
-                const s = Math.min(0.94, Math.max(0.45, (b.sSum / b.score) * 1.15));
+                const s = Math.min(0.94, Math.max(0.3, b.sSum / b.score));
                 const l = Math.min(0.6, Math.max(0.4, b.lSum / b.score));
                 return { h, s, l, score: b.score };
             })
@@ -253,9 +273,10 @@
         }
 
         // 100% tonal variation calibrated to user preference: keeps cover harmony while coloring each event.
+        const chromatic = base.s >= 0.02;
         const hueSpread = band === 0 ? 18 : band === 1 ? 46 : 72;
-        const h = base.h + toneShift * hueSpread;
-        const s = Math.max(0.35, Math.min(0.96, base.s * 1.06));
+        const h = chromatic ? base.h + toneShift * hueSpread : base.h;
+        const s = chromatic ? Math.max(0.35, Math.min(0.96, base.s * 1.06)) : 0;
         const l = Math.max(0.34, Math.min(0.66, base.l * (band === 0 ? 1.04 : band === 2 ? 1.14 : 1.0)));
         return hslToRgb01(h, s, l);
     }
@@ -507,7 +528,13 @@
         const progBlurH = createProgram(VS_QUAD, FS_BLUR_H);
         const progComp = createProgram(VS_QUAD, FS_COMPOSITE);
         const vao = gl.createVertexArray();
-        if (!progOrbs || !progBlurH || !progComp || !vao) return null;
+        if (!progOrbs || !progBlurH || !progComp || !vao) {
+            if (progOrbs) gl.deleteProgram(progOrbs);
+            if (progBlurH) gl.deleteProgram(progBlurH);
+            if (progComp) gl.deleteProgram(progComp);
+            if (vao) gl.deleteVertexArray(vao);
+            return null;
+        }
 
         const floatExt = gl.getExtension('EXT_color_buffer_float');
         const makeFbo = () => {
@@ -545,7 +572,19 @@
 
         const fboA = makeFbo();
         const fboB = makeFbo();
-        if (!fboA || !fboB) return null;
+        if (!fboA || !fboB) {
+            for (const f of [fboA, fboB]) {
+                if (f) {
+                    gl.deleteFramebuffer(f.fb);
+                    gl.deleteTexture(f.tex);
+                }
+            }
+            gl.deleteProgram(progOrbs);
+            gl.deleteProgram(progBlurH);
+            gl.deleteProgram(progComp);
+            gl.deleteVertexArray(vao);
+            return null;
+        }
 
         return {
             gl,
@@ -620,6 +659,9 @@
 
         let cancelled = false;
         const img = new Image();
+        // The Tauri asset protocol sends ACAO; without CORS mode the canvas is
+        // tainted and getImageData throws, silently falling back to fake colors.
+        img.crossOrigin = 'anonymous';
         img.decoding = 'async';
         img.onload = () => {
             if (cancelled) return;
@@ -669,7 +711,9 @@
 
         if (off || !canvas) return;
 
-        // Try WebGL2 bokeh pipeline; fall back to Canvas 2D if unavailable.
+        // Try WebGL2 bokeh pipeline; fall back to Canvas 2D if the context is unavailable.
+        // shortcut: if WebGL2 context creation succeeds but shader/FBO setup fails, the
+        // canvas cannot switch to 2d and stays blank; recreate the element if that matters.
         const pipe = initWebGl2(canvas, width, height);
         const ctx2d = pipe ? null : canvas.getContext('2d');
         if (!pipe && !ctx2d) return;

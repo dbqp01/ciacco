@@ -53,6 +53,7 @@ import {
     calibrateAccentTokens,
     inkFloor,
     getThemePreset,
+    NEUTRAL_ACCENT,
     type ThemePresetId,
 } from '../color';
 import {
@@ -132,6 +133,11 @@ const DEFAULT_SETTINGS: AppSettings = {
     followAlbumCoverColor: true,
     volume: 0.75,
     enableDiscordRichPresence: true,
+    discordShowCover: true,
+    discordShowTechnical: true,
+    discordShowButtons: true,
+    discordStatusDisplay: 'details',
+    discordIdlePresence: false,
     downloadLyricsOnline: true,
     saveLyricsToLrc: true,
     downloadArtistInformation: true,
@@ -378,6 +384,8 @@ class AppStore {
     private autoIndexTimer: ReturnType<typeof setTimeout> | null = null;
     private lastTickMs = 0;
     private lastDiscordSyncMs = 0;
+    // Human label for where playback started ("Álbum · X", "Lista · Y"), shown in Discord.
+    private discordSource: string | null = null;
     private advancingTrack = false;
     // Bumped on every track start so backend replies requested earlier can't overwrite the new track.
     private playEpoch = 0;
@@ -499,8 +507,10 @@ class AppStore {
     );
 
     activeAccentColor = $derived<string>(
-        this.settings.followAlbumCoverColor && this.dynamicAccentColor
-            ? this.dynamicAccentColor
+        this.settings.followAlbumCoverColor
+            ? this.playback.currentTrack?.artworkId
+                ? (this.dynamicAccentColor ?? NEUTRAL_ACCENT)
+                : this.settings.accentColor
             : this.settings.accentColor,
     );
 
@@ -673,6 +683,8 @@ class AppStore {
         }
 
         this.preMuteVolume = this.playback.volume > 0 ? this.playback.volume : DEFAULT_SETTINGS.volume;
+        // Show the idle presence ("Explorando la biblioteca") when enabled and nothing was restored.
+        void this.syncDiscordPresence(true);
 
         // Sync EQ & crossfade with backend if running in Tauri
         if (isTauriRuntime()) {
@@ -848,6 +860,7 @@ class AppStore {
         this.restorePositionMs = Math.max(0, Math.min(stored.positionMs, maxPos));
         this.restoreTrackPath = current.path;
         this.playback.positionMs = this.restorePositionMs;
+        void this.refreshAccentColor(current.artworkId);
     }
 
     // Back from the background (another app took audio focus, then gave it back):
@@ -863,11 +876,15 @@ class AppStore {
             this.restorePositionMs = 0; // engine has a track loaded, so resume it rather than reload
             this.restoreTrackPath = null;
             this.mergeBackendPlaybackState(state, epoch);
+            // Stop also reports not-playing and not-paused, but leaves position at 0;
+            // only a natural EOF reaches the end of the track.
+            const atNaturalEnd = state.durationMs > 0 && state.positionMs >= state.durationMs;
 
             if (
                 wasPlaying &&
                 !state.isPlaying &&
                 !state.isPaused &&
+                atNaturalEnd &&
                 !this.advancingTrack &&
                 this.playback.currentTrack
             ) {
@@ -983,6 +1000,7 @@ class AppStore {
             case 'native-toggle':
             case 'native-stop': {
                 if (!isTauriRuntime()) return;
+                if (action === 'native-stop') this.playEpoch += 1;
                 try {
                     const epoch = this.playEpoch;
                     const state = await getPlaybackStateCmd();
@@ -1023,7 +1041,9 @@ class AppStore {
         const preset = getThemePreset(this.themePresetId);
         // Dark is always pure black: grey-on-grey grounds read muddy even on IPS phones.
         const surfaces = mode === 'dark' ? AMOLED_SURFACES : preset.light;
-        const isDynamic = Boolean(this.settings.followAlbumCoverColor && this.dynamicAccentColor);
+        // Following the cover is dynamic even before its accent resolves (or when
+        // it has none): the neutral guardrails must apply either way.
+        const isDynamic = this.settings.followAlbumCoverColor;
 
         root.dataset.theme = mode;
         root.dataset.preset = preset.id;
@@ -1050,6 +1070,7 @@ class AppStore {
         const tokens = calibrateAccentTokens(this.activeAccentColor, mode, {
             isDynamicCover: isDynamic,
             presetGradient:
+                !this.settings.followAlbumCoverColor &&
                 this.settings.accentColor.toLowerCase() === preset.accentColor.toLowerCase()
                     ? [preset.primaryColor, preset.secondaryColor]
                     : undefined,
@@ -1610,8 +1631,13 @@ class AppStore {
         await this.playTracks(opened, 0);
     }
 
-    async playTracks(list: Track[], startIndex = 0): Promise<void> {
+    async playTracks(
+        list: Track[],
+        startIndex = 0,
+        source: string | null = null,
+    ): Promise<void> {
         if (list.length === 0) return;
+        this.discordSource = source;
         const clamped = Math.max(0, Math.min(startIndex, list.length - 1));
         this.originalQueue = [...list];
 
@@ -1645,11 +1671,11 @@ class AppStore {
     }
 
     // One entry point for the "shuffle play" buttons in every view.
-    shufflePlay(tracks: Track[]): void {
+    shufflePlay(tracks: Track[], source: string | null = null): void {
         if (tracks.length === 0) return;
         const start = Math.floor(Math.random() * tracks.length);
         if (!this.playback.isShuffled) this.toggleShuffle();
-        void this.playTracks(tracks, start);
+        void this.playTracks(tracks, start, source);
     }
 
     playAlbum(album: Album, shuffle = false): void {
@@ -1657,7 +1683,7 @@ class AppStore {
         if (list.length === 0) return;
         if (shuffle && !this.playback.isShuffled) this.toggleShuffle();
         const start = shuffle ? Math.floor(Math.random() * list.length) : 0;
-        void this.playTracks(list, start);
+        void this.playTracks(list, start, `Álbum · ${album.title}`);
     }
 
     async playFromQueue(index: number): Promise<void> {
@@ -1783,6 +1809,9 @@ class AppStore {
     }
 
     private async startTrackInternal(track: Track): Promise<void> {
+        // A poll tick in flight while the engine still reports the previous track would
+        // merge as a "track changed" event and record the new track as played/skipped.
+        this.stopPolling();
         this.playRecordedForTrackId = null;
         // Only the restored track may consume the saved offset; any other track starts at 0.
         const pendingSeek =
@@ -2008,6 +2037,9 @@ class AppStore {
     }
 
     async stop(): Promise<void> {
+        // Drop in-flight poll/resync replies: a stale "was playing" result would read the
+        // stopped engine as a natural end and start the next track.
+        this.playEpoch += 1;
         this.playback.isPlaying = false;
         this.playback.isPaused = false;
         this.playback.positionMs = 0;
@@ -2063,13 +2095,34 @@ class AppStore {
     }
 
     async nextTrack(manual = false): Promise<void> {
-        const { queue, queueIndex, loopMode, currentTrack, positionMs, durationMs } = this.playback;
+        const { queue, queueIndex, loopMode, currentTrack } = this.playback;
+        let { positionMs, durationMs } = this.playback;
         if (queue.length === 0 || queueIndex === null) return;
 
         if (manual && currentTrack && currentTrack.id > 0) {
+            // Polling stops while the app is hidden, so the UI position can be minutes
+            // stale; ask the engine before deciding between skip and play.
+            if (
+                this.playRecordedForTrackId !== currentTrack.id &&
+                isTauriRuntime() &&
+                typeof document !== 'undefined' &&
+                document.visibilityState === 'hidden'
+            ) {
+                try {
+                    const live = await getPlaybackProgressCmd();
+                    positionMs = live.positionMs;
+                    if (live.durationMs > 0) durationMs = live.durationMs;
+                } catch {
+                    // keep the last known UI position
+                }
+            }
             const thresholdMs = durationMs > 0 ? durationMs * 0.3 : 30_000;
-            if (this.playRecordedForTrackId !== currentTrack.id && positionMs < thresholdMs) {
-                void recordTrackSkipCmd(currentTrack.id).catch(() => {});
+            if (this.playRecordedForTrackId !== currentTrack.id) {
+                if (positionMs < thresholdMs) {
+                    void recordTrackSkipCmd(currentTrack.id).catch(() => {});
+                } else {
+                    void this.markCurrentTrackPlayed(currentTrack);
+                }
             }
         } else if (!manual && currentTrack && currentTrack.id > 0) {
             // Natural finish
@@ -2303,11 +2356,15 @@ class AppStore {
                     if (epoch !== this.playEpoch) return;
                     this.mergeBackendPlaybackState(state, epoch);
 
-                    // Detect natural end-of-track
+                    // Detect natural end-of-track. A user Stop also reports
+                    // not-playing/not-paused but resets position to 0.
+                    const atNaturalEnd =
+                        state.durationMs > 0 && state.positionMs >= state.durationMs;
                     if (
                         wasPlaying &&
                         !state.isPlaying &&
                         !state.isPaused &&
+                        atNaturalEnd &&
                         !this.advancingTrack &&
                         this.playback.currentTrack
                     ) {
@@ -2379,20 +2436,25 @@ class AppStore {
             this.playback.isPlaying && !this.playback.isPaused,
         ).catch(() => {});
 
-        if (!this.settings.enableDiscordRichPresence || !this.playback.currentTrack) {
+        if (!this.settings.enableDiscordRichPresence || !t) {
             try {
-                await clearDiscordPresenceCmd();
+                if (this.settings.enableDiscordRichPresence && this.settings.discordIdlePresence) {
+                    await updateDiscordPresenceCmd(null, false, 0, null);
+                } else {
+                    await clearDiscordPresenceCmd();
+                }
             } catch (error) {
-                console.warn('[Discord] Could not clear Rich Presence:', error);
+                console.warn('[Discord] Could not update idle Rich Presence:', error);
             }
             return;
         }
 
         try {
             await updateDiscordPresenceCmd(
-                this.playback.currentTrack,
+                t,
                 this.playback.isPlaying && !this.playback.isPaused,
                 this.playback.positionMs,
+                this.discordSource,
             );
         } catch (error) {
             console.warn('[Discord] Could not update Rich Presence:', error);
@@ -2430,11 +2492,12 @@ class AppStore {
             this.lastAccentArtwork = null;
             return;
         }
-        if (this.lastAccentArtwork === artworkId && this.accentCache.has(artworkId)) {
+        if (this.lastAccentArtwork !== artworkId) {
+            // Drop the previous cover's hue immediately; the cached value (which may
+            // be null for monochrome art) applies before the async lookup resolves.
+            this.lastAccentArtwork = artworkId;
             this.dynamicAccentColor = this.accentCache.get(artworkId) ?? null;
-            return;
         }
-        this.lastAccentArtwork = artworkId;
         if (this.accentCache.has(artworkId)) {
             this.dynamicAccentColor = this.accentCache.get(artworkId) ?? null;
             return;
@@ -3142,7 +3205,15 @@ class AppStore {
     // --- Settings ---
 
     async updateSettings(patch: Partial<AppSettings>): Promise<void> {
-        const prevDiscord = this.settings.enableDiscordRichPresence;
+        const discordKeys: (keyof AppSettings)[] = [
+            'enableDiscordRichPresence',
+            'discordShowCover',
+            'discordShowTechnical',
+            'discordShowButtons',
+            'discordStatusDisplay',
+            'discordIdlePresence',
+        ];
+        const discordChanged = discordKeys.some((key) => key in patch);
         const prevFollowCover = this.settings.followAlbumCoverColor;
         const prevGapless = this.settings.gaplessPlayback;
         const prevCrossfade = this.settings.crossfadeSeconds;
@@ -3161,14 +3232,15 @@ class AppStore {
             }
         }
 
-        if (prevDiscord !== this.settings.enableDiscordRichPresence) {
-            void this.syncDiscordPresence(true);
-        }
-
         try {
             await updateSettingsCmd(this.settings);
         } catch {
             // ignore
+        }
+
+        // After the backend has the new options, rebuild the presence with them.
+        if (discordChanged) {
+            void this.syncDiscordPresence(true);
         }
     }
 

@@ -118,7 +118,7 @@ fn opens_legacy_v12_database_adds_columns_keeps_rows_and_bumps_version() {
         let version: i32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, LEGACY_SCHEMA_VERSION);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
 
         for column in [
             "AlbumKey2",
@@ -331,6 +331,20 @@ fn queries_legacy_db_tracks_albums_artists_genres_and_search() {
     assert_eq!(
         updated.rating, 9,
         "ratings above 5 must survive a read-back"
+    );
+    let statistic_rating: i32 = db
+        .lock_conn()
+        .expect("lock")
+        .query_row(
+            "SELECT COALESCE(s.NewRating, -1) FROM TrackStatistic s
+             JOIN Track t ON t.SafePath = s.SafePath WHERE t.TrackID = 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("statistic rating");
+    assert_eq!(
+        statistic_rating, 9,
+        "half-star ratings must persist exactly in TrackStatistic"
     );
 
     db.set_track_rating(1, 10).expect("set full-star rating");
@@ -1393,8 +1407,11 @@ fn migrates_dafhi_app_data_and_playlists_to_ciacco() {
     let dafhi_dir = root.join(LEGACY_DAFHI_APP_DIR);
     fs::create_dir_all(dafhi_dir.join("Cache").join("CoverArt")).expect("create cover cache");
     fs::write(dafhi_dir.join(LEGACY_DAFHI_DB_FILE), b"dafhi-db").expect("dafhi db");
-    fs::write(dafhi_dir.join(format!("{LEGACY_DAFHI_DB_FILE}-wal")), b"dafhi-wal")
-        .expect("dafhi wal");
+    fs::write(
+        dafhi_dir.join(format!("{LEGACY_DAFHI_DB_FILE}-wal")),
+        b"dafhi-wal",
+    )
+    .expect("dafhi wal");
     fs::write(dafhi_dir.join("v2-settings.json"), br#"{"theme":"dark"}"#).expect("settings");
     fs::write(
         dafhi_dir.join("Cache").join("CoverArt").join("cover1.jpg"),
@@ -1479,7 +1496,10 @@ fn migrates_in_place_dafhi_db_and_custom_playlists_for_android_upgrades() {
     );
     let custom_dir = app_data.join("Playlists").join("Ciacco");
     assert!(custom_dir.join("Favorites.m3u8").is_file());
-    assert!(!app_data.join("Playlists").join(LEGACY_DAFHI_APP_DIR).exists());
+    assert!(!app_data
+        .join("Playlists")
+        .join(LEGACY_DAFHI_APP_DIR)
+        .exists());
 
     let loaded = crate::db::playlists::list_custom_playlists(&app_data.join("Playlists"))
         .expect("list migrated custom playlists");
@@ -1537,15 +1557,26 @@ fn migrates_and_merges_legacy_playlists_when_target_dirs_already_exist_empty() {
         b"#EXTM3U\n",
     )
     .unwrap();
-    fs::write(app_data.join("Playlists").join("Ciacco").join("Mix.m3u8"), b"keep-existing").unwrap();
+    fs::write(
+        app_data.join("Playlists").join("Ciacco").join("Mix.m3u8"),
+        b"keep-existing",
+    )
+    .unwrap();
 
     migrate_legacy_layout_with_music(&app_data, Some(&music));
     assert_eq!(
         fs::read(app_data.join("Playlists").join("Ciacco").join("Mix.m3u8")).unwrap(),
         b"keep-existing"
     );
-    assert!(app_data.join("Playlists").join("Ciacco").join("NewOne.m3u8").is_file());
-    assert!(!app_data.join("Playlists").join(LEGACY_DAFHI_APP_DIR).exists());
+    assert!(app_data
+        .join("Playlists")
+        .join("Ciacco")
+        .join("NewOne.m3u8")
+        .is_file());
+    assert!(!app_data
+        .join("Playlists")
+        .join(LEGACY_DAFHI_APP_DIR)
+        .exists());
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -1588,12 +1619,21 @@ fn add_folder_reenables_hidden_folder_in_collection() {
 
 #[test]
 fn safe_path_and_containment_block_dotdot_traversal_and_normalize_separators() {
-    assert_eq!(safe_path("C:/Users\\You/./Music\\"), "c:\\users\\you\\music");
+    assert_eq!(
+        safe_path("C:/Users\\You/./Music\\"),
+        "c:\\users\\you\\music"
+    );
     assert_eq!(safe_path("C:/"), "c:\\");
     assert_eq!(safe_path("/music/./sub/../song.flac/"), "/music/song.flac");
     assert_eq!(safe_path("/../../etc/passwd"), "/etc/passwd");
-    assert_eq!(safe_path("C:\\Music\\..\\..\\secret.flac"), "c:\\secret.flac");
-    assert_eq!(safe_path("//Server/Share/Music/../a.flac"), "\\\\server\\share\\a.flac");
+    assert_eq!(
+        safe_path("C:\\Music\\..\\..\\secret.flac"),
+        "c:\\secret.flac"
+    );
+    assert_eq!(
+        safe_path("//Server/Share/Music/../a.flac"),
+        "\\\\server\\share\\a.flac"
+    );
     assert_eq!(safe_path("   "), "");
 
     // Traversal out of configured folder must be rejected.
@@ -1609,10 +1649,7 @@ fn safe_path_and_containment_block_dotdot_traversal_and_normalize_separators() {
         "C:\\Music\\sub\\..\\..\\Music2\\song.flac",
         "C:\\Music"
     ));
-    assert!(!is_path_under_folder(
-        "music/../../secret.flac",
-        "music"
-    ));
+    assert!(!is_path_under_folder("music/../../secret.flac", "music"));
 
     // Mixed separators and in-bounds dot/dotdot segments must succeed.
     assert!(is_path_under_folder(

@@ -82,13 +82,14 @@
 
     --titlebar-height: 46px;
     --chrome-top: 32px;
-    /* Ambient wash from the playing cover; overwritten live by applyThemeToDom */
-    --ambient: #1f2a44;
-    --ambient-2: #22233a;
-    --ambient-soft: rgba(31, 42, 68, 0.55);
-    --bloom-low: #3a56b8;
-    --bloom-mid: #7d4bc4;
-    --bloom-high: #38b8c4;
+    /* Ambient wash from the playing cover; overwritten live by applyThemeToDom.
+       Neutral by default so a gray cover never flashes blue/purple. */
+    --ambient: #1a1a1a;
+    --ambient-2: #202020;
+    --ambient-soft: rgba(26, 26, 26, 0.55);
+    --bloom-low: #6b6b6b;
+    --bloom-mid: #9a9a9a;
+    --bloom-high: #c8c8c8;
     --footer-height: 88px;
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -116,32 +117,32 @@
 @property --ambient {
     syntax: '<color>';
     inherits: true;
-    initial-value: #1f2a44;
+    initial-value: #1a1a1a;
 }
 @property --ambient-2 {
     syntax: '<color>';
     inherits: true;
-    initial-value: #22233a;
+    initial-value: #202020;
 }
 @property --ambient-soft {
     syntax: '<color>';
     inherits: true;
-    initial-value: rgba(31, 42, 68, 0.55);
+    initial-value: rgba(26, 26, 26, 0.55);
 }
 @property --bloom-low {
     syntax: '<color>';
     inherits: true;
-    initial-value: #3a56b8;
+    initial-value: #6b6b6b;
 }
 @property --bloom-mid {
     syntax: '<color>';
     inherits: true;
-    initial-value: #7d4bc4;
+    initial-value: #9a9a9a;
 }
 @property --bloom-high {
     syntax: '<color>';
     inherits: true;
-    initial-value: #38b8c4;
+    initial-value: #c8c8c8;
 }
 
 :root {
@@ -162,6 +163,13 @@
 
 :root[data-theme='light'] {
     color-scheme: light;
+
+    --ambient: #f2f2f4;
+    --ambient-2: #ececef;
+    --ambient-soft: rgba(242, 242, 244, 0.6);
+    --bloom-low: #6e6e73;
+    --bloom-mid: #8e8e93;
+    --bloom-high: #b0b0b6;
 
     --accent-color: #366fc9;
     --accent-color-hover: #295bb0;

@@ -14,6 +14,10 @@ src-tauri/gen/
 .taste-skill/
 .playwright-mcp/
 
+# Lyrics pipeline scratch
+.venv-lyrics/
+.lyrics-pilot/
+
 # OS & editor files
 .DS_Store
 Thumbs.db

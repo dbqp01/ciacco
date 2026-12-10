@@ -46,7 +46,7 @@ Desktop and Android share the same Rust core. The interface adapts between a com
 
 ## Features
 
-- **Playback:** FLAC, MP3, OGG, Opus, WAV, M4A, AAC and WMA. Gapless queue, configurable crossfade, ReplayGain (off, track, album), a Butterworth anti-aliasing filter when downsampling Hi-Res audio, and a soft limiter before the output.
+- **Playback:** FLAC, MP3, OGG, WAV, M4A and AAC. Gapless queue, configurable crossfade, ReplayGain (off, track, album), a Butterworth anti-aliasing filter when downsampling Hi-Res audio, and a soft limiter before the output.
 - **DSP:** a 10-band EQ with presets, plus a separate parametric AutoEQ chain of up to 20 biquads. Search the AutoEq database or import a Wavelet/AutoEQ `.txt`, then adjust Bass Tuner, L/R balance and preamp.
 - **Library:** single-pass SQLite snapshot, row-virtualized album, artist and genre grids, cover art cached on disk, and OKLCH accents derived from each cover.
 - **Lyrics:** `.lrc` sidecar files and LRCLIB lookups, with synced highlighting that reacts to the low band.
