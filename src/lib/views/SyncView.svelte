@@ -158,7 +158,7 @@
     }
 
     async function selectEngine(id: LocalSyncPlan) {
-        if (id === plan || busy) return;
+        if (!supported || id === plan || busy) return;
         if (id === 'medium' && !mediumReady) {
             appStore.showToast('Studio necesita una GPU NVIDIA dedicada de 4 GB o más');
             return;
@@ -278,7 +278,7 @@
                         class:locked
                         role="radio"
                         aria-checked={active}
-                        disabled={busy || locked}
+                        disabled={busy || locked || !supported}
                         onclick={() => selectEngine(engine.id)}
                     >
                         <span class="radio" class:checked={active} aria-hidden="true"></span>
