@@ -706,10 +706,27 @@ pub async fn get_lyrics(
             return Ok(local);
         }
     }
+    // A forced refresh may replace the sidecar with a synced LRCLIB hit, but a
+    // synced local sidecar (the engine's aligned lyrics) must survive a plain
+    // online result: those words were aligned to this exact recording.
+    let local_synced = if force {
+        let track_path = track.path.clone();
+        let title_for_local = title.clone();
+        let artist_for_local = artist.clone();
+        tokio::task::spawn_blocking(move || {
+            read_local_lyrics(&track_path, &title_for_local, &artist_for_local)
+        })
+        .await
+        .ok()
+        .flatten()
+        .filter(|local| local.is_synced && !local.lines.is_empty())
+    } else {
+        None
+    };
     let lrc_path = lrc_path_for_track(&track.path);
 
     if !allow_online {
-        return Ok(LyricsResult::default());
+        return Ok(local_synced.unwrap_or_default());
     }
 
     if title.is_empty() && artist.is_empty() {
@@ -731,10 +748,10 @@ pub async fn get_lyrics(
     };
 
     let Some(hit) = lrclib_hit else {
-        if force {
+        if force && local_synced.is_none() {
             retire_sidecar(&track.path).await;
         }
-        return Ok(LyricsResult::default());
+        return Ok(local_synced.unwrap_or_default());
     };
 
     // 4. Prefer synced lyrics; auto-save .lrc unless the user disabled saving.
@@ -808,8 +825,11 @@ pub async fn get_lyrics(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if force {
+        if force && local_synced.is_none() {
             retire_sidecar(&track.path).await;
+        }
+        if let Some(local) = local_synced {
+            return Ok(local);
         }
         return Ok(LyricsResult {
             source: LyricsSource::Lrclib,
@@ -824,10 +844,10 @@ pub async fn get_lyrics(
         });
     }
 
-    if force {
+    if force && local_synced.is_none() {
         retire_sidecar(&track.path).await;
     }
-    Ok(LyricsResult::default())
+    Ok(local_synced.unwrap_or_default())
 }
 
 async fn fetch_lrclib_get(
@@ -1233,6 +1253,40 @@ mod tests {
         assert_eq!(res.lines.len(), 2);
         assert_eq!(res.lines[0].time_ms, 1500);
         assert_eq!(res.lines[1].text, "Line two");
+    }
+
+    #[tokio::test]
+    async fn forced_refresh_keeps_synced_local_lyrics_without_online() {
+        let dir = std::env::temp_dir().join(format!("dafhi_lrc_force_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let audio_path = dir.join("song.flac");
+        let lrc_path = dir.join("song.lrc");
+        std::fs::write(
+            &lrc_path,
+            "[ti:Song]\n[ar:Artist]\n[re:Ciacco]\n[00:01.00]<00:01.00>Hola <00:01.40>mundo\n",
+        )
+        .expect("failed to write test lrc");
+
+        let track = Track {
+            path: audio_path.to_string_lossy().into_owned(),
+            title: "Song".to_string(),
+            artists: vec!["Artist".to_string()],
+            ..Track::default()
+        };
+
+        let client = reqwest::Client::new();
+        let res = get_lyrics(&client, &track, false, false, true)
+            .await
+            .unwrap();
+
+        let kept = lrc_path.exists();
+        let _ = std::fs::remove_file(&lrc_path);
+        let _ = std::fs::remove_dir(&dir);
+
+        assert_eq!(res.source, LyricsSource::Lrc);
+        assert!(res.is_synced);
+        assert_eq!(res.lines.len(), 1);
+        assert!(kept, "a forced refresh must not retire a synced sidecar");
     }
 
     #[tokio::test]
