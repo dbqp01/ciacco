@@ -1,7 +1,7 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
     import { ChevronDown, ChevronUp, GripVertical, ListPlus, Trash2, X } from 'lucide-svelte';
-    import { tick, untrack } from 'svelte';
+    import { onDestroy, tick, untrack } from 'svelte';
     import { fade, fly } from 'svelte/transition';
     import { formatDuration, formatTrackArtist } from '../api';
     import { isMobile } from '../mobile';
@@ -15,6 +15,23 @@
     let isPaused = $derived(!appStore.playback.isPlaying || appStore.playback.isPaused);
     let drawerEl = $state<HTMLElement | null>(null);
     let isMobileDrawer = $derived(mobileViewport.current);
+
+    // A moved queue row glows once so the arrival is legible at a glance.
+    let arrivedIndex = $state<number | null>(null);
+    let arrivedTimer: ReturnType<typeof setTimeout> | null = null;
+
+    function cueArrival(index: number) {
+        arrivedIndex = index;
+        if (arrivedTimer) clearTimeout(arrivedTimer);
+        arrivedTimer = setTimeout(() => {
+            arrivedIndex = null;
+            arrivedTimer = null;
+        }, 240);
+    }
+
+    onDestroy(() => {
+        if (arrivedTimer) clearTimeout(arrivedTimer);
+    });
 
     $effect(() => {
         if (!appStore.queueDrawerOpen || !isMobileDrawer) return;
@@ -214,6 +231,7 @@
                         class="queue-item"
                         class:current={isCurrent}
                         class:dragging={dragIndex === i}
+                        class:arrived={arrivedIndex === i}
                         role="listitem"
                         style="height: {row.size - 2}px; transform: translate3d(0, {row.start}px, 0);"
                         oncontextmenu={(e) =>
@@ -253,7 +271,10 @@
                                 disabled={i === 0}
                                 title="Subir"
                                 aria-label="Subir canción"
-                                onclick={() => appStore.moveQueueItem(i, i - 1)}
+                                onclick={() => {
+                                    appStore.moveQueueItem(i, i - 1);
+                                    cueArrival(i - 1);
+                                }}
                             >
                                 <ChevronUp size={13} />
                             </button>
@@ -262,7 +283,10 @@
                                 disabled={i === appStore.playback.queue.length - 1}
                                 title="Bajar"
                                 aria-label="Bajar canción"
-                                onclick={() => appStore.moveQueueItem(i, i + 1)}
+                                onclick={() => {
+                                    appStore.moveQueueItem(i, i + 1);
+                                    cueArrival(i + 1);
+                                }}
                             >
                                 <ChevronDown size={13} />
                             </button>
@@ -415,6 +439,30 @@
         border-radius: var(--radius-sm);
         padding-right: 4px;
         margin-bottom: 2px;
+    }
+
+    /* A just-moved row glows once so the arrival is legible. */
+    .queue-item::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        background: color-mix(in srgb, var(--accent-color) 18%, transparent);
+        opacity: 0;
+        pointer-events: none;
+    }
+
+    .queue-item.arrived::after {
+        animation: queue-arrive 240ms var(--ease-out-quart) both;
+    }
+
+    @keyframes queue-arrive {
+        from {
+            opacity: 1;
+        }
+        to {
+            opacity: 0;
+        }
     }
 
     .queue-item:hover {

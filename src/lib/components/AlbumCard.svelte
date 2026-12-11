@@ -4,6 +4,7 @@
     import { appStore } from '../stores/app.svelte';
     import type { Album } from '../types';
     import CoverArt from './CoverArt.svelte';
+    import PlayingBars from './PlayingBars.svelte';
 
     interface Props {
         album: Album;
@@ -28,11 +29,19 @@
 
     let title = $derived(album.title || 'Álbum desconocido');
     let subtitleText = $derived(subtitle ?? formatAlbumArtist(album));
+
+    // This card is playing when the current track belongs to it; the bars still
+    // show while paused, so the album stays identifiable at rest.
+    let isCurrentAlbum = $derived(appStore.playback.currentTrack?.albumKey === album.albumKey);
+    let albumPlaying = $derived(
+        isCurrentAlbum && appStore.playback.isPlaying && !appStore.playback.isPaused,
+    );
 </script>
 
 <div
     class="album-card"
     class:selected
+    data-album-key={album.albumKey}
     role="button"
     tabindex="0"
     aria-pressed={selected}
@@ -53,6 +62,11 @@
             rounded={coverRounded}
             shadow={coverShadow}
         />
+        {#if isCurrentAlbum}
+            <span class="now-badge" aria-hidden="true">
+                <PlayingBars paused={!albumPlaying} />
+            </span>
+        {/if}
         <button
             class="play"
             aria-label={`Reproducir ${title}`}
@@ -71,6 +85,7 @@
 
 <style>
     .album-card {
+        position: relative;
         display: flex;
         flex-direction: column;
         gap: 6px;
@@ -90,9 +105,30 @@
         transform: translateY(-2px);
     }
 
+    /* Selection ring fades with the tint instead of snapping; geometry static. */
+    .album-card::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        pointer-events: none;
+        box-shadow: inset 0 0 0 1px var(--accent-ring);
+        opacity: 0;
+        transition: opacity var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .album-card.selected::after {
+        opacity: 1;
+    }
+
     .album-card.selected {
         background: var(--accent-soft);
-        box-shadow: inset 0 0 0 1px var(--accent-ring);
+    }
+
+    /* div[role=button] misses the global button:active scale; dip in place. */
+    .album-card:active {
+        transform: translateY(0) scale(0.985);
+        transition-duration: var(--dur-fast);
     }
 
     .cover {
@@ -113,9 +149,10 @@
         place-items: center;
         box-shadow: var(--shadow-sm);
         opacity: 0;
+        transform: translateY(4px) scale(0.9);
         transition:
-            opacity var(--dur-fast) var(--ease-out-quart),
-            transform var(--dur-fast) var(--ease-out-quart),
+            opacity 160ms var(--ease-out-quart),
+            transform 220ms var(--ease-spring),
             background-color var(--dur-fast) var(--ease-out-quart);
     }
 
@@ -123,6 +160,22 @@
     .album-card:hover .play,
     .album-card:focus-within .play {
         opacity: 1;
+        transform: none;
+    }
+
+    .now-badge {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        height: 22px;
+        padding: 0 8px;
+        display: inline-flex;
+        align-items: center;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--bg-primary) 72%, transparent);
+        border: 1px solid color-mix(in srgb, var(--text-primary) 14%, transparent);
+        backdrop-filter: blur(6px);
+        /* No entrance: cards remount while scrolling a virtualized grid. */
     }
 
     .play:hover {
@@ -161,6 +214,7 @@
             width: 34px;
             height: 34px;
             opacity: 1;
+            transform: none;
             background: color-mix(in srgb, var(--bg-primary) 76%, transparent);
             color: var(--text-primary);
             border: 1px solid color-mix(in srgb, var(--text-primary) 18%, transparent);
@@ -182,6 +236,7 @@
         }
 
         .album-card:hover,
+        .album-card:active,
         .play:hover,
         .play:active {
             transform: none;

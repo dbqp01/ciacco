@@ -330,6 +330,7 @@
         align-items: center;
         justify-content: center;
         padding: 16px;
+        animation: dp-scrim-in 160ms var(--ease-out-quart) both;
     }
 
     .fp-panel {
@@ -343,6 +344,7 @@
         border-radius: var(--radius-lg);
         box-shadow: var(--shadow-lg);
         overflow: hidden;
+        animation: dp-fade-scale-in 200ms var(--ease-out-quart) both;
     }
 
     .fp-sheet-handle {
@@ -692,6 +694,7 @@
             border-left: none;
             border-right: none;
             border-bottom: none;
+            animation: dp-sheet-up 220ms var(--ease-out-quart) both;
         }
 
         .fp-sheet-handle {

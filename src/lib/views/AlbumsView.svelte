@@ -1,7 +1,7 @@
 <script lang="ts">
     import { createVirtualizer } from '@tanstack/svelte-virtual';
     import { Select } from 'bits-ui';
-    import { onDestroy, untrack } from 'svelte';
+    import { onDestroy, tick, untrack } from 'svelte';
     import {
         ArrowLeft,
         Check,
@@ -16,6 +16,7 @@
     import CoverArt from '../components/CoverArt.svelte';
     import EmptyState from '../components/EmptyState.svelte';
     import TrackRow from '../components/TrackRow.svelte';
+    import { calibrateAccentTokens } from '../color';
     import { mobileViewport } from '../mobile.svelte';
     import { appStore } from '../stores/app.svelte';
     import type { Album, Track } from '../types';
@@ -69,13 +70,87 @@
         selectedAlbum ? appStore.tracksByAlbumKey.get(selectedAlbum.albumKey) ?? [] : [],
     );
 
+    // The album being browsed sets the view's palette; playback chrome keeps the
+    // playing cover's. Only an explicit selection (or an open mobile sheet) wins,
+    // and an unresolved accent falls back to the global theme vars.
+    let themedAlbum = $derived(
+        selectedAlbum && appStore.selectedAlbumKey && !(isMobile && !mobileDetailOpen)
+            ? selectedAlbum
+            : null,
+    );
+    let viewAccent = $derived.by(() => {
+        void appStore.accentRevision;
+        if (!appStore.settings.followAlbumCoverColor) return null;
+        return appStore.peekAccent(themedAlbum?.artworkId ?? null);
+    });
+    $effect(() => {
+        const id = themedAlbum?.artworkId;
+        if (id && appStore.settings.followAlbumCoverColor) void appStore.ensureAccent(id);
+        // The shell wash takes the browsed album's hue; the GPU bloom stays the music's.
+        appStore.ambientAccentOverride = viewAccent;
+        return () => {
+            appStore.ambientAccentOverride = null;
+        };
+    });
+    let themeStyle = $derived.by(() => {
+        const hex = viewAccent;
+        if (!hex) return '';
+        const mode = appStore.effectiveTheme;
+        const t = calibrateAccentTokens(hex, mode, { isDynamicCover: true });
+        return `--accent-color:${t.accent};--accent-color-hover:${t.accentHover};--accent-soft:${t.accentSoft};--accent-color-subtle:${t.accentSoft};--accent-color-muted:${t.accentMuted};--accent-ring:${t.accentRing};--color-on-accent:${t.onAccent};--accent-text:${t.accentText};--accent-gradient-end:${t.gradientEnd};`;
+    });
+
+    // Reordering motion: cards that survive the sort fly from their old spot,
+    // newcomers settle in. One-shot, compositor-only, off under reduced motion.
+    function changeSort(v: AlbumSort) {
+        if (v === sortBy) return;
+        const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const before = new Map<string, DOMRect>();
+        if (!reduce && gridScroller) {
+            for (const el of gridScroller.querySelectorAll<HTMLElement>(
+                '.album-card[data-album-key]',
+            )) {
+                before.set(el.dataset.albumKey ?? '', el.getBoundingClientRect());
+            }
+        }
+        sortBy = v;
+        // Reordering the virtual rows resets the offset by hand.
+        if (gridScroller) gridScroller.scrollTop = 0;
+        if (reduce) return;
+        void tick().then(() => {
+            const cards =
+                gridScroller?.querySelectorAll<HTMLElement>('.album-card[data-album-key]') ?? [];
+            for (const el of cards) {
+                const prev = before.get(el.dataset.albumKey ?? '');
+                if (prev) {
+                    const now = el.getBoundingClientRect();
+                    const dx = prev.left - now.left;
+                    const dy = prev.top - now.top;
+                    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+                    el.animate(
+                        [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+                        { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+                    );
+                } else {
+                    el.animate(
+                        [
+                            { opacity: 0, transform: 'translate3d(0, 6px, 0)' },
+                            { opacity: 1, transform: 'none' },
+                        ],
+                        { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+                    );
+                }
+            }
+        });
+    }
+
     // Row-based grid virtualization: one virtual item per row of covers, sized from the pane width.
-    const ALBUM_MIN = 144;
+    const ALBUM_MIN = 156;
     const CARD_EXTRA = 52; // cover→title gap, title, subtitle and card padding
     let gridScroller = $state<HTMLDivElement | null>(null);
     let gridWidth = $state(0);
-    let colGap = $derived(isMobile ? 8 : 16);
-    let rowGap = $derived(isMobile ? 10 : 18);
+    let colGap = $derived(isMobile ? 12 : 20);
+    let rowGap = $derived(isMobile ? 16 : 24);
     let columns = $derived.by(() => {
         if (isMobile) return 2;
         if (gridWidth <= 0) return 4;
@@ -120,7 +195,11 @@
     onDestroy(() => appStore.clearViewBack(viewBack));
 </script>
 
-<section class="albums-split" class:mobile-detail={mobileDetailOpen && Boolean(selectedAlbum)}>
+<section
+    class="albums-split"
+    class:mobile-detail={mobileDetailOpen && Boolean(selectedAlbum)}
+    style={themeStyle}
+>
     <!-- Left pane: Album cover grid -->
     <div class="grid-pane">
         <div class="pane-head">
@@ -134,9 +213,7 @@
                     type="single"
                     value={sortBy}
                     items={sortItems}
-                    onValueChange={(v) => {
-                        sortBy = v as AlbumSort;
-                    }}
+                    onValueChange={(v) => changeSort(v as AlbumSort)}
                 >
                     <Select.Trigger class="ciacco-select-trigger" aria-label="Ordenar álbumes">
                         <span>{sortLabel}</span>
@@ -236,8 +313,9 @@
                     <span>Álbumes</span>
                 </button>
             </div>
+            {#key selectedAlbum.albumKey}
             <div class="album-hero">
-                <div class="album-hero-cover">
+                <div class="album-hero-cover dp-cover-crossfade">
                     <CoverArt
                         artworkId={selectedAlbum.artworkId}
                         alt={selectedAlbum.title}
@@ -246,7 +324,7 @@
                         shadow={isMobile ? 'lg' : 'none'}
                     />
                 </div>
-                <div class="hero-meta">
+                <div class="hero-meta dp-view-enter">
                     <h2 class="truncate" title={selectedAlbum.title}>
                         {selectedAlbum.title || 'Álbum desconocido'}
                     </h2>
@@ -280,23 +358,28 @@
                     </div>
                 </div>
             </div>
+            {/key}
 
+            {#key selectedAlbum.albumKey}
             <div class="detail-tracks">
                 {#each albumTracks as track, i (`${track.id}-${i}`)}
                     {@const trackArtist = formatTrackArtist(track)}
-                    <TrackRow
-                        {track}
-                        index={i}
-                        list={albumTracks}
-                        number={track.trackNumber > 0 ? track.trackNumber : i + 1}
-                        isCurrent={appStore.playback.currentTrack?.id === track.id}
-                        paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
-                        artistLine={trackArtist !== formatAlbumArtist(selectedAlbum)
-                            ? trackArtist
-                            : null}
-                    />
+                    <div class="track-enter" style="--i: {Math.min(i, 8)}">
+                        <TrackRow
+                            {track}
+                            index={i}
+                            list={albumTracks}
+                            number={track.trackNumber > 0 ? track.trackNumber : i + 1}
+                            isCurrent={appStore.playback.currentTrack?.id === track.id}
+                            paused={!appStore.playback.isPlaying || appStore.playback.isPaused}
+                            artistLine={trackArtist !== formatAlbumArtist(selectedAlbum)
+                                ? trackArtist
+                                : null}
+                        />
+                    </div>
                 {/each}
             </div>
+            {/key}
         {:else}
             <div class="empty-state">Elige un álbum para ver sus canciones.</div>
         {/if}
@@ -318,6 +401,8 @@
         height: 100%;
         min-width: 0;
         overflow: hidden;
+        /* Transparent: the shell wash (browsed album) and GPU bloom (playing cover)
+           both show through, as before. */
         background: transparent;
     }
 
@@ -351,7 +436,7 @@
     .grid-scroll {
         flex: 1;
         overflow-y: auto;
-        padding: 4px 20px 22px;
+        padding: 4px 24px 26px;
     }
 
     .virtual-inner {
@@ -387,12 +472,17 @@
         flex-shrink: 0;
     }
 
+    .album-hero-cover {
+        position: relative;
+    }
+
     .hero-meta {
         flex: 1;
         min-width: 0;
         display: flex;
         flex-direction: column;
         gap: 3px;
+        animation-delay: 30ms;
     }
 
     h2 {
@@ -463,6 +553,24 @@
         padding: 8px 10px 16px;
     }
 
+    /* A selected album lands as a short cascade; the cap keeps long albums
+       from feeling slow. Keyed remount also returns the list to the top. */
+    .track-enter {
+        animation: album-track-in 180ms var(--ease-out-quart) both;
+        animation-delay: calc(50ms + var(--i, 0) * 16ms);
+    }
+
+    @keyframes album-track-in {
+        from {
+            opacity: 0;
+            transform: translate3d(0, 4px, 0);
+        }
+        to {
+            opacity: 1;
+            transform: none;
+        }
+    }
+
     .skeleton-grid {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
@@ -474,6 +582,7 @@
         aspect-ratio: 1 / 1;
         border-radius: var(--radius-sm);
         background: var(--bg-hover);
+        animation: skeleton-pulse 1.4s ease-in-out infinite;
     }
 
     .empty-state {
@@ -541,7 +650,7 @@
         }
 
         .grid-scroll {
-            padding: 4px 12px 24px;
+            padding: 4px 16px 28px;
             overflow-x: clip;
         }
 
@@ -551,8 +660,10 @@
             padding: 4px 16px 24px;
         }
 
-        .detail-pane {
+        /* The detail arrives as a sheet, like Now Playing, instead of popping. */
+        .albums-split.mobile-detail .detail-pane {
             background: var(--bg-primary);
+            animation: dp-sheet-up 220ms var(--ease-out-quart) both;
         }
 
         .mobile-back-bar {
@@ -645,6 +756,13 @@
 
         .detail-tracks {
             padding: 6px 10px 24px;
+        }
+
+        /* The sheet is the single entrance here; inner slots ride it. */
+        .album-hero-cover,
+        .hero-meta,
+        .track-enter {
+            animation: none;
         }
     }
 </style>

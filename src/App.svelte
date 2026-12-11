@@ -21,17 +21,51 @@
     import HighlightsView from './lib/views/HighlightsView.svelte';
     import HomeView from './lib/views/HomeView.svelte';
     import NowPlayingView from './lib/views/NowPlayingView.svelte';
+    import OnboardingView from './lib/views/OnboardingView.svelte';
     import PlaylistsView from './lib/views/PlaylistsView.svelte';
     import SettingsView from './lib/views/SettingsView.svelte';
+    import SyncView from './lib/views/SyncView.svelte';
     import TracksView from './lib/views/TracksView.svelte';
 
     let lastCollectionSection = $state<NavSection>('home');
     let shellArtworkUrl = $derived(resolveArtworkUrl(appStore.playback.currentTrack?.artworkId));
+    let onboardingOpen = $derived(
+        appStore.settingsReady && appStore.settings.onboardingVersion === 0,
+    );
+    let analyzeLabel = $derived(
+        appStore.lyricsAnalyzeStage === 'searching'
+            ? 'Buscando letra de referencia…'
+            : appStore.lyricsAnalyzeStage === 'preparing'
+              ? 'Preparando el motor de letras…'
+              : appStore.lyricsAnalyzeStage === 'listening'
+                ? 'Escuchando la canción…'
+                : appStore.lyricsAnalyzeStage === 'aligning'
+                  ? 'Alineando la letra a la voz…'
+                  : 'Analizando la canción…',
+    );
+    let analyzeSeconds = $state(0);
+
+    $effect(() => {
+        if (!appStore.lyricsAligningPath) {
+            analyzeSeconds = 0;
+            return;
+        }
+        const startedAt = performance.now();
+        analyzeSeconds = 0;
+        const timer = setInterval(() => {
+            analyzeSeconds = Math.floor((performance.now() - startedAt) / 1000);
+        }, 1000);
+        return () => clearInterval(timer);
+    });
 
     // Android back: close the top-most overlay, then the mounted view's own detail,
     // then step back to Inicio. Returns false at the root so MainActivity sends the app
     // to the background instead of finishing it.
     function handleBack(): boolean {
+        if (onboardingOpen) {
+            appStore.runViewBack();
+            return true;
+        }
         if (appStore.contextMenuTrack) appStore.closeTrackContextMenu();
         else if (appStore.searchOpen) appStore.searchOpen = false;
         else if (appStore.shortcutsModalOpen) appStore.shortcutsModalOpen = false;
@@ -68,6 +102,7 @@
         void appStore.effectiveTheme;
         void appStore.themePresetId;
         void appStore.activeAccentColor;
+        void appStore.ambientAccentOverride;
         void appStore.coverStyle;
         appStore.applyThemeToDom();
     });
@@ -85,6 +120,13 @@
     }
 
     function handleGlobalKeydown(e: KeyboardEvent) {
+        if (onboardingOpen) {
+            if (e.key === 'Escape' && !e.defaultPrevented) {
+                e.preventDefault();
+                appStore.runViewBack();
+            }
+            return;
+        }
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName;
         if (
@@ -201,7 +243,7 @@
     {:else if appStore.activeSection === 'now-playing'}
         <NowPlayingView onBack={exitNowPlaying} />
     {:else}
-        <div class="app-shell" class:android-ua={isAndroidUA}>
+        <div class="app-shell" class:android-ua={isAndroidUA} inert={onboardingOpen}>
             <!-- Live GPU-upscaled ambient bloom across the entire shell (behind rail, header & footer). -->
             <BloomCanvas
                 artworkSrc={shellArtworkUrl}
@@ -245,6 +287,8 @@
                                 <FoldersView />
                             {:else if appStore.activeSection === 'playlists'}
                                 <PlaylistsView />
+                            {:else if appStore.activeSection === 'sync'}
+                                <SyncView />
                             {:else if appStore.activeSection === 'settings'}
                                 <SettingsView
                                     onClose={() => appStore.setSection(lastCollectionSection)}
@@ -262,6 +306,10 @@
         </div>
     {/if}
 
+    {#if onboardingOpen}
+        <OnboardingView />
+    {/if}
+
     <EqualizerModal />
     <ShortcutsModal />
     <TrackContextMenu />
@@ -272,6 +320,19 @@
             <span class="truncate">
                 {appStore.statusMessage ??
                     (appStore.isIndexing ? 'Escaneando la biblioteca…' : 'Cargando biblioteca…')}
+            </span>
+        </div>
+    {/if}
+
+    {#if appStore.lyricsAligningPath}
+        <div class="analysis-pill" role="status" aria-live="polite">
+            <span class="analysis-spinner" aria-hidden="true"></span>
+            <span class="analysis-label">{analyzeLabel}</span>
+            {#if analyzeSeconds > 0}
+                <span class="analysis-elapsed tabular-num">{analyzeSeconds} s</span>
+            {/if}
+            <span class="analysis-track" aria-hidden="true">
+                <span class="analysis-fill"></span>
             </span>
         </div>
     {/if}
@@ -403,10 +464,22 @@
         font-weight: 500;
         box-shadow: var(--shadow-md);
         pointer-events: none;
-        animation: dp-view-enter 180ms var(--ease-out-quart) both;
+        /* The centering translate must ride through the entrance, not be reset. */
+        animation: dp-toast-in 180ms var(--ease-out-quart) both;
         display: inline-flex;
         align-items: center;
         gap: 10px;
+    }
+
+    @keyframes dp-toast-in {
+        from {
+            opacity: 0;
+            transform: translate3d(-50%, 10px, 0);
+        }
+        to {
+            opacity: 1;
+            transform: translate3d(-50%, 0, 0);
+        }
     }
 
     /* Only the undo button is clickable; the pill must not block the UI underneath. */
@@ -417,7 +490,104 @@
         padding: 2px 4px;
     }
 
+    /* In-progress lyric analysis: coarse stage + indeterminate bar. It never
+       claims a percentage because the backend does not report one yet. */
+    .analysis-pill {
+        position: fixed;
+        left: 50%;
+        bottom: calc(var(--footer-height) + 56px);
+        transform: translateX(-50%);
+        z-index: 259;
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        max-width: min(440px, calc(100vw - 32px));
+        padding: 8px 14px;
+        border-radius: 999px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-strong);
+        color: var(--text-secondary);
+        font-size: 12.5px;
+        font-weight: 500;
+        box-shadow: var(--shadow-md);
+        pointer-events: none;
+        animation: analysis-in 200ms var(--ease-out-quart) both;
+    }
+
+    .analysis-label {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .analysis-elapsed {
+        flex-shrink: 0;
+        min-width: 2.6ch;
+        text-align: right;
+        color: var(--text-muted);
+        font-size: 11.5px;
+    }
+
+    .analysis-spinner {
+        width: 12px;
+        height: 12px;
+        flex-shrink: 0;
+        border: 2px solid color-mix(in srgb, var(--accent-color) 26%, transparent);
+        border-top-color: var(--accent-color);
+        border-radius: 50%;
+        animation: index-spin 800ms linear infinite;
+    }
+
+    .analysis-track {
+        position: relative;
+        width: 54px;
+        height: 3px;
+        flex-shrink: 0;
+        border-radius: 999px;
+        overflow: hidden;
+        background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+    }
+
+    .analysis-fill {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 38%;
+        border-radius: inherit;
+        background: var(--accent-color);
+        animation: analysis-sweep 1400ms ease-in-out infinite;
+    }
+
+    @keyframes analysis-in {
+        from {
+            opacity: 0;
+            transform: translate3d(-50%, 8px, 0);
+        }
+    }
+
+    @keyframes analysis-sweep {
+        0% {
+            transform: translateX(-110%);
+        }
+        100% {
+            transform: translateX(300%);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .analysis-fill {
+            animation: none;
+            width: 100%;
+            opacity: 0.5;
+        }
+    }
+
     @media (max-width: 768px) {
+        .analysis-pill {
+            bottom: calc(
+                var(--mobile-nav-height) + var(--mobile-mini-bar-height) + var(--safe-bottom) + 54px
+            );
+        }
+
         .toast-pill {
             bottom: calc(
                 var(--mobile-nav-height) + var(--mobile-mini-bar-height) + var(--safe-bottom) + 12px

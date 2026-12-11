@@ -1,15 +1,17 @@
 <script lang="ts">
     import { Select, Slider, Switch } from 'bits-ui';
-    import { onDestroy } from 'svelte';
-    import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FolderPlus, RefreshCw, Trash2, Wifi, X } from 'lucide-svelte';
+    import { onDestroy, onMount } from 'svelte';
+    import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FolderPlus, QrCode, RefreshCw, Search, Trash2, Wifi, X } from 'lucide-svelte';
     import { isTauriRuntime, listOutputDevicesCmd, openExternalUrl, pickFolder } from '../api';
     import { THEME_PRESETS } from '../color';
     import FolderPickerModal from '../components/FolderPickerModal.svelte';
     import { isAndroidUA } from '../mobile';
+    import { sanitizeQrSvg } from '../qr';
     import { appStore } from '../stores/app.svelte';
     import type {
         BloomIntensity,
         CoverStyle,
+        DiscoveredSyncServer,
         NowPlayingBackdropMode,
         ReplayGainMode,
         SyncProfile,
@@ -33,6 +35,7 @@
     let showManualPath = $state(false);
     let syncPairingUrl = $state('');
     let syncToken = $state('');
+    let scanningQr = $state(false);
     let copiedField = $state<'url' | 'token' | null>(null);
     let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -49,6 +52,15 @@
             clearTimeout(copyTimer);
             copyTimer = null;
         }
+    });
+    onMount(() => {
+        void (async () => {
+            const saved = await appStore.loadSyncPairing();
+            if (saved) {
+                syncPairingUrl = saved.url;
+                syncToken = saved.token;
+            }
+        })();
     });
 
     // User-pickable accent values (data, not styling).
@@ -172,7 +184,9 @@
     let activeSwatchIndex = $derived(
         Math.max(
             0,
-            accentSwatches.findIndex((hex) => appStore.settings.accentColor.toLowerCase() === hex),
+            accentSwatches.findIndex(
+                (hex) => appStore.settings.fallbackAccentColor.toLowerCase() === hex,
+            ),
         ),
     );
 
@@ -231,16 +245,6 @@
         return `${Math.round(bytesPerSec / 1024)} KB/s`;
     }
 
-    function sanitizeQrSvg(svg: string | null): string | null {
-        if (!svg) return null;
-        const trimmed = svg.trim();
-        if (!trimmed.startsWith('<svg') || !trimmed.endsWith('</svg>')) return null;
-        if (/<script|on\w+\s*=|javascript:|<foreignObject|<iframe|<object|<embed/i.test(trimmed)) {
-            return null;
-        }
-        return trimmed;
-    }
-
     function syncStageRank(stage: SyncStage): number {
         switch (stage) {
             case 'connecting':
@@ -295,10 +299,53 @@
         }
     }
 
+    async function handleScanQr() {
+        if (!isTauriRuntime() || scanningQr) return;
+        scanningQr = true;
+        try {
+            const { scan, Format } = await import('@tauri-apps/plugin-barcode-scanner');
+            const scanned = await scan({ formats: [Format.QRCode] });
+            const content = scanned?.content?.trim();
+            if (!content) return;
+            syncPairingUrl = content;
+            // The QR carries the token; a stale saved token must not win over it.
+            if (content.includes('token=')) syncToken = '';
+            await appStore.startLanSyncClient(content, syncToken || null);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            // Closing the camera rejects the scan: that is not an error.
+            if (!/cancel/i.test(msg)) {
+                appStore.showToast('No se pudo abrir la cámara para leer el QR');
+            }
+        } finally {
+            scanningQr = false;
+        }
+    }
+
+    // Hide this PC's own advertisement when it is the running server.
+    let discoveredOthers = $derived(
+        appStore.discoveredSyncServers.filter(
+            (s) => !(appStore.syncServer.running && s.url.endsWith(`:${appStore.syncServer.port}`)),
+        ),
+    );
+
+    async function pairWithDiscovered(server: DiscoveredSyncServer) {
+        syncPairingUrl = server.url;
+        syncToken = server.token;
+        await appStore.startLanSyncClient(server.url, server.token);
+    }
+
     async function handleStartSyncClient(e: Event) {
         e.preventDefault();
         if (!syncPairingUrl.trim()) return;
         await appStore.startLanSyncClient(syncPairingUrl, syncToken || null);
+    }
+
+    async function handleForgetSyncPairing() {
+        await appStore.forgetSyncPairing();
+        syncPairingUrl = '';
+        syncToken = '';
+        appStore.showToast('Emparejamiento olvidado');
     }
 </script>
 
@@ -412,10 +459,15 @@
                 </div>
 
                 <div class="row">
-                    <span class="row-label">Color de respaldo</span>
+                    <div class="row-text">
+                        <span class="row-label">Color de respaldo</span>
+                        <span class="row-hint">
+                            Se usa al seguir la carátula si esta no da un color
+                        </span>
+                    </div>
                     <div class="dots" role="radiogroup" aria-label="Color de respaldo">
                         {#each accentSwatches as hex, i (hex)}
-                            {@const on = appStore.settings.accentColor.toLowerCase() === hex}
+                            {@const on = appStore.settings.fallbackAccentColor.toLowerCase() === hex}
                             <button
                                 class="dot"
                                 class:on
@@ -423,10 +475,13 @@
                                 aria-checked={on}
                                 tabindex={i === activeSwatchIndex ? 0 : -1}
                                 aria-label={`Color ${hex}`}
-                                onclick={() => void appStore.updateSettings({ accentColor: hex })}
+                                onclick={() =>
+                                    void appStore.updateSettings({ fallbackAccentColor: hex })}
                                 onkeydown={(e) =>
                                     handleRadioKeydown(e, accentSwatches.length, i, (idx) => {
-                                        void appStore.updateSettings({ accentColor: accentSwatches[idx] });
+                                        void appStore.updateSettings({
+                                            fallbackAccentColor: accentSwatches[idx],
+                                        });
                                     })}
                             >
                                 <span style="background:{hex}"></span>
@@ -736,109 +791,111 @@
         <section class="group" aria-labelledby="g-sync">
             <h2 id="g-sync" class="group-title">Sincronización LAN</h2>
             <div class="group-surface">
-                <div class="row">
-                    <div class="row-text">
-                        <span class="row-label">Servidor PC (opt-in)</span>
-                        <span class="row-hint">
-                            Comparte música, listas .m3u8 y estadísticas por Wi-Fi local
-                        </span>
-                    </div>
-                    {@render toggle(
-                        appStore.syncServer.running,
-                        'Servidor de sincronización LAN',
-                        () => void appStore.toggleLanSyncServer(appStore.syncServer.profile),
-                        appStore.syncServerBusy,
-                    )}
-                </div>
-
-                <div class="row">
-                    <div class="row-text">
-                        <span class="row-label">Perfil de envío</span>
-                        <span class="row-hint">Compacto transcodifica a Opus (requiere ffmpeg)</span>
-                    </div>
-                    {@render picker(
-                        appStore.syncServer.profile,
-                        syncProfileItems,
-                        syncProfileLabel,
-                        'Perfil de envío LAN',
-                        (v) => void appStore.setLanSyncProfile(v as SyncProfile),
-                    )}
-                </div>
-
-                {#if appStore.syncServerError}
+                {#if !isAndroidUA}
                     <div class="row">
-                        <p class="update-error" role="alert">{appStore.syncServerError}</p>
-                    </div>
-                {/if}
-
-                {#if appStore.syncServer.running}
-                    {@const safeQrSvg = sanitizeQrSvg(appStore.syncServer.qrSvg)}
-                    <div class="row row-stack sync-card">
-                        <div class="row-line">
-                            <span class="sync-status-pill">Servidor activo</span>
-                            <span class="row-hint tabular-num">
-                                {appStore.syncServer.trackCount} canciones disponibles
+                        <div class="row-text">
+                            <span class="row-label">Servidor PC (opt-in)</span>
+                            <span class="row-hint">
+                                Comparte música, listas .m3u8 y estadísticas por Wi-Fi local
                             </span>
                         </div>
-
-                        {#if safeQrSvg}
-                            <div class="sync-qr-wrap">
-                                <div
-                                    class="sync-qr-box"
-                                    role="img"
-                                    aria-label="Código QR de emparejamiento LAN"
-                                >
-                                    {@html safeQrSvg}
-                                </div>
-                            </div>
-                        {/if}
-
-                        {#if appStore.syncServer.url}
-                            <div class="sync-copy-block">
-                                <span class="sync-label">URL de emparejamiento</span>
-                                <div class="sync-copy-row">
-                                    <code class="sync-code truncate" title={appStore.syncServer.url}>
-                                        {appStore.syncServer.url}
-                                    </code>
-                                    <button
-                                        type="button"
-                                        class="sync-copy-btn"
-                                        aria-label="Copiar URL de emparejamiento"
-                                        onclick={() => void copySyncValue('url', appStore.syncServer.url)}
-                                    >
-                                        {#if copiedField === 'url'}
-                                            <Check size={15} />
-                                        {:else}
-                                            <Copy size={15} />
-                                        {/if}
-                                    </button>
-                                </div>
-                            </div>
-                        {/if}
-
-                        {#if appStore.syncServer.token}
-                            <div class="sync-copy-block">
-                                <span class="sync-label">Token de acceso</span>
-                                <div class="sync-copy-row">
-                                    <code class="sync-code truncate" title={appStore.syncServer.token}>
-                                        {appStore.syncServer.token}
-                                    </code>
-                                    <button
-                                        type="button"
-                                        class="sync-copy-btn"
-                                        aria-label="Copiar token de acceso"
-                                        onclick={() => void copySyncValue('token', appStore.syncServer.token)}
-                                    >
-                                        {#if copiedField === 'token'}
-                                            <Check size={15} />
-                                        {:else}
-                                            <Copy size={15} />
-                                        {/if}
-                                    </button>
-                                </div>
-                            </div>
-                        {/if}
+                        {@render toggle(
+                            appStore.syncServer.running,
+                            'Servidor de sincronización LAN',
+                            () => void appStore.toggleLanSyncServer(appStore.syncServer.profile),
+                            appStore.syncServerBusy,
+                        )}
                     </div>
+
+                    <div class="row">
+                        <div class="row-text">
+                            <span class="row-label">Perfil de envío</span>
+                            <span class="row-hint">Compacto transcodifica a Opus (requiere ffmpeg)</span>
+                        </div>
+                        {@render picker(
+                            appStore.syncServer.profile,
+                            syncProfileItems,
+                            syncProfileLabel,
+                            'Perfil de envío LAN',
+                            (v) => void appStore.setLanSyncProfile(v as SyncProfile),
+                        )}
+                    </div>
+
+                    {#if appStore.syncServerError}
+                        <div class="row">
+                            <p class="update-error" role="alert">{appStore.syncServerError}</p>
+                        </div>
+                    {/if}
+
+                    {#if appStore.syncServer.running}
+                        {@const safeQrSvg = sanitizeQrSvg(appStore.syncServer.qrSvg)}
+                        <div class="row row-stack sync-card">
+                            <div class="row-line">
+                                <span class="sync-status-pill">Servidor activo</span>
+                                <span class="row-hint tabular-num">
+                                    {appStore.syncServer.trackCount} canciones disponibles
+                                </span>
+                            </div>
+
+                            {#if safeQrSvg}
+                                <div class="sync-qr-wrap">
+                                    <div
+                                        class="sync-qr-box"
+                                        role="img"
+                                        aria-label="Código QR de emparejamiento LAN"
+                                    >
+                                        {@html safeQrSvg}
+                                    </div>
+                                </div>
+                            {/if}
+
+                            {#if appStore.syncServer.url}
+                                <div class="sync-copy-block">
+                                    <span class="sync-label">URL de emparejamiento</span>
+                                    <div class="sync-copy-row">
+                                        <code class="sync-code truncate" title={appStore.syncServer.url}>
+                                            {appStore.syncServer.url}
+                                        </code>
+                                        <button
+                                            type="button"
+                                            class="sync-copy-btn"
+                                            aria-label="Copiar URL de emparejamiento"
+                                            onclick={() => void copySyncValue('url', appStore.syncServer.url)}
+                                        >
+                                            {#if copiedField === 'url'}
+                                                <Check size={15} />
+                                            {:else}
+                                                <Copy size={15} />
+                                            {/if}
+                                        </button>
+                                    </div>
+                                </div>
+                            {/if}
+
+                            {#if appStore.syncServer.token}
+                                <div class="sync-copy-block">
+                                    <span class="sync-label">Token de acceso</span>
+                                    <div class="sync-copy-row">
+                                        <code class="sync-code truncate" title={appStore.syncServer.token}>
+                                            {appStore.syncServer.token}
+                                        </code>
+                                        <button
+                                            type="button"
+                                            class="sync-copy-btn"
+                                            aria-label="Copiar token de acceso"
+                                            onclick={() => void copySyncValue('token', appStore.syncServer.token)}
+                                        >
+                                            {#if copiedField === 'token'}
+                                                <Check size={15} />
+                                            {:else}
+                                                <Copy size={15} />
+                                            {/if}
+                                        </button>
+                                    </div>
+                                </div>
+                            {/if}
+                        </div>
+                    {/if}
                 {/if}
 
                 <div class="row row-stack sync-card">
@@ -849,6 +906,75 @@
                         </span>
                     </div>
 
+                    {#if isAndroidUA && isTauriRuntime()}
+                        <button
+                            type="button"
+                            class="sync-scan-btn"
+                            disabled={appStore.syncBusy || scanningQr}
+                            onclick={() => void handleScanQr()}
+                        >
+                            <QrCode size={16} />
+                            <span>{scanningQr ? 'Abriendo cámara…' : 'Escanear QR del PC'}</span>
+                        </button>
+                    {/if}
+
+                    {#if isTauriRuntime()}
+                        <div class="sync-discover">
+                            <button
+                                type="button"
+                                class="sync-discover-btn"
+                                disabled={appStore.syncBusy || appStore.discoveringSyncServers}
+                                onclick={() => void appStore.discoverLanSyncServers()}
+                            >
+                                <Search size={15} />
+                                <span>
+                                    {appStore.discoveringSyncServers
+                                        ? 'Buscando PCs en la red…'
+                                        : 'Buscar PCs en la red'}
+                                </span>
+                            </button>
+
+                            {#if discoveredOthers.length > 0}
+                                <ul class="sync-discovered-list" aria-label="PCs encontradas">
+                                    {#each discoveredOthers as server (server.url)}
+                                        <li>
+                                            <button
+                                                type="button"
+                                                class="sync-discovered-item"
+                                                disabled={appStore.syncBusy}
+                                                onclick={() => void pairWithDiscovered(server)}
+                                            >
+                                                <Wifi size={15} />
+                                                <span class="sync-discovered-name truncate">{server.name}</span>
+                                                <span class="sync-discovered-url tabular-num">
+                                                    {server.url.replace('http://', '')}
+                                                </span>
+                                            </button>
+                                        </li>
+                                    {/each}
+                                </ul>
+                            {/if}
+                        </div>
+                    {/if}
+
+                    {#if appStore.savedSyncPairing}
+                        <div class="sync-copy-block">
+                            <span class="sync-label">Último emparejamiento</span>
+                            <div class="sync-copy-row">
+                                <code class="sync-code truncate" title={appStore.savedSyncPairing.url}>
+                                    {appStore.savedSyncPairing.url}
+                                </code>
+                                <button
+                                    type="button"
+                                    class="sync-copy-btn"
+                                    onclick={() => void handleForgetSyncPairing()}
+                                >
+                                    Olvidar
+                                </button>
+                            </div>
+                        </div>
+                    {/if}
+
                     <form class="sync-form" onsubmit={handleStartSyncClient}>
                         <div class="sync-field">
                             <label class="sync-label" for="sync-pairing-url">
@@ -858,7 +984,7 @@
                                 id="sync-pairing-url"
                                 type="text"
                                 class="text-input sync-input"
-                                placeholder="ciacco-sync://192.168.1.10:12345?token=..."
+                                placeholder="ciacco-sync://192.168.1.10:12345?v=4&token=..."
                                 autocomplete="off"
                                 autocapitalize="off"
                                 spellcheck={false}
@@ -981,6 +1107,23 @@
                         </div>
                     {/if}
                 </div>
+            </div>
+        </section>
+
+        <section class="group" aria-labelledby="g-recorrido">
+            <h2 id="g-recorrido" class="group-title">Recorrido de inicio</h2>
+            <div class="group-surface">
+                <button
+                    type="button"
+                    class="row row-link"
+                    onclick={() => void appStore.updateSettings({ onboardingVersion: 0 })}
+                >
+                    <div class="row-text">
+                        <span class="row-label">Volver a ver el recorrido</span>
+                        <span class="row-hint">Tema, biblioteca, audio y letras en 5 pasos</span>
+                    </div>
+                    <ChevronRight size={16} />
+                </button>
             </div>
         </section>
 
@@ -1597,6 +1740,96 @@
 
     .sync-cancel-btn:hover {
         background: var(--color-danger-hover);
+    }
+
+    .sync-scan-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 40px;
+        padding: 0 16px;
+        border-radius: var(--radius-sm);
+        background: var(--accent-color);
+        color: var(--color-on-accent);
+        font-size: 13.5px;
+        font-weight: 500;
+    }
+
+    .sync-scan-btn:hover:not(:disabled) {
+        background: var(--accent-color-hover);
+    }
+
+    .sync-scan-btn:disabled {
+        opacity: 0.55;
+        cursor: default;
+    }
+
+    .sync-discover {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .sync-discover-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 40px;
+        padding: 0 16px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border-strong);
+        background: var(--bg-input);
+        color: var(--text-primary);
+        font-size: 13.5px;
+        font-weight: 500;
+    }
+
+    .sync-discover-btn:hover:not(:disabled) {
+        border-color: var(--accent-color);
+    }
+
+    .sync-discover-btn:disabled {
+        opacity: 0.55;
+        cursor: default;
+    }
+
+    .sync-discovered-list {
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    .sync-discovered-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 38px;
+        padding: 0 12px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-input);
+        color: var(--text-primary);
+        font-size: 13px;
+        text-align: left;
+    }
+
+    .sync-discovered-item:hover:not(:disabled) {
+        border-color: var(--accent-color);
+    }
+
+    .sync-discovered-name {
+        flex: 1;
+        min-width: 0;
+        font-weight: 500;
+    }
+
+    .sync-discovered-url {
+        color: var(--text-secondary);
+        font-size: 12px;
     }
 
     .sync-progress-card {

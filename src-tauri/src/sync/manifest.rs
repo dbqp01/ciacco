@@ -19,7 +19,7 @@ use crate::sync::is_safe_rel_path;
 use crate::sync::transcode::{cached_opus_path, profile_kbps, transcode_cache_key};
 
 pub const PARTIAL_HASH_CHUNK_BYTES: usize = 64 * 1024;
-pub const MANIFEST_VERSION: u32 = 1;
+pub const MANIFEST_VERSION: u32 = crate::sync::SYNC_PROTOCOL_VERSION;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

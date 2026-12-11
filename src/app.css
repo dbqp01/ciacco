@@ -178,24 +178,24 @@
     --accent-color-muted: rgba(54, 111, 201, 0.15);
     --accent-ring: rgba(54, 111, 201, 0.38);
 
-    /* Crisp light layers: pure #fdfdfd chrome framing #f0f0f2 rails & #f7f7f8 canvas */
-    --bg-primary: #f7f7f8;
-    --bg-secondary: #fdfdfe;
-    --bg-side-pane: #f0f0f2;
-    --bg-elevated: #fdfdfe;
-    --bg-input: #efefef;
-    --bg-cover: #e6e6ea;
-    --bg-header: #fcfcfd;
-    --bg-footer: #fcfcfd;
-    --bg-hover: rgba(0, 0, 0, 0.042);
-    --bg-active: rgba(0, 0, 0, 0.082);
+    /* White cards on a cooler canvas: layer separation carries the depth. */
+    --bg-primary: #f4f4f6;
+    --bg-secondary: #fbfbfc;
+    --bg-side-pane: #ececef;
+    --bg-elevated: #ffffff;
+    --bg-input: #ebebee;
+    --bg-cover: #e3e3e8;
+    --bg-header: #fbfbfc;
+    --bg-footer: #fbfbfc;
+    --bg-hover: rgba(0, 0, 0, 0.045);
+    --bg-active: rgba(0, 0, 0, 0.085);
 
     --text-primary: #18181b;
     --text-secondary: rgba(24, 24, 27, 0.72);
-    --text-muted: rgba(24, 24, 27, 0.61);
+    --text-muted: rgba(24, 24, 27, 0.60);
 
-    --border-subtle: rgba(0, 0, 0, 0.065);
-    --border-strong: rgba(0, 0, 0, 0.13);
+    --border-subtle: rgba(0, 0, 0, 0.08);
+    --border-strong: rgba(0, 0, 0, 0.15);
     --accent-text: #2c5cb4;
     --overlay-scrim: rgba(18, 18, 20, 0.38);
 
@@ -332,6 +332,25 @@ a {
     padding: 4px;
     z-index: 200;
     color: var(--text-primary);
+    /* Menus surface where they are anchored instead of popping. */
+    transform-origin: var(
+        --bits-select-content-transform-origin,
+        var(--bits-dropdown-menu-content-transform-origin, top center)
+    );
+    animation: dp-menu-in var(--dur-fast) var(--ease-out-quart);
+}
+
+@keyframes dp-menu-in {
+    from {
+        opacity: 0;
+        transform: scale(0.96);
+    }
+}
+
+@keyframes dp-scrim-in {
+    from {
+        opacity: 0;
+    }
 }
 
 .ciacco-menu-item {
@@ -624,8 +643,11 @@ a {
     *::before,
     *::after {
         animation-duration: 0.01ms !important;
+        /* With fill: both, a kept delay would hold staggered content invisible. */
+        animation-delay: 0ms !important;
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
+        transition-delay: 0ms !important;
         scroll-behavior: auto !important;
     }
 

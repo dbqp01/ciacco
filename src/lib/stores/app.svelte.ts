@@ -3,6 +3,7 @@ import { flushSync } from 'svelte';
 import {
     addFolder,
     cancelLanSyncClientCmd,
+    cancelLocalAlignDownloadCmd,
     checkForUpdatesCmd,
     clearDiscordPresenceCmd,
     createPlaylist as createPlaylistCmd,
@@ -10,7 +11,10 @@ import {
     renamePlaylist as renamePlaylistCmd,
     setPlaylistTracks as setPlaylistTracksCmd,
     updateTrayCmd,
+    alignLyricsLocalCmd,
+    discoverLanSyncServersCmd,
     extractAccentColorCmd,
+    forgetSyncPairingCmd,
     getArtistInfoCmd,
     getEqualizerCmd,
     getLanSyncStatusCmd,
@@ -26,14 +30,19 @@ import {
     indexLibrary,
     installUpdateCmd,
     isTauriRuntime,
+    loadSyncPairingCmd,
+    localAlignStatusCmd,
     openExternalUrl,
     pausePlaybackCmd,
     playTrackCmd,
     preloadNextTrackCmd,
+    prepareLocalAlignCmd,
     recordTrackPlayCmd,
     recordTrackSkipCmd,
     removeFolder,
+    removeLocalAlignModelCmd,
     resumePlaybackCmd,
+    saveSyncPairingCmd,
     seekPlaybackCmd,
     setEqualizerCmd,
     setTrackLove,
@@ -75,10 +84,13 @@ import type {
     BloomIntensity,
     CoverStyle,
     CustomPlaylist,
+    DiscoveredSyncServer,
     EqSettings,
     Folder,
     Genre,
+    LocalAlignStatus,
     LoopMode,
+    LyricsLine,
     LyricsResult,
     NavSection,
     NowPlayingBackdropMode,
@@ -86,6 +98,7 @@ import type {
     PlaybackState,
     Playlist,
     SleepTimerMode,
+    SyncPairing,
     SyncProfile,
     SyncProgress,
     SyncResult,
@@ -116,6 +129,40 @@ interface StoredPlaybackSession {
     positionMs: number;
 }
 
+interface SyncJob {
+    running: boolean;
+    total: number;
+    done: number;
+    failed: number;
+    skipped: number;
+    created: number;
+    current: string | null;
+    cancelled: boolean;
+}
+
+function localAlignErrorText(error: unknown): string {
+    const message =
+        typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+    if (/espacio libre/i.test(message)) return message;
+    if (/no ASCII/i.test(message)) return message;
+    if (/suficiente voz/i.test(message)) return message;
+    if (/SHA-256|dañado/i.test(message)) {
+        return 'El archivo del modelo se descargó dañado. Inténtalo de nuevo.';
+    }
+    if (/cancelada/i.test(message)) return 'Descarga cancelada.';
+    if (/descarg|HTTP|conexión|interrumpi/i.test(message)) {
+        return 'No se pudo descargar el modelo local. Revisa tu conexión e inténtalo de nuevo.';
+    }
+    if (/ninguna palabra|no coincidió/i.test(message)) {
+        return 'El modelo no pudo alinear esta canción: la letra y el audio no coinciden lo suficiente.';
+    }
+    if (/referencia/i.test(message)) return message;
+    if (/modelo de voz|wav2vec2|ONNX|reconocedor|Whisper/i.test(message)) {
+        return 'El motor local no pudo arrancar. Revisa la instalación en Letras.';
+    }
+    return 'El modelo local no pudo alinear esta canción.';
+}
+
 const DEFAULT_EQ: EqSettings = {
     enabled: false,
     preset: 'Flat',
@@ -125,11 +172,13 @@ const DEFAULT_EQ: EqSettings = {
     bassGainDb: 0,
     bassFrequencyHz: 105,
     balance: 0,
+    loudness: true,
 };
 
 const DEFAULT_SETTINGS: AppSettings = {
     theme: 'dark',
     accentColor: '#ededed',
+    fallbackAccentColor: NEUTRAL_ACCENT,
     followAlbumCoverColor: true,
     volume: 0.75,
     enableDiscordRichPresence: true,
@@ -140,6 +189,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     discordIdlePresence: false,
     downloadLyricsOnline: true,
     saveLyricsToLrc: true,
+    localSyncPlan: 'lite',
+    localLyricsRepair: true,
     downloadArtistInformation: true,
     gaplessPlayback: true,
     equalizer: { ...DEFAULT_EQ, bands: [...DEFAULT_EQ.bands] },
@@ -148,6 +199,11 @@ const DEFAULT_SETTINGS: AppSettings = {
     bloomIntensity: 'intense',
     autoCheckUpdates: true,
     outputDevice: null,
+    syncEnabled: false,
+    syncProfile: 'original',
+    syncPort: 47823,
+    syncToken: '',
+    onboardingVersion: 0,
 };
 
 class ReactivePlaybackState implements PlaybackState {
@@ -275,6 +331,7 @@ function normalizeEq(eq: Partial<EqSettings> | null | undefined): EqSettings {
         bassGainDb: clampNumber(source.bassGainDb, -12, 12, 0),
         bassFrequencyHz: clampNumber(source.bassFrequencyHz, 40, 250, 105),
         balance: clampNumber(source.balance, -1, 1, 0),
+        loudness: source.loudness !== false,
     };
 }
 
@@ -333,8 +390,8 @@ class AppStore {
     selectedPlaylistId = $state<string | null>(null);
 
     // Android hardware back: the mounted view registers what its own back closes.
-    // One slot is enough: App mounts either one collection view or Now Playing.
-    private viewBackHandler: (() => boolean) | null = null;
+    // A stack because overlays (onboarding) can sit above a view that stays mounted.
+    private viewBackHandlers: (() => boolean)[] = [];
 
     // Track context menu (singleton to preserve 60fps virtualized scrolling)
     contextMenuTrack = $state.raw<Track | null>(null);
@@ -375,6 +432,14 @@ class AppStore {
     // Playback
     playback = new ReactivePlaybackState();
     private preMuteVolume = 0.75;
+    // Ambient mode: one tap drops to a quiet, non-distracting level; tap again restores.
+    ambientMode = $state(false);
+    // Near-muted but audible: background music for calls, classes or late nights.
+    private ambientTarget = 0.05;
+    private ambientRestoreVolume = 0.75;
+    private ambientRaf = 0;
+    private ambientTick = false;
+    private lastAmbientVolume = -1;
     // Live volume ticks coalesce into one engine call per frame; a commit flushes at once.
     private volumeRaf = 0;
     private pendingVolume: number | null = null;
@@ -415,7 +480,10 @@ class AppStore {
         qrSvg: null,
         profile: 'original',
         trackCount: 0,
+        port: 0,
     });
+    savedSyncPairing = $state<SyncPairing | null>(null);
+    private syncPairingLoaded = false;
     syncProgress = $state<SyncProgress>({
         running: false,
         stage: 'idle',
@@ -431,6 +499,8 @@ class AppStore {
     syncResult = $state.raw<SyncResult | null>(null);
     syncError = $state<string | null>(null);
     syncServerError = $state<string | null>(null);
+    discoveredSyncServers = $state.raw<DiscoveredSyncServer[]>([]);
+    discoveringSyncServers = $state(false);
     private restorePositionMs = 0;
     private restoreTrackPath: string | null = null;
     private lastSessionSaveMs = 0;
@@ -451,6 +521,8 @@ class AppStore {
         ...DEFAULT_SETTINGS,
         equalizer: { ...DEFAULT_EQ, bands: [...DEFAULT_EQ.bands] },
     });
+    /** True once init() has resolved the persisted settings (not just the defaults). */
+    settingsReady = $state(false);
     themePresetId = $state<ThemePresetId>(loadInitialThemePreset());
     nowPlayingBackdrop = $state<NowPlayingBackdropMode>(
         loadStoredJson<NowPlayingBackdropMode>(BACKDROP_MODE_KEY, 'blurred', [
@@ -466,6 +538,12 @@ class AppStore {
     );
     searchOpen = $state(false);
     dynamicAccentColor = $state<string | null>(null);
+    // Bumped when an off-playback accent extraction lands, so views that preview
+    // another cover's palette recompute.
+    accentRevision = $state(0);
+    // While browsing an album, its hue tints the shell wash; the GPU bloom and
+    // every playback control keep following the music.
+    ambientAccentOverride = $state<string | null>(null);
     systemPrefersDark = $state(
         typeof window !== 'undefined' && window.matchMedia
             ? window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -475,6 +553,14 @@ class AppStore {
     // Now Playing Data
     lyrics = $state<LyricsResult | null>(null);
     lyricsLoading = $state(false);
+    lyricsAligningPath = $state<string | null>(null);
+    lyricsAlignError = $state<string | null>(null);
+    /** Coarse stage shown while the local model works; there is no real progress yet. */
+    lyricsAnalyzeStage = $state<
+        'searching' | 'preparing' | 'listening' | 'aligning' | null
+    >(null);
+    localAlignStatus = $state<LocalAlignStatus | null>(null);
+    syncJob = $state<SyncJob | null>(null);
     artistInfo = $state<ArtistInfo | null>(null);
     artistInfoLoading = $state(false);
     private lyricsCache = new Map<string, LyricsResult>();
@@ -487,6 +573,7 @@ class AppStore {
         ),
     );
     private accentCache = new Map<string, string | null>();
+    private accentPending = new Set<string>();
     private lastLyricsTrackPath: string | null = null;
     private lastArtistInfoName: string | null = null;
     private lastAccentArtwork: string | null = null;
@@ -509,8 +596,8 @@ class AppStore {
     activeAccentColor = $derived<string>(
         this.settings.followAlbumCoverColor
             ? this.playback.currentTrack?.artworkId
-                ? (this.dynamicAccentColor ?? NEUTRAL_ACCENT)
-                : this.settings.accentColor
+                ? (this.dynamicAccentColor ?? this.settings.fallbackAccentColor)
+                : this.settings.fallbackAccentColor
             : this.settings.accentColor,
     );
 
@@ -614,19 +701,33 @@ class AppStore {
             null,
             ['dafhi.settings.v1', 'dopamine.settings.v1'],
         );
+        // A pre-onboarding localStorage copy has no field; its presence means the app was used,
+        // so an update from an older build must not show the first-run tour.
+        const inferLegacyOnboarding = (settings: AppSettings): AppSettings => {
+            if (storedSettings && !('onboardingVersion' in storedSettings)) {
+                settings.onboardingVersion = 1;
+            }
+            return settings;
+        };
         if (isTauriRuntime()) {
             let migratedAccent = false;
             try {
                 const backendSettings = await getSettingsCmd();
                 const backendVolume = clampVolume(backendSettings.volume, DEFAULT_SETTINGS.volume);
-                const merged: AppSettings = {
+                const merged: AppSettings = inferLegacyOnboarding({
                     ...DEFAULT_SETTINGS,
                     ...backendSettings,
                     ...(storedSettings ?? {}),
                     volume: backendVolume,
-                };
+                });
                 merged.equalizer = normalizeEq(merged.equalizer);
                 merged.bloomIntensity = normalizeBloom(merged.bloomIntensity);
+                // The backend owns the sync connection state; a stale localStorage copy
+                // would otherwise wipe the stable pairing token on the next full save.
+                merged.syncEnabled = backendSettings.syncEnabled ?? merged.syncEnabled;
+                merged.syncProfile = backendSettings.syncProfile ?? merged.syncProfile;
+                merged.syncPort = backendSettings.syncPort ?? merged.syncPort;
+                merged.syncToken = backendSettings.syncToken ?? merged.syncToken;
                 // The old default cobalt was saved into settings; move those installs to the neutral default.
                 if (merged.accentColor.toLowerCase() === '#4883e0') {
                     merged.accentColor = DEFAULT_SETTINGS.accentColor;
@@ -643,14 +744,14 @@ class AppStore {
                     storedSettings?.accentColor?.toLowerCase() === '#4883e0'
                         ? DEFAULT_SETTINGS.accentColor
                         : (storedSettings?.accentColor ?? DEFAULT_SETTINGS.accentColor);
-                this.settings = {
+                this.settings = inferLegacyOnboarding({
                     ...DEFAULT_SETTINGS,
                     ...(storedSettings ?? {}),
                     accentColor: fallbackAccent,
                     volume: fallbackVolume,
                     equalizer: normalizeEq(storedSettings?.equalizer),
                     bloomIntensity: normalizeBloom(storedSettings?.bloomIntensity),
-                };
+                });
             }
             try {
                 const livePlayback = await getPlaybackStateCmd();
@@ -669,19 +770,20 @@ class AppStore {
                 storedSettings?.accentColor?.toLowerCase() === '#4883e0'
                     ? DEFAULT_SETTINGS.accentColor
                     : (storedSettings?.accentColor ?? DEFAULT_SETTINGS.accentColor);
-            this.settings = {
+            this.settings = inferLegacyOnboarding({
                 ...DEFAULT_SETTINGS,
                 ...(storedSettings ?? {}),
                 accentColor: localAccent,
                 volume: localVolume,
                 equalizer: normalizeEq(storedSettings?.equalizer),
                 bloomIntensity: normalizeBloom(storedSettings?.bloomIntensity),
-            };
+            });
             saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
             this.playback.volume = localVolume;
             this.playback.isMuted = localVolume === 0;
         }
 
+        this.settingsReady = true;
         this.preMuteVolume = this.playback.volume > 0 ? this.playback.volume : DEFAULT_SETTINGS.volume;
         // Show the idle presence ("Explorando la biblioteca") when enabled and nothing was restored.
         void this.syncDiscordPresence(true);
@@ -750,6 +852,7 @@ class AppStore {
         }
 
         await this.loadLibrary();
+        void this.refreshLocalAlignStatus();
         this.scheduleAutoIndex();
         if (isTauriRuntime() && this.settings.autoCheckUpdates !== false) {
             this.updateCheckTimer = setTimeout(() => {
@@ -1087,9 +1190,13 @@ class AppStore {
         root.style.setProperty('--accent-gradient-end', tokens.gradientEnd);
 
         const amb = ambientTokens(this.activeAccentColor, mode);
-        root.style.setProperty('--ambient', amb.ambient);
-        root.style.setProperty('--ambient-2', amb.ambient2);
-        root.style.setProperty('--ambient-soft', amb.ambientSoft);
+        // Browsing an album recolors the wash only; the bloom stays the music's.
+        const wash = this.ambientAccentOverride
+            ? ambientTokens(this.ambientAccentOverride, mode)
+            : amb;
+        root.style.setProperty('--ambient', wash.ambient);
+        root.style.setProperty('--ambient-2', wash.ambient2);
+        root.style.setProperty('--ambient-soft', wash.ambientSoft);
         root.style.setProperty('--bloom-low', amb.bloomLow);
         root.style.setProperty('--bloom-mid', amb.bloomMid);
         root.style.setProperty('--bloom-high', amb.bloomHigh);
@@ -1103,7 +1210,11 @@ class AppStore {
         const preset = getThemePreset(id);
         this.themePresetId = preset.id;
         saveStoredJson(THEME_PRESET_STORAGE_KEY, preset.id);
-        void this.updateSettings({ accentColor: preset.accentColor });
+        // An explicit palette is the accent the user wants to see; stop following covers.
+        void this.updateSettings({
+            accentColor: preset.accentColor,
+            followAlbumCoverColor: false,
+        });
     }
 
     setNowPlayingBackdrop(mode: NowPlayingBackdropMode): void {
@@ -1507,16 +1618,18 @@ class AppStore {
     }
 
     registerViewBack(handler: () => boolean): void {
-        this.viewBackHandler = handler;
+        this.clearViewBack(handler);
+        this.viewBackHandlers.push(handler);
     }
 
     // Identity check: a view destroyed by the {#key} remount must not clear its successor.
     clearViewBack(handler: () => boolean): void {
-        if (this.viewBackHandler === handler) this.viewBackHandler = null;
+        const index = this.viewBackHandlers.lastIndexOf(handler);
+        if (index >= 0) this.viewBackHandlers.splice(index, 1);
     }
 
     runViewBack(): boolean {
-        return this.viewBackHandler?.() === true;
+        return this.viewBackHandlers[this.viewBackHandlers.length - 1]?.() === true;
     }
 
     setSection(section: NavSection): void {
@@ -2181,9 +2294,21 @@ class AppStore {
         void this.syncDiscordPresence(true);
     }
 
+    // The bits-ui Slider echoes programmatic value changes through onValueChange;
+    // ignore the echo of a volume the ambient fade just wrote.
+    setVolumeFromSlider(volume: number): void {
+        if (this.ambientMode && Math.abs(volume - this.lastAmbientVolume) < 0.006) return;
+        this.setVolumeLive(volume);
+    }
+
     // Slider drag: apply to the engine only, no settings write per tick.
     setVolumeLive(volume: number, persist = false): number | null {
         if (!Number.isFinite(volume)) return null;
+        // Any manual move (slider, wheel, mute) takes over and leaves ambient mode.
+        if (this.ambientMode && !this.ambientTick) {
+            this.ambientMode = false;
+            cancelAnimationFrame(this.ambientRaf);
+        }
         const clamped = Math.max(0, Math.min(1, volume));
         this.playback.volume = clamped;
         this.playback.isMuted = clamped === 0;
@@ -2226,6 +2351,42 @@ class AppStore {
             this.preMuteVolume = this.playback.volume;
             await this.setVolume(0);
         }
+    }
+
+    toggleAmbientMode(): void {
+        if (this.ambientMode) {
+            this.ambientMode = false;
+            this.fadeVolume(this.ambientRestoreVolume > 0 ? this.ambientRestoreVolume : 0.75);
+            return;
+        }
+        const current = this.playback.volume > 0 ? this.playback.volume : this.preMuteVolume;
+        this.ambientRestoreVolume = current > 0 ? current : 0.75;
+        this.ambientMode = true;
+        this.fadeVolume(Math.min(this.ambientTarget, this.ambientRestoreVolume));
+    }
+
+    private fadeVolume(target: number): void {
+        cancelAnimationFrame(this.ambientRaf);
+        const start = this.playback.volume;
+        const startedAt = performance.now();
+        const tick = (now: number) => {
+            const t = Math.min(1, (now - startedAt) / 500);
+            const eased = 1 - Math.pow(1 - t, 3);
+            const next = start + (target - start) * eased;
+            this.lastAmbientVolume = next;
+            this.ambientTick = true;
+            this.setVolumeLive(next);
+            this.ambientTick = false;
+            if (t < 1) {
+                this.ambientRaf = requestAnimationFrame(tick);
+                return;
+            }
+            this.lastAmbientVolume = target;
+            this.ambientTick = true;
+            void this.setVolume(target);
+            this.ambientTick = false;
+        };
+        this.ambientRaf = requestAnimationFrame(tick);
     }
 
     toggleShuffle(): void {
@@ -2516,19 +2677,40 @@ class AppStore {
         }
     }
 
-    async fetchLyricsForTrack(track: Track, force = false): Promise<void> {
+    /** Cached accent for an artwork path, without triggering a lookup. */
+    peekAccent(artworkId: string | null): string | null {
+        return artworkId ? (this.accentCache.get(artworkId) ?? null) : null;
+    }
+
+    /** Resolve and cache an artwork accent for views that preview a cover they are not playing. */
+    async ensureAccent(artworkId: string): Promise<void> {
+        if (this.accentCache.has(artworkId) || this.accentPending.has(artworkId)) return;
+        this.accentPending.add(artworkId);
+        try {
+            const color = await extractAccentColorCmd(artworkId);
+            setCapped(this.accentCache, artworkId, color, MAX_ACCENT_CACHE);
+        } catch {
+            setCapped(this.accentCache, artworkId, null, MAX_ACCENT_CACHE);
+        } finally {
+            this.accentPending.delete(artworkId);
+            this.accentRevision += 1;
+        }
+    }
+
+    async fetchLyricsForTrack(track: Track, force = false): Promise<LyricsResult | null> {
         if (!force && this.lastLyricsTrackPath === track.path && this.lyricsCache.has(track.path)) {
             this.lyrics = this.lyricsCache.get(track.path) ?? null;
-            return;
+            return this.lyrics;
         }
         this.lastLyricsTrackPath = track.path;
+        this.lyricsAlignError = null;
         if (!force && this.lyricsCache.has(track.path)) {
             this.lyrics = this.lyricsCache.get(track.path) ?? null;
-            return;
+            return this.lyrics;
         }
         if (!isTauriRuntime()) {
             this.lyrics = null;
-            return;
+            return null;
         }
         this.lyricsLoading = true;
         try {
@@ -2542,15 +2724,292 @@ class AppStore {
             if (this.lastLyricsTrackPath === track.path) {
                 this.lyrics = result;
             }
+            return result;
         } catch {
             if (this.lastLyricsTrackPath === track.path) {
                 this.lyrics = null;
             }
+            return null;
         } finally {
             if (this.lastLyricsTrackPath === track.path) {
                 this.lyricsLoading = false;
             }
         }
+    }
+
+    private localAlignTasks = new Map<string, Promise<LyricsResult | null>>();
+
+    private runLocalAlignment(
+        track: Track,
+        referenceText: string,
+        referenceLines: LyricsLine[],
+        reportError: boolean,
+    ): Promise<LyricsResult | null> {
+        const existing = this.localAlignTasks.get(track.path);
+        if (existing) return existing;
+
+        const task = (async (): Promise<LyricsResult | null> => {
+            this.lyricsAligningPath = track.path;
+            this.lyricsAnalyzeStage =
+                this.localAlignStatus && !this.localAlignStatus.ready
+                    ? 'preparing'
+                    : referenceText.trim()
+                      ? 'aligning'
+                      : 'listening';
+            if (reportError) this.lyricsAlignError = null;
+            try {
+                const aligned = await alignLyricsLocalCmd(
+                    track,
+                    referenceText,
+                    referenceLines,
+                    this.settings.saveLyricsToLrc,
+                    this.settings.localSyncPlan,
+                    this.settings.localLyricsRepair,
+                );
+                setCapped(this.lyricsCache, track.path, aligned, MAX_LYRICS_CACHE);
+                if (this.lastLyricsTrackPath === track.path) {
+                    this.lyrics = aligned;
+                    this.lyricsAlignError = null;
+                }
+                if (
+                    reportError &&
+                    this.settings.localSyncPlan === 'auto' &&
+                    aligned.usedPlan
+                ) {
+                    const engine =
+                        aligned.usedPlan === 'medium'
+                            ? 'Studio'
+                            : aligned.usedPlan === 'basic'
+                              ? 'Turbo'
+                              : 'Lite';
+                    this.showToast(`Smart usó ${engine}`);
+                }
+                return aligned;
+            } catch (error) {
+                // Keep the fetched/plain lyrics when the model is unavailable or unsure.
+                if (reportError && this.lastLyricsTrackPath === track.path) {
+                    this.lyricsAlignError = localAlignErrorText(error);
+                }
+                return null;
+            } finally {
+                if (this.lyricsAligningPath === track.path) {
+                    this.lyricsAligningPath = null;
+                    this.lyricsAnalyzeStage = null;
+                }
+            }
+        })();
+
+        this.localAlignTasks.set(track.path, task);
+        void task.finally(() => {
+            if (this.localAlignTasks.get(track.path) === task) {
+                this.localAlignTasks.delete(track.path);
+            }
+        });
+        return task;
+    }
+
+    /**
+     * Explicit "analyze and sync" action: works whether the current lyrics are
+     * plain, line-synced or missing. It only runs when the user asks for it.
+     */
+    async syncLyricsLocally(
+        track: Track,
+        force = false,
+        regenerate = false,
+    ): Promise<LyricsResult | null> {
+        this.lyricsAlignError = null;
+        this.lyricsAligningPath = track.path;
+        this.lyricsAnalyzeStage = 'searching';
+        try {
+            // Regenerate ignores whatever lyric is loaded (possibly a bad
+            // auto-generated one) and writes a new one from the audio.
+            let reference = regenerate
+                ? null
+                : this.lastLyricsTrackPath === track.path
+                  ? this.lyrics
+                  : null;
+            if (!regenerate && (!reference || !reference.text.trim())) {
+                reference = await this.fetchLyricsForTrack(track);
+            }
+            if (regenerate || !reference || !reference.text.trim()) {
+                if (this.settings.localSyncPlan !== 'lite') {
+                    // No reference: Turbo/Studio transcribe the lyric.
+                    const created = await this.runLocalAlignment(track, '', [], true);
+                    if (
+                        !created &&
+                        !this.lyricsAlignError &&
+                        this.lastLyricsTrackPath === track.path
+                    ) {
+                        this.lyricsAlignError =
+                            'El modelo local no pudo crear la letra de esta canción.';
+                    }
+                    return created;
+                }
+                if (this.lastLyricsTrackPath === track.path) {
+                    this.lyricsAlignError = this.settings.downloadLyricsOnline
+                        ? 'No encontramos una letra de referencia. Cambia a Turbo o Studio para crearla desde el audio.'
+                        : 'No hay letra de referencia. Activa «Descargar letras», añade un .lrc o cambia a Turbo/Studio.';
+                }
+                return null;
+            }
+            // A word-timed lyric is normally final, but the user can force a re-run:
+            // the saved timing may come from a bad pass or a different recording.
+            if (reference.hasWordTiming && !force) return reference;
+            this.lyricsAnalyzeStage = 'aligning';
+            const aligned = await this.runLocalAlignment(track, reference.text, reference.lines, true);
+            if (
+                !aligned &&
+                !this.lyricsAlignError &&
+                this.lastLyricsTrackPath === track.path
+            ) {
+                this.lyricsAlignError = 'El modelo local no pudo alinear esta canción.';
+            }
+            return aligned;
+        } finally {
+            if (this.lyricsAligningPath === track.path) {
+                this.lyricsAligningPath = null;
+                this.lyricsAnalyzeStage = null;
+            }
+        }
+    }
+
+    // --- Local sync engine status / library queue ---
+
+    async refreshLocalAlignStatus(): Promise<LocalAlignStatus | null> {
+        if (!isTauriRuntime()) return null;
+        try {
+            this.localAlignStatus = await localAlignStatusCmd(this.settings.localSyncPlan);
+            return this.localAlignStatus;
+        } catch {
+            return this.localAlignStatus;
+        }
+    }
+
+    async prepareLocalAlignModel(): Promise<LocalAlignStatus | null> {
+        if (!isTauriRuntime()) return null;
+        try {
+            this.localAlignStatus = await prepareLocalAlignCmd(this.settings.localSyncPlan);
+            return this.localAlignStatus;
+        } catch (error) {
+            // Keep the failure visible in the engine card even if the status poll fails.
+            const current = this.localAlignStatus;
+            this.localAlignStatus = current
+                ? { ...current, state: 'error', error: localAlignErrorText(error) }
+                : {
+                      supported: true,
+                      ready: false,
+                      state: 'error',
+                      downloadedBytes: 0,
+                      totalBytes: 0,
+                      freeDiskBytes: 0,
+                      error: localAlignErrorText(error),
+                      gpuName: null,
+                      gpuVramBytes: 0,
+                      gpuCuda: false,
+                      mediumSupported: false,
+                      whisperBackend: 'cpu',
+                  };
+            return this.localAlignStatus;
+        }
+    }
+
+    async cancelLocalAlignDownload(): Promise<void> {
+        if (!isTauriRuntime()) return;
+        try {
+            await cancelLocalAlignDownloadCmd();
+        } catch {
+            // The download loop reports cancellation by itself.
+        }
+    }
+
+    async removeLocalAlignModel(): Promise<void> {
+        if (!isTauriRuntime()) return;
+        try {
+            this.localAlignStatus = await removeLocalAlignModelCmd();
+            this.lyricsAlignError = null;
+        } catch (error) {
+            this.showToast(localAlignErrorText(error));
+            await this.refreshLocalAlignStatus();
+        }
+    }
+
+    /**
+     * Whole-library pass, explicit and cancellable. It runs one song at a time
+     * and stops after the current one when cancelled; it never starts on its own.
+     */
+    async startLibrarySync(): Promise<void> {
+        if (!isTauriRuntime() || this.syncJob?.running || this.tracks.length === 0) return;
+        const tracks = [...this.tracks];
+        this.syncJob = {
+            running: true,
+            total: tracks.length,
+            done: 0,
+            failed: 0,
+            skipped: 0,
+            created: 0,
+            current: 'Preparando el motor local…',
+            cancelled: false,
+        };
+        // Mutate the reactive proxy, not the raw snapshot, so the view updates.
+        const job = this.syncJob!;
+        this.lyricsAlignError = null;
+
+        try {
+            if (!this.localAlignStatus?.ready) {
+                const prepared = await this.prepareLocalAlignModel();
+                if (!prepared?.ready) {
+                    this.showToast('No se pudo preparar el motor de letras');
+                    return;
+                }
+            }
+            for (const track of tracks) {
+                if (this.syncJob !== job || job.cancelled) break;
+                job.current = track.title || track.fileName;
+                try {
+                    const reference = await getLyricsCmd(
+                        track,
+                        this.settings.downloadLyricsOnline,
+                        this.settings.saveLyricsToLrc,
+                        false,
+                    );
+                    if (reference.hasWordTiming) {
+                        job.skipped += 1;
+                    } else if (!reference.text.trim() && this.settings.localSyncPlan === 'lite') {
+                        job.skipped += 1;
+                    } else {
+                        const aligned = await this.runLocalAlignment(
+                            track,
+                            reference.text,
+                            reference.lines,
+                            false,
+                        );
+                        if (aligned) {
+                            if (aligned.createdLyrics) job.created += 1;
+                        } else {
+                            job.failed += 1;
+                        }
+                    }
+                } catch {
+                    job.failed += 1;
+                } finally {
+                    job.done += 1;
+                }
+                // Let the view repaint between songs; model runs are synchronous in Rust.
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+        } finally {
+            job.running = false;
+            job.current = null;
+            const summary = job.cancelled
+                ? `Análisis detenido: ${job.done}/${job.total} canciones`
+                : `Análisis terminado: ${job.done}/${job.total}, ${job.failed} fallos, ${job.skipped} omitidas`;
+            this.showToast(summary);
+            void this.refreshLocalAlignStatus();
+        }
+    }
+
+    cancelLibrarySync(): void {
+        if (this.syncJob?.running) this.syncJob.cancelled = true;
     }
 
     async fetchArtistInfo(artistName: string, force = false): Promise<void> {
@@ -3072,6 +3531,7 @@ class AppStore {
         try {
             if (this.syncServer.running) {
                 await stopLanSyncServerCmd();
+                this.settings.syncEnabled = false;
                 this.syncServer = {
                     running: false,
                     url: null,
@@ -3079,13 +3539,19 @@ class AppStore {
                     qrSvg: null,
                     profile,
                     trackCount: 0,
+                    port: 0,
                 };
                 this.showToast('Servidor LAN detenido');
             } else {
                 this.syncServer = await startLanSyncServerCmd(profile);
+                this.settings.syncEnabled = true;
+                this.settings.syncProfile = profile;
+                if (this.syncServer.token) this.settings.syncToken = this.syncServer.token;
+                if (this.syncServer.port) this.settings.syncPort = this.syncServer.port;
                 this.showToast('Servidor LAN activo');
             }
         } catch (err) {
+            this.settings.syncEnabled = false;
             const msg = err instanceof Error ? err.message : String(err);
             this.syncServerError = msg || 'No se pudo cambiar el estado del servidor LAN';
             this.showToast(this.syncServerError);
@@ -3098,6 +3564,7 @@ class AppStore {
         if (this.syncServer.profile === profile) return;
         if (!this.syncServer.running) {
             this.syncServer = { ...this.syncServer, profile };
+            void this.updateSettings({ syncProfile: profile });
             return;
         }
         if (this.syncServerBusy) return;
@@ -3106,6 +3573,9 @@ class AppStore {
         try {
             await stopLanSyncServerCmd();
             this.syncServer = await startLanSyncServerCmd(profile);
+            this.settings.syncProfile = profile;
+            if (this.syncServer.token) this.settings.syncToken = this.syncServer.token;
+            if (this.syncServer.port) this.settings.syncPort = this.syncServer.port;
             this.showToast('Perfil de sincronización actualizado');
         } catch (err) {
             try {
@@ -3124,6 +3594,19 @@ class AppStore {
             this.showToast(this.syncServerError);
         } finally {
             this.syncServerBusy = false;
+        }
+    }
+
+    async discoverLanSyncServers(): Promise<void> {
+        if (this.discoveringSyncServers) return;
+        this.discoveringSyncServers = true;
+        try {
+            this.discoveredSyncServers = await discoverLanSyncServersCmd();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.showToast(msg || 'No se pudo buscar PCs en la red');
+        } finally {
+            this.discoveringSyncServers = false;
         }
     }
 
@@ -3155,6 +3638,11 @@ class AppStore {
         try {
             const result = await startLanSyncClientCmd(cleanUrl, cleanToken, targetDir ?? null);
             this.syncResult = result;
+            try {
+                this.savedSyncPairing = await saveSyncPairingCmd(cleanUrl, cleanToken);
+            } catch {
+                // The sync succeeded; remembering the pairing is best-effort.
+            }
             this.syncProgress = {
                 ...this.syncProgress,
                 running: false,
@@ -3200,6 +3688,27 @@ class AppStore {
         } catch {
             // Backend may have already finished or cancelled
         }
+    }
+
+    async loadSyncPairing(): Promise<SyncPairing | null> {
+        if (this.syncPairingLoaded) return this.savedSyncPairing;
+        this.syncPairingLoaded = true;
+        try {
+            this.savedSyncPairing = await loadSyncPairingCmd();
+        } catch {
+            this.savedSyncPairing = null;
+        }
+        return this.savedSyncPairing;
+    }
+
+    async forgetSyncPairing(): Promise<void> {
+        try {
+            await forgetSyncPairingCmd();
+        } catch {
+            // Best effort; the in-memory pairing is dropped either way.
+        }
+        this.savedSyncPairing = null;
+        this.syncPairingLoaded = true;
     }
 
     // --- Settings ---

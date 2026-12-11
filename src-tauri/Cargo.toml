@@ -18,11 +18,14 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["protocol-asset", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-barcode-scanner = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "io-util", "time", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "io-util", "fs", "time", "process"] }
 sha2 = "0.10"
+getrandom = "0.3"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+mdns-sd = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
 lofty = "0.22"
 symphonia = { version = "0.5", features = ["all"] }
@@ -41,6 +44,11 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 souvlaki = "0.8"
 discord-rich-presence = "1.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 cpal = { version = "0.15", features = ["oboe-shared-stdcxx"] }

@@ -44,20 +44,22 @@ interface ThemePreset {
 }
 
 const CLASSIC_LIGHT_SURFACES: ThemeSurfacePalette = {
-    bgPrimary: '#f7f7f8',
-    bgSidePane: '#f0f0f2',
-    bgHeader: '#fcfcfd',
-    bgFooter: '#fcfcfd',
-    bgElevated: '#fdfdfe',
-    bgInput: '#efefef',
-    bgCover: '#e6e6ea',
-    bgHover: 'rgba(0, 0, 0, 0.042)',
-    bgActive: 'rgba(0, 0, 0, 0.082)',
+    // White cards on a cooler, slightly deeper canvas: with every layer at
+    // #f7f7f8-ish the light theme lost its depth and read as one flat sheet.
+    bgPrimary: '#f4f4f6',
+    bgSidePane: '#ececef',
+    bgHeader: '#fbfbfc',
+    bgFooter: '#fbfbfc',
+    bgElevated: '#ffffff',
+    bgInput: '#ebebee',
+    bgCover: '#e3e3e8',
+    bgHover: 'rgba(0, 0, 0, 0.045)',
+    bgActive: 'rgba(0, 0, 0, 0.085)',
     textPrimary: '#18181b',
     textSecondary: 'rgba(24, 24, 27, 0.72)',
-    textMuted: 'rgba(24, 24, 27, 0.61)',
-    borderSubtle: 'rgba(0, 0, 0, 0.065)',
-    borderStrong: 'rgba(0, 0, 0, 0.13)',
+    textMuted: 'rgba(24, 24, 27, 0.60)',
+    borderSubtle: 'rgba(0, 0, 0, 0.08)',
+    borderStrong: 'rgba(0, 0, 0, 0.15)',
 };
 
 export const THEME_PRESETS: readonly ThemePreset[] = [

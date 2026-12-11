@@ -138,6 +138,7 @@ struct SharedEqConfig {
     bass_gain_db: f32,
     bass_frequency_hz: f32,
     balance: f32,
+    loudness: bool,
 }
 
 /// Lock-free shared state accessed by the real-time `cpal` callback and the engine.
@@ -163,6 +164,7 @@ struct SharedAudio {
     eq_bass_gain_bits: AtomicU32,
     eq_bass_frequency_bits: AtomicU32,
     eq_balance_bits: AtomicU32,
+    eq_loudness: AtomicBool,
     eq_generation: AtomicU64,
     eq_reset_generation: AtomicU64,
     crossfade_seconds: AtomicU32,
@@ -201,6 +203,7 @@ impl SharedAudio {
             eq_bass_gain_bits: AtomicU32::new(0.0_f32.to_bits()),
             eq_bass_frequency_bits: AtomicU32::new(105.0_f32.to_bits()),
             eq_balance_bits: AtomicU32::new(0.0_f32.to_bits()),
+            eq_loudness: AtomicBool::new(true),
             eq_generation: AtomicU64::new(0),
             eq_reset_generation: AtomicU64::new(0),
             crossfade_seconds: AtomicU32::new(0),
@@ -300,6 +303,7 @@ impl SharedAudio {
             .store(eq.bass_frequency_hz.to_bits(), Ordering::Relaxed);
         self.eq_balance_bits
             .store(eq.balance.to_bits(), Ordering::Relaxed);
+        self.eq_loudness.store(eq.loudness, Ordering::Relaxed);
         self.eq_generation.fetch_add(1, Ordering::Release);
     }
 
@@ -331,6 +335,7 @@ impl SharedAudio {
             bass_gain_db: f32::from_bits(self.eq_bass_gain_bits.load(Ordering::Relaxed)),
             bass_frequency_hz: f32::from_bits(self.eq_bass_frequency_bits.load(Ordering::Relaxed)),
             balance: f32::from_bits(self.eq_balance_bits.load(Ordering::Relaxed)),
+            loudness: self.eq_loudness.load(Ordering::Relaxed),
         }
     }
 
@@ -809,13 +814,12 @@ fn fill_audio_callback<T>(
             eq.set_preamp_db(config.preamp_db);
             eq.set_bass(config.bass_gain_db, config.bass_frequency_hz);
             eq.set_balance(config.balance);
+            eq.set_loudness_enabled(config.loudness);
             *eq_gen = latest_gen;
         }
     }
 
-    let gain = if shared.is_muted.load(Ordering::Acquire) {
-        0.0_f32
-    } else {
+    let volume = {
         let raw = f32::from_bits(shared.volume_bits.load(Ordering::Acquire));
         if raw.is_finite() {
             raw.clamp(0.0, 1.0)
@@ -823,6 +827,14 @@ fn fill_audio_callback<T>(
             0.0
         }
     };
+    let muted = shared.is_muted.load(Ordering::Acquire);
+    let gain = if muted { 0.0_f32 } else { volume };
+    // Muting drives the slider to 0, whose loudness target is the maximum boost.
+    // Freeze the shelves while muted so unmuting resumes the previous tint
+    // instead of ramping 12 dB down over audible buffers.
+    if !muted {
+        eq.set_loudness_volume(volume);
+    }
 
     let ch = channels.max(1);
     let max_chunk = (512 / ch).max(1) * ch;
@@ -861,7 +873,9 @@ fn fill_audio_callback<T>(
         total_frames_popped += frames_popped as u64;
 
         if frames_popped > 0 {
-            eq.process_interleaved(&mut scratch[..frames_popped * ch], ch);
+            // Linear output: EQ boosts keep their headroom, and the limiter runs
+            // after the master volume so attenuation can absorb them.
+            eq.process_interleaved_linear(&mut scratch[..frames_popped * ch], ch);
         }
 
         for f in 0..frames_popped {
@@ -871,12 +885,11 @@ fn fill_audio_callback<T>(
             let mut right_s = 0.0_f32;
             for c in 0..ch {
                 let raw = scratch[base + c];
-                let bounded = if raw.is_finite() {
-                    raw.clamp(-1.0, 1.0)
+                let s = if raw.is_finite() {
+                    soft_clip(raw as f64 * gain as f64)
                 } else {
                     0.0
                 };
-                let s = (bounded * gain).clamp(-1.0, 1.0);
                 if c == 0 {
                     left_s = s;
                 } else if c == 1 {
@@ -2658,12 +2671,16 @@ mod tests {
             &mut eq_gen,
             &mut eq_reset_gen,
         );
-        for &s in &out {
-            assert!(
-                s.is_finite() && s.abs() <= volume + 1e-6,
-                "EQ + volume=0.25 sample {s} exceeded master volume {volume}"
-            );
-        }
+        // EQ boosts now keep their headroom and are limited after the volume
+        // stage, so they may exceed the nominal volume but never full scale.
+        assert!(
+            out.iter().all(|s| s.is_finite() && s.abs() <= 1.0),
+            "EQ + volume=0.25 output must stay finite and limited"
+        );
+        assert!(
+            out.iter().any(|s| s.abs() > volume),
+            "EQ boost should use headroom above the nominal volume"
+        );
 
         shared.set_volume(1.0);
         shared.pcm_ring.push_slice(&sine, 2);
@@ -2915,6 +2932,130 @@ mod tests {
         );
 
         let _ = fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn callback_applies_loudness_compensation_at_low_volume() {
+        fn render(loudness: bool) -> Vec<f32> {
+            let shared = SharedAudio::new();
+            let mut eq = TenBandEq::new(48_000);
+            let mut eq_gen = 0u64;
+            let mut eq_reset_gen = 0u64;
+            shared.set_volume(0.05);
+            shared.apply_equalizer(&EqSettings {
+                loudness,
+                ..EqSettings::default()
+            });
+            shared.is_playing.store(true, Ordering::Release);
+
+            // The shelves move 0.5 dB per callback; prime them to the target.
+            let silence = vec![0.0_f32; 512];
+            let mut prime = vec![0.0_f32; 512];
+            for _ in 0..40 {
+                shared.pcm_ring.push_slice(&silence, 2);
+                fill_audio_callback(
+                    &mut prime,
+                    &shared,
+                    2,
+                    &mut eq,
+                    &mut eq_gen,
+                    &mut eq_reset_gen,
+                );
+            }
+
+            let tone: Vec<f32> = (0..8192)
+                .map(|i| 0.1 * (2.0 * PI * 90.0 * (i / 2) as f32 / 48_000.0).sin())
+                .collect();
+            shared.pcm_ring.push_slice(&tone, 2);
+            let mut out = vec![0.0_f32; 8192];
+            fill_audio_callback(
+                &mut out,
+                &shared,
+                2,
+                &mut eq,
+                &mut eq_gen,
+                &mut eq_reset_gen,
+            );
+            out
+        }
+
+        let with_loudness = render(true);
+        let flat = render(false);
+        let tail = |v: &[f32]| -> f32 {
+            let sum_sq: f64 = v[v.len() / 2..].iter().map(|&s| (s as f64).powi(2)).sum();
+            (sum_sq / (v.len() / 2) as f64).sqrt() as f32
+        };
+        let ratio = tail(&with_loudness) / tail(&flat);
+        assert!(
+            ratio > 1.6,
+            "callback loudness at 5% volume should lift 90 Hz, got {ratio:.2}x"
+        );
+    }
+
+    #[test]
+    fn callback_freezes_loudness_while_muted() {
+        let shared = SharedAudio::new();
+        let mut eq = TenBandEq::new(48_000);
+        let mut eq_gen = 0u64;
+        let mut eq_reset_gen = 0u64;
+        shared.set_volume(0.75);
+        shared.apply_equalizer(&EqSettings::default());
+        shared.is_playing.store(true, Ordering::Release);
+
+        let silence = vec![0.0_f32; 512];
+        let mut scratch = vec![0.0_f32; 512];
+        for _ in 0..40 {
+            shared.pcm_ring.push_slice(&silence, 2);
+            fill_audio_callback(
+                &mut scratch,
+                &shared,
+                2,
+                &mut eq,
+                &mut eq_gen,
+                &mut eq_reset_gen,
+            );
+        }
+
+        // Muting drives the slider to 0, whose loudness target is the maximum
+        // boost; the shelves must hold the pre-mute setting instead.
+        shared.set_volume(0.0);
+        shared.is_muted.store(true, Ordering::Release);
+        for _ in 0..40 {
+            shared.pcm_ring.push_slice(&silence, 2);
+            fill_audio_callback(
+                &mut scratch,
+                &shared,
+                2,
+                &mut eq,
+                &mut eq_gen,
+                &mut eq_reset_gen,
+            );
+        }
+
+        shared.set_volume(0.75);
+        shared.is_muted.store(false, Ordering::Release);
+        let tone: Vec<f32> = (0..8192)
+            .map(|i| 0.1 * (2.0 * PI * 90.0 * (i / 2) as f32 / 48_000.0).sin())
+            .collect();
+        shared.pcm_ring.push_slice(&tone, 2);
+        let mut out = vec![0.0_f32; 8192];
+        fill_audio_callback(
+            &mut out,
+            &shared,
+            2,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
+
+        let sum_sq: f64 = out.iter().map(|&s| (s as f64).powi(2)).sum();
+        let rms = (sum_sq / out.len() as f64).sqrt() as f32;
+        let expected = 0.1 * 0.75 / 2.0_f32.sqrt();
+        let ratio = rms / expected;
+        assert!(
+            ratio < 1.2,
+            "unmuting must not swing the timbre, got {ratio:.2}x"
+        );
     }
 
     #[test]

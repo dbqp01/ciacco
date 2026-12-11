@@ -44,10 +44,12 @@
         text-align: center;
     }
 
+    /* The first-run moment gets one small ceremony; it may replay per visit. */
     .empty-icon {
         display: grid;
         place-items: center;
         color: var(--text-muted);
+        animation: dp-cover-fade var(--dur-med) var(--ease-out-quart) both;
     }
 
     .empty-title {
@@ -55,6 +57,7 @@
         font-weight: 600;
         color: var(--text-primary);
         text-wrap: balance;
+        animation: dp-view-enter var(--dur-med) var(--ease-out-quart) 40ms both;
     }
 
     .empty-desc {
@@ -62,10 +65,12 @@
         font-size: 12.5px;
         color: var(--text-secondary);
         text-wrap: pretty;
+        animation: dp-view-enter var(--dur-med) var(--ease-out-quart) 70ms both;
     }
 
     .empty-cta {
         margin-top: 6px;
+        animation: dp-view-enter var(--dur-med) var(--ease-out-quart) 100ms both;
         display: inline-flex;
         align-items: center;
         gap: 6px;

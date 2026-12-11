@@ -537,7 +537,8 @@
                     <ArrowLeft size={20} />
                 </button>
 
-                <div class="hero-portrait">
+                {#key selectedArtist ?? ''}
+                <div class="hero-portrait dp-cover-crossfade">
                     {#if heroImage && !failedSrcs.has(heroImage)}
                         <img
                             class="hero-photo"
@@ -566,7 +567,7 @@
                     {/if}
                 </div>
 
-                <div class="hero-text">
+                <div class="hero-text dp-view-enter">
                     <h2 class="hero-name">{selectedArtist ?? 'Todos los artistas'}</h2>
                     <div class="hero-meta tabular-num">
                         {#if selectedArtist}
@@ -605,6 +606,7 @@
                         </div>
                     {/if}
                 </div>
+                {/key}
             </header>
 
             {#if selectedArtist && albumSplit.main.length > 0}
@@ -1263,6 +1265,11 @@
         .artists-view:not(.mobile-detail) .detail,
         .artists-view.mobile-detail .browse {
             display: none;
+        }
+
+        /* The revealed pane enters; back stays instant. */
+        .artists-view.mobile-detail .detail {
+            animation: dp-view-enter 210ms var(--ease-out-quart) both;
         }
 
         .browse {

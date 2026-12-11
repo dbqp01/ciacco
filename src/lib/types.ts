@@ -11,6 +11,7 @@ export type NavSection =
     | 'genres'
     | 'folders'
     | 'playlists'
+    | 'sync'
     | 'now-playing'
     | 'settings';
 
@@ -52,6 +53,7 @@ export interface EqSettings {
     bassGainDb: number; // -12..12 dB low shelf
     bassFrequencyHz: number; // 40..250 Hz
     balance: number; // -1 (left) .. 1 (right)
+    loudness: boolean; // volume-dependent low/high shelves
 }
 
 export interface Track {
@@ -205,6 +207,35 @@ export interface LyricsResult {
     isSynced: boolean;
     lines: LyricsLine[];
     savedLrcPath: string | null;
+    /** True when lines carry real word-level timings (A2 tags or local AI alignment). */
+    hasWordTiming?: boolean;
+    /** Share of reference words the local model could anchor (0..1). */
+    alignmentQuality?: number | null;
+    /** The local model wrote the lyrics itself (no reference text existed). */
+    createdLyrics?: boolean;
+    /** Engine the Smart plan actually ran. */
+    usedPlan?: LocalSyncPlan | null;
+}
+
+export type LocalSyncPlan = 'lite' | 'basic' | 'medium' | 'auto';
+
+export interface LocalAlignStatus {
+    supported: boolean;
+    ready: boolean;
+    /** idle | downloading | extracting | ready | error | unavailable */
+    state: string;
+    downloadedBytes: number;
+    totalBytes: number;
+    freeDiskBytes: number;
+    error: string | null;
+    /** Dedicated GPU found through DXGI, if any. */
+    gpuName: string | null;
+    gpuVramBytes: number;
+    /** NVIDIA GPU able to run the bundled CUDA Whisper build. */
+    gpuCuda: boolean;
+    mediumSupported: boolean;
+    /** cuda | cpu — runtime Whisper will use with the active plan. */
+    whisperBackend: 'cuda' | 'cpu';
 }
 
 export interface SimilarArtist {
@@ -252,6 +283,19 @@ export interface SyncServerInfo {
     qrSvg: string | null;
     profile: SyncProfile;
     trackCount: number;
+    port: number;
+}
+
+export interface SyncPairing {
+    url: string;
+    token: string;
+}
+
+export interface DiscoveredSyncServer {
+    name: string;
+    url: string;
+    token: string;
+    version: number;
 }
 
 export type SyncStage =
@@ -286,6 +330,8 @@ export interface SyncResult {
 export interface AppSettings {
     theme: 'dark' | 'light' | 'system';
     accentColor: string;
+    /** Accent used while following the cover when it yields no usable color. */
+    fallbackAccentColor: string;
     followAlbumCoverColor: boolean;
     volume: number;
     enableDiscordRichPresence: boolean;
@@ -296,6 +342,10 @@ export interface AppSettings {
     discordIdlePresence: boolean;
     downloadLyricsOnline: boolean;
     saveLyricsToLrc: boolean;
+    /** Active on-device level: Lite aligns existing lyrics; Turbo and Studio can also create them. */
+    localSyncPlan: LocalSyncPlan;
+    /** Second unconstrained pass when the first one anchored too few words. */
+    localLyricsRepair: boolean;
     downloadArtistInformation: boolean;
     gaplessPlayback: boolean;
     equalizer?: EqSettings;
@@ -305,4 +355,11 @@ export interface AppSettings {
     autoCheckUpdates?: boolean;
     /** Nombre del dispositivo de salida; null sigue el predeterminado del sistema. */
     outputDevice?: string | null;
+    /** Mantiene el servidor LAN encendido entre reinicios (solo Desktop). */
+    syncEnabled?: boolean;
+    syncProfile?: SyncProfile;
+    syncPort?: number;
+    syncToken?: string;
+    /** Completed onboarding version; 0 shows the first-run tour. */
+    onboardingVersion: number;
 }

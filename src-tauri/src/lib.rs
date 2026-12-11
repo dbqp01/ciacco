@@ -102,10 +102,13 @@ pub fn app_data_dir_cached() -> Option<&'static PathBuf> {
 use crate::audio::AudioEngine;
 use crate::db::{Database, Indexer};
 use crate::integrations::Integrations;
+#[cfg(target_os = "windows")]
+use crate::models::LyricsSource;
 use crate::models::{
     AppSettings, ArtistInfo, AutoEqModel, AutoEqProfile, CustomPlaylist, DirectoryEntry,
-    DirectoryListing, EqSettings, Folder, LibrarySnapshot, LyricsResult, PlaybackProgress,
-    PlaybackState, Playlist, SyncProfile, SyncResult, SyncServerInfo, Track,
+    DirectoryListing, EqSettings, Folder, LibrarySnapshot, LocalAlignStatus, LocalSyncPlan,
+    LyricsLine, LyricsResult, PlaybackProgress, PlaybackState, Playlist, SyncProfile, SyncResult,
+    SyncServerInfo, Track,
 };
 use crate::sync::SyncManager;
 
@@ -462,6 +465,221 @@ async fn get_lyrics(
         .map_err(|e| e.to_string())
 }
 
+/// Downloads/installs the on-device engines the plan needs and reports their
+/// state. No Python or external tools: the app fetches the verified runtimes.
+#[tauri::command]
+fn local_align_status(plan: LocalSyncPlan) -> Result<LocalAlignStatus, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let app_data =
+            app_data_dir_cached().ok_or("App data directory is not available".to_string())?;
+        Ok(crate::integrations::local_align::status(app_data, plan))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = plan;
+        Ok(LocalAlignStatus {
+            supported: false,
+            state: "unavailable".to_string(),
+            ..LocalAlignStatus::default()
+        })
+    }
+}
+
+#[tauri::command]
+async fn prepare_local_align(plan: LocalSyncPlan) -> Result<LocalAlignStatus, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let app_data =
+            app_data_dir_cached().ok_or("App data directory is not available".to_string())?;
+        crate::integrations::local_align::prepare_runtime(app_data, plan).await
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = plan;
+        Err("El motor de letras local solo está disponible en Windows por ahora".to_string())
+    }
+}
+
+#[tauri::command]
+fn cancel_local_align_download() {
+    #[cfg(target_os = "windows")]
+    crate::integrations::local_align::request_cancel();
+}
+
+#[tauri::command]
+async fn remove_local_align_model() -> Result<LocalAlignStatus, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let app_data =
+            app_data_dir_cached().ok_or("App data directory is not available".to_string())?;
+        crate::integrations::local_align::remove_runtime(app_data).await
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("El motor de letras local solo está disponible en Windows por ahora".to_string())
+    }
+}
+
+/// Runs one engine end to end: download what it needs, then align off the
+/// async runtime. Auto never reaches here (the command picks the tier).
+#[cfg(target_os = "windows")]
+async fn run_local_plan(
+    app_data: &Path,
+    track: &Track,
+    reference: &str,
+    timed_lines: &[LyricsLine],
+    root: &Path,
+    plan: LocalSyncPlan,
+    repair: bool,
+) -> Result<crate::integrations::local_align::AlignOutput, String> {
+    // Whisper only writes the lyric when none exists (Turbo turbo, Studio
+    // large-v3). An existing LRC is aligned by wav2vec2 alone, at every level.
+    let wants_whisper = plan != LocalSyncPlan::Lite && reference.trim().is_empty();
+    let whisper = if wants_whisper {
+        Some(crate::integrations::local_align::ensure_whisper(app_data, plan).await?)
+    } else {
+        None
+    };
+    let track = track.clone();
+    let reference = reference.to_string();
+    let timed_lines = timed_lines.to_vec();
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        crate::integrations::local_align::align_track(
+            &track,
+            &reference,
+            &timed_lines,
+            &root,
+            whisper.as_deref(),
+            plan,
+            repair,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Adds word-level timings with the on-device models and returns the same
+/// enhanced-LRC shape as `get_lyrics`, saving a sidecar unless the user owns one.
+/// Plans `basic`/`auto` can also create the lyric (Whisper) when `lyrics_text`
+/// is empty. With a reference, every level just runs wav2vec2; Auto uses Lite.
+/// Without one, Auto goes straight to Studio when the GPU supports it and
+/// falls back to Turbo.
+#[tauri::command]
+async fn align_lyrics_local(
+    state: State<'_, AppState>,
+    track: Track,
+    lyrics_text: String,
+    lyrics_lines: Vec<LyricsLine>,
+    save_lrc: bool,
+    plan: LocalSyncPlan,
+    repair: bool,
+) -> Result<LyricsResult, String> {
+    ensure_library_path(&state, &track.path)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let app_data =
+            app_data_dir_cached().ok_or("App data directory is not available".to_string())?;
+        let _analysis = crate::integrations::local_align::begin_analysis();
+        let _slot = crate::integrations::local_align::lock_alignment().await;
+        let root = crate::integrations::local_align::ensure_runtime(app_data).await?;
+        // Auto always repairs: the extra wav2vec2 pass is cheap and gives the
+        // upgrade check a real coverage number.
+        let repair = repair || plan == LocalSyncPlan::Auto;
+        let (used_plan, output) = if plan == LocalSyncPlan::Auto {
+            if lyrics_text.trim().is_empty() {
+                // No reference: the lyric has to be written, and large-v3 makes
+                // the fewest text mistakes. No supported GPU → Turbo.
+                match run_local_plan(
+                    app_data,
+                    &track,
+                    "",
+                    &[],
+                    &root,
+                    LocalSyncPlan::Medium,
+                    true,
+                )
+                .await
+                {
+                    Ok(output) => (LocalSyncPlan::Medium, output),
+                    Err(_) => (
+                        LocalSyncPlan::Basic,
+                        run_local_plan(
+                            app_data,
+                            &track,
+                            "",
+                            &[],
+                            &root,
+                            LocalSyncPlan::Basic,
+                            true,
+                        )
+                        .await?,
+                    ),
+                }
+            } else {
+                // Existing LRC: every level uses the same wav2vec2 aligner, so
+                // Smart runs it once and never loads Whisper.
+                let output = run_local_plan(
+                    app_data,
+                    &track,
+                    &lyrics_text,
+                    &lyrics_lines,
+                    &root,
+                    LocalSyncPlan::Lite,
+                    true,
+                )
+                .await?;
+                (LocalSyncPlan::Lite, output)
+            }
+        } else {
+            (
+                plan,
+                run_local_plan(
+                    app_data,
+                    &track,
+                    &lyrics_text,
+                    &lyrics_lines,
+                    &root,
+                    plan,
+                    repair,
+                )
+                .await?,
+            )
+        };
+
+        let saved_lrc_path =
+            crate::integrations::lyrics::save_generated_lrc(&track, &output.lrc, save_lrc);
+        let lines = crate::integrations::lyrics::parse_lrc(&output.lrc);
+        let text = lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(LyricsResult {
+            source: LyricsSource::Lrc,
+            text,
+            is_synced: true,
+            lines,
+            saved_lrc_path,
+            has_word_timing: true,
+            alignment_quality: output.quality,
+            created_lyrics: output.created_lyrics,
+            used_plan: Some(used_plan),
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (track, lyrics_text, lyrics_lines, save_lrc, plan, repair);
+        Err("La alineación local solo está disponible en Windows por ahora".to_string())
+    }
+}
+
 #[tauri::command]
 async fn get_artist_info(
     state: State<'_, AppState>,
@@ -572,13 +790,75 @@ async fn start_lan_sync_server(
     state: State<'_, AppState>,
     profile: SyncProfile,
 ) -> Result<SyncServerInfo, String> {
-    state.sync.start_server(&state.db, profile).await
+    let (token, port) = {
+        let mut settings = state
+            .settings
+            .lock()
+            .map_err(|_| "Settings lock poisoned".to_string())?;
+        if settings.sync_token.trim().is_empty() {
+            settings.sync_token = crate::sync::server::generate_sync_token();
+        }
+        settings.sync_enabled = true;
+        settings.sync_profile = profile;
+        let token = settings.sync_token.clone();
+        let port = settings.sync_port;
+        state
+            .db
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        (token, port)
+    };
+    let info = state
+        .sync
+        .start_server(&state.db, profile, token, port)
+        .await?;
+    if info.port != 0 {
+        let mut settings = state
+            .settings
+            .lock()
+            .map_err(|_| "Settings lock poisoned".to_string())?;
+        if settings.sync_port != info.port {
+            settings.sync_port = info.port;
+            let _ = state.db.save_settings(&settings);
+        }
+    }
+    Ok(info)
 }
 
 #[tauri::command]
 async fn stop_lan_sync_server(state: State<'_, AppState>) -> Result<(), String> {
     state.sync.stop_server().await;
+    let mut settings = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    settings.sync_enabled = false;
+    state
+        .db
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[tauri::command]
+fn save_sync_pairing(
+    state: State<'_, AppState>,
+    url: String,
+    token: Option<String>,
+) -> Result<crate::sync::pairing_store::SyncPairing, String> {
+    crate::sync::pairing_store::save_pairing(&state.db, &url, token.as_deref())
+}
+
+#[tauri::command]
+fn load_sync_pairing(
+    state: State<'_, AppState>,
+) -> Result<Option<crate::sync::pairing_store::SyncPairing>, String> {
+    crate::sync::pairing_store::load_pairing(&state.db)
+}
+
+#[tauri::command]
+fn forget_sync_pairing(state: State<'_, AppState>) -> Result<(), String> {
+    crate::sync::pairing_store::forget_pairing(&state.db)
 }
 
 #[tauri::command]
@@ -614,6 +894,18 @@ fn cancel_lan_sync_client(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn discover_lan_sync_servers() -> Result<Vec<crate::models::DiscoveredSyncServer>, String> {
+    // Android drops inbound multicast without the Wi-Fi multicast lock.
+    #[cfg(target_os = "android")]
+    let _multicast_lock = crate::sync::discovery::AndroidMulticastLock::acquire();
+    tokio::task::spawn_blocking(|| {
+        crate::sync::discovery::discover(crate::sync::discovery::DISCOVERY_TIMEOUT)
+    })
+    .await
+    .map_err(|e| format!("Discovery task failed: {e}"))
+}
+
 // --- Settings & Window IPC commands ---
 
 #[tauri::command(async)]
@@ -639,6 +931,10 @@ fn update_settings(
         .settings
         .lock()
         .map_err(|_| "Settings lock poisoned".to_string())?;
+    // A stale client copy must not wipe the stable LAN sync token.
+    if settings.sync_token.trim().is_empty() {
+        settings.sync_token = guard.sync_token.clone();
+    }
     let volume_changed = (guard.volume - settings.volume).abs() > f32::EPSILON;
     let device_changed = guard.output_device != settings.output_device;
 
@@ -1092,9 +1388,15 @@ pub fn run() {
         show_main_window(app);
     }));
 
-    builder
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+
+    // Mobile-only: the phone scans the PC's pairing QR.
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+
+    builder
         .on_window_event(|window, event| {
             // Alt+F4 / taskbar "Cerrar ventana" also go to the tray instead of quitting.
             #[cfg(not(target_os = "android"))]
@@ -1175,6 +1477,47 @@ pub fn run() {
 
             app.manage(app_state);
 
+            // Desktop: bring the LAN server back up if the user left it enabled.
+            #[cfg(not(target_os = "android"))]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    let (enabled, profile, token, port) = {
+                        let settings = match state.settings.lock() {
+                            Ok(settings) => settings,
+                            Err(_) => return,
+                        };
+                        (
+                            settings.sync_enabled,
+                            settings.sync_profile,
+                            settings.sync_token.clone(),
+                            settings.sync_port,
+                        )
+                    };
+                    if !enabled {
+                        return;
+                    }
+                    let token = if token.trim().is_empty() {
+                        let generated = crate::sync::server::generate_sync_token();
+                        if let Ok(mut settings) = state.settings.lock() {
+                            settings.sync_token = generated.clone();
+                            let _ = state.db.save_settings(&settings);
+                        }
+                        generated
+                    } else {
+                        token
+                    };
+                    if let Err(err) = state
+                        .sync
+                        .start_server(&state.db, profile, token, port)
+                        .await
+                    {
+                        log::warn!("[SyncServer] Auto-start failed: {err}");
+                    }
+                });
+            }
+
             // A file path passed on the first launch (Windows/Linux file association).
             let initial_files = audio_file_args(
                 std::env::args_os()
@@ -1237,6 +1580,11 @@ pub fn run() {
             set_equalizer,
             list_output_devices,
             get_lyrics,
+            local_align_status,
+            prepare_local_align,
+            cancel_local_align_download,
+            remove_local_align_model,
+            align_lyrics_local,
             get_artist_info,
             search_autoeq_models,
             get_autoeq_profile,
@@ -1249,6 +1597,10 @@ pub fn run() {
             get_lan_sync_status,
             start_lan_sync_client,
             cancel_lan_sync_client,
+            discover_lan_sync_servers,
+            save_sync_pairing,
+            load_sync_pairing,
+            forget_sync_pairing,
             integrations::updater::check_for_updates,
             integrations::updater::install_update,
             get_settings,

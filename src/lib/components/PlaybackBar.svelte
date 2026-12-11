@@ -1,6 +1,8 @@
 <script lang="ts">
+    import { onDestroy } from 'svelte';
     import { Slider, Tooltip } from 'bits-ui';
     import {
+        Headphones,
         Heart,
         ListMusic,
         Repeat,
@@ -19,7 +21,9 @@
         formatCompactTrackTitle,
         formatDuration,
         formatTrackArtist,
+        resolveArtworkUrl,
     } from '../api';
+    import BlurredArt from './BlurredArt.svelte';
     import PlayGlyph from './PlayGlyph.svelte';
     import { appStore } from '../stores/app.svelte';
     import CoverArt from './CoverArt.svelte';
@@ -35,6 +39,7 @@
     let track = $derived(appStore.playback.currentTrack);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
     let volume = $derived(appStore.playback.volume);
+    let backdropUrl = $derived(resolveArtworkUrl(track?.artworkId ?? null));
     let progressRatio = $derived(
         appStore.playback.durationMs > 0
             ? Math.max(0, Math.min(1, appStore.playback.positionMs / appStore.playback.durationMs))
@@ -43,6 +48,51 @@
     let artistNames = $derived(
         track ? (track.artists.length > 0 ? track.artists : track.albumArtists) : [],
     );
+    // Amplified playback RMS for the play button's live halo.
+    let playEnergy = $derived.by(() => {
+        if (!isPlaying) return 0;
+        const level = appStore.playback.level;
+        return Number.isFinite(level) ? Math.max(0, Math.min(1, level * 2.6)) : 0;
+    });
+
+    // Wheel over the volume cluster nudges the volume; small deltas accumulate so
+    // trackpads move smoothly and a mouse notch moves ~5%. Shift = fine step.
+    let volumeWheelAccum = 0;
+    let volumePersistTimer: ReturnType<typeof setTimeout> | undefined;
+    let volumeBadgeTimer: ReturnType<typeof setTimeout> | undefined;
+    let volumeBadgeVisible = $state(false);
+
+    function onVolumeWheel(e: WheelEvent) {
+        if (e.ctrlKey || e.metaKey) return; // trackpad pinch-zoom
+        // Windows WebView2 turns Shift+wheel into a horizontal delta.
+        const raw = e.deltaY !== 0 ? e.deltaY : e.shiftKey ? e.deltaX : 0;
+        const pixels = raw * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1);
+        if (pixels === 0) return;
+        e.preventDefault();
+
+        if (volumeWheelAccum !== 0 && Math.sign(pixels) !== Math.sign(volumeWheelAccum)) {
+            volumeWheelAccum = 0;
+        }
+        volumeWheelAccum += pixels;
+        const notches = Math.trunc(volumeWheelAccum / 50);
+        if (notches === 0) return;
+        volumeWheelAccum -= notches * 50;
+
+        const step = (e.shiftKey ? 0.005 : 0.025) * notches;
+        appStore.setVolumeLive(appStore.playback.volume - step);
+
+        volumeBadgeVisible = true;
+        clearTimeout(volumeBadgeTimer);
+        volumeBadgeTimer = setTimeout(() => (volumeBadgeVisible = false), 900);
+
+        clearTimeout(volumePersistTimer);
+        volumePersistTimer = setTimeout(() => void appStore.setVolume(appStore.playback.volume), 300);
+    }
+
+    onDestroy(() => {
+        clearTimeout(volumePersistTimer);
+        clearTimeout(volumeBadgeTimer);
+    });
 </script>
 
 <footer
@@ -52,6 +102,11 @@
     class:mode-np={mode === 'now-playing'}
     class:has-track={Boolean(track)}
 >
+    {#if mode === 'collection' && backdropUrl}
+        <div class="pane-art" aria-hidden="true">
+            <BlurredArt src={backdropUrl} class="pane-art-blur" />
+        </div>
+    {/if}
     {#if mode === 'collection' && track}
         <!-- Mobile floating mini bar (<= 768px only); hidden until something plays. -->
         <div class="mobile-mini-strip" class:playing={isPlaying}>
@@ -122,7 +177,8 @@
                         </div>
                     {/key}
                 </button>
-                <div class="track-meta">
+                {#key track.id}
+                <div class="track-meta meta-swap">
                     <button class="track-title truncate" onclick={() => appStore.openNowPlaying()}>
                         {track.title || track.fileName}
                     </button>
@@ -138,6 +194,7 @@
                         {/if}
                     </div>
                 </div>
+                {/key}
 
                 <Tooltip.Root>
                     <Tooltip.Trigger
@@ -201,6 +258,8 @@
 
                 <button
                     class="play-btn accent-transition"
+                    class:playing={isPlaying}
+                    style="--play-energy: {playEnergy.toFixed(3)};"
                     aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
                     disabled={!track}
                     onclick={() => void appStore.togglePlayPause()}
@@ -303,7 +362,25 @@
                 </Tooltip.Portal>
             </Tooltip.Root>
 
-            <div class="volume-wrap">
+            <div class="volume-wrap" onwheel={onVolumeWheel}>
+                <Tooltip.Root>
+                    <Tooltip.Trigger
+                        class="icon-btn {appStore.ambientMode ? 'active' : ''}"
+                        aria-label="Modo ambiente"
+                        aria-pressed={appStore.ambientMode}
+                        onclick={() => appStore.toggleAmbientMode()}
+                    >
+                        <Headphones size={17} />
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                        <Tooltip.Content class="ciacco-tooltip" side="top" sideOffset={8}>
+                            {appStore.ambientMode
+                                ? 'Salir del modo ambiente'
+                                : 'Modo ambiente: música de fondo'}
+                        </Tooltip.Content>
+                    </Tooltip.Portal>
+                </Tooltip.Root>
+
                 <Tooltip.Root>
                     <Tooltip.Trigger
                         class="icon-btn"
@@ -334,7 +411,7 @@
                     max={1}
                     step={0.01}
                     value={volume}
-                    onValueChange={(v) => appStore.setVolumeLive(v)}
+                    onValueChange={(v) => appStore.setVolumeFromSlider(v)}
                     onValueCommit={(v) => void appStore.setVolume(v)}
                 >
                     {#snippet children()}
@@ -344,6 +421,10 @@
                         <Slider.Thumb index={0} class="vol-thumb" aria-label="Volumen" />
                     {/snippet}
                 </Slider.Root>
+
+                {#if volumeBadgeVisible}
+                    <span class="vol-badge tabular-num" aria-hidden="true">{Math.round(volume * 100)}%</span>
+                {/if}
             </div>
         </div>
     </div>
@@ -354,9 +435,9 @@
         height: var(--footer-height);
         display: flex;
         flex-direction: column;
-        /* Glass over the live ambient bloom; the cover colour flows continuously behind the footer. */
+        /* Glass over the live ambient bloom; the cover colour flows continuously
+           behind the footer. No hairline: a line here would slice the screen. */
         background: color-mix(in srgb, var(--bg-footer) 56%, transparent);
-        border-top: 1px solid var(--border-subtle);
         flex-shrink: 0;
         position: relative;
         z-index: 30;
@@ -376,7 +457,36 @@
         }
     }
 
+    /* In Now Playing the footer sits inline on the view's own backdrop; any fill
+       or blur here would draw a glass card around the controls. */
+    .playback-pane.mode-np {
+        background: transparent;
+        backdrop-filter: none;
+    }
+
+    /* Blurred cover under the bar: a hint of the artwork, not a poster. */
+    .pane-art {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        pointer-events: none;
+    }
+
+    .pane-art :global(.pane-art-blur) {
+        --art-opacity: 0.24;
+        filter: blur(34px) saturate(1.15);
+        transform: scale(1.3);
+    }
+
+    @media (max-width: 768px) {
+        .pane-art {
+            display: none;
+        }
+    }
+
     .controls-row {
+        position: relative;
+        z-index: 1;
         flex: 1;
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(320px, 560px) minmax(0, 1fr);
@@ -434,6 +544,11 @@
         align-items: flex-start;
         min-width: 0;
         gap: 2px;
+    }
+
+    /* New track: the text rises with the cover crossfade instead of swapping hard. */
+    .meta-swap {
+        animation: dp-view-enter 210ms var(--ease-out-quart) both;
     }
 
     .track-title {
@@ -545,12 +660,61 @@
         border-radius: 50%;
         display: grid;
         place-items: center;
+        position: relative;
         background: var(--accent-color);
         color: var(--color-on-accent);
-        box-shadow: var(--shadow-sm);
+        /* Live halo: the glow swells with the track's RMS, like the wave. */
+        box-shadow:
+            0 0 0 1px color-mix(in srgb, var(--accent-color) 32%, transparent),
+            0 calc(4px + var(--play-energy, 0) * 10px) calc(18px + var(--play-energy, 0) * 30px)
+                color-mix(in srgb, var(--accent-color) 36%, transparent),
+            var(--shadow-sm);
         transition:
             background-color var(--dur-fast) var(--ease-out-quart),
-            transform var(--dur-fast) var(--ease-spring);
+            transform var(--dur-fast) var(--ease-spring),
+            box-shadow 120ms linear;
+    }
+
+    /* Light ground: tighten the halo so live energy reads as a shadow, not smoke. */
+    :global(:root[data-theme='light']) .play-btn {
+        box-shadow:
+            0 0 0 1px color-mix(in srgb, var(--accent-color) 32%, transparent),
+            0 calc(3px + var(--play-energy, 0) * 6px) calc(12px + var(--play-energy, 0) * 18px)
+                color-mix(in srgb, var(--accent-color) 24%, transparent),
+            var(--shadow-sm);
+    }
+
+    :global(:root[data-theme='light']) .play-btn.playing::after {
+        border-color: color-mix(in srgb, var(--accent-color) 42%, transparent);
+    }
+
+    .play-btn.playing::after {
+        content: '';
+        position: absolute;
+        inset: -1px;
+        border-radius: 50%;
+        border: 1.5px solid color-mix(in srgb, var(--accent-color) 60%, transparent);
+        pointer-events: none;
+        animation: play-ring 2.8s var(--ease-out-soft) infinite;
+    }
+
+    @keyframes play-ring {
+        0% {
+            transform: scale(1);
+            opacity: 0.7;
+        }
+        65%,
+        100% {
+            transform: scale(1.5);
+            opacity: 0;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .play-btn.playing::after {
+            animation: none;
+            opacity: 0;
+        }
     }
 
     @media (hover: hover) {
@@ -661,9 +825,28 @@
     }
 
     .volume-wrap {
+        position: relative;
         display: flex;
         align-items: center;
         gap: 6px;
+    }
+
+    .vol-badge {
+        position: absolute;
+        bottom: calc(100% + 10px);
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 4px 8px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        pointer-events: none;
+        color: var(--text-primary);
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-subtle);
+        box-shadow: var(--shadow-md);
     }
 
     .volume-wrap :global(.vol-slider-root) {
@@ -734,7 +917,6 @@
             height: var(--mobile-mini-bar-height);
             padding: 4px 10px 6px;
             background: transparent;
-            border-top: none;
         }
 
         .playback-pane.mode-collection .controls-row {
@@ -760,6 +942,8 @@
             background: var(--bg-primary);
             border: 1px solid var(--border-strong);
             box-shadow: var(--shadow-md);
+            /* The strip only mounts on the first play; it rises into place once. */
+            animation: dp-sheet-up 220ms var(--ease-out-quart) both;
         }
 
         .mini-bloom {
@@ -902,7 +1086,6 @@
             height: auto;
             padding: 4px 0 calc(8px + var(--safe-bottom));
             background: transparent;
-            border-top: 0;
         }
 
         .playback-pane.mode-np .controls-row {

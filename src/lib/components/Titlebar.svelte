@@ -1,5 +1,6 @@
 <script lang="ts">
     import {
+        Captions,
         Disc3,
         Folder,
         House,
@@ -20,7 +21,9 @@
         UserRound,
         X,
     } from 'lucide-svelte';
+    import { Tooltip } from 'bits-ui';
     import { onDestroy } from 'svelte';
+    import { MediaQuery } from 'svelte/reactivity';
     import {
         closeWindow,
         formatCompactTrackArtist,
@@ -47,6 +50,44 @@
     let localQuery = $state(appStore.searchQuery);
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
+    const compactRail = new MediaQuery('(max-width: 1000px)');
+
+    // One pill glides between nav items instead of the highlight teleporting.
+    let navListEl = $state<HTMLElement | null>(null);
+    let pillY = $state(0);
+    let pillH = $state(0);
+    let pillReady = $state(false);
+
+    $effect(() => {
+        void appStore.activeSection;
+        const nav = navListEl;
+        if (!nav) return;
+        const update = () => {
+            const el = nav.querySelector<HTMLElement>('.nav-item.active');
+            if (!el) {
+                pillReady = false;
+                return;
+            }
+            const navRect = nav.getBoundingClientRect();
+            const itemRect = el.getBoundingClientRect();
+            pillY = itemRect.top - navRect.top + nav.scrollTop;
+            pillH = itemRect.height;
+            pillReady = true;
+        };
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(nav);
+        return () => observer.disconnect();
+    });
+
+    // The rail brand comes alive with the music: the C turns into a record.
+    let brandPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
+    let brandEnergy = $derived.by(() => {
+        if (!brandPlaying) return 0;
+        const level = appStore.playback.level;
+        return Number.isFinite(level) ? Math.max(0, Math.min(1, level * 2.6)) : 0;
+    });
+
     let searchTerm = $derived(appStore.searchQuery.trim());
     let searchArtists = $derived(appStore.filteredArtists.slice(0, 10));
     let searchAlbums = $derived(appStore.filteredAlbums.slice(0, 10));
@@ -72,16 +113,27 @@
         if (list.length > 0) void appStore.playTracks(list, 0);
     }
 
-    const navTabs = [
-        { id: 'home', label: 'Inicio', icon: House },
-        { id: 'highlights', label: 'Destacados', icon: Sparkles },
-        { id: 'albums', label: 'Álbumes', icon: Disc3 },
-        { id: 'artists', label: 'Artistas', icon: UserRound },
-        { id: 'tracks', label: 'Canciones', icon: Music },
-        { id: 'genres', label: 'Géneros', icon: Tag },
-        { id: 'folders', label: 'Carpetas', icon: Folder },
-        { id: 'playlists', label: 'Listas', icon: ListMusic },
-    ] satisfies { id: NavSection; label: string; icon: unknown }[];
+    const navGroups = [
+        {
+            label: 'Explorar',
+            items: [
+                { id: 'home', label: 'Inicio', icon: House },
+                { id: 'highlights', label: 'Destacados', icon: Sparkles },
+            ],
+        },
+        {
+            label: 'Tu música',
+            items: [
+                { id: 'albums', label: 'Álbumes', icon: Disc3 },
+                { id: 'artists', label: 'Artistas', icon: UserRound },
+                { id: 'tracks', label: 'Canciones', icon: Music },
+                { id: 'genres', label: 'Géneros', icon: Tag },
+                { id: 'folders', label: 'Carpetas', icon: Folder },
+                { id: 'playlists', label: 'Listas', icon: ListMusic },
+                { id: 'sync', label: 'Letras', icon: Captions },
+            ],
+        },
+    ] satisfies { label: string; items: { id: NavSection; label: string; icon: unknown }[] }[];
 
     // searchOpen can be raised from outside the rail (Ctrl/Cmd+K in Now Playing / mini):
     // focus whichever search input is visible once the collection shell remounts.
@@ -119,6 +171,8 @@
     }
 
     function handleKeydown(e: KeyboardEvent) {
+        // The tour covers and inerts the shell; its shortcuts must not fire underneath.
+        if (appStore.settingsReady && appStore.settings.onboardingVersion === 0) return;
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
             e.preventDefault();
             // The rail search box is hidden at ≤1000px; the overlay bar is the visible input there.
@@ -140,9 +194,11 @@
 
 <!-- Desktop: a quiet left rail. Mobile: hidden; nav lives at the bottom, search is an overlay. -->
 <aside class="rail" aria-label="Biblioteca">
-    <div class="brand" data-tauri-drag-region>
-        <BrandMark size={22} class="brand-mark" />
-        <span class="brand-name" data-tauri-drag-region>Ciacco</span>
+    <div class="brand" data-tauri-drag-region role="img" aria-label="Ciacco">
+        <span class="brand-emblem" data-tauri-drag-region>
+            <BrandMark size={26} live={brandPlaying} level={brandEnergy} />
+        </span>
+        <span class="brand-name" data-tauri-drag-region aria-hidden="true">iacco</span>
     </div>
 
     <!-- Compact widths hide the search box, so the rail keeps a search entry point. -->
@@ -175,55 +231,81 @@
         {/if}
     </label>
 
-    <nav class="nav-list" aria-label="Secciones">
-        {#each navTabs as tab (tab.id)}
-            {@const active = appStore.activeSection === tab.id}
-            {@const Icon = tab.icon}
-            <button
-                class="nav-item"
-                class:active
-                aria-current={active ? 'page' : undefined}
-                title={tab.label}
-                onclick={() => appStore.setSection(tab.id)}
-            >
-                <Icon size={18} strokeWidth={active ? 2.2 : 1.8} />
-                <span class="nav-label">{tab.label}</span>
-            </button>
+    <nav class="nav-list" aria-label="Secciones" bind:this={navListEl}>
+        <span
+            class="nav-pill"
+            class:ready={pillReady}
+            style:transform="translateY({pillY}px)"
+            style:height="{pillH}px"
+            aria-hidden="true"
+        ></span>
+        {#each navGroups as group (group.label)}
+            <div class="nav-group">
+                <span class="nav-group-label">{group.label}</span>
+                {#each group.items as tab (tab.id)}
+                    {@const active = appStore.activeSection === tab.id}
+                    {@const Icon = tab.icon}
+                    <Tooltip.Root disabled={!compactRail.current}>
+                        <Tooltip.Trigger
+                            class="nav-item {active ? 'active' : ''}"
+                            aria-current={active ? 'page' : undefined}
+                            aria-label={tab.label}
+                            onclick={() => appStore.setSection(tab.id)}
+                        >
+                            <Icon size={18} strokeWidth={active ? 2.2 : 1.8} />
+                            <span class="nav-label">{tab.label}</span>
+                        </Tooltip.Trigger>
+                        <Tooltip.Portal>
+                            <Tooltip.Content class="ciacco-tooltip" side="right" sideOffset={10}>
+                                {tab.label}
+                            </Tooltip.Content>
+                        </Tooltip.Portal>
+                    </Tooltip.Root>
+                {/each}
+            </div>
         {/each}
     </nav>
 
-    <div class="rail-foot">
-        {#if !isAndroidUA}
-            <button
-                class="tool-btn"
-                aria-label="Minirreproductor"
-                title="Minirreproductor"
-                onclick={() => appStore.setMiniPlayerMode(true)}
-            >
-                <Minimize2 size={15} />
-            </button>
-            <button
-                class="tool-btn"
-                aria-label="Atajos de teclado"
-                title="Atajos de teclado (?)"
-                onclick={() => {
-                    appStore.shortcutsModalOpen = true;
-                }}
-            >
-                <Keyboard size={15} />
-            </button>
-        {/if}
+</aside>
+
+{#if !isAndroidUA}
+    <!-- Frameless window: a transparent drag strip and controls, no visible bar -->
+    <div class="drag-strip" data-tauri-drag-region></div>
+    <!-- Quiet utility cluster beside the caption buttons, out of the music's way. -->
+    <div class="win-tools">
+        <button
+            class="tool-btn"
+            aria-label="Minirreproductor"
+            title="Minirreproductor"
+            onclick={() => appStore.setMiniPlayerMode(true)}
+        >
+            <Minimize2 size={15} />
+        </button>
+        <button
+            class="tool-btn"
+            aria-label="Atajos de teclado"
+            title="Atajos de teclado (?)"
+            onclick={() => {
+                appStore.shortcutsModalOpen = true;
+            }}
+        >
+            <Keyboard size={15} />
+        </button>
         <button
             class="tool-btn"
             aria-label={appStore.effectiveTheme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
             title="Tema"
             onclick={() => appStore.toggleTheme()}
         >
-            {#if appStore.effectiveTheme === 'dark'}
-                <Sun size={15} />
-            {:else}
-                <Moon size={15} />
-            {/if}
+            {#key appStore.effectiveTheme}
+                <span class="tool-swap">
+                    {#if appStore.effectiveTheme === 'dark'}
+                        <Sun size={15} />
+                    {:else}
+                        <Moon size={15} />
+                    {/if}
+                </span>
+            {/key}
         </button>
         <button
             class="tool-btn"
@@ -235,11 +317,6 @@
             <Settings size={15} />
         </button>
     </div>
-</aside>
-
-{#if !isAndroidUA}
-    <!-- Frameless window: a transparent drag strip and controls, no visible bar -->
-    <div class="drag-strip" data-tauri-drag-region></div>
     <div class="win-controls">
         <button class="win-btn" aria-label="Minimizar" onclick={() => void minimizeWindow()}>
             <Minus size={14} />
@@ -470,23 +547,38 @@
         }
     }
 
-    .brand :global(.brand-mark) {
+    .brand {
+        height: 56px;
+        display: flex;
+        align-items: center;
+        gap: 0;
+        padding: 0 8px;
         flex-shrink: 0;
     }
 
-    .brand {
-        height: 52px;
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 0 10px;
-        color: var(--accent-text);
+    /* The mark is the capital C of the wordmark, not an icon beside it. */
+    .brand-emblem {
+        width: 30px;
+        height: 34px;
         flex-shrink: 0;
+        display: grid;
+        place-items: center;
+        color: var(--accent-text);
+        transition: transform 260ms var(--ease-spring);
+    }
+
+    .brand:hover .brand-emblem {
+        transform: rotate(-8deg) scale(1.08);
     }
 
     .brand-name {
-        font-size: 15px;
-        font-weight: 600;
+        /* The C's arc leaves ~20% air on the right of its box; pull the word back
+           so the lockup reads as one word instead of mark + label. */
+        margin-left: -4px;
+        font-size: 18px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        line-height: 1;
         color: var(--text-primary);
     }
 
@@ -558,14 +650,63 @@
     }
 
     .nav-list {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        min-height: 0;
+        overflow-y: auto;
+        padding-top: 2px;
+        scrollbar-width: none;
+    }
+
+    .nav-list::-webkit-scrollbar {
+        display: none;
+    }
+
+    /* Sliding highlight: the active state moves with the selection instead of
+       blinking between items. */
+    .nav-pill {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 0;
+        z-index: 0;
+        border-radius: var(--radius-md);
+        background: var(--accent-soft);
+        opacity: 0;
+        pointer-events: none;
+    }
+
+    .nav-pill.ready {
+        opacity: 1;
+        /* Rows share one height, so only the glide is animated: transform and
+           opacity, both compositor-friendly. */
+        transition:
+            transform 380ms var(--ease-out-quart),
+            opacity 160ms ease;
+    }
+
+    .nav-group {
         display: flex;
         flex-direction: column;
         gap: 2px;
-        min-height: 0;
-        overflow-y: auto;
     }
 
-    .nav-item {
+    .nav-group-label {
+        padding: 0 12px 4px;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: var(--text-muted);
+    }
+
+    /* The item is a Tooltip.Trigger component, so its classes live outside this
+       scope; the rail prefix keeps the rules contained. */
+    .rail :global(.nav-item) {
+        position: relative;
+        z-index: 1;
         display: flex;
         align-items: center;
         gap: 12px;
@@ -573,41 +714,61 @@
         padding: 0 12px;
         border-radius: var(--radius-md);
         font-size: 14px;
+        font-weight: 500;
         color: var(--text-secondary);
         text-align: left;
     }
 
-    .nav-item:hover {
+    .rail :global(.nav-item:hover) {
         color: var(--text-primary);
         background: var(--bg-hover);
     }
 
-    .nav-item.active {
+    .rail :global(.nav-item.active) {
         color: var(--text-primary);
         font-weight: 600;
-        background: var(--accent-soft);
     }
 
-    .nav-item.active :global(svg) {
+    .rail :global(.nav-item.active:hover) {
+        background: transparent;
+    }
+
+    .rail :global(.nav-item.active svg) {
         color: var(--accent-text);
     }
 
-    .rail-foot {
-        margin-top: auto;
+    /* Caption-style utility cluster: same strip height and ghost glyphs as the
+       window buttons, sitting just to their left. */
+    .win-tools {
+        position: fixed;
+        top: 0;
+        right: 138px;
         display: flex;
-        justify-content: space-between;
-        gap: 4px;
-        padding: 10px 2px 0;
-        border-top: 1px solid var(--border-subtle);
+        gap: 2px;
+        z-index: 45;
     }
 
     .tool-btn {
-        width: 36px;
-        height: 36px;
+        width: 40px;
+        height: var(--chrome-top);
         display: grid;
         place-items: center;
-        border-radius: var(--radius-md);
-        color: var(--text-secondary);
+        color: var(--text-muted);
+        border-radius: 0;
+        flex-shrink: 0;
+    }
+
+    .tool-swap {
+        display: grid;
+        place-items: center;
+        animation: tool-swap-in 180ms var(--ease-out-quart) both;
+    }
+
+    @keyframes tool-swap-in {
+        from {
+            opacity: 0;
+            transform: rotate(-90deg) scale(0.72);
+        }
     }
 
     .tool-btn:hover {
@@ -617,7 +778,6 @@
 
     .tool-btn.active {
         color: var(--accent-text);
-        background: var(--accent-soft);
     }
 
     .drag-strip {
@@ -688,21 +848,21 @@
         }
         .brand-name,
         .nav-label,
+        .nav-group-label,
         .search-box {
             display: none;
+        }
+        .nav-list {
+            gap: 10px;
         }
         .rail-search-btn {
             display: grid;
         }
-        .nav-item {
+        .rail :global(.nav-item) {
             width: 44px;
             height: 44px;
             justify-content: center;
             padding: 0;
-        }
-        .rail-foot {
-            flex-direction: column;
-            align-items: center;
         }
         .drag-strip {
             left: 64px;
@@ -776,8 +936,18 @@
     @media (max-width: 768px) {
         .rail,
         .drag-strip,
+        .win-tools,
         .win-controls {
             display: none;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .brand:hover .brand-emblem {
+            transform: none;
+        }
+        .nav-pill.ready {
+            transition: opacity 160ms ease;
         }
     }
 

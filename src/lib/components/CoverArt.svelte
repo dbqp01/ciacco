@@ -1,3 +1,9 @@
+<script module lang="ts">
+    // Reveal each artwork once per session: virtualized rows remount while
+    // scrolling, and the load fade must not replay on every remount.
+    const revealed = new Set<string>();
+</script>
+
 <script lang="ts">
     import { Disc3 } from 'lucide-svelte';
     import { resolveArtworkUrl } from '../api';
@@ -22,7 +28,10 @@
 
     // Track failed URL directly — zero $effect overhead per CoverArt instance
     let failedSrc = $state<string | null>(null);
+    let loadedSrc = $state<string | null>(null);
     let src = $derived(resolveArtworkUrl(artworkId));
+
+    let loaded = $derived(Boolean(src && (loadedSrc === src || revealed.has(src))));
 </script>
 
 <div
@@ -38,6 +47,11 @@
             loading="lazy"
             decoding="async"
             draggable="false"
+            class:loaded
+            onload={() => {
+                loadedSrc = src;
+                if (src) revealed.add(src);
+            }}
             onerror={() => {
                 failedSrc = src;
             }}
@@ -87,11 +101,19 @@
         box-shadow: var(--picture-shadow-lg);
     }
 
+    /* Covers surface instead of popping in; the veil keeps the tone close to
+       the old placeholder, so unloaded art never flashes bright. */
     img {
         width: 100%;
         height: 100%;
         object-fit: cover;
         display: block;
+        opacity: 0;
+        transition: opacity 200ms var(--ease-out-quart);
+    }
+
+    img.loaded {
+        opacity: 1;
     }
 
     .placeholder {

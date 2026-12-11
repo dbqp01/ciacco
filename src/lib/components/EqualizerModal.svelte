@@ -161,6 +161,10 @@
         void appStore.setEqualizer({ ...eq, autoEqEnabled: checked });
     }
 
+    function toggleLoudness(checked: boolean) {
+        void appStore.setEqualizer({ ...eq, loudness: checked });
+    }
+
     function clearAutoEq() {
         void appStore.setEqualizer({ ...eq, autoEq: null, autoEqEnabled: false });
     }
@@ -642,6 +646,26 @@
                                 />
                             {/snippet}
                         </Slider.Root>
+                    </div>
+                </div>
+
+                <div class="tone-row">
+                    <div class="tone-label">
+                        <span>Sonoridad</span>
+                        <span class="tone-value">Graves y agudos a bajo volumen</span>
+                    </div>
+                    <div class="tone-sliders">
+                        <label class="enable-toggle">
+                            <span>{eq.loudness ? 'Activa' : 'Inactiva'}</span>
+                            <Switch.Root
+                                class="dp-switch"
+                                checked={eq.loudness}
+                                aria-label="Compensación de sonoridad"
+                                onCheckedChange={toggleLoudness}
+                            >
+                                <Switch.Thumb class="dp-switch-thumb" />
+                            </Switch.Root>
+                        </label>
                     </div>
                 </div>
             </div>

@@ -11,13 +11,18 @@ import type {
     AutoEqProfile,
     CustomPlaylist,
     DirectoryListing,
+    DiscoveredSyncServer,
     EqSettings,
     Folder,
     LibrarySnapshot,
+    LocalAlignStatus,
+    LocalSyncPlan,
+    LyricsLine,
     LyricsResult,
     PlaybackProgress,
     PlaybackState,
     Playlist,
+    SyncPairing,
     SyncProfile,
     SyncResult,
     SyncServerInfo,
@@ -329,6 +334,40 @@ export async function getLyricsCmd(
     return invoke<LyricsResult>('get_lyrics', { track, allowOnline, saveLrc, force });
 }
 
+export async function alignLyricsLocalCmd(
+    track: Track,
+    lyricsText: string,
+    lyricsLines: LyricsLine[],
+    saveLrc: boolean,
+    plan: LocalSyncPlan,
+    repair: boolean,
+): Promise<LyricsResult> {
+    return invoke<LyricsResult>('align_lyrics_local', {
+        track,
+        lyricsText,
+        lyricsLines,
+        saveLrc,
+        plan,
+        repair,
+    });
+}
+
+export async function localAlignStatusCmd(plan: LocalSyncPlan): Promise<LocalAlignStatus> {
+    return invoke<LocalAlignStatus>('local_align_status', { plan });
+}
+
+export async function prepareLocalAlignCmd(plan: LocalSyncPlan): Promise<LocalAlignStatus> {
+    return invoke<LocalAlignStatus>('prepare_local_align', { plan });
+}
+
+export async function cancelLocalAlignDownloadCmd(): Promise<void> {
+    return invoke<void>('cancel_local_align_download');
+}
+
+export async function removeLocalAlignModelCmd(): Promise<LocalAlignStatus> {
+    return invoke<LocalAlignStatus>('remove_local_align_model');
+}
+
 export async function getArtistInfoCmd(artistName: string): Promise<ArtistInfo> {
     return invoke<ArtistInfo>('get_artist_info', { artistName });
 }
@@ -385,6 +424,7 @@ export async function getEqualizerCmd(): Promise<EqSettings> {
             bassGainDb: 0,
             bassFrequencyHz: 105,
             balance: 0,
+            loudness: true,
         };
     }
     return invoke<EqSettings>('get_equalizer');
@@ -490,6 +530,11 @@ export async function stopLanSyncServerCmd(): Promise<void> {
     return invoke<void>('stop_lan_sync_server');
 }
 
+export async function discoverLanSyncServersCmd(): Promise<DiscoveredSyncServer[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<DiscoveredSyncServer[]>('discover_lan_sync_servers');
+}
+
 export async function getLanSyncStatusCmd(): Promise<SyncServerInfo> {
     if (!isTauriRuntime()) {
         return {
@@ -499,6 +544,7 @@ export async function getLanSyncStatusCmd(): Promise<SyncServerInfo> {
             qrSvg: null,
             profile: 'original',
             trackCount: 0,
+            port: 0,
         };
     }
     return invoke<SyncServerInfo>('get_lan_sync_status');
@@ -522,4 +568,22 @@ export async function startLanSyncClientCmd(
 export async function cancelLanSyncClientCmd(): Promise<void> {
     if (!isTauriRuntime()) return;
     return invoke<void>('cancel_lan_sync_client');
+}
+
+export async function saveSyncPairingCmd(
+    url: string,
+    token?: string | null,
+): Promise<SyncPairing | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<SyncPairing>('save_sync_pairing', { url, token: token ?? null });
+}
+
+export async function loadSyncPairingCmd(): Promise<SyncPairing | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<SyncPairing | null>('load_sync_pairing');
+}
+
+export async function forgetSyncPairingCmd(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('forget_sync_pairing');
 }

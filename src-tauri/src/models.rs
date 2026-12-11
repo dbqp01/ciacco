@@ -229,6 +229,59 @@ pub struct LyricsResult {
     pub is_synced: bool,
     pub lines: Vec<LyricsLine>,
     pub saved_lrc_path: Option<String>,
+    /// True when lines carry real word-level timings (A2 tags or local AI alignment).
+    #[serde(default)]
+    pub has_word_timing: bool,
+    /// Share of reference words the local model could anchor (0..1).
+    #[serde(default)]
+    pub alignment_quality: Option<f32>,
+    /// The local model wrote the lyrics itself (no reference text existed).
+    #[serde(default)]
+    pub created_lyrics: bool,
+    /// Engine the Smart plan actually ran (only set by the local aligner).
+    #[serde(default)]
+    pub used_plan: Option<LocalSyncPlan>,
+}
+
+/// On-device lyric engine: every level aligns with wav2vec2 CTC; Turbo can
+/// also write the lyric with Whisper turbo, Studio with large-v3 on a
+/// dedicated NVIDIA GPU; Auto starts with Turbo and escalates to Studio when
+/// the song needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalSyncPlan {
+    #[default]
+    Lite,
+    Basic,
+    Medium,
+    Auto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAlignStatus {
+    pub supported: bool,
+    pub ready: bool,
+    /// idle | downloading | extracting | ready | error
+    pub state: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub free_disk_bytes: u64,
+    pub error: Option<String>,
+    /// Dedicated GPU found through DXGI, if any.
+    #[serde(default)]
+    pub gpu_name: Option<String>,
+    #[serde(default)]
+    pub gpu_vram_bytes: u64,
+    /// NVIDIA GPU able to run the bundled CUDA Whisper build.
+    #[serde(default)]
+    pub gpu_cuda: bool,
+    /// Medium needs a dedicated CUDA GPU with enough VRAM.
+    #[serde(default)]
+    pub medium_supported: bool,
+    /// cuda | cpu — which Whisper runtime the active plan will use.
+    #[serde(default)]
+    pub whisper_backend: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -312,10 +365,18 @@ pub struct EqSettings {
     pub bass_frequency_hz: f32,
     #[serde(default)]
     pub balance: f32,
+    /// Volume-dependent low/high shelves that keep the perceived balance at
+    /// low listening levels. Missing in older settings files: on by default.
+    #[serde(default = "default_loudness_enabled")]
+    pub loudness: bool,
 }
 
 fn default_bass_frequency_hz() -> f32 {
     105.0
+}
+
+fn default_loudness_enabled() -> bool {
+    true
 }
 
 impl Default for EqSettings {
@@ -329,6 +390,7 @@ impl Default for EqSettings {
             bass_gain_db: 0.0,
             bass_frequency_hz: default_bass_frequency_hz(),
             balance: 0.0,
+            loudness: true,
         }
     }
 }
@@ -370,6 +432,9 @@ fn default_true() -> bool {
 pub struct AppSettings {
     pub theme: String,
     pub accent_color: String,
+    /// Accent used while following the cover when it yields no usable color.
+    #[serde(default = "default_fallback_accent_color")]
+    pub fallback_accent_color: String,
     pub follow_album_cover_color: bool,
     pub volume: f32,
     pub enable_discord_rich_presence: bool,
@@ -386,6 +451,13 @@ pub struct AppSettings {
     pub discord_idle_presence: bool,
     pub download_lyrics_online: bool,
     pub save_lyrics_to_lrc: bool,
+    /// Active on-device tier: `lite` aligns existing lyrics, `basic` can also create them.
+    #[serde(default)]
+    pub local_sync_plan: LocalSyncPlan,
+    /// Re-aligns without the LRC line times when the first pass anchored too
+    /// few words (bad .lrc timings).
+    #[serde(default = "default_true")]
+    pub local_lyrics_repair: bool,
     pub download_artist_information: bool,
     pub gapless_playback: bool,
     #[serde(default)]
@@ -402,6 +474,32 @@ pub struct AppSettings {
     /// Preferred audio output device name; `None` follows the system default.
     #[serde(default)]
     pub output_device: Option<String>,
+    /// Keep the LAN sync server running across restarts (Desktop only).
+    #[serde(default)]
+    pub sync_enabled: bool,
+    #[serde(default)]
+    pub sync_profile: SyncProfile,
+    #[serde(default = "default_sync_port")]
+    pub sync_port: u16,
+    /// Stable bearer token so a paired device keeps working after a restart.
+    #[serde(default)]
+    pub sync_token: String,
+    /// Completed onboarding version; 0 shows the first-run tour. Settings files
+    /// written before this field existed default to 1 so updates do not onboard again.
+    #[serde(default = "default_onboarding_version")]
+    pub onboarding_version: u32,
+}
+
+fn default_onboarding_version() -> u32 {
+    1
+}
+
+fn default_fallback_accent_color() -> String {
+    "#8a8a8a".to_string()
+}
+
+fn default_sync_port() -> u16 {
+    47_823
 }
 
 impl Default for AppSettings {
@@ -409,6 +507,7 @@ impl Default for AppSettings {
         Self {
             theme: "dark".to_string(),
             accent_color: "#ededed".to_string(),
+            fallback_accent_color: default_fallback_accent_color(),
             follow_album_cover_color: true,
             volume: 0.75,
             enable_discord_rich_presence: true,
@@ -419,6 +518,8 @@ impl Default for AppSettings {
             discord_idle_presence: false,
             download_lyrics_online: true,
             save_lyrics_to_lrc: true,
+            local_sync_plan: LocalSyncPlan::Lite,
+            local_lyrics_repair: true,
             download_artist_information: true,
             gapless_playback: true,
             equalizer: EqSettings::default(),
@@ -427,6 +528,11 @@ impl Default for AppSettings {
             bloom_intensity: BloomIntensity::Intense,
             auto_check_updates: true,
             output_device: None,
+            sync_enabled: false,
+            sync_profile: SyncProfile::Original,
+            sync_port: default_sync_port(),
+            sync_token: String::new(),
+            onboarding_version: 0,
         }
     }
 }
@@ -462,6 +568,16 @@ pub enum SyncProfile {
     Compact256,
 }
 
+/// A LAN sync server found over mDNS, ready to pair without scanning the QR.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredSyncServer {
+    pub name: String,
+    pub url: String,
+    pub token: String,
+    pub version: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncServerInfo {
@@ -471,6 +587,7 @@ pub struct SyncServerInfo {
     pub qr_svg: Option<String>,
     pub profile: SyncProfile,
     pub track_count: usize,
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

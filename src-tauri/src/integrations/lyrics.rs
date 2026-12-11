@@ -285,6 +285,25 @@ fn tokenize_line(text: &str) -> Vec<String> {
     tokens
 }
 
+/// Whether the LRC actually carries valid `<mm:ss.xx>` word tags, as opposed to
+/// line-only lyrics whose words are synthesized at parse time.
+pub fn lrc_has_word_timings(content: &str) -> bool {
+    let cleaned = content.strip_prefix('\u{feff}').unwrap_or(content);
+    cleaned.lines().any(|raw| {
+        let mut cursor = raw.trim();
+        while let Some(rest) = cursor.strip_prefix('[') {
+            let Some((tag, tail)) = rest.split_once(']') else {
+                break;
+            };
+            if parse_lrc_timestamp(tag).is_none() {
+                break;
+            }
+            cursor = tail.trim_start();
+        }
+        leading_word_tag(cursor).is_some()
+    })
+}
+
 /// Split a line body into plain text and A2-style `<mm:ss.xx>` word timings.
 /// Bodies that do not start with a valid word tag are treated as plain text.
 fn parse_line_words(body: &str) -> (String, Vec<LyricWord>) {
@@ -476,6 +495,38 @@ fn write_lrc_sidecar(path: &Path, contents: &str, force: bool, title: &str, arti
         && write_lrc_atomic(path, contents)
 }
 
+fn is_ciacco_sidecar(content: &str) -> bool {
+    lrc_metadata_value(content, "re").is_some_and(|value| value.eq_ignore_ascii_case(LRC_EDITOR))
+}
+
+/// Persist locally generated word-synced lyrics beside the track. Only a missing,
+/// empty or Ciacco-authored sidecar may be replaced: hand-edited lyrics survive.
+pub(crate) fn save_generated_lrc(track: &Track, lrc: &str, save: bool) -> Option<String> {
+    if !save {
+        return None;
+    }
+    let path = lrc_path_for_track(&track.path)?;
+    if !path.parent().map(|parent| parent.is_dir()).unwrap_or(false) {
+        return None;
+    }
+    let replace = match read_lrc_file(&path) {
+        Some(existing) => existing.trim().is_empty() || is_ciacco_sidecar(&existing),
+        None => !path.exists(),
+    };
+    if !replace {
+        return None;
+    }
+    let title = track.title.trim();
+    let artist = track
+        .artists
+        .first()
+        .or_else(|| track.album_artists.first())
+        .map(|value| value.trim())
+        .unwrap_or("");
+    let contents = sidecar_contents(title, artist, lrc);
+    write_lrc_atomic(&path, &contents).then(|| path.to_string_lossy().into_owned())
+}
+
 /// Write via a sibling temp file + rename so a failed or interrupted write never
 /// truncates an existing (possibly hand-edited) sidecar.
 fn write_lrc_atomic(path: &Path, contents: &str) -> bool {
@@ -496,12 +547,16 @@ fn write_lrc_atomic(path: &Path, contents: &str) -> bool {
     true
 }
 
-/// Moves a forced-out local sidecar aside so it stops winning on the next play.
+/// Moves a forced-out Ciacco sidecar aside so it stops winning on the next play.
+/// A hand-authored `.lrc` is left untouched: only the app's own files retire.
 fn retire_local_sidecar(track_path: &str) -> bool {
     let Some(path) = lrc_path_for_track(track_path) else {
         return false;
     };
     if !path.is_file() {
+        return false;
+    }
+    if !read_lrc_file(&path).is_some_and(|content| is_ciacco_sidecar(&content)) {
         return false;
     }
     let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -547,6 +602,10 @@ fn read_sidecar(path: &Path, title: &str, artist: &str) -> Option<LyricsResult> 
             is_synced: true,
             lines,
             saved_lrc_path: Some(path.to_string_lossy().into_owned()),
+            has_word_timing: lrc_has_word_timings(&content),
+            alignment_quality: None,
+            created_lyrics: false,
+            used_plan: None,
         });
     }
 
@@ -560,6 +619,10 @@ fn read_sidecar(path: &Path, title: &str, artist: &str) -> Option<LyricsResult> 
         is_synced: false,
         lines: Vec::new(),
         saved_lrc_path: Some(path.to_string_lossy().into_owned()),
+        has_word_timing: false,
+        alignment_quality: None,
+        created_lyrics: false,
+        used_plan: None,
     })
 }
 
@@ -586,6 +649,10 @@ fn read_local_lyrics(track_path: &str, title: &str, artist: &str) -> Option<Lyri
                 is_synced: true,
                 lines,
                 saved_lrc_path: None,
+                has_word_timing: lrc_has_word_timings(&embedded),
+                alignment_quality: None,
+                created_lyrics: false,
+                used_plan: None,
             });
         }
         return Some(LyricsResult {
@@ -594,6 +661,10 @@ fn read_local_lyrics(track_path: &str, title: &str, artist: &str) -> Option<Lyri
             is_synced: false,
             lines: Vec::new(),
             saved_lrc_path: None,
+            has_word_timing: false,
+            alignment_quality: None,
+            created_lyrics: false,
+            used_plan: None,
         });
     }
 
@@ -719,6 +790,10 @@ pub async fn get_lyrics(
                 is_synced: true,
                 lines,
                 saved_lrc_path: saved_path,
+                has_word_timing: lrc_has_word_timings(synced),
+                alignment_quality: None,
+                created_lyrics: false,
+                used_plan: None,
             });
         }
     }
@@ -739,6 +814,10 @@ pub async fn get_lyrics(
             is_synced: false,
             lines: Vec::new(),
             saved_lrc_path: None,
+            has_word_timing: false,
+            alignment_quality: None,
+            created_lyrics: false,
+            used_plan: None,
         });
     }
 
@@ -806,7 +885,7 @@ async fn fetch_lrclib_get(
 }
 
 /// Folds common Latin accents so tags and LRCLIB metadata still compare equal.
-fn fold_ascii(c: char) -> char {
+pub(crate) fn fold_ascii(c: char) -> char {
     match c {
         'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
         'ç' => 'c',
@@ -996,6 +1075,15 @@ mod tests {
         let times: Vec<u64> = lines[0].words.iter().map(|w| w.time_ms).collect();
         assert_eq!(times, vec![10_000, 10_500, 11_200]);
         assert_eq!(lines[0].words[2].text, "cruel");
+    }
+
+    #[test]
+    fn detects_real_word_timing_tags_only() {
+        assert!(lrc_has_word_timings(
+            "[00:10.00]<00:10.00>Hola <00:10.50>mundo"
+        ));
+        assert!(!lrc_has_word_timings("[00:10.00]Hola mundo"));
+        assert!(!lrc_has_word_timings("[ti:Song]\n[00:10.00]I <3 you"));
     }
 
     #[test]
@@ -1200,20 +1288,52 @@ mod tests {
     }
 
     #[test]
-    fn retires_local_sidecar_to_a_backup_name() {
+    fn generated_lyrics_replace_ciacco_sidecars_but_not_user_files() {
+        let dir = std::env::temp_dir().join(format!("dafhi_lrc_generated_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let audio_path = dir.join("song.flac");
+        let track = Track {
+            path: audio_path.to_string_lossy().into_owned(),
+            title: "Song".to_string(),
+            artists: vec!["Artist".to_string()],
+            ..Track::default()
+        };
+        let lrc = "[00:01.00]<00:01.00>Hola<00:01.40> <00:02.00>mundo";
+
+        assert!(save_generated_lrc(&track, lrc, true).is_some());
+        let saved = std::fs::read_to_string(dir.join("song.lrc")).unwrap();
+        assert!(saved.contains(&format!("[re:{LRC_EDITOR}]")));
+        assert!(saved.contains("<00:01.00>Hola"));
+
+        std::fs::write(dir.join("song.lrc"), "user lyrics\n").unwrap();
+        assert!(save_generated_lrc(&track, lrc, true).is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("song.lrc")).unwrap(),
+            "user lyrics\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retires_ciacco_sidecars_but_keeps_user_files() {
         let dir = std::env::temp_dir().join(format!("dafhi_lrc_retire_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let audio_path = dir.join("song.flac");
         let lrc_path = dir.join("song.lrc");
-        std::fs::write(&lrc_path, "wrong lyrics\n").expect("failed to write test lrc");
+        std::fs::write(
+            &lrc_path,
+            "[ti:Song]\n[ar:Artist]\n[re:Ciacco]\n[00:01.00]Wrong\n",
+        )
+        .expect("failed to write test lrc");
 
         assert!(retire_local_sidecar(&audio_path.to_string_lossy()));
         assert!(!lrc_path.exists());
         assert!(dir.join("song.lrc.bak").exists());
 
-        std::fs::write(&lrc_path, "wrong lyrics again\n").expect("failed to write test lrc");
-        assert!(retire_local_sidecar(&audio_path.to_string_lossy()));
-        assert!(dir.join("song.lrc.1.bak").exists());
+        std::fs::write(&lrc_path, "user lyrics\n").expect("failed to write user lrc");
+        assert!(!retire_local_sidecar(&audio_path.to_string_lossy()));
+        assert_eq!(std::fs::read_to_string(&lrc_path).unwrap(), "user lyrics\n");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

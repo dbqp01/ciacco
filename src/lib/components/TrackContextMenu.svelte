@@ -410,6 +410,8 @@
         display: flex;
         flex-direction: column;
         gap: 1px;
+        animation: dp-menu-in var(--dur-fast) var(--ease-out-quart) both;
+        transform-origin: top left;
     }
 
     .ctx-sub-item {
@@ -428,6 +430,7 @@
             background: rgba(0, 0, 0, 0.48);
             display: flex;
             align-items: flex-end;
+            animation: dp-scrim-in 160ms var(--ease-out-quart) both;
         }
 
         .ctx-menu {

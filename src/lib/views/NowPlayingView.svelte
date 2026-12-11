@@ -15,7 +15,7 @@
         Timer,
         X,
     } from 'lucide-svelte';
-    import { onMount } from 'svelte';
+    import { onMount, untrack } from 'svelte';
     import { onDestroy } from 'svelte';
     import { quartOut } from 'svelte/easing';
     import { MediaQuery } from 'svelte/reactivity';
@@ -32,6 +32,7 @@
     import BloomCanvas from '../components/BloomCanvas.svelte';
     import CoverArt from '../components/CoverArt.svelte';
     import BlurredArt from '../components/BlurredArt.svelte';
+    import LyricsMenu from '../components/LyricsMenu.svelte';
     import PlaybackBar from '../components/PlaybackBar.svelte';
     import PlayGlyph from '../components/PlayGlyph.svelte';
     import PlayingBars from '../components/PlayingBars.svelte';
@@ -212,6 +213,28 @@
 
     let track = $derived(appStore.playback.currentTrack);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
+
+    let metaEl = $state<HTMLElement | null>(null);
+    let metaAnim: Animation | null = null;
+    // Initialized to the mounted track so only later changes rise.
+    let lastMetaId: number | null = untrack(() => track?.id ?? null);
+
+    // The cover crossfades on track change; its text rises with it. WAAPI touches
+    // only this wrapper, never the PlayingBars siblings.
+    $effect(() => {
+        const id = track?.id ?? null;
+        if (id === lastMetaId) return;
+        lastMetaId = id;
+        if (!metaEl || id === null || reduceMotion.current) return;
+        metaAnim?.cancel();
+        metaAnim = metaEl.animate(
+            [
+                { opacity: 0, transform: 'translate3d(0, 6px, 0)' },
+                { opacity: 1, transform: 'none' },
+            ],
+            { duration: 210, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        );
+    });
 
     // Captured once: a View Transition mount must not start the sheet entrance, or its
     // opacity 0 and translate are baked into the new-state screenshot.
@@ -646,6 +669,7 @@
                                 {formatTrackArtist(track)} · {lyricsSourceLabel}
                             </div>
                         </div>
+                        <LyricsMenu {track} compact />
                     </div>
                     <div class="ml-body">{@render lyricsBlock()}</div>
                     <div class="ml-footer">
@@ -714,7 +738,7 @@
                         </div>
 
                         <div class="hero-meta-row">
-                            <div class="hero-meta">
+                            <div class="hero-meta" bind:this={metaEl}>
                                 <h1 class="sc-title" title={track.title || track.fileName}
                                     >{track.title || track.fileName}</h1
                                 >
@@ -777,7 +801,10 @@
                         <div class="pane-head">
                             {@render tabBar(paneTabs, paneTab, (id) => selectPane(id as PaneTab), 'Paneles de reproducción')}
                             {#if paneTab === 'lyrics'}
-                                <span class="pane-note">{lyricsSourceLabel}</span>
+                                <div class="lyrics-pane-actions">
+                                    <span class="pane-note">{lyricsSourceLabel}</span>
+                                    {#if track}<LyricsMenu {track} />{/if}
+                                </div>
                             {/if}
                         </div>
                         <div class="pane-body">
@@ -1243,13 +1270,28 @@
     /* Loudness halo: --np-energy (0..1, eased by the view's rAF loop) drives glow and size. */
     .cover-glow {
         position: absolute;
-        inset: -16%;
+        inset: -18%;
         border-radius: 50%;
-        background: radial-gradient(closest-side, var(--accent-color-muted), transparent);
-        opacity: calc(0.3 + var(--np-energy) * 0.7);
-        transform: scale(calc(0.9 + var(--np-energy) * 0.17));
+        background: radial-gradient(
+            closest-side,
+            color-mix(in srgb, var(--accent-color) 58%, transparent),
+            transparent
+        );
+        opacity: calc(0.26 + var(--np-energy) * 0.74);
+        transform: scale(calc(0.88 + var(--np-energy) * 0.24));
         pointer-events: none;
         will-change: opacity, transform;
+    }
+
+    /* Light ground: the ink accent as a halo turns into a gray smudge; keep a
+       faint tinted shadow that follows the energy instead. */
+    :global(:root[data-theme='light']) .cover-glow {
+        background: radial-gradient(
+            closest-side,
+            color-mix(in srgb, var(--accent-color) 22%, transparent),
+            transparent
+        );
+        opacity: calc(0.12 + var(--np-energy) * 0.28);
     }
 
     /* Mirrored bottom edge of the cover: energy stretches and brightens it.
@@ -1478,10 +1520,19 @@
         width: min(100%, 360px);
     }
 
+    .lyrics-pane-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+    }
+
     .pane-note {
         font-size: 12px;
         color: var(--text-secondary);
         white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .pane-body {

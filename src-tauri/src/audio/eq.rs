@@ -28,6 +28,31 @@ pub const BASS_MAX_FREQ_HZ: f32 = 250.0;
 pub const BASS_DEFAULT_FREQ_HZ: f32 = 105.0;
 pub const BASS_Q: f64 = 0.7;
 
+// Loudness compensation: below ~50% master volume the ear loses lows and highs
+// first (ISO 226), so two gentle shelves restore the perceived balance. The
+// gains grow as volume drops and move at most `LOUDNESS_STEP_DB` per callback,
+// which fades them in/out over a few hundred milliseconds.
+const LOUDNESS_LOW_FREQ_HZ: f64 = 90.0;
+const LOUDNESS_HIGH_FREQ_HZ: f64 = 12_000.0;
+const LOUDNESS_Q: f64 = 0.7;
+const LOUDNESS_MAX_LOW_DB: f32 = 12.0;
+const LOUDNESS_MAX_HIGH_DB: f32 = 4.0;
+const LOUDNESS_STEP_DB: f32 = 0.5;
+
+/// Shelf gains for a given master volume: active only below half volume.
+#[inline]
+pub fn loudness_shelf_gains(volume: f32) -> (f32, f32) {
+    let v = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let v_db = 20.0 * (v.max(0.001) as f64).log10();
+    let low = (-0.75 * (v_db + 6.0)).clamp(0.0, LOUDNESS_MAX_LOW_DB as f64) as f32;
+    let high = (0.3 * low).min(LOUDNESS_MAX_HIGH_DB);
+    (low, high)
+}
+
 /// Maximum number of interleaved output channels supported with zero heap allocation.
 const MAX_CHANNELS: usize = 8;
 /// Soft-limiter knee threshold; linear pass-through below this level, smooth tanh ceiling up to 1.0.
@@ -304,6 +329,13 @@ pub struct TenBandEq {
     balance: f32,
     left_gain: f32,
     right_gain: f32,
+    loudness_enabled: bool,
+    loudness_low_db: f32,
+    loudness_high_db: f32,
+    loudness_low_coeff: BiquadCoeffs,
+    loudness_high_coeff: BiquadCoeffs,
+    loudness_low_states: [BiquadState; MAX_CHANNELS],
+    loudness_high_states: [BiquadState; MAX_CHANNELS],
 }
 
 impl TenBandEq {
@@ -330,6 +362,13 @@ impl TenBandEq {
             balance: 0.0,
             left_gain: 1.0,
             right_gain: 1.0,
+            loudness_enabled: false,
+            loudness_low_db: 0.0,
+            loudness_high_db: 0.0,
+            loudness_low_coeff: BiquadCoeffs::IDENTITY,
+            loudness_high_coeff: BiquadCoeffs::IDENTITY,
+            loudness_low_states: [BiquadState::default(); MAX_CHANNELS],
+            loudness_high_states: [BiquadState::default(); MAX_CHANNELS],
         }
     }
 
@@ -439,10 +478,62 @@ impl TenBandEq {
         self.right_gain = if balance < 0.0 { 1.0 + balance } else { 1.0 };
     }
 
+    pub fn set_loudness_enabled(&mut self, enabled: bool) {
+        if self.loudness_enabled == enabled {
+            return;
+        }
+        self.loudness_enabled = enabled;
+        // Disabling fades out in `set_loudness_volume`; only a cold start needs
+        // clean delay lines.
+        if enabled && self.loudness_low_db < 1e-4 && self.loudness_high_db < 1e-4 {
+            self.reset_loudness_states();
+        }
+    }
+
+    /// Steps the loudness shelves toward what `volume` needs (flat when
+    /// disabled, so toggling fades instead of jumping). Called once per
+    /// callback; the per-call step limits the fade to a few hundred ms.
+    pub fn set_loudness_volume(&mut self, volume: f32) {
+        let (target_low, target_high) = if self.loudness_enabled {
+            loudness_shelf_gains(volume)
+        } else {
+            (0.0, 0.0)
+        };
+        let prev_low = self.loudness_low_db;
+        let prev_high = self.loudness_high_db;
+        self.loudness_low_db +=
+            (target_low - self.loudness_low_db).clamp(-LOUDNESS_STEP_DB, LOUDNESS_STEP_DB);
+        self.loudness_high_db +=
+            (target_high - self.loudness_high_db).clamp(-LOUDNESS_STEP_DB, LOUDNESS_STEP_DB);
+        if (self.loudness_low_db - prev_low).abs() > 1e-4 {
+            self.loudness_low_coeff = BiquadCoeffs::low_shelf(
+                LOUDNESS_LOW_FREQ_HZ,
+                self.sample_rate,
+                LOUDNESS_Q,
+                self.loudness_low_db,
+            );
+            if self.loudness_low_coeff.bypass {
+                self.loudness_low_states = [BiquadState::default(); MAX_CHANNELS];
+            }
+        }
+        if (self.loudness_high_db - prev_high).abs() > 1e-4 {
+            self.loudness_high_coeff = BiquadCoeffs::high_shelf(
+                LOUDNESS_HIGH_FREQ_HZ,
+                self.sample_rate,
+                LOUDNESS_Q,
+                self.loudness_high_db,
+            );
+            if self.loudness_high_coeff.bypass {
+                self.loudness_high_states = [BiquadState::default(); MAX_CHANNELS];
+            }
+        }
+    }
+
     pub fn reset(&mut self) {
         self.reset_manual_states();
         self.reset_auto_states();
         self.bass_states = [BiquadState::default(); MAX_CHANNELS];
+        self.reset_loudness_states();
     }
 
     fn reset_manual_states(&mut self) {
@@ -459,6 +550,11 @@ impl TenBandEq {
                 st.reset();
             }
         }
+    }
+
+    fn reset_loudness_states(&mut self) {
+        self.loudness_low_states = [BiquadState::default(); MAX_CHANNELS];
+        self.loudness_high_states = [BiquadState::default(); MAX_CHANNELS];
     }
 
     fn recompute_coeffs(&mut self) {
@@ -489,10 +585,22 @@ impl TenBandEq {
         self.auto_all_flat = all_flat;
     }
 
-    /// Processes an interleaved `f32` buffer in-place with zero heap allocations.
-    /// Returns immediately when every stage is inactive.
+    /// Processes an interleaved `f32` buffer in-place with zero heap allocations,
+    /// limiting the output to [-1, 1]. Returns immediately when every stage is inactive.
     #[inline]
     pub fn process_interleaved(&mut self, samples: &mut [f32], channels: usize) {
+        self.process_interleaved_inner(samples, channels, true);
+    }
+
+    /// Same DSP chain without the output limiter. The real-time callback uses
+    /// this and limits after the master volume, so EQ boosts get headroom
+    /// before attenuation instead of clipping first.
+    #[inline]
+    pub fn process_interleaved_linear(&mut self, samples: &mut [f32], channels: usize) {
+        self.process_interleaved_inner(samples, channels, false);
+    }
+
+    fn process_interleaved_inner(&mut self, samples: &mut [f32], channels: usize, limit: bool) {
         let manual_active = self.enabled && !self.all_flat;
         let auto_active = self.auto_enabled && self.auto_filter_count > 0 && !self.auto_all_flat;
         let bass_active = !self.bass_coeff.bypass;
@@ -501,7 +609,14 @@ impl TenBandEq {
         // Balance only makes sense with distinct left/right channels; a mono
         // stream must not be treated as a fully panned left channel.
         let balance_active = self.balance.abs() > 1e-4 && ch >= 2;
-        if !manual_active && !auto_active && !bass_active && !preamp_active && !balance_active {
+        let loudness_active = !self.loudness_low_coeff.bypass || !self.loudness_high_coeff.bypass;
+        if !manual_active
+            && !auto_active
+            && !bass_active
+            && !preamp_active
+            && !balance_active
+            && !loudness_active
+        {
             return;
         }
 
@@ -547,7 +662,17 @@ impl TenBandEq {
                         _ => 1.0,
                     };
                 }
-                samples[base + c] = soft_clip(x);
+                if loudness_active {
+                    let low = self.loudness_low_coeff;
+                    if !low.bypass {
+                        x = self.loudness_low_states[c].process(x, &low);
+                    }
+                    let high = self.loudness_high_coeff;
+                    if !high.bypass {
+                        x = self.loudness_high_states[c].process(x, &high);
+                    }
+                }
+                samples[base + c] = if limit { soft_clip(x) } else { x as f32 };
             }
         }
     }
@@ -920,5 +1045,71 @@ mod tests {
         assert_eq!(profile.filters[0].gain_db, 0.0);
         assert_eq!(profile.filters[0].q, 10.0);
         assert!(eq.auto_eq_enabled);
+    }
+
+    #[test]
+    fn loudness_shelves_follow_volume_curve() {
+        assert_eq!(loudness_shelf_gains(1.0), (0.0, 0.0));
+
+        let (low, high) = loudness_shelf_gains(0.25);
+        assert!(
+            (low - 4.53).abs() < 0.05 && (high - 1.36).abs() < 0.05,
+            "volume 0.25 should need ~4.5/1.4 dB, got {low:.2}/{high:.2}"
+        );
+
+        let (low, high) = loudness_shelf_gains(0.05);
+        assert!(
+            (low - 12.0).abs() < 1e-3 && (high - 3.6).abs() < 1e-3,
+            "near-mute volume should cap at 12/3.6 dB, got {low:.2}/{high:.2}"
+        );
+    }
+
+    #[test]
+    fn loudness_boosts_bass_at_low_volume_and_off_stays_flat() {
+        let sr = 48_000;
+        let mut on = TenBandEq::new(sr);
+        on.set_loudness_enabled(true);
+        for _ in 0..40 {
+            on.set_loudness_volume(0.05);
+        }
+
+        let mut off = TenBandEq::new(sr);
+        off.set_loudness_enabled(false);
+
+        let source = generate_stereo_sine(90.0, sr, 9600, 0.1);
+        let mut on_out = source.clone();
+        let mut off_out = source.clone();
+        on.process_interleaved(&mut on_out, 2);
+        off.process_interleaved(&mut off_out, 2);
+
+        let ratio = rms(&on_out[on_out.len() / 2..]) / rms(&off_out[off_out.len() / 2..]);
+        assert!(
+            ratio > 1.6,
+            "loudness at 5% volume should lift 90 Hz noticeably, got {ratio:.2}x"
+        );
+    }
+
+    #[test]
+    fn linear_processing_keeps_headroom_for_post_volume_limiting() {
+        let sr = 48_000;
+        let mut clipped = TenBandEq::new(sr);
+        clipped.set_bass(12.0, BASS_DEFAULT_FREQ_HZ);
+        let mut limited = TenBandEq::new(sr);
+        limited.set_bass(12.0, BASS_DEFAULT_FREQ_HZ);
+
+        let source = generate_stereo_sine(30.0, sr, 4800, 0.5);
+        let mut clipped_out = source.clone();
+        let mut linear_out = source.clone();
+        clipped.process_interleaved(&mut clipped_out, 2);
+        limited.process_interleaved_linear(&mut linear_out, 2);
+
+        assert!(
+            clipped_out.iter().all(|s| s.abs() <= 1.0),
+            "limiting variant must stay inside [-1, 1]"
+        );
+        assert!(
+            linear_out.iter().any(|s| s.abs() > 1.05),
+            "linear variant must expose the boosted peak for the post-volume limiter"
+        );
     }
 }

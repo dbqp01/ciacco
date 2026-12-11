@@ -27,7 +27,9 @@ use crate::sync::manifest::{
     compute_full_sha256, compute_partial_sha256, SyncLyricsEntry, SyncManifest, SyncPlaylistEntry,
     SyncTrackEntry,
 };
-use crate::sync::{decode_url_component, emit_sync_progress, is_safe_rel_path};
+use crate::sync::{
+    decode_url_component, emit_sync_progress, is_safe_rel_path, SYNC_PROTOCOL_VERSION,
+};
 
 const SYNC_INDEX_FILE: &str = ".ciacco-sync-index.json";
 const LEGACY_SYNC_INDEX_FILE: &str = ".dafhi-sync-index.json";
@@ -93,6 +95,22 @@ pub fn parse_pairing_input(
         return Err(format!("Invalid host/port in pairing URL: {trimmed}"));
     }
 
+    let query_version = query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == "v").then_some(v)
+    });
+    if let Some(raw_version) = query_version {
+        let version: u32 = raw_version
+            .trim()
+            .parse()
+            .map_err(|_| "Invalid LAN sync protocol version in pairing URL".to_string())?;
+        if version < SYNC_PROTOCOL_VERSION {
+            return Err(format!(
+                "The PC uses an older Ciacco (LAN sync protocol v{version}); update it to v{SYNC_PROTOCOL_VERSION} or newer"
+            ));
+        }
+    }
+
     let query_token = query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
         (k == "token")
@@ -116,6 +134,10 @@ pub fn parse_pairing_input(
 pub fn resolve_mirror_root(db: &Database, target_dir: Option<&str>) -> Result<PathBuf, String> {
     let raw = if let Some(dir) = target_dir.map(str::trim).filter(|s| !s.is_empty()) {
         PathBuf::from(dir)
+    } else if cfg!(target_os = "android") {
+        // Scoped storage keeps /storage/emulated/0/Music read-only for the app,
+        // so the Android mirror lives in app-private storage.
+        db.app_data_dir().join("Sync")
     } else if let Some(music) = default_music_dir() {
         music.join("Ciacco").join("Sync")
     } else {
@@ -419,7 +441,14 @@ async fn run_lan_sync_client_inner(
         },
     );
 
+    let mut default_headers = reqwest::header::HeaderMap::new();
+    default_headers.insert(
+        reqwest::header::HeaderName::from_static("x-ciacco-sync-version"),
+        reqwest::header::HeaderValue::from_str(&SYNC_PROTOCOL_VERSION.to_string())
+            .map_err(|e| format!("Failed building sync client headers: {e}"))?,
+    );
     let client = reqwest::Client::builder()
+        .default_headers(default_headers)
         .connect_timeout(Duration::from_secs(10))
         // Bounds every body read: without it a lost Wi-Fi link leaves the sync
         // future pending forever and the cancel flag is never observed.
@@ -465,6 +494,12 @@ async fn run_lan_sync_client_inner(
     }
     let manifest: SyncManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| format!("Failed decoding sync manifest: {e}"))?;
+    if manifest.version < SYNC_PROTOCOL_VERSION {
+        return Err(format!(
+            "The PC uses an older Ciacco (LAN sync protocol v{}); update it to v{SYNC_PROTOCOL_VERSION} or newer",
+            manifest.version
+        ));
+    }
 
     check_cancelled(cancel_flag)?;
 

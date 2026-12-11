@@ -71,25 +71,24 @@
             }
         }
 
+        /* Same glide as the desktop rail: one capsule travels between tabs. */
         .m-nav-indicator {
             position: absolute;
-            top: 0;
+            top: 6px;
+            bottom: calc(var(--safe-bottom) + 6px);
             left: 0;
             width: 25%;
-            height: 2px;
-            display: flex;
-            justify-content: center;
             transform: translateX(calc(var(--i) * 100%));
-            transition: transform var(--dur-med) var(--ease-out-quart);
+            transition: transform 380ms var(--ease-out-quart);
             pointer-events: none;
         }
 
         .m-nav-indicator::after {
             content: '';
-            width: 28px;
-            height: 2px;
-            border-radius: 2px;
-            background: var(--accent-color);
+            position: absolute;
+            inset: 0 8px;
+            border-radius: 14px;
+            background: var(--accent-soft);
         }
 
         .m-nav-item {
@@ -104,6 +103,16 @@
 
         .m-nav-item.active {
             color: var(--text-primary);
+        }
+
+        .m-nav-item.active .m-nav-icon {
+            color: var(--accent-text);
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .m-nav-indicator {
+                transition: none;
+            }
         }
 
         .m-nav-icon {

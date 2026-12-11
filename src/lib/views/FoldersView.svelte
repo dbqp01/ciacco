@@ -875,6 +875,11 @@
             display: none;
         }
 
+        /* The revealed tracks pane enters; back stays instant. */
+        .folders-split.mobile-tracks .tracks-pane {
+            animation: dp-view-enter 210ms var(--ease-out-quart) both;
+        }
+
         .folder-pane {
             flex: 1;
             background: var(--bg-primary);

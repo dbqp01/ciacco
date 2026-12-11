@@ -378,6 +378,14 @@ fn parse_pairing_and_http_range_parsing() {
     );
     assert!(parse_pairing_input("http://127.0.0.1:9000", None).is_err());
 
+    // v4 pins the wire protocol: older pairings and unknown versions are rejected.
+    assert_eq!(
+        parse_pairing_input("ciacco-sync://192.168.1.42:5555?v=4&token=tok", None).unwrap(),
+        ("http://192.168.1.42:5555".to_string(), "tok".to_string())
+    );
+    assert!(parse_pairing_input("ciacco-sync://192.168.1.42:5555?v=3&token=tok", None).is_err());
+    assert!(parse_pairing_input("ciacco-sync://192.168.1.42:5555?v=abc&token=tok", None).is_err());
+
     assert_eq!(parse_http_range("bytes=0-9", 100), Some((0, 9)));
     assert_eq!(parse_http_range("bytes=50-", 100), Some((50, 99)));
     assert_eq!(parse_http_range("bytes=-20", 100), Some((80, 99)));
@@ -452,7 +460,7 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
     let token = server.info().token.clone().unwrap();
     let addr = server.local_addr();
     let base_url = format!("http://127.0.0.1:{}", addr.port());
-    let pairing_url = format!("ciacco-sync://127.0.0.1:{}?token={token}", addr.port());
+    let pairing_url = format!("ciacco-sync://127.0.0.1:{}?v=4&token={token}", addr.port());
     assert!(server
         .info()
         .url
@@ -462,7 +470,7 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
     assert!(server.info().qr_svg.as_deref().unwrap().contains("<svg"));
     assert_eq!(server.info().track_count, 2);
 
-    // Verify auth & path traversal rejection directly via HTTP
+    // Verify auth, protocol version & path traversal rejection directly via HTTP
     let http = reqwest::Client::new();
     let unauth = http
         .get(format!("{base_url}/manifest"))
@@ -470,6 +478,24 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
         .await
         .unwrap();
     assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let outdated = http
+        .get(format!("{base_url}/manifest"))
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(outdated.status(), StatusCode::UPGRADE_REQUIRED);
+
+    let mut sync_headers = reqwest::header::HeaderMap::new();
+    sync_headers.insert(
+        reqwest::header::HeaderName::from_static("x-ciacco-sync-version"),
+        reqwest::header::HeaderValue::from_static("4"),
+    );
+    let http = reqwest::Client::builder()
+        .default_headers(sync_headers)
+        .build()
+        .unwrap();
 
     let traversal = http
         .get(format!("{base_url}/file?rel=../secret.txt"))

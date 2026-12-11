@@ -29,10 +29,17 @@
     import { prefersReducedMotion } from '../mobile';
     import PlayingBars from '../components/PlayingBars.svelte';
     import { appStore } from '../stores/app.svelte';
-    import type { Album, Track } from '../types';
+    import type { Track } from '../types';
 
     let isPaused = $derived(!appStore.playback.isPlaying || appStore.playback.isPaused);
     let stats = $derived(appStore.libraryStats);
+
+    // Same amplified RMS curve as the player's halo, so card and controls breathe together.
+    let leadEnergy = $derived.by(() => {
+        if (isPaused) return 0;
+        const level = appStore.playback.level;
+        return Number.isFinite(level) ? Math.max(0, Math.min(1, level * 2.6)) : 0;
+    });
 
     let hour = $state(new Date().getHours());
     let greeting = $derived(
@@ -61,11 +68,31 @@
     });
 
     let hasRecentHistory = $derived(appStore.recentlyPlayed.length > 0);
-    let heavyRotation = $derived(appStore.mostPlayed.slice(0, 12));
     let lovedTracks = $derived(appStore.lovedTracks);
 
     let currentTrack = $derived(appStore.playback.currentTrack);
     let leadTrack = $derived(currentTrack ?? recentTracks[0] ?? null);
+
+    // One card per album so a full-album session does not flood a shelf with copies.
+    function uniquePerAlbum(list: Track[], excludeAlbum: string | null, limit = 10): Track[] {
+        const seen = new Set<string>();
+        const out: Track[] = [];
+        for (const t of list) {
+            if (excludeAlbum && t.albumKey === excludeAlbum) continue;
+            const key = t.albumKey || `track:${t.id}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(t);
+            if (out.length === limit) break;
+        }
+        return out;
+    }
+
+    let recentShelf = $derived(uniquePerAlbum(recentTracks, leadTrack?.albumKey ?? null));
+    let topPlayed = $derived(appStore.mostPlayed.slice(0, 10));
+    let leadArtists = $derived(
+        leadTrack ? (leadTrack.artists.length > 0 ? leadTrack.artists : leadTrack.albumArtists) : [],
+    );
 
     // Search turns the dashboard into results: artists, albums and songs, each one a way in.
     let searchTerm = $derived(appStore.searchQuery.trim());
@@ -97,30 +124,6 @@
         return () => clearTimeout(timer);
     });
 
-    // Quick picks: albums of recent listening first, topped up with newest albums
-    let quickAlbums = $derived.by<Album[]>(() => {
-        const byKey = new Map(appStore.albums.map((a) => [a.albumKey, a]));
-        const seen = new Set<string>();
-        const out: Album[] = [];
-        for (const t of recentTracks) {
-            if (out.length === 8) break;
-            const album = byKey.get(t.albumKey);
-            if (!album || seen.has(album.albumKey)) continue;
-            seen.add(album.albumKey);
-            out.push(album);
-        }
-        if (out.length < 8) {
-            const newest = [...appStore.albums].sort((a, b) => (b.dateAdded || 0) - (a.dateAdded || 0));
-            for (const album of newest) {
-                if (out.length === 8) break;
-                if (seen.has(album.albumKey)) continue;
-                seen.add(album.albumKey);
-                out.push(album);
-            }
-        }
-        return out;
-    });
-
     function playFavorites() {
         if (lovedTracks.length === 0) return;
         void appStore.playTracks(lovedTracks, 0);
@@ -132,8 +135,12 @@
     }
 
     function scrollRail(e: MouseEvent, dir: -1 | 1) {
-        const rail = (e.currentTarget as HTMLElement).closest('.shelf')?.querySelector('.shelf-rail');
-        rail?.scrollBy({ left: dir * 420, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+        const shelf = (e.currentTarget as HTMLElement).closest('.shelf');
+        const rail = shelf?.querySelector<HTMLElement>('.shelf-rail');
+        const card = rail?.querySelector<HTMLElement>('.rail-card');
+        const gap = rail ? parseFloat(getComputedStyle(rail).columnGap) || 18 : 18;
+        const step = card ? (card.offsetWidth + gap) * 2 : 420;
+        rail?.scrollBy({ left: dir * step, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
     }
 </script>
 
@@ -204,10 +211,16 @@
                 <h1>{greeting}</h1>
                 {#if appStore.tracks.length > 0}
                     <p class="library-summary tabular-num">
-                        <span>{stats.trackCount.toLocaleString()} {stats.trackCount === 1 ? 'canción' : 'canciones'}</span>
-                        <span>{stats.albumCount.toLocaleString()} {stats.albumCount === 1 ? 'álbum' : 'álbumes'}</span>
-                        <span>{stats.artistCount.toLocaleString()} {stats.artistCount === 1 ? 'artista' : 'artistas'}</span>
-                        <span>{stats.totalHours} h</span>
+                        <button onclick={() => appStore.setSection('tracks')}>
+                            {stats.trackCount.toLocaleString()} {stats.trackCount === 1 ? 'canción' : 'canciones'}
+                        </button>
+                        <button onclick={() => appStore.setSection('albums')}>
+                            {stats.albumCount.toLocaleString()} {stats.albumCount === 1 ? 'álbum' : 'álbumes'}
+                        </button>
+                        <button onclick={() => appStore.setSection('artists')}>
+                            {stats.artistCount.toLocaleString()} {stats.artistCount === 1 ? 'artista' : 'artistas'}
+                        </button>
+                        <span>{stats.totalHours} h de música</span>
                     </p>
                 {/if}
             </div>
@@ -389,13 +402,13 @@
                     </li>
                     <li>
                         <AudioLines size={16} />
-                        <span>Letra sincronizada y ecualizador de 10 bandas</span>
+                        <span>Letra a tiempo y ecualizador de 10 bandas</span>
                     </li>
                 </ul>
             </div>
         {:else}
             <!-- Lead: current or last-played track, one tap to resume -->
-            <section class="lead">
+            <section class="lead" class:paused={isPaused} style="--lead-energy: {leadEnergy.toFixed(3)};">
                 <div class="lead-wash" aria-hidden="true"></div>
                 {#if leadTrack}
                     <button
@@ -403,23 +416,47 @@
                         aria-label={currentTrack ? 'Abrir reproducción actual' : `Reproducir ${leadTrack.title || leadTrack.fileName}`}
                         onclick={() => (currentTrack ? appStore.openNowPlaying() : playLead())}
                     >
-                        <CoverArt
-                            artworkId={leadTrack.artworkId}
-                            alt={leadTrack.albumTitle || leadTrack.title}
-                            rounded="lg"
-                            shadow="lg"
-                        />
+                        {#key leadTrack.albumKey || leadTrack.id}
+                            <div
+                                class="cover-crossfade-slot"
+                                class:dp-cover-crossfade={!appStore.viewTransitionActive}
+                            >
+                                <CoverArt
+                                    artworkId={leadTrack.artworkId}
+                                    alt={leadTrack.albumTitle || leadTrack.title}
+                                    rounded="lg"
+                                    shadow="lg"
+                                />
+                            </div>
+                        {/key}
                     </button>
                 {/if}
                 <div class="lead-copy">
                     {#if leadTrack}
+                        <p class="lead-overline">{currentTrack ? 'En reproducción' : 'Última reproducción'}</p>
                         <h2 class="lead-title">{leadTrack.title || leadTrack.fileName}</h2>
                         <p class="lead-artist truncate">
                             {#if currentTrack && !isPaused}<PlayingBars paused={false} />{/if}
-                            <span class="truncate">{formatTrackArtist(leadTrack)}</span>
+                            <span class="truncate">
+                                {#each leadArtists as name, i (name)}
+                                    <button
+                                        class="lead-link"
+                                        title={`Ir a ${name}`}
+                                        onclick={() => appStore.goToArtist(name)}>{name}</button
+                                    >{i < leadArtists.length - 1 ? ', ' : ''}
+                                {/each}
+                                {#if leadArtists.length === 0}{formatTrackArtist(leadTrack)}{/if}
+                            </span>
                         </p>
                         {#if leadTrack.albumTitle}
-                            <p class="lead-album truncate">{leadTrack.albumTitle}</p>
+                            <p class="lead-album truncate">
+                                <button
+                                    class="lead-link"
+                                    title="Ir al álbum"
+                                    onclick={() => appStore.goToAlbum(leadTrack.albumKey)}
+                                    >{leadTrack.albumTitle}</button
+                                >
+                            </p>
                         {/if}
                     {/if}
                     <div class="lead-actions">
@@ -432,6 +469,17 @@
                                     <Play size={16} fill="currentColor" />
                                     <span>{currentTrack ? 'Continuar' : 'Reproducir'}</span>
                                 {/if}
+                            </button>
+                            <button
+                                class="lead-love"
+                                class:loved={appStore.trackLove(leadTrack) === 1}
+                                aria-label={appStore.trackLove(leadTrack) === 1 ? 'Quitar de Me gusta' : 'Me gusta'}
+                                onclick={() => void appStore.toggleTrackLove(leadTrack)}
+                            >
+                                <Heart
+                                    size={18}
+                                    fill={appStore.trackLove(leadTrack) === 1 ? 'currentColor' : 'none'}
+                                />
                             </button>
                         {/if}
                         <button
@@ -450,32 +498,62 @@
                 </div>
             </section>
 
-            <!-- Quick picks: one-tap album play -->
-            {#if quickAlbums.length > 1}
-                <section class="quick-grid" aria-label="Selección rápida">
-                    {#each quickAlbums as album (album.albumKey)}
-                        {@const isCurrent = currentTrack?.albumKey === album.albumKey}
-                        <button class="quick-tile" class:current={isCurrent} onclick={() => appStore.playAlbum(album)}>
-                            <CoverArt artworkId={album.artworkId} alt={album.title} size={56} rounded="sm" />
-                            <span class="quick-title">{album.title}</span>
-                            {#if isCurrent}
-                                <span class="quick-mark"><PlayingBars paused={isPaused} /></span>
-                            {/if}
-                        </button>
-                    {/each}
+            {#if recentShelf.length > 0}
+                {@render shelf(hasRecentHistory ? 'Escuchado recientemente' : 'Agregado recientemente', recentShelf, 'recent', false)}
+            {/if}
+
+            {#if topPlayed.length > 0}
+                <section class="home-section">
+                    <div class="section-head">
+                        <h2>Lo más escuchado</h2>
+                    </div>
+                    <div class="loved-list">
+                        {#each topPlayed as track, i (`top-${track.id}`)}
+                            {@const isCurrent = currentTrack?.id === track.id}
+                            <div
+                                class="loved-row"
+                                class:current={isCurrent}
+                                role="button"
+                                tabindex="0"
+                                onclick={() => void appStore.playTracks(topPlayed, i)}
+                                oncontextmenu={(e) => appStore.openTrackContextMenu(e, track, topPlayed)}
+                                onkeydown={(e) => {
+                                    if (e.target !== e.currentTarget) return;
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        void appStore.playTracks(topPlayed, i);
+                                    }
+                                }}
+                            >
+                                <span class="ranking-pos tabular-num" class:top={i < 3}>
+                                    {String(i + 1).padStart(2, '0')}
+                                </span>
+                                <CoverArt artworkId={track.artworkId} size={40} rounded="sm" />
+                                <div class="loved-meta">
+                                    <div class="loved-title truncate">{track.title || track.fileName}</div>
+                                    <div class="loved-sub">
+                                        <span class="truncate">{formatTrackArtist(track)}</span>
+                                    </div>
+                                </div>
+                                <span class="ranking-plays tabular-num">{appStore.trackPlayCount(track)}×</span>
+                                <button
+                                    class="mobile-more-btn"
+                                    aria-label="Opciones de la canción"
+                                    onclick={(e) => {
+                                        e.stopPropagation();
+                                        appStore.openTrackContextMenu(e, track, topPlayed);
+                                    }}
+                                >
+                                    <MoreVertical size={18} />
+                                </button>
+                            </div>
+                        {/each}
+                    </div>
                 </section>
             {/if}
 
-            {#if recentTracks.length > 0}
-                {@render shelf(hasRecentHistory ? 'Escuchado recientemente' : 'Agregado recientemente', recentTracks, 'recent', false)}
-            {/if}
-
-            {#if heavyRotation.length > 0}
-                {@render shelf('Lo más escuchado', heavyRotation, 'heavy', true)}
-            {/if}
-
             <!-- Favorites compact quick-play list -->
-            <section class="home-section">
+            <section class="home-section loved-section">
                 <div class="section-head">
                     <h2>Me gusta</h2>
                     {#if lovedTracks.length > 0}
@@ -615,6 +693,21 @@
         color: var(--text-secondary);
     }
 
+    .library-summary button {
+        padding: 0;
+        font: inherit;
+        color: inherit;
+        text-align: left;
+        min-height: 24px;
+        border-radius: 2px;
+    }
+
+    .library-summary button:hover {
+        color: var(--text-primary);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+    }
+
     .head-tools {
         display: none;
         gap: 4px;
@@ -692,6 +785,10 @@
             color: var(--text-muted);
         }
 
+        .mobile-explore {
+            order: 9;
+        }
+
         .more-links {
             display: grid;
             grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -734,7 +831,12 @@
         padding: 28px;
         border-radius: var(--radius-xl);
         background: color-mix(in oklab, var(--bg-elevated) 46%, transparent);
-        border: 1px solid var(--border-subtle);
+        border: 1px solid color-mix(in oklab, var(--accent-color) 30%, var(--border-subtle));
+        /* The lead card is the player's face on Home: it carries the same live
+           accent glow, driven by the current track's energy. */
+        box-shadow: 0 calc(16px + var(--lead-energy, 0) * 22px)
+            calc(56px + var(--lead-energy, 0) * 64px) -36px
+            color-mix(in oklab, var(--accent-color) 70%, transparent);
     }
 
     @media (hover: hover) and (pointer: fine) {
@@ -748,13 +850,19 @@
         inset: -35%;
         z-index: -1;
         pointer-events: none;
-        opacity: 0.45;
+        opacity: calc(0.45 + var(--lead-energy, 0) * 0.4);
         background:
             radial-gradient(40% 45% at 25% 30%, var(--ambient-2), transparent 70%),
             radial-gradient(35% 40% at 75% 65%, var(--accent-soft), transparent 70%),
+            radial-gradient(45% 50% at 20% 80%, color-mix(in oklab, var(--accent-color) 32%, transparent), transparent 70%),
             radial-gradient(30% 35% at 60% 20%, color-mix(in oklab, var(--accent-gradient-end) 22%, transparent), transparent 70%);
         animation: lead-drift 26s ease-in-out infinite alternate;
         will-change: transform;
+    }
+
+    /* The wash drifts only while audio plays; idle stays still and cheap. */
+    .lead.paused .lead-wash {
+        animation-play-state: paused;
     }
 
     @keyframes lead-drift {
@@ -764,6 +872,33 @@
         to {
             transform: translate3d(6%, 5%, 0) rotate(14deg);
         }
+    }
+
+    /* Light ground: the accent is dark ink here, so a big glow smears gray.
+       The card lifts with a quiet tinted shadow and a near-solid white fill. */
+    :global(:root[data-theme='light']) .lead {
+        background: color-mix(in oklab, var(--bg-elevated) 88%, transparent);
+        border-color: color-mix(in oklab, var(--accent-color) 22%, var(--border-subtle));
+        box-shadow: 0 calc(10px + var(--lead-energy, 0) * 12px)
+            calc(34px + var(--lead-energy, 0) * 36px) -30px
+            color-mix(in oklab, var(--accent-color) 32%, transparent);
+    }
+
+    :global(:root[data-theme='light']) .lead-wash {
+        opacity: calc(0.5 + var(--lead-energy, 0) * 0.3);
+        background:
+            radial-gradient(40% 45% at 25% 30%, var(--ambient-2), transparent 70%),
+            radial-gradient(35% 40% at 75% 65%, var(--accent-soft), transparent 70%),
+            radial-gradient(
+                45% 50% at 20% 80%,
+                color-mix(in oklab, var(--accent-color) 12%, transparent),
+                transparent 70%
+            ),
+            radial-gradient(
+                30% 35% at 60% 20%,
+                color-mix(in oklab, var(--accent-gradient-end) 16%, transparent),
+                transparent 70%
+            );
     }
 
     .lead-cover {
@@ -786,8 +921,60 @@
         padding-bottom: 4px;
     }
 
+    .lead-overline {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--text-muted);
+    }
+
+    .lead-link {
+        font: inherit;
+        color: inherit;
+        padding: 0;
+        max-width: 100%;
+        text-align: inherit;
+    }
+
+    .lead-link:hover {
+        color: var(--accent-text);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+    }
+
+    .lead-love {
+        width: 44px;
+        height: 44px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        color: var(--text-secondary);
+        border: 1px solid var(--border-strong);
+        background: color-mix(in oklab, var(--bg-primary) 30%, transparent);
+        transition:
+            color var(--dur-fast) var(--ease-out-quart),
+            border-color var(--dur-fast) var(--ease-out-quart),
+            transform var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .lead-love:hover {
+        color: var(--color-love);
+        border-color: var(--accent-ring);
+    }
+
+    .lead-love:active {
+        transform: scale(0.92);
+    }
+
+    .lead-love.loved {
+        color: var(--color-love);
+        border-color: color-mix(in oklab, var(--color-love) 45%, transparent);
+    }
+
     .lead-title {
-        font-size: 44px;
+        font-size: clamp(30px, 4vw, 44px);
         font-weight: 800;
         letter-spacing: -0.03em;
         line-height: 1.02;
@@ -905,10 +1092,6 @@
         transform: scale(0.98);
     }
 
-    .quick-tile.current {
-        background: var(--accent-soft);
-    }
-
     .quick-title {
         flex: 1;
         min-width: 0;
@@ -921,11 +1104,6 @@
         line-clamp: 2;
         -webkit-box-orient: vertical;
         overflow: hidden;
-    }
-
-    .quick-mark {
-        flex-shrink: 0;
-        color: var(--accent-text);
     }
 
     /* Search results: the dashboard turns into a way to reach what was typed */
@@ -1031,6 +1209,18 @@
         gap: 6px;
     }
 
+    @media (hover: hover) and (pointer: fine) {
+        .rail-nav {
+            opacity: 0;
+            transition: opacity var(--dur-fast) var(--ease-out-quart);
+        }
+
+        .shelf:hover .rail-nav,
+        .shelf:focus-within .rail-nav {
+            opacity: 1;
+        }
+    }
+
     .rail-btn {
         width: 32px;
         height: 32px;
@@ -1052,7 +1242,11 @@
         overflow-x: auto;
         padding: 2px 2px 10px;
         scroll-padding-inline: 2px;
-        scrollbar-width: thin;
+        scrollbar-width: none;
+    }
+
+    .shelf-rail::-webkit-scrollbar {
+        display: none;
     }
 
     .rail-card {
@@ -1077,8 +1271,20 @@
         transform: translateY(-3px);
     }
 
-    .rail-card.current .card-cover {
-        box-shadow: 0 0 0 2px var(--accent-color);
+    /* Ring as a fading overlay so the highlight arrives and leaves, never snaps. */
+    .rail-card.current .card-cover::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        box-shadow: inset 0 0 0 2px var(--accent-color);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .rail-card.current .card-cover::after {
+        opacity: 1;
     }
 
     .play-count-badge {
@@ -1144,6 +1350,13 @@
     }
 
     /* Favorites */
+    .loved-section {
+        padding: 16px 18px 10px;
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-xl);
+        background: color-mix(in oklab, var(--bg-elevated) 42%, transparent);
+    }
+
     .loved-list {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
@@ -1182,6 +1395,25 @@
         flex-shrink: 0;
     }
 
+    .ranking-pos {
+        width: 28px;
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--text-muted);
+        text-align: right;
+        flex-shrink: 0;
+    }
+
+    .ranking-pos.top {
+        color: var(--accent-text);
+    }
+
+    .ranking-plays {
+        font-size: 12px;
+        color: var(--text-muted);
+        flex-shrink: 0;
+    }
+
     .loved-meta {
         flex: 1;
         min-width: 0;
@@ -1210,12 +1442,29 @@
         border-radius: 50%;
         display: grid;
         place-items: center;
-        color: var(--color-love);
+        color: var(--text-muted);
         flex-shrink: 0;
+        opacity: 0;
+        transition:
+            opacity var(--dur-fast) ease,
+            color var(--dur-fast) ease;
+    }
+
+    .loved-row:hover .loved-heart,
+    .loved-row:focus-within .loved-heart,
+    .loved-heart:focus-visible {
+        opacity: 1;
     }
 
     .loved-heart:hover {
+        color: var(--color-love);
         background: var(--bg-active);
+    }
+
+    @media (hover: none) {
+        .loved-heart {
+            opacity: 1;
+        }
     }
 
     .loved-dur {
@@ -1351,9 +1600,63 @@
             padding: 0 16px;
         }
 
-        .library-summary,
-        .lead {
+        .library-summary {
             display: none;
+        }
+
+        /* Phone: the lead card keeps the player's face on the page, scaled down. */
+        .lead {
+            grid-template-columns: 84px minmax(0, 1fr);
+            align-items: center;
+            gap: 14px;
+            padding: 12px;
+            border-radius: var(--radius-lg);
+        }
+
+        .lead-copy {
+            gap: 2px;
+            padding-bottom: 0;
+        }
+
+        .lead-overline {
+            font-size: 10px;
+        }
+
+        .lead-title {
+            font-size: 21px;
+            -webkit-line-clamp: 1;
+            line-clamp: 1;
+        }
+
+        .lead-artist {
+            margin-top: 0;
+            font-size: 13.5px;
+            gap: 6px;
+        }
+
+        .lead-album,
+        .lead-actions .btn-ghost {
+            display: none;
+        }
+
+        .lead-actions {
+            margin-top: 8px;
+            gap: 8px;
+        }
+
+        .lead-actions .btn-primary {
+            min-height: 36px;
+            padding: 0 14px;
+            font-size: 13px;
+        }
+
+        .lead-love {
+            width: 36px;
+            height: 36px;
+        }
+
+        .lead-cover:hover {
+            transform: none;
         }
 
         .quick-grid {
@@ -1385,6 +1688,12 @@
 
         .card-sub {
             font-size: 12px;
+        }
+
+        .loved-section {
+            padding: 0;
+            border: 0;
+            background: none;
         }
 
         .loved-row {

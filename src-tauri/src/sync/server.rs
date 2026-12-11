@@ -20,11 +20,12 @@ use tokio::sync::watch;
 use crate::db::schema::is_path_under_folder;
 use crate::db::Database;
 use crate::models::{SyncProfile, SyncServerInfo};
+use crate::sync::discovery::{self, MdnsRegistration};
 use crate::sync::manifest::{
     build_sync_manifest, ManifestServeItem, ManifestServeKind, SyncManifest,
 };
 use crate::sync::transcode::{ensure_ffmpeg_available, transcode_cache_dir, transcode_to_opus};
-use crate::sync::{decode_url_component, is_safe_rel_path};
+use crate::sync::{decode_url_component, is_safe_rel_path, SYNC_PROTOCOL_VERSION};
 
 static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -47,6 +48,7 @@ pub struct RunningSyncServer {
     info: SyncServerInfo,
     #[cfg(test)]
     local_addr: SocketAddr,
+    mdns: Option<MdnsRegistration>,
     shutdown_tx: watch::Sender<bool>,
     join_handle: tokio::task::JoinHandle<()>,
 }
@@ -62,23 +64,60 @@ impl RunningSyncServer {
     }
 
     pub async fn stop(self) {
+        if let Some(mdns) = self.mdns {
+            mdns.stop();
+        }
         let _ = self.shutdown_tx.send(true);
         let _ = tokio::time::timeout(Duration::from_secs(3), self.join_handle).await;
     }
 }
 
-/// Starts the LAN Sync HTTP/1.1 server bound to `0.0.0.0:0`.
+/// Starts the LAN Sync HTTP/1.1 server, reusing `token` and trying `preferred_port`
+/// (falling back to the next free port, then to an ephemeral one).
 pub async fn start_sync_server(
     db: &Database,
     profile: SyncProfile,
+    token: String,
+    preferred_port: u16,
 ) -> Result<RunningSyncServer, String> {
-    start_sync_server_on(db, profile, "0.0.0.0:0").await
+    let listener = bind_sync_listener(preferred_port).await?;
+    start_sync_server_with_listener(db, profile, listener, token).await
 }
 
+/// Test/embedded helper: binds an explicit address and generates a one-off token.
+#[cfg(test)]
 pub(crate) async fn start_sync_server_on(
     db: &Database,
     profile: SyncProfile,
     bind_addr: &str,
+) -> Result<RunningSyncServer, String> {
+    let listener = TcpListener::bind(bind_addr)
+        .await
+        .map_err(|e| format!("Failed binding LAN sync server on {bind_addr}: {e}"))?;
+    start_sync_server_with_listener(db, profile, listener, generate_sync_token()).await
+}
+
+async fn bind_sync_listener(preferred_port: u16) -> Result<TcpListener, String> {
+    if preferred_port != 0 {
+        for offset in 0..10u16 {
+            let Some(port) = preferred_port.checked_add(offset) else {
+                break;
+            };
+            if let Ok(listener) = TcpListener::bind(("0.0.0.0", port)).await {
+                return Ok(listener);
+            }
+        }
+    }
+    TcpListener::bind(("0.0.0.0", 0))
+        .await
+        .map_err(|e| format!("Failed binding LAN sync server: {e}"))
+}
+
+async fn start_sync_server_with_listener(
+    db: &Database,
+    profile: SyncProfile,
+    listener: TcpListener,
+    token: String,
 ) -> Result<RunningSyncServer, String> {
     if profile != SyncProfile::Original {
         ensure_ffmpeg_available().await?;
@@ -111,9 +150,6 @@ pub(crate) async fn start_sync_server_on(
     let manifest_json = serde_json::to_vec(&manifest)
         .map_err(|e| format!("Failed serializing sync manifest: {e}"))?;
 
-    let listener = TcpListener::bind(bind_addr)
-        .await
-        .map_err(|e| format!("Failed binding LAN sync server on {bind_addr}: {e}"))?;
     let local_addr = listener
         .local_addr()
         .map_err(|e| format!("Failed reading bound address: {e}"))?;
@@ -124,8 +160,8 @@ pub(crate) async fn start_sync_server_on(
     } else {
         detect_lan_ipv4()
     };
-    let token = generate_sync_token();
-    let pairing_url = format!("ciacco-sync://{host}:{port}?token={token}");
+    let pairing_url =
+        format!("ciacco-sync://{host}:{port}?v={SYNC_PROTOCOL_VERSION}&token={token}");
     let qr_svg = generate_qr_svg(&pairing_url)?;
 
     let info = SyncServerInfo {
@@ -135,6 +171,20 @@ pub(crate) async fn start_sync_server_on(
         qr_svg: Some(qr_svg),
         profile,
         track_count,
+        port,
+    };
+
+    // mDNS is best-effort: the QR keeps working when the network blocks multicast.
+    let mdns = if host == "127.0.0.1" {
+        None
+    } else {
+        match discovery::advertise(port, &token, &discovery::device_name()) {
+            Ok(registration) => Some(registration),
+            Err(err) => {
+                log::warn!("[SyncServer] mDNS advertise failed: {err}");
+                None
+            }
+        }
     };
 
     let ctx = ServerContext {
@@ -185,6 +235,7 @@ pub(crate) async fn start_sync_server_on(
         info,
         #[cfg(test)]
         local_addr,
+        mdns,
         shutdown_tx,
         join_handle,
     })
@@ -208,6 +259,20 @@ pub fn detect_lan_ipv4() -> String {
 }
 
 pub fn generate_sync_token() -> String {
+    let mut bytes = [0u8; 32];
+    if getrandom::fill(&mut bytes).is_err() {
+        // OS entropy is effectively always available; keep the server usable if it is not.
+        return generate_time_based_token();
+    }
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn generate_time_based_token() -> String {
     let mut hasher = Sha256::new();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -299,6 +364,17 @@ async fn handle_connection(stream: TcpStream, ctx: ServerContext) -> Result<(), 
         return Ok(());
     }
 
+    if !client_protocol_ok(&headers, query) {
+        write_simple_response(
+            &mut writer,
+            426,
+            "Upgrade Required",
+            &format!("Ciacco LAN sync requires v{SYNC_PROTOCOL_VERSION} or newer on both devices"),
+        )
+        .await?;
+        return Ok(());
+    }
+
     let head_only = method == "HEAD";
     match path {
         "/manifest" => serve_manifest(&mut writer, &ctx.manifest_json, head_only).await,
@@ -381,6 +457,19 @@ fn query_param(query: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Client protocol version from the `X-Ciacco-Sync-Version` header, falling back
+/// to `?v=` (the pairing QR carries it).
+fn client_version(headers: &HashMap<String, String>, query: &str) -> Option<u32> {
+    headers
+        .get("x-ciacco-sync-version")
+        .and_then(|v| v.trim().parse().ok())
+        .or_else(|| query_param(query, "v").and_then(|v| v.trim().parse().ok()))
+}
+
+fn client_protocol_ok(headers: &HashMap<String, String>, query: &str) -> bool {
+    client_version(headers, query).is_some_and(|v| v >= SYNC_PROTOCOL_VERSION)
 }
 
 async fn serve_manifest<W: AsyncWriteExt + Unpin>(
@@ -628,5 +717,47 @@ mod tests {
         headers.insert("authorization".to_string(), "aaaaaaé".to_string());
         assert!(!is_authorized(&headers, "", "token"));
         assert_eq!(parse_http_range("bytesé", 100), None);
+    }
+
+    #[test]
+    fn sync_tokens_are_64_random_hex_chars() {
+        let a = generate_sync_token();
+        let b = generate_sync_token();
+        assert_eq!(a.len(), 64);
+        assert!(a
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn only_v4_or_newer_clients_are_served() {
+        let mut headers = HashMap::new();
+        assert!(!client_protocol_ok(&headers, ""));
+        headers.insert("x-ciacco-sync-version".to_string(), "3".to_string());
+        assert!(!client_protocol_ok(&headers, ""));
+        headers.insert("x-ciacco-sync-version".to_string(), "4".to_string());
+        assert!(client_protocol_ok(&headers, ""));
+        let none = HashMap::new();
+        assert!(client_protocol_ok(&none, "v=4&token=t"));
+        assert!(client_protocol_ok(&none, "v=5&token=t"));
+        assert!(!client_protocol_ok(&none, "v=3&token=t"));
+    }
+
+    #[tokio::test]
+    async fn listener_falls_back_when_preferred_port_is_taken() {
+        let occupied = TcpListener::bind(("0.0.0.0", 0))
+            .await
+            .expect("bind occupied port");
+        let port = occupied.local_addr().expect("occupied addr").port();
+
+        let listener = bind_sync_listener(port).await.expect("fallback bind");
+        assert_ne!(listener.local_addr().expect("fallback addr").port(), port);
+    }
+
+    #[tokio::test]
+    async fn listener_without_preference_uses_ephemeral_port() {
+        let listener = bind_sync_listener(0).await.expect("bind ephemeral");
+        assert_ne!(listener.local_addr().expect("addr").port(), 0);
     }
 }

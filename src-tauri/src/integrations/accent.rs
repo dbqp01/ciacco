@@ -41,8 +41,8 @@ pub fn extract_accent_color(artwork_path: &str) -> IntegrationsResult<Option<Str
 /// Extract a vibrant accent hex color (`#rrggbb`) from an in-memory image.
 ///
 /// Downsamples to 32x32, ignores transparent, near-black, near-white, and near-gray
-/// pixels, buckets the remaining pixels, and scores buckets by frequency, saturation,
-/// and balanced mid-range lightness.
+/// pixels, then takes the ten most salient colour clusters and picks the one that
+/// best survives theme calibration: dominant, perceptually vivid, and mid-toned.
 pub fn extract_accent_color_from_image(img: &DynamicImage) -> Option<String> {
     let small = img.resize_exact(32, 32, FilterType::Triangle).to_rgba8();
 
@@ -82,10 +82,15 @@ pub fn extract_accent_color_from_image(img: &DynamicImage) -> Option<String> {
         return None;
     }
 
+    // The cover's ten most prominent colours, not just its single largest field.
+    let mut candidates: Vec<(u32, u64, u64, u64)> = buckets.into_values().collect();
+    candidates.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+    candidates.truncate(10);
+
     let mut best_score = 0.0_f64;
     let mut best_rgb: Option<(u8, u8, u8)> = None;
 
-    for (count, sum_r, sum_g, sum_b) in buckets.into_values() {
+    for (count, sum_r, sum_g, sum_b) in candidates {
         if count == 0 {
             continue;
         }
@@ -93,9 +98,15 @@ pub fn extract_accent_color_from_image(img: &DynamicImage) -> Option<String> {
         let avg_g = (sum_g / count as u64) as u8;
         let avg_b = (sum_b / count as u64) as u8;
 
-        let (_h, s, l) = rgb_to_hsl(avg_r, avg_g, avg_b);
-        let lightness_balance = (1.0 - (l - 0.52).abs() * 1.4).clamp(0.15, 1.0);
-        let score = (count as f64).powf(0.65) * (s as f64).powf(1.6) * (lightness_balance as f64);
+        // Score in OKLCH, the space the front-end calibrates the accent in:
+        // share keeps the accent recognisable as this cover, chroma rejects
+        // washed-out fields that HSL calls saturated, and the window rejects
+        // tones too dark or too pale to work as an interface colour.
+        let (ok_l, ok_c) = rgb_to_oklch(avg_r, avg_g, avg_b);
+        let share = (count as f64 / colorful_pixels as f64).powf(0.55);
+        let vividness = (ok_c / 0.16).clamp(0.05, 1.0);
+        let light_window = (1.0 - (ok_l - 0.60).abs() / 0.42).clamp(0.10, 1.0);
+        let score = share * vividness * light_window;
 
         if score > best_score {
             best_score = score;
@@ -104,6 +115,32 @@ pub fn extract_accent_color_from_image(img: &DynamicImage) -> Option<String> {
     }
 
     best_rgb.map(|(r, g, b)| format!("#{:02x}{:02x}{:02x}", r, g, b))
+}
+
+fn srgb_to_linear(v: u8) -> f64 {
+    let c = v as f64 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// OKLab lightness and chroma: the perceptual axes the front-end calibrates on.
+fn rgb_to_oklch(r: u8, g: u8, b: u8) -> (f64, f64) {
+    let lr = srgb_to_linear(r);
+    let lg = srgb_to_linear(g);
+    let lb = srgb_to_linear(b);
+
+    let l_ = (0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb).cbrt();
+    let m_ = (0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb).cbrt();
+    let s_ = (0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb).cbrt();
+
+    let l = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
+    let a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
+    let bb = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+
+    (l, (a * a + bb * bb).sqrt())
 }
 
 fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
@@ -236,5 +273,24 @@ mod tests {
         }
         let dyn_img = DynamicImage::ImageRgb8(img);
         assert!(extract_accent_color_from_image(&dyn_img).is_some());
+    }
+
+    #[test]
+    fn prefers_vivid_region_over_larger_washed_out_field() {
+        // 37.5% vivid violet against 62.5% pale yellow: HSL rates both fully
+        // saturated, but a washed-out field must not become the UI accent.
+        let mut img = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(64, 64);
+        for (_, y, pixel) in img.enumerate_pixels_mut() {
+            *pixel = if y < 24 {
+                Rgb([124, 58, 237]) // #7c3aed
+            } else {
+                Rgb([255, 240, 160]) // pale yellow
+            };
+        }
+        let dyn_img = DynamicImage::ImageRgb8(img);
+        let hex = extract_accent_color_from_image(&dyn_img).expect("expected an accent");
+        let r = u8::from_str_radix(&hex[1..3], 16).unwrap();
+        let b = u8::from_str_radix(&hex[5..7], 16).unwrap();
+        assert!(b > r + 60, "expected violet, got {hex}");
     }
 }

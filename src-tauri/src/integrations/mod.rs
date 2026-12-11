@@ -12,6 +12,8 @@ pub mod accent;
 pub mod artist_info;
 pub mod autoeq;
 pub mod discord;
+#[cfg(target_os = "windows")]
+pub mod local_align;
 pub mod lyrics;
 pub mod updater;
 

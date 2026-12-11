@@ -12,10 +12,11 @@
     } from 'lucide-svelte';
     import { untrack } from 'svelte';
     import { onDestroy } from 'svelte';
+    import { flip } from 'svelte/animate';
     import { formatTrackArtist, getPlaylistEntries } from '../api';
     import CoverArt from '../components/CoverArt.svelte';
     import TrackRow from '../components/TrackRow.svelte';
-    import { isMobile, isMobileViewport } from '../mobile';
+    import { isMobile, isMobileViewport, prefersReducedMotion } from '../mobile';
     import { pathKey, playlistTracks } from '../playlist-match';
     import { appStore } from '../stores/app.svelte';
     import type { CustomPlaylist, Playlist, Track } from '../types';
@@ -243,6 +244,7 @@
                 <div
                     class="pl-item"
                     class:active={!selectedBackend && selectedCustom?.id === pl.id}
+                    animate:flip={{ duration: prefersReducedMotion() ? 0 : 160 }}
                     role="button"
                     tabindex="0"
                     onclick={() => {
@@ -297,6 +299,7 @@
                     <div
                         class="pl-item"
                         class:active={selectedBackend?.path === bpl.path}
+                        animate:flip={{ duration: prefersReducedMotion() ? 0 : 160 }}
                         role="button"
                         tabindex="0"
                         onclick={() => void openBackend(bpl)}
@@ -876,6 +879,11 @@
 
         .playlists-split.mobile-detail .sidebar-col {
             display: none;
+        }
+
+        /* The revealed detail enters; back stays instant. */
+        .playlists-split.mobile-detail .detail-col {
+            animation: dp-view-enter 210ms var(--ease-out-quart) both;
         }
 
         .sidebar-col {

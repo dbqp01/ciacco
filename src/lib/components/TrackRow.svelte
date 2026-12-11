@@ -131,6 +131,7 @@
         padding: 6px 8px;
         border-radius: var(--radius-sm);
         cursor: pointer;
+        transition: background-color var(--dur-fast) var(--ease-out-quart);
     }
 
     .track-row.virtualized {
@@ -162,6 +163,7 @@
         font-size: var(--type-meta);
         color: var(--text-muted);
         flex-shrink: 0;
+        transition: color var(--dur-fast) var(--ease-out-quart);
     }
 
     .t-cover {
@@ -182,6 +184,7 @@
         font-size: var(--type-body);
         font-weight: 500;
         color: var(--text-primary);
+        transition: color var(--dur-fast) var(--ease-out-quart);
     }
 
     .t-sub {

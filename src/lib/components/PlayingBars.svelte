@@ -39,6 +39,9 @@
         background: var(--accent-color);
         transform-origin: bottom center;
         will-change: transform;
+        transition:
+            transform 120ms var(--ease-out-quart),
+            opacity 120ms var(--ease-out-quart);
     }
 
     .size-md .bar {
@@ -57,8 +60,10 @@
         animation: eq-bar-3 660ms ease-in-out infinite alternate;
     }
 
+    /* Removing the animation lets the bars settle into the nub instead of
+       freezing mid-keyframe; resume restarts them. */
     .paused .bar {
-        animation-play-state: paused;
+        animation: none;
         transform: scaleY(0.28);
         opacity: 0.65;
     }

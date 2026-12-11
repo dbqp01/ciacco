@@ -1,7 +1,9 @@
 //! LAN Sync module (PC server -> Mobile/Mirror client + optional Opus transcoding).
 
 pub mod client;
+pub mod discovery;
 pub mod manifest;
+pub mod pairing_store;
 pub mod server;
 pub mod transcode;
 
@@ -15,6 +17,10 @@ use crate::models::{SyncProfile, SyncProgress, SyncServerInfo};
 use crate::sync::server::RunningSyncServer;
 
 pub const SYNC_PROGRESS_EVENT: &str = "sync-progress";
+
+/// LAN sync wire protocol. Both sides must be v4 or newer: older builds are
+/// rejected instead of half-working, and there is no legacy fallback.
+pub const SYNC_PROTOCOL_VERSION: u32 = 4;
 
 /// Holds active LAN sync server state and client cancellation/concurrency flags.
 pub struct SyncManager {
@@ -42,12 +48,14 @@ impl SyncManager {
         &self,
         db: &crate::db::Database,
         profile: SyncProfile,
+        token: String,
+        preferred_port: u16,
     ) -> Result<SyncServerInfo, String> {
         let mut guard = self.server.lock().await;
         if let Some(prev) = guard.take() {
             prev.stop().await;
         }
-        let running = server::start_sync_server(db, profile).await?;
+        let running = server::start_sync_server(db, profile, token, preferred_port).await?;
         let info = running.info().clone();
         *guard = Some(running);
         Ok(info)

@@ -497,6 +497,12 @@
             display: none;
         }
 
+        /* The revealed panes enter; back stays instant. */
+        .split-3.mobile-detail .pane-albums,
+        .split-3.mobile-detail .pane-right {
+            animation: dp-view-enter 210ms var(--ease-out-quart) both;
+        }
+
         .pane-genres {
             flex: 1;
             background: var(--bg-primary);

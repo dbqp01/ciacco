@@ -90,6 +90,20 @@ function patchManifest() {
             name: 'android.permission.REQUEST_INSTALL_PACKAGES',
             tag: '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
         },
+        {
+            // Android 17 (API 37): LAN sync needs the runtime local-network permission.
+            name: 'android.permission.ACCESS_LOCAL_NETWORK',
+            tag: '    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />',
+        },
+        {
+            // mDNS discovery: Wi-Fi state read + inbound multicast reception.
+            name: 'android.permission.ACCESS_WIFI_STATE',
+            tag: '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
+        },
+        {
+            name: 'android.permission.CHANGE_WIFI_MULTICAST_STATE',
+            tag: '    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
+        },
     ];
 
     const missingPermissions = permissions
@@ -106,6 +120,21 @@ function patchManifest() {
             missingPermissions.join('\n') +
             '\n\n    ' +
             manifest.slice(applicationIdx);
+    }
+
+    if (manifest.includes('android:allowBackup="true"')) {
+        manifest = manifest.replace('android:allowBackup="true"', 'android:allowBackup="false"');
+    } else if (!manifest.includes('android:allowBackup=')) {
+        // Keeps settings (sync token) and the pairing file out of cloud backups.
+        const applicationIdx = manifest.indexOf('<application');
+        if (applicationIdx === -1) {
+            throw new Error('Could not locate <application> tag in AndroidManifest.xml');
+        }
+        const insertAt = applicationIdx + '<application'.length;
+        manifest =
+            manifest.slice(0, insertAt) +
+            '\n        android:allowBackup="false"' +
+            manifest.slice(insertAt);
     }
 
     if (!manifest.includes('android:name=".PlaybackForegroundService"')) {
@@ -755,10 +784,12 @@ class PlaybackForegroundService : Service() {
     const mainActivitySource = `package ${packageName}
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -783,9 +814,35 @@ class MainActivity : TauriActivity() {
         @Volatile
         private var currentActivity: WeakReference<MainActivity>? = null
 
+        private var multicastLock: WifiManager.MulticastLock? = null
+
         @JvmStatic
         fun installApk(path: String) {
             currentActivity?.get()?.launchApkInstaller(path)
+        }
+
+        // Called by name from Rust (sync/discovery.rs) around mDNS discovery. It must be
+        // static: ndk_context exposes the Application context, not this Activity.
+        @JvmStatic
+        fun setMulticastLock(enable: Boolean) {
+            try {
+                if (enable) {
+                    if (multicastLock?.isHeld != true) {
+                        val activity = currentActivity?.get() ?: return
+                        val wifi =
+                            activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                        multicastLock = wifi?.createMulticastLock("ciacco-mdns")?.also { lock ->
+                            lock.setReferenceCounted(false)
+                            lock.acquire()
+                        }
+                    }
+                } else {
+                    multicastLock?.takeIf { it.isHeld }?.release()
+                    multicastLock = null
+                }
+            } catch (_: Throwable) {
+                // Best-effort: networks that deliver multicast anyway still work without it.
+            }
         }
 
         init {
@@ -912,6 +969,12 @@ class MainActivity : TauriActivity() {
 
     private fun requestAudioPermissions() {
         val needed = mutableListOf<String>()
+        // API 37 literal (not Manifest.permission.*) because compileSdk may not define it yet.
+        if (Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add("android.permission.ACCESS_LOCAL_NETWORK")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 needed.add(Manifest.permission.READ_MEDIA_AUDIO)

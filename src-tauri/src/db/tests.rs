@@ -14,7 +14,7 @@ use crate::db::{
     migrate_legacy_layout_with_music, Database, Indexer, DB_FILE, LEGACY_APP_DIR,
     LEGACY_DAFHI_APP_DIR, LEGACY_DAFHI_DB_FILE, LEGACY_DB_FILE,
 };
-use crate::models::ReplayGainMode;
+use crate::models::{ReplayGainMode, SyncProfile};
 
 fn unique_temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -568,6 +568,7 @@ fn persists_and_restores_settings() {
     // Settings defaults + round-trip
     let defaults = db.load_settings().expect("load defaults");
     assert_eq!(defaults.theme, "dark");
+    assert_eq!(defaults.onboarding_version, 0);
 
     let mut custom = defaults;
     custom.theme = "light".into();
@@ -1004,7 +1005,15 @@ fn loads_legacy_v2_settings_json_without_equalizer_or_crossfade() {
     assert!(!loaded.equalizer.enabled);
     assert_eq!(loaded.equalizer.preset, "Flat");
     assert_eq!(loaded.equalizer.bands, [0.0; 10]);
+    assert!(
+        loaded.equalizer.loudness,
+        "legacy settings default loudness on"
+    );
     assert_eq!(loaded.replay_gain_mode, ReplayGainMode::Track);
+    assert!(!loaded.sync_enabled, "LAN sync stays off by default");
+    assert_eq!(loaded.sync_profile, SyncProfile::Original);
+    assert_eq!(loaded.sync_port, 47_823);
+    assert!(loaded.sync_token.is_empty());
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1686,4 +1695,5 @@ fn legacy_settings_without_bloom_intensity_defaults_to_intense() {
         crate::models::BloomIntensity::Intense
     );
     assert_eq!(parsed.replay_gain_mode, crate::models::ReplayGainMode::Off);
+    assert_eq!(parsed.onboarding_version, 1);
 }

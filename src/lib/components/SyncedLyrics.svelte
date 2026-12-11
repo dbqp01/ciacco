@@ -82,8 +82,6 @@
     );
     let manualResumeTimer: ReturnType<typeof setTimeout> | null = null;
     let lastAutoScrolledIndex = -1;
-    let replaceArmed = $state(false);
-    let replaceTimer: ReturnType<typeof setTimeout> | null = null;
 
     let activeLineIndex = $derived.by(() => {
         if (!lyrics || !lyrics.isSynced || lyrics.lines.length === 0) return -1;
@@ -119,13 +117,17 @@
         const wordIdx = activeWordIndex;
         if (!lyrics || lineIdx < 0 || wordIdx < 0) return 0;
         const words = lineWords[lineIdx] ?? [];
-        const start = words[wordIdx].timeMs;
-        // A2 only carries starts. Cap the wipe so a word before a pause finishes
-        // and holds instead of crawling until the next word.
+        const word = words[wordIdx];
+        const start = word.timeMs;
+        // Real word ends (wav2vec2/Whisper) hold a sustained vowel for its full
+        // length. Synthetic line-level timings keep the old cap so a long
+        // instrumental tail never crawls.
         const nextWord = wordIdx + 1 < words.length ? words[wordIdx + 1].timeMs : undefined;
         const nextLine = lyrics.lines[lineIdx + 1]?.timeMs;
-        const end = nextWord ?? Math.min(nextLine ?? start + 600, start + 600);
-        const span = Math.max(1, Math.min(end - start, 600));
+        const fallbackEnd = nextWord ?? Math.min(nextLine ?? start + 600, start + 600);
+        const end = word.endMs ?? fallbackEnd;
+        const maxSpan = word.synthetic ? 600 : 4_000;
+        const span = Math.max(1, Math.min(end - start, maxSpan));
         return Math.min(1, Math.max(0, (smoothPositionMs - start) / span));
     });
 
@@ -145,6 +147,7 @@
 
     interface DisplayWord {
         timeMs: number;
+        endMs: number | null;
         text: string;
         synthetic: boolean;
     }
@@ -181,6 +184,7 @@
         if (line.words.length > 0) {
             return line.words.map((word) => ({
                 timeMs: word.timeMs,
+                endMs: word.endMs,
                 text: word.text,
                 synthetic: false,
             }));
@@ -194,15 +198,20 @@
         if (span <= 0) return [];
         const weights = tokens.map((token) => Math.max(1, [...token].length));
         const total = weights.reduce((sum, weight) => sum + weight, 0);
+        const times: number[] = [];
         let cumulative = 0;
-        return tokens.map((text, index) => {
-            const timeMs = Math.min(
-                start + Math.floor((span * cumulative) / total),
-                start + span - 1,
+        for (const weight of weights) {
+            times.push(
+                Math.min(start + Math.floor((span * cumulative) / total), start + span - 1),
             );
-            cumulative += weights[index];
-            return { timeMs, text, synthetic: true };
-        });
+            cumulative += weight;
+        }
+        return tokens.map((text, index) => ({
+            timeMs: times[index],
+            endMs: times[index + 1] ?? start + span,
+            text,
+            synthetic: true,
+        }));
     }
 
     // Computed once per lyrics change, never per animation frame.
@@ -291,23 +300,8 @@
 
     onMount(() => () => {
         if (manualResumeTimer) clearTimeout(manualResumeTimer);
-        if (replaceTimer) clearTimeout(replaceTimer);
         cancelCharAnimations();
     });
-
-    function handleReplace() {
-        if (!replaceArmed) {
-            replaceArmed = true;
-            if (replaceTimer) clearTimeout(replaceTimer);
-            replaceTimer = setTimeout(() => {
-                replaceArmed = false;
-            }, 3000);
-            return;
-        }
-        if (replaceTimer) clearTimeout(replaceTimer);
-        replaceArmed = false;
-        onRefresh();
-    }
 
     function pauseAutoScrollFor3s() {
         manualScrollPaused = true;
@@ -379,7 +373,7 @@
             class="synced-viewport"
             style="--lyric-bass: {bassEnergy.toFixed(3)};"
             role="region"
-            aria-label="Letra sincronizada"
+            aria-label="Letra alineada"
             onwheel={pauseAutoScrollFor3s}
             ontouchstart={pauseAutoScrollFor3s}
             onpointerdown={pauseAutoScrollFor3s}
@@ -438,6 +432,9 @@
             {/each}
             <div class="lyrics-spacer"></div>
         </div>
+        {#if lyrics.createdLyrics}
+            <div class="generated-pill">Letra creada localmente · revisar</div>
+        {/if}
         {#if manualScrollPaused}
             <div class="pause-pill">Desplazamiento automático en pausa</div>
         {/if}
@@ -453,23 +450,6 @@
                 <span>Buscar de nuevo</span>
             </button>
         </div>
-    {/if}
-
-    {#if !loading && lyrics && (lyrics.lines.length > 0 || lyrics.text.trim().length > 0)}
-        <button
-            class="replace-btn"
-            class:armed={replaceArmed}
-            onclick={handleReplace}
-            title={replaceArmed
-                ? 'Pulsa otra vez para reemplazar la letra local'
-                : 'Buscar en línea y reemplazar la letra local'}
-            aria-label={replaceArmed
-                ? 'Confirmar reemplazo de la letra'
-                : 'Buscar la letra en línea y reemplazar la local'}
-        >
-            <RefreshCw size={12} />
-            {#if replaceArmed}<span>¿Reemplazar?</span>{/if}
-        </button>
     {/if}
 </div>
 
@@ -487,6 +467,7 @@
         flex: 1;
         position: relative;
         overflow-y: auto;
+        animation: lyrics-stage-in 300ms var(--ease-out-quart) both;
         padding: 24px 24px 0;
         display: flex;
         flex-direction: column;
@@ -558,19 +539,17 @@
         display: inline-block;
     }
 
-    /* The base word is dimmed on the active line; the accent copy on top is
+    /* The base word is dimmed on the active line; the bright copy on top is
        revealed from left to right as the word is sung. Past lines keep the
-       full accent copy, so a line never loses its colour when it stops being
+       full bright copy, so a line never loses its ink when it stops being
        current — that was the white-to-gray flash. */
     .word-lit {
         position: absolute;
         inset: 0;
-        /* The sung ink borrows the cover's accent; --accent-text is the same hue
-           calibrated for AA contrast on either theme's ground. */
-        color: var(--accent-text);
-        text-shadow:
-            0 0 6px color-mix(in oklab, currentColor 42%, transparent),
-            0 0 16px color-mix(in oklab, currentColor 14%, transparent);
+        /* Karaoke ink: the theme's brightest ink — white on dark grounds, near-black
+           on light ones. Competing with the ground always wins; a cover tint can
+           merge with the bloom behind the lyrics, and white on white does not read. */
+        color: var(--text-primary);
         pointer-events: none;
         opacity: 0;
         transition: opacity 220ms ease;
@@ -605,12 +584,6 @@
         mask-image: none;
     }
 
-    /* A glow reads as light on a dark ground; on paper it would only muddy
-       the ink. The accent text token already swaps to a dark ramp. */
-    :global(:root[data-theme='light']) .word-lit {
-        text-shadow: none;
-    }
-
     .lyric-line:dir(rtl) .word-lit {
         -webkit-mask-image: linear-gradient(
             270deg,
@@ -625,6 +598,11 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
+        .synced-viewport,
+        .unsynced-viewport {
+            animation: none;
+        }
+
         .lyric-line.active .word-lit {
             opacity: 0;
             -webkit-mask-image: none;
@@ -641,6 +619,14 @@
         flex: 1;
         overflow-y: auto;
         padding: 16px 24px 36px;
+        animation: lyrics-stage-in 300ms var(--ease-out-quart) both;
+    }
+
+    @keyframes lyrics-stage-in {
+        from {
+            opacity: 0;
+            transform: translateY(6px);
+        }
     }
 
     .plain-lyrics {
@@ -661,6 +647,22 @@
         color: var(--accent-text);
         font-size: 11.5px;
         font-weight: 600;
+    }
+
+    .generated-pill {
+        position: absolute;
+        top: 10px;
+        right: 16px;
+        z-index: 2;
+        padding: 4px 9px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        letter-spacing: 0.01em;
+        color: var(--text-muted);
+        background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
+        box-shadow: inset 0 0 0 1px var(--border-subtle);
+        backdrop-filter: blur(8px);
+        pointer-events: none;
     }
 
     .state-box {
@@ -686,41 +688,6 @@
     }
 
     .retry-btn:hover {
-        border-color: var(--accent-text);
-    }
-
-    .replace-btn {
-        position: absolute;
-        top: 10px;
-        right: 14px;
-        z-index: 2;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 5px 9px;
-        border-radius: 999px;
-        background: color-mix(in oklab, var(--bg-elevated) 88%, transparent);
-        border: 1px solid var(--border-subtle);
-        color: var(--text-secondary);
-        font-size: 11.5px;
-        font-weight: 500;
-        opacity: 0.7;
-        transition:
-            opacity 160ms ease,
-            border-color 160ms ease,
-            color 160ms ease;
-    }
-
-    .replace-btn:hover,
-    .replace-btn:focus-visible {
-        opacity: 1;
-        color: var(--text-primary);
-        border-color: var(--border-strong);
-    }
-
-    .replace-btn.armed {
-        opacity: 1;
-        color: var(--text-primary);
         border-color: var(--accent-text);
     }
 

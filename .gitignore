@@ -17,6 +17,14 @@ src-tauri/gen/
 # Lyrics pipeline scratch
 .venv-lyrics/
 .lyrics-pilot/
+scripts/lyrics/__pycache__/
+scripts/lyrics/align-proto/target/
+
+# Design comps and screenshot scratch
+.claude/shots/
+.claude/karaoke-references.html
+.claude/onboarding-comps.html
+.claude/onboarding-og.png
 
 # OS & editor files
 .DS_Store
