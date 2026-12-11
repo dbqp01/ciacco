@@ -1,6 +1,6 @@
 # Ciacco — Roadmap y Planes por Fase
 
-**Base actual:** `v3.0.0` (**Ciacco** · Tauri 2 + Rust + Svelte 5 · Desktop + Android)  
+**Base actual:** `v4.0.0` (**Ciacco** · Tauri 2 + Rust + Svelte 5 · Desktop + Android)  
 **Visión:** un ecosistema ligero de música local con la PC como centro de verdad y el móvil como extensión fiel, manteniendo binario chico, bajo consumo de RAM y cero bloat.
 
 ---
@@ -135,6 +135,20 @@ Objetivo: que la PC sea la fuente de verdad y el móvil reciba un espejo complet
 - **Criterio de terminado:** una librería FLAC Hi-Res sincroniza como Opus en móvil manteniendo intactas playlists, carátulas, likes y ratings.
 - **Implementado:** selector de perfil en Ajustes (`Original (sin pérdida)`, `Compacto Opus 192 kbps`, `Compacto Opus 256 kbps`) integrado con el servidor LAN.
 
+### 3.3 Sync 2.0 — emparejar una vez, sin fricción — ✅ Base implementada
+
+- **Problema:** token y puerto efímeros en cada arranque, re-emparejar tras cada reinicio, tarjeta de servidor que se mostraba en Android sin efecto y Android 17 bloqueando la LAN sin `ACCESS_LOCAL_NETWORK`.
+- **Decisión (dic-2026):** **Google/dominio descartado para v1.** Google da identidad, no conectividad: los archivos seguirían necesitando LAN o un relay, y dominio + OAuth + backend añaden coste y mantenimiento para un solo usuario. Vía elegida: LAN-first, sin cuentas, "emparejar una vez y fijarlo para siempre".
+- **Hecho en esta pasada:**
+  - Token estable (32 bytes, 64 hex) y puerto preferido persistidos en `v2-settings.json` (`syncEnabled`, `syncProfile`, `syncPort`, `syncToken`); auto-inicio del servidor en Desktop si estaba activo; fallback de puerto `+0..+9` → efímero.
+  - Pairing persistente en el cliente (`sync-pairing.json` en app data) con botón **Olvidar** y autollenado del formulario; Android oculta la tarjeta de servidor.
+  - Android 17: permiso `ACCESS_LOCAL_NETWORK` declarado y pedido en runtime desde `scripts/patch-android-project.mjs`; `allowBackup="false"` para no copiar el token a la nube.
+  - **Seguridad:** el token estable es un secreto de larga vida en disco; el servidor es solo LAN y solo lectura. Rotarlo = borrar `syncToken` de los ajustes y reactivar (pendiente botón de revocación).
+  - Escáner QR in-app en Android (`tauri-plugin-barcode-scanner`): el móvil lee el QR del PC y sincroniza sin pegar URLs; el espejo Android vive en app-private storage (scoped storage no deja escribir en `/Music`).
+  - Protocolo LAN **v4 obligatorio en ambos lados** (constante `SYNC_PROTOCOL_VERSION`): el QR lleva `?v=4`, el cliente lo exige y el servidor responde 426 a clientes viejos. Sin compatibilidad hacia atrás.
+  - Descubrimiento **mDNS** (`mdns-sd`, servicio `_ciacco-sync._tcp.local.` con `v` y `token` en TXT): el PC anuncia mientras el servidor corre y el cliente lista las PCs de la red con botón **Buscar PCs en la red**, sin escanear el QR. En Android un `MulticastLock` vía JNI (método `setMulticastLock` inyectado por `scripts/patch-android-project.mjs`, permisos `ACCESS_WIFI_STATE` + `CHANGE_WIFI_MULTICAST_STATE`) habilita la recepción multicast.
+- **Pendiente (fases C–D):** auto-sync al abrir / en primer plano, TLS y tokens por dispositivo. Opcional fuera de casa: Tailscale.
+
 ---
 
 ## Fase 4 — Versión 3.0: Rebrand a **Ciacco**
@@ -169,6 +183,86 @@ Objetivo: consolidar el salto mayor de identidad, diseño y experiencia multipla
 
 ---
 
+## Fase 5 — Próximas mejoras (backlog priorizado)
+
+**Base:** `v3.1.3` · Auditoría de diciembre 2026 (5 agentes, verificada contra el código).
+
+Objetivo: **congelar el ecualizador** (el actual —10 bandas, AutoEQ, Bass Tuner, balance, preamp/limitador y sonoridad ISO 226— ya cubre de sobra FLAC con buenos audífonos) y concentrar el esfuerzo en reproducir sin fricción, exprimir los datos que la biblioteca ya guarda y cerrar el ecosistema PC ↔ Android. Orden recomendado por valor; cada ítem indica esfuerzo (S/M/L) e impacto.
+
+### 5.1 Audio pendiente (DSP) — ToDo congelado
+
+Nada de esto entra al sprint; queda anotado para no perderlo.
+
+- [ ] **Limitador true-peak con lookahead** (M · bajo). El `soft_clip` actual no tiene memoria ni detecta picos inter-muestra, y satura todo lo que pasa de 0.85. Solo importa a volumen alto o con boosts de EQ/AutoEQ. Añade latencia que hay que descontar de la posición y del conteo de frames gapless; bypass cuando no hay boosts. Archivos: `src-tauri/src/audio/eq.rs`, `src-tauri/src/audio/mod.rs`.
+- [ ] **Crossfeed para audífonos** (M · medio). Bauer/Meier regulable, apagado por defecto y sin aplicar a mono: reduce la separación L/R extrema y la fatiga auditiva sin tocar el EQ. Zero-allocation en el callback. Archivos: `src-tauri/src/audio/eq.rs`, `src-tauri/src/audio/mod.rs`, `src-tauri/src/models.rs`, `src/lib/views/SettingsView.svelte`.
+- [ ] **Resampler sinc polifásico** (M · alto). Hoy 44.1→48 kHz usa interpolación lineal: pierde ~3.5 dB a 16 kHz y ~4.6 dB a 20 kHz, audible en agudos con buenos audífonos. Sinc ventaneado de 16–32 taps con anti-alias más empinado, manteniendo el fast-path cuando las tasas coinciden. Es el mayor techo medible de calidad. Archivos: `src-tauri/src/audio/resampler.rs`, `src-tauri/src/audio/mod.rs`, `src-tauri/src/audio/decoder.rs`.
+- [ ] **ReplayGain/EBU R128 para pistas sin tags** (M · medio). El ReplayGain solo se aplica si el archivo trae tags; un escaneo R128 opcional en background (LUFS integrado + true peak, referencia −18 LUFS) escribiría en las columnas existentes. Fuera del worker de audio, con progreso y cancelación. Archivos: `src-tauri/src/db/indexer.rs`, `src-tauri/src/db/mod.rs`, `src-tauri/src/models.rs`, `src/lib/views/SettingsView.svelte`.
+- [ ] **Salida exclusiva/bit-perfect (WASAPI)** (L · medio). Abrir el endpoint en exclusivo y a la tasa del archivo para saltar mezclador, resampler y DSP; fallback automático a shared, solo Windows. Bloquea el audio de otras apps y falla en algunos drivers/DAC USB. Archivos: `src-tauri/src/audio/mod.rs`, `src-tauri/src/models.rs`, `src-tauri/Cargo.toml`.
+- [x] **Gapless** — ya existe (Symphonia `enable_gapless` + precarga del siguiente tema + conteo de frames a través de la frontera). No hay trabajo pendiente salvo el corte esperado del Next manual.
+
+**Ideas de EQ descartadas por ahora:** Q manual por banda, más presets y convolución/IR. No aportan al caso FLAC + audífonos y solo añadirían UI.
+
+### 5.2 Calidad de reproducción
+
+- [ ] **Rampas anti-click en play/pausa/seek y cambios de salida** (S · medio). Pausa/stop cortan la onda a ceros y play/seek vuelven a saltar sin fade: pops audibles con audífonos sensibles. Rampa de ganancia de 5–20 ms gobernada por el estado objetivo y suavizado de volumen de 1–2 buffers; reset en seek/flush sin tocar los contadores gapless. Archivo: `src-tauri/src/audio/mod.rs`.
+- [ ] **Pausar al desconectar auriculares en Desktop** (S · medio). Android ya pausa con `ACTION_AUDIO_BECOMING_NOISY`, pero en Desktop el watchdog solo reabre la salida en el nuevo dispositivo: al desenchufar, la música sigue por los altavoces. Pausar cuando desaparece el endpoint actual (o como ajuste opt-in para no castigar cambios a HDMI/dock). Archivos: `src-tauri/src/audio/mod.rs`, `src/lib/views/SettingsView.svelte`.
+
+### 5.3 Biblioteca y gestión
+
+- [ ] **Búsqueda 2.0: multi-término, campos y ver todo** (M · alto). Hoy es un único substring sobre un texto aplanado: `miles kind` no encuentra a Miles Davis / Kind of Blue, y en móvil el overlay corta en 10 artistas, 10 álbumes y 20 canciones. Tokenizar por términos (AND), añadir operadores `artist:`, `album:`, `year:`, `loved:`, `rating:`, `format:` y una vista completa, todo en cliente sobre `LibrarySnapshot`. Archivos: `src/lib/stores/app.svelte.ts`, `src/lib/components/Titlebar.svelte`, `src/lib/views/TracksView.svelte`.
+- [ ] **Listas dinámicas por reglas** (M · alto). Love, rating, playCount, skipCount y dateAdded ya persisten, pero Me gusta en Inicio muestra 12 y el resto no se puede explorar. Vistas guardadas en localStorage con reglas simples (loved, minRating, añadida en N días, nunca reproducida, FLAC ≥48 kHz, más saltadas) evaluadas sobre el snapshot. No escriben `.m3u8` para no duplicar listas ni ensuciar el sync. Archivos: `src/lib/stores/app.svelte.ts`, `src/lib/views/HomeView.svelte`, `src/lib/views/PlaylistsView.svelte`, `src/lib/types.ts`.
+- [ ] **Selección múltiple y acciones en lote** (L · alto). Cada fila solo permite corazón, agregar y menú, sin estado de selección: agregar 30 pistas a una lista es una por una. Modo selección (checkbox en desktop, long-press en Android) con barra para cola/lista/like/rating, más menú de álbum/artista. Solo acciones no destructivas. Archivos: `src/lib/views/TracksView.svelte`, `src/lib/stores/app.svelte.ts`, `src/lib/components/AlbumCard.svelte`, `src/lib/views/AlbumsView.svelte`, `src/lib/views/ArtistsView.svelte`.
+- [ ] **Archivos faltantes: informe y re-vinculación** (M · medio). El escaneo borra pistas desaparecidas en silencio y guarda la ruta en `RemovedTrack`, que no se lee en ningún sitio; un archivo movido entra como pista nueva y pierde estadísticas y entradas de listas. Comando `get_removed_tracks`, sección "Archivos faltantes" y re-vinculación por nombre/duración/tamaño, con confirmación. Archivos: `src-tauri/src/db/indexer.rs`, `src-tauri/src/db/mod.rs`, `src-tauri/src/db/schema.rs`, `src-tauri/src/lib.rs`, `src/lib/api.ts`, `src/lib/types.ts`.
+- [ ] **Reordenar pistas y buscar dentro de una lista** (S · medio). Las listas propias permiten agregar y quitar pero no reordenar, y el detalle no tiene búsqueda. Reutilizar el drag de la cola y `setPlaylistTracks` (con su cola de escritura por lista). Archivos: `src/lib/views/PlaylistsView.svelte`, `src/lib/stores/app.svelte.ts`, `src-tauri/src/db/playlists.rs`.
+- [ ] **Vigilancia de carpetas (Desktop) y reescaneo al volver en Android** (M · medio). Solo se escanea al arrancar o a mano; los FLAC añadidos con la app abierta no aparecen hasta reescanear. El índice ya es incremental por mtime/tamaño: watcher con debounce (`notify`, solo Desktop) y rescan al volver a primer plano en Android, serializado con el lock de escaneo. Archivos: `src-tauri/Cargo.toml`, `src-tauri/src/db/indexer.rs`, `src-tauri/src/lib.rs`, `src/lib/stores/app.svelte.ts`.
+- [ ] **Detección de duplicados** (M · medio). El indexado solo descarta rutas repetidas; no hay informe de la misma canción en varios formatos o carpetas. Informe bajo demanda (solo lectura) agrupando por título+artista plegados y duración ±2 s, con formato/bitrate/tamaño/ruta. No borra nada. Archivos: `src-tauri/src/db/mod.rs`, `src-tauri/src/db/indexer.rs`, `src-tauri/src/lib.rs`, `src/lib/api.ts`.
+- [ ] **Portada manual por álbum/artista** (S · medio). La DB ya soporta portadas manuales (`IsManuallySet`) y el escaneo las respeta, pero no hay comando ni UI para fijarlas. Elegir imagen, copiarla a `CoverArt` y marcar la fila como manual; permitir volver a la automática. Archivos: `src-tauri/src/lib.rs`, `src-tauri/src/db/mod.rs`, `src/lib/views/AlbumsView.svelte`, `src/lib/views/ArtistsView.svelte`, `src/lib/api.ts`.
+
+### 5.4 UX diaria
+
+- [ ] **Persistir orden/filtros por vista y ordenar en móvil** (S · medio). El orden es estado local y `App.svelte` remonta la vista con `{#key activeSection}`, así que Canciones vuelve a título ascendente cada vez; además en ≤768 px se oculta la cabecera de tabla y Android no tiene ningún control de orden. Guardar `sortKey`/`dir` por vista y añadir un selector compacto en el hero móvil. Archivos: `src/lib/views/TracksView.svelte`, `src/lib/views/AlbumsView.svelte`, `src/lib/stores/app.svelte.ts`, `src/App.svelte`.
+- [ ] **Atajos de teclado ampliados** (S · bajo). Hay Espacio, Ctrl+←/→, Shift+←/→, M, F, L, E, Ctrl+K, ? y Esc; faltan volumen (+/−), cola (Q), aleatorio/repetir (S/R) y valorar la pista actual, respetando inputs y sliders. Archivos: `src/App.svelte`, `src/lib/components/ShortcutsModal.svelte`.
+
+### 5.5 Plataforma e integraciones
+
+- [x] **Emparejamiento LAN persistente y auto-inicio del servidor** — ✅ Hecho (ver 3.3). Token estable, puerto preferido con fallback, auto-inicio en Desktop, pairing persistente en el cliente, permiso Android 17, escáner QR in-app, descubrimiento mDNS y protocolo v4 obligatorio. Pendiente: botón de revocación/rotación de token y TLS.
+- [ ] **Scrobbling ListenBrainz (Last.fm opcional)** (M · alto). Ciacco ya cuenta plays y skips en local pero no los publica. ListenBrainz primero (token personal, sin app key), `playing_now` al empezar + listen al 50% o 4 min, cola offline deduplicada; Last.fm solo si su API key sigue abierta. No scrobblear saltos ni pistas bajo el umbral. Archivos: `src-tauri/src/integrations/scrobble.rs` (nuevo), `src-tauri/src/integrations/mod.rs`, `src-tauri/src/lib.rs`, `src/lib/views/SettingsView.svelte`.
+- [ ] **No pisar las estadísticas del móvil al sincronizar** (M · medio). El snapshot del PC aplica `UPDATE` absoluto de rating/love/plays/skips/fecha, así que lo escuchado o valorado en Android se pierde. Merge defensivo en el cliente: max de plays/skips y no degradar rating/love locales, sin cambiar el protocolo unidireccional. Archivos: `src-tauri/src/sync/client.rs`, `src-tauri/src/db/mod.rs`, `src-tauri/src/sync/tests.rs`.
+- [ ] **Abrir/compartir audio en Android (ACTION_VIEW/SEND)** (M · medio). En Desktop "Abrir con" funciona, pero Android desactiva `fileAssociations` y el parche del manifest no añade intent-filters: tocar un FLAC en un gestor o compartirlo no abre Ciacco. Añadir VIEW (`audio/*`, file/content) y SEND, reenviando la ruta/URI a `PendingOpenFiles`; validar extensión y permisos de `content://`. Solo compila en CI. Archivos: `scripts/patch-android-project.mjs`, `src-tauri/tauri.android.conf.json`, `src-tauri/src/lib.rs`.
+- [ ] **Evitar la suspensión del sistema mientras suena música** (S · medio). No hay ninguna llamada de power management: Windows puede dormir el equipo por inactividad durante la reproducción. `ES_CONTINUOUS|ES_SYSTEM_REQUIRED` solo mientras `is_playing`, liberado al pausar (no impide apagar la pantalla). Archivos: `src-tauri/src/lib.rs`, `src-tauri/src/audio/mod.rs`, `src-tauri/Cargo.toml`.
+
+### 5.6 Rendimiento y fiabilidad
+
+- [ ] **Contador de underruns y prefill inicial mayor** (S · bajo). Cuando el ring se queda sin samples el callback rellena con silencio y no cuenta ni reporta nada: los glitches de Android/DAC USB/disco lento son invisibles. Contador atómico RT-safe y prefill de ~100–200 ms antes de `is_playing` (hoy se decodifica un solo paquete). Archivos: `src-tauri/src/audio/mod.rs`, `src-tauri/src/audio/ring_buffer.rs`.
+- [ ] **Re-seleccionar la salida preferida al reconectar** (S · bajo). El shortcut documentado dice que si el dispositivo preferido desaparece no se vuelve a elegir al reconectar hasta reiniciar. Recordar el nombre preferido y reintentar cuando el watchdog lo vea reaparecer, sin pelear con una elección manual posterior. Archivos: `src-tauri/src/audio/mod.rs`, `src/lib/views/SettingsView.svelte`.
+
+### Sprint inmediato recomendado
+
+1. Rampas anti-click en play/pausa/seek (S) — defecto audible más directo con audífonos.
+2. Pausa al desconectar auriculares en Desktop (S) — evita que la música siga por los altavoces.
+3. Búsqueda 2.0: multi-término, campos y ver todo (M) — mayor salto de uso diario.
+4. ~~Emparejamiento LAN persistente y auto-inicio del servidor~~ — ✅ Hecho; QR in-app y mDNS también (ver 3.3). Sigue Sync 2.0 fase C: auto-sync al abrir.
+5. Persistir orden/filtros por vista y ordenar en móvil (S) — fricción constante y barata de quitar.
+
+---
+
+## Fase 6 — v4.0.0: letras locales y sync sin fricción — ✅ Publicado
+
+Objetivo: alinear cualquier letra a la palabra dentro de la app, sin Python ni ffmpeg, y dejar la sincronización PC ↔ Android lista para usarse a diario.
+
+- **Alineador único:** wav2vec2 large XLSR-53 español, int8 ONNX + ONNX Runtime en CPU (~380 MB). Sustituye a Vosk en todos los niveles.
+- **Niveles:** Lite alinea; Turbo escribe con Whisper turbo si falta la letra; Studio usa Whisper large-v3 y pide NVIDIA de 4 GB; Smart elige solo.
+- **LRC existente:** se alinea con wav2vec2 sin ejecutar reconocimiento de texto. La reparación re-alinea el mismo texto sin confiar en los tiempos del `.lrc`.
+- **Sync 2.0:** token y puerto estables, auto-inicio, pairing persistente, QR in-app, descubrimiento mDNS, protocolo v4 y permisos de red local de Android 17.
+- **Interfaz:** shell, onboarding, Inicio, Now Playing, barra de reproducción, biblioteca y menú de letras renovados; el acento sigue la portada.
+- **Medido:** 213 s de audio alineados en ~33 s con calidad 1.0; inicios de línea a 90 ms de mediana y 370 ms p90 frente a LRCLIB.
+
+Pendiente para 4.x: sync automático al abrir, TLS/tokens por dispositivo, revocación de token y rampas anti-click.
+
+---
+
 ## Descartado por ahora
 
 - **Descargas desde suscripciones de streaming (Deezer / Tidal / Qobuz streaming):** descartado por DRM, términos de servicio y riesgo legal/DMCA en repositorio público. Solo se reabriría si existiera una vía oficial libre de DRM (ej. importación directa de compras).
+- **Auditoría dic-2026 — ya existe (no volver a proponer):** hot-swap de salida, ReplayGain por tags, Hi-Res/downmix 5.1/7.1, seek preciso, cola editable, mini reproductor, bandeja, teclas multimedia, Discord RPC, updater in-app, AutoEQ online/import, sync LAN v1 con transcode Opus, "Abrir con" en Desktop y el ecualizador actual.
+- **Auditoría dic-2026 — descartado por bloat/riesgo:** streaming LAN bajo demanda, servidor Subsonic/OpenSubsonic, control remoto LAN, CUE sheets, radio de biblioteca, escritura de tags embebidos (riesgo de corromper FLAC), overrides de tags en SQLite, atajos globales de teclado, auto-descarga de portadas y listas inteligentes como `.m3u8` auto-generadas. **Excepción:** mDNS vuelve solo como parte de Sync 2.0 fase B (ver 3.3).
