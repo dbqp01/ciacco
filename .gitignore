@@ -20,6 +20,9 @@ src-tauri/gen/
 scripts/lyrics/__pycache__/
 scripts/lyrics/align-proto/target/
 
+# Promo media (large binaries)
+promo/
+
 # Design comps and screenshot scratch
 .claude/shots/
 .claude/karaoke-references.html
