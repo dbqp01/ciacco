@@ -210,6 +210,9 @@ pub struct LyricWord {
     #[serde(default)]
     pub end_ms: Option<u64>,
     pub text: String,
+    /// Timing spread across the line because the source had no word tags.
+    #[serde(default)]
+    pub synthetic: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -458,6 +461,9 @@ pub struct AppSettings {
     /// few words (bad .lrc timings).
     #[serde(default = "default_true")]
     pub local_lyrics_repair: bool,
+    /// Spread line-level lyrics across words for approximate karaoke.
+    #[serde(default = "default_true")]
+    pub karaoke_heuristic: bool,
     pub download_artist_information: bool,
     pub gapless_playback: bool,
     #[serde(default)]
@@ -520,6 +526,7 @@ impl Default for AppSettings {
             save_lyrics_to_lrc: true,
             local_sync_plan: LocalSyncPlan::Lite,
             local_lyrics_repair: true,
+            karaoke_heuristic: true,
             download_artist_information: true,
             gapless_playback: true,
             equalizer: EqSettings::default(),

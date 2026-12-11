@@ -31,14 +31,27 @@
     let isHidden = $state(
         typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
     );
+    let isFocused = $state(typeof document !== 'undefined' ? document.hasFocus() : true);
 
     onMount(() => {
         if (typeof document === 'undefined') return;
         const onVis = () => {
             isHidden = document.visibilityState === 'hidden';
         };
+        const onFocus = () => {
+            isFocused = true;
+        };
+        const onBlur = () => {
+            isFocused = false;
+        };
         document.addEventListener('visibilitychange', onVis);
-        return () => document.removeEventListener('visibilitychange', onVis);
+        window.addEventListener('focus', onFocus);
+        window.addEventListener('blur', onBlur);
+        return () => {
+            document.removeEventListener('visibilitychange', onVis);
+            window.removeEventListener('focus', onFocus);
+            window.removeEventListener('blur', onBlur);
+        };
     });
 
     interface HslColor {
@@ -699,7 +712,7 @@
 
     $effect(() => {
         const off = isOff;
-        const hidden = isHidden;
+        const inactive = isHidden || !isFocused;
         const canvas = canvasEl;
         const isPlaying = appStore.playback.isPlaying && !appStore.playback.isPaused;
         const isLight = appStore.effectiveTheme === 'light';
@@ -857,7 +870,7 @@
             }
         };
 
-        if (hidden) {
+        if (inactive) {
             return () => {
                 pipe?.destroy();
             };
@@ -991,8 +1004,15 @@
         let ambientGain = isPlaying && full ? 0.0 : 1.0;
         let seenPaletteVersion = untrack(() => paletteVersion);
         let lastTs = performance.now();
+        // Soft bokeh does not need 60 fps; 30 halves the canvas updates and the
+        // glass backdrop re-blur that each update triggers.
+        const frameInterval = 1000 / 30;
 
         const tick = (now: number) => {
+            if (now - lastTs < frameInterval) {
+                rafId = requestAnimationFrame(tick);
+                return;
+            }
             const dtMs = Math.min(64, Math.max(4, now - lastTs));
             const dt = dtMs / 1000;
             lastTs = now;

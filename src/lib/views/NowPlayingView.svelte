@@ -73,8 +73,9 @@
     let isHidden = $state(
         typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
     );
-    // Container that carries --np-energy & 3-band energy vars; the only per-frame write in this view.
-    let shellEl = $state<HTMLDivElement | null>(null);
+    // Player column that carries --np-energy. Not the shell: a per-frame write
+    // there would invalidate the lyric pane's whole span tree every frame.
+    let heroEl = $state<HTMLDivElement | null>(null);
     let moreBtnEl = $state<HTMLButtonElement | null>(null);
     let moreSheetEl = $state<HTMLDivElement | null>(null);
     let moreSheetWasOpen = false;
@@ -251,6 +252,8 @@
         let lastWritten = -1;
         let lastTs = performance.now();
         let raf = 0;
+        // The energy glow is a slow ease; updating it at 30 fps halves style recalc.
+        const frameInterval = 1000 / 30;
 
         const easeBand = (cur: number, target: number, dt: number, attack: number, release: number) => {
             const tau = target > cur ? attack : release;
@@ -260,6 +263,10 @@
         };
 
         const frame = (now: number) => {
+            if (now - lastTs < frameInterval) {
+                raf = requestAnimationFrame(frame);
+                return;
+            }
             const dt = Math.min(64, now - lastTs); // clamp after stalls/tab switches
             lastTs = now;
             const target = playing ? Math.min(1, appStore.playback.level * 2.6) : 0;
@@ -270,9 +277,9 @@
                 : easeBand(energy, target, dt, 100, 360);
 
             const sig = Math.round(energy * 500);
-            if (shellEl && sig !== lastWritten) {
+            if (heroEl && sig !== lastWritten) {
                 lastWritten = sig;
-                shellEl.style.setProperty('--np-energy', energy.toFixed(3));
+                heroEl.style.setProperty('--np-energy', energy.toFixed(3));
             }
             if (playing || energy > 0) {
                 raf = requestAnimationFrame(frame);
@@ -503,7 +510,6 @@
     class:chrome-idle={chromeIdle}
     class:queue-open={appStore.queueDrawerOpen}
     class:wide={wide.current}
-    bind:this={shellEl}
 >
     <!-- Backdrop modes: blurred cover, ambient gradient, minimal solid + live 3-band reactive bloom -->
     <div class="backdrop-layer" aria-hidden="true">
@@ -691,6 +697,7 @@
                     class="np-hero"
                     role={!wide.current ? 'tabpanel' : undefined}
                     aria-labelledby={!wide.current ? 'np-mobile-tab-music' : undefined}
+                    bind:this={heroEl}
                 >
                     <div class="hero-inner">
                         <div class="cover-stage" class:paused={!isPlaying}>

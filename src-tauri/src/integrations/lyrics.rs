@@ -168,6 +168,7 @@ pub fn parse_lrc(content: &str) -> Vec<LyricsLine> {
                             .end_ms
                             .map(|end| (end as i64 + shift - offset_ms).max(0) as u64),
                         text: word.text.clone(),
+                        synthetic: false,
                     })
                     .collect(),
             });
@@ -228,6 +229,7 @@ fn synthesize_word_timings(lines: &mut [LyricsLine]) {
                     time_ms: t.min(start.saturating_add(span).saturating_sub(1)),
                     end_ms: None,
                     text: token,
+                    synthetic: true,
                 }
             })
             .collect();
@@ -334,6 +336,7 @@ fn parse_line_words(body: &str) -> (String, Vec<LyricWord>) {
                 time_ms: pending,
                 end_ms: None,
                 text: piece.to_string(),
+                synthetic: false,
             });
         }
         match next_tag {
@@ -1091,6 +1094,7 @@ mod tests {
         let lines = parse_lrc("[00:10.00]<00:10.00>Hola<00:13.50> <00:13.50>mundo<00:14.00>");
         assert_eq!(lines[0].words[0].end_ms, Some(13_500));
         assert_eq!(lines[0].words[1].end_ms, Some(14_000));
+        assert!(lines[0].words.iter().all(|word| !word.synthetic));
     }
 
     #[test]
@@ -1107,6 +1111,7 @@ mod tests {
         assert_eq!(lines[0].words.len(), 2);
         assert_eq!(lines[0].words[0].time_ms, 1_000);
         assert!(lines[0].words[1].time_ms > lines[0].words[0].time_ms);
+        assert!(lines[0].words.iter().all(|word| word.synthetic));
     }
 
     #[test]

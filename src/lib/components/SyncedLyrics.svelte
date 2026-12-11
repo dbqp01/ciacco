@@ -2,6 +2,7 @@
     import { RefreshCw } from 'lucide-svelte';
     import { onMount, untrack } from 'svelte';
     import { MediaQuery } from 'svelte/reactivity';
+    import { appStore } from '../stores/app.svelte';
     import type { LyricsLine, LyricsResult } from '../types';
 
     interface Props {
@@ -42,10 +43,16 @@
             clockAnchorMs = positionMs;
             clockAnchorAt = performance.now();
         }
+        // 30 fps is enough for a lyric sweep and halves the reactive updates.
+        const frameInterval = 1000 / 30;
+        let lastUpdate = 0;
         let frame = requestAnimationFrame(function tick(now) {
-            const predicted = clockAnchorMs + (now - clockAnchorAt);
-            if (predicted >= untrack(() => smoothPositionMs)) {
-                smoothPositionMs = predicted;
+            if (now - lastUpdate >= frameInterval) {
+                lastUpdate = now;
+                const predicted = clockAnchorMs + (now - clockAnchorAt);
+                if (predicted >= untrack(() => smoothPositionMs)) {
+                    smoothPositionMs = predicted;
+                }
             }
             frame = requestAnimationFrame(tick);
         });
@@ -181,15 +188,19 @@
      * follows the voice (approximate but smooth) even without a Rust rebuild.
      */
     function displayWords(line: LyricsLine, lineIndex: number): DisplayWord[] {
+        const heuristic = appStore.settings.karaokeHeuristic;
         if (line.words.length > 0) {
+            // A line whose words were spread from line bounds is the heuristic;
+            // real A2/aligner timings still light up when the option is off.
+            if (!heuristic && line.words.every((word) => word.synthetic === true)) return [];
             return line.words.map((word) => ({
                 timeMs: word.timeMs,
                 endMs: word.endMs,
                 text: word.text,
-                synthetic: false,
+                synthetic: word.synthetic === true,
             }));
         }
-        if (!lyrics) return [];
+        if (!heuristic || !lyrics) return [];
         const tokens = tokenizeLine(line.text);
         if (tokens.length < 2) return [];
         const start = line.timeMs;
@@ -368,16 +379,16 @@
             <p>Buscando la letra…</p>
         </div>
     {:else if lyrics && lyrics.isSynced && lyrics.lines.length > 0}
-        <div
-            bind:this={scrollContainer}
-            class="synced-viewport"
-            style="--lyric-bass: {bassEnergy.toFixed(3)};"
-            role="region"
-            aria-label="Letra alineada"
-            onwheel={pauseAutoScrollFor3s}
-            ontouchstart={pauseAutoScrollFor3s}
-            onpointerdown={pauseAutoScrollFor3s}
-        >
+        <div class="lyrics-stage">
+            <div
+                bind:this={scrollContainer}
+                class="synced-viewport"
+                role="region"
+                aria-label="Letra alineada"
+                onwheel={pauseAutoScrollFor3s}
+                ontouchstart={pauseAutoScrollFor3s}
+                onpointerdown={pauseAutoScrollFor3s}
+            >
             {#each lyrics.lines as line, i (`${line.timeMs}-${i}`)}
                 {@const isActive = i === activeLineIndex}
                 {@const isPast = activeLineIndex >= 0 && i < activeLineIndex}
@@ -390,6 +401,7 @@
                     class="lyric-line"
                     class:active={isActive}
                     class:past={isPast}
+                    style={isActive ? `--lyric-bass: ${bassEnergy.toFixed(3)}` : undefined}
                     aria-current={isActive ? 'true' : undefined}
                     dir="auto"
                     onclick={(event) => {
@@ -430,7 +442,8 @@
                     {/if}
                 </button>
             {/each}
-            <div class="lyrics-spacer"></div>
+                <div class="lyrics-spacer"></div>
+            </div>
         </div>
         {#if lyrics.createdLyrics}
             <div class="generated-pill">Letra creada localmente · revisar</div>
@@ -463,17 +476,13 @@
         overflow: hidden;
     }
 
-    .synced-viewport {
+    .lyrics-stage {
         flex: 1;
-        position: relative;
-        overflow-y: auto;
-        animation: lyrics-stage-in 300ms var(--ease-out-quart) both;
-        padding: 24px 24px 0;
+        min-height: 0;
         display: flex;
         flex-direction: column;
-        align-items: flex-start;
-        gap: 16px;
-        scrollbar-width: none;
+        /* Mask the wrapper, not the scroller: a mask on the scroll container
+           forces a full re-raster on every scroll tick. */
         -webkit-mask-image: linear-gradient(
             to bottom,
             transparent 0,
@@ -490,6 +499,20 @@
             rgba(0, 0, 0, 0.9) 86%,
             transparent 100%
         );
+    }
+
+    .synced-viewport {
+        flex: 1;
+        min-height: 0;
+        position: relative;
+        overflow-y: auto;
+        animation: lyrics-stage-in 300ms var(--ease-out-quart) both;
+        padding: 24px 24px 0;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 16px;
+        scrollbar-width: none;
     }
 
     .synced-viewport::-webkit-scrollbar {

@@ -17,7 +17,9 @@
 
     // The record's spin is driven by JS so pausing can wind it down to upright
     // instead of teleporting the C back to its rest angle.
-    let rotorEl = $state<SVGGElement | null>(null);
+    // HTML wrapper, not the SVG <g>: Chromium cannot composite an SVG transform,
+    // so spinning the group repaints the rail (and its backdrop blur) every vsync.
+    let rotorEl = $state<HTMLDivElement | null>(null);
     let spin: Animation | null = null;
     let settle: Animation | null = null;
     let wasLive = false;
@@ -25,7 +27,7 @@
     // back into the C instead of popping off.
     let settling = $state(false);
 
-    function restAngle(el: SVGGElement): number {
+    function restAngle(el: HTMLDivElement): number {
         const t = getComputedStyle(el).transform;
         if (!t || t === 'none') return 0;
         const m = new DOMMatrixReadOnly(t);
@@ -73,21 +75,22 @@
 <!-- The C draws itself on mount and breathes while idle. While music plays it
      becomes a record: body and label appear, a gloss rides the rim,
      and the whole mark spins; the center dot swells with the RMS. -->
-<svg
-    class="brand-mark {className}"
-    class:live
-    class:settling
-    viewBox="0 0 24 24"
-    width={size}
-    height={size}
-    fill="none"
-    aria-hidden="true"
-    style:--mark-energy={energy}
->
-    <circle class="vinyl" cx="12" cy="12" r="8.2" fill="currentColor" />
-    <circle class="label" cx="12" cy="12" r="3.3" fill="currentColor" />
-    <g class="rotor" bind:this={rotorEl}>
-        <g class="orbit orbit-outer">
+<div class="brand-rotor" bind:this={rotorEl}>
+    <svg
+        class="brand-mark {className}"
+        class:live
+        class:settling
+        viewBox="0 0 24 24"
+        width={size}
+        height={size}
+        fill="none"
+        aria-hidden="true"
+        style:--mark-energy={energy}
+    >
+        <circle class="vinyl" cx="12" cy="12" r="8.2" fill="currentColor" />
+        <circle class="label" cx="12" cy="12" r="3.3" fill="currentColor" />
+        <g class="rotor">
+            <g class="orbit orbit-outer">
             <path
                 class="gloss"
                 d="M4.3 9.2A8.2 8.2 0 0 1 9.2 4.3"
@@ -115,12 +118,20 @@
             />
         </g>
     </g>
-    <g class="dot-pop">
-        <circle class="dot" cx="12" cy="12" r="1.8" fill="currentColor" />
-    </g>
-</svg>
+        <g class="dot-pop">
+            <circle class="dot" cx="12" cy="12" r="1.8" fill="currentColor" />
+        </g>
+    </svg>
+</div>
 
 <style>
+    /* HTML layer so the live spin is composited instead of repainting the rail. */
+    .brand-rotor {
+        display: block;
+        transform-origin: center;
+        will-change: transform;
+    }
+
     .brand-mark {
         display: block;
         overflow: visible;
@@ -135,13 +146,22 @@
     }
 
     /* After the draw-in the arcs breathe open and shut instead of spinning
-       forever, so the mark always stays readable as a C. */
+       forever, so the mark always stays readable as a C. Paused while idle:
+       an SVG transform animation repaints the frame every vsync, which keeps
+       the whole window (and its backdrop blurs) rendering while nothing plays. */
     .orbit-outer {
         animation: brand-sway 7.5s ease-in-out 1.1s infinite alternate;
+        animation-play-state: paused;
     }
 
     .orbit-inner {
         animation: brand-sway 7.5s ease-in-out 1.1s infinite alternate-reverse;
+        animation-play-state: paused;
+    }
+
+    .brand-mark.live .orbit-outer,
+    .brand-mark.live .orbit-inner {
+        animation-play-state: running;
     }
 
     /* pathLength=100 turns the dash draw into a unit-length stroke. */

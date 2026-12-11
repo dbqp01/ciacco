@@ -193,6 +193,8 @@ export interface LyricWord {
     timeMs: number;
     endMs: number | null;
     text: string;
+    /** Timing spread across the line because the source had no word tags. */
+    synthetic?: boolean;
 }
 
 export interface LyricsLine {
@@ -346,6 +348,8 @@ export interface AppSettings {
     localSyncPlan: LocalSyncPlan;
     /** Second unconstrained pass when the first one anchored too few words. */
     localLyricsRepair: boolean;
+    /** Spread line-level lyrics across words for approximate karaoke. */
+    karaokeHeuristic: boolean;
     downloadArtistInformation: boolean;
     gaplessPlayback: boolean;
     equalizer?: EqSettings;

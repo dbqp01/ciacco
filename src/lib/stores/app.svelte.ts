@@ -191,6 +191,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     saveLyricsToLrc: true,
     localSyncPlan: 'lite',
     localLyricsRepair: true,
+    karaokeHeuristic: true,
     downloadArtistInformation: true,
     gaplessPlayback: true,
     equalizer: { ...DEFAULT_EQ, bands: [...DEFAULT_EQ.bands] },

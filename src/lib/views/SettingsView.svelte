@@ -778,6 +778,21 @@
 
                 <div class="row">
                     <div class="row-text">
+                        <span class="row-label">Karaoke heurístico</span>
+                        <span class="row-hint">
+                            Reparte las palabras por la línea si la letra no trae tiempos por
+                            palabra; desactivado, solo se resalta la línea.
+                        </span>
+                    </div>
+                    {@render toggle(
+                        appStore.settings.karaokeHeuristic,
+                        'Karaoke heurístico',
+                        (v) => void appStore.updateSettings({ karaokeHeuristic: v }),
+                    )}
+                </div>
+
+                <div class="row">
+                    <div class="row-text">
                         <span class="row-label">Información de artistas</span>
                         <span class="row-hint">Fotos, biografía y artistas similares</span>
                     </div>
