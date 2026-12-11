@@ -1,6 +1,6 @@
 [package]
 name = "dafhi"
-version = "3.1.3"
+version = "4.0.0"
 description = "Ciacco audio player (Tauri 2 + Rust + Svelte 5)"
 authors = ["dbqp01"]
 license = "MIT"
