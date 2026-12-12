@@ -323,6 +323,11 @@ class PlaybackForegroundService : Service() {
                     } else {
                         appCtx.startService(intent)
                     }
+                } else if (isPaused) {
+                    // A restored-but-paused session has no live service yet. The app is
+                    // foregrounded at restore time, so a plain start is allowed and avoids
+                    // the startForeground() deadline of startForegroundService().
+                    appCtx.startService(intent)
                 }
             } catch (_: Throwable) {
                 // Gracefully ignore OS background/foreground service restrictions.
@@ -538,6 +543,11 @@ class PlaybackForegroundService : Service() {
             noisyReceiverRegistered = false
         }
         try {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        } catch (_: Throwable) {
+            // Ignore notification cleanup errors.
+        }
+        try {
             mediaSession?.isActive = false
             mediaSession?.release()
         } catch (_: Throwable) {
@@ -546,6 +556,15 @@ class PlaybackForegroundService : Service() {
         mediaSession = null
         cachedArtworkBitmap = null
         super.onDestroy()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiped away from Recents: keep playing if music was playing, but end a paused
+        // session instead of leaving the process and a stale media card alive.
+        if (!currentIsPlaying) {
+            handleStop()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun handleStop() {
@@ -573,6 +592,13 @@ class PlaybackForegroundService : Service() {
         } catch (_: Throwable) {
             // Ignore stopForeground errors.
         }
+        try {
+            // A paused session detached from foreground keeps its notification outside
+            // STOP_FOREGROUND_REMOVE, so cancel it explicitly as well.
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        } catch (_: Throwable) {
+            // Ignore notification cleanup errors.
+        }
         stopSelf()
     }
 
@@ -589,7 +615,15 @@ class PlaybackForegroundService : Service() {
         cachedArtworkBitmap = try {
             val file = File(path)
             if (file.isFile && file.canRead()) {
-                BitmapFactory.decodeFile(path)
+                // Indexed covers are already small, but a legacy/absolute artwork path can
+                // point at source art: sample it down to notification size before decoding.
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) {
+                    sample *= 2
+                }
+                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
             } else {
                 null
             }

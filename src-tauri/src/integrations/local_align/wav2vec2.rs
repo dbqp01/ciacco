@@ -67,10 +67,7 @@ pub(super) fn align(
     let dll = root.join("onnxruntime.dll");
     let model = root.join("model_int8.onnx");
     let env = environment(&dll)?;
-    let mut session = Session::builder(env)
-        .map_err(|error| format!("No se pudo iniciar ONNX Runtime: {error}"))?
-        .commit_from_file(&model)
-        .map_err(|error| format!("No se pudo cargar el modelo de alineación: {error}"))?;
+    let mut session = session(env, &model, "el modelo de alineación")?;
 
     let mut anchors = vec![None; token_ids.len()];
     let duration_s = samples.len() as f32 / SAMPLE_RATE;
@@ -130,9 +127,38 @@ fn load_vocab(root: &Path) -> Result<HashMap<char, i64>, String> {
     Ok(vocab)
 }
 
-fn environment(dll: &Path) -> Result<&'static Environment, String> {
+/// A session on the GPU (DirectML) when the machine has one, and on the CPU
+/// when DirectML cannot register or load the model.
+pub(super) fn session(env: &Environment, model: &Path, label: &str) -> Result<Session, String> {
+    let gpu = Session::builder(env)
+        .map_err(|error| format!("No se pudo iniciar ONNX Runtime: {error}"))
+        .and_then(|builder| {
+            builder
+                .with_execution_providers([ort::ep::DirectML::default().build()])
+                .map_err(|error| format!("No se pudo habilitar la GPU: {error}"))
+        })
+        .and_then(|mut builder| {
+            builder
+                .commit_from_file(model)
+                .map_err(|error| format!("No se pudo cargar {label}: {error}"))
+        });
+    match gpu {
+        Ok(session) => Ok(session),
+        Err(error) => {
+            log::warn!("DirectML no disponible para {label} ({error}); se usa CPU");
+            Session::builder(env)
+                .map_err(|error| format!("No se pudo iniciar ONNX Runtime: {error}"))?
+                .commit_from_file(model)
+                .map_err(|error| format!("No se pudo cargar {label}: {error}"))
+        }
+    }
+}
+
+pub(super) fn environment(dll: &Path) -> Result<&'static Environment, String> {
     static ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
     ENV.get_or_init(|| {
+        // DirectML is a separate DLL; load it from the model folder before ORT.
+        let _ = ort::util::preload_dylib(dll.with_file_name("DirectML.dll"));
         ort::init_from(dll)
             .map_err(|error| format!("No se pudo cargar ONNX Runtime: {error}"))?
             .build()

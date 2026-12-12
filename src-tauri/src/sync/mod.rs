@@ -48,6 +48,7 @@ impl SyncManager {
         &self,
         db: &crate::db::Database,
         profile: SyncProfile,
+        now_playing: server::NowPlayingFn,
         token: String,
         preferred_port: u16,
     ) -> Result<SyncServerInfo, String> {
@@ -55,7 +56,8 @@ impl SyncManager {
         if let Some(prev) = guard.take() {
             prev.stop().await;
         }
-        let running = server::start_sync_server(db, profile, token, preferred_port).await?;
+        let running =
+            server::start_sync_server(db, profile, now_playing, token, preferred_port).await?;
         let info = running.info().clone();
         *guard = Some(running);
         Ok(info)

@@ -229,8 +229,11 @@
     <aside class="folder-pane">
         <div class="pane-head">
             <div class="head-left">
-                <h1 class="pane-title">Carpetas</h1>
-                <span class="pane-count">{folders.length}</span>
+                <span class="pane-kicker">Tu música <span class="pane-index">05</span></span>
+                <div class="title-row">
+                    <h1 class="pane-title">Carpetas</h1>
+                    <span class="pane-count">{folders.length}</span>
+                </div>
             </div>
             {#if folders.length > 0}
                 <button
@@ -290,10 +293,11 @@
             <!-- Root folders selector strip -->
             <div class="roots-section">
                 <div class="section-label">Carpetas de música</div>
-                {#each folders as folder (folder.id)}
+                {#each folders as folder, i (folder.id)}
                     {@const isActive = activeRoot?.id === folder.id}
                     <div
-                        class="root-row"
+                        class="root-row atomic-rise"
+                        style="--i:{i};"
                         class:active={isActive}
                         role="button"
                         tabindex="0"
@@ -343,9 +347,10 @@
                     {#if childSubfolders.length === 0}
                         <div class="no-subs">No hay subcarpetas aquí.</div>
                     {:else}
-                        {#each childSubfolders as sub (sub.relPath)}
+                        {#each childSubfolders as sub, i (sub.relPath)}
                             <button
-                                class="sub-row"
+                                class="sub-row atomic-rise"
+                                style="--i:{i};"
                                 onclick={() => {
                                     currentSubPath = sub.relPath;
                                     mobileTracksOpen = true;
@@ -506,30 +511,78 @@
         overflow-x: clip;
     }
 
+    /* Desktop: both panes reach the window frame; controls float over the content. */
+    @media (min-width: 769px) {
+        .folder-pane,
+        .tracks-pane {
+            padding-top: var(--chrome-top);
+        }
+    }
+
     .pane-head {
+        position: relative;
         display: flex;
-        align-items: center;
+        align-items: flex-end;
         justify-content: space-between;
-        padding: 14px 14px 10px 16px;
+        gap: 10px;
+        padding: 15px 14px 11px 16px;
         flex-shrink: 0;
+    }
+
+    .pane-head::after {
+        content: '';
+        position: absolute;
+        left: 16px;
+        right: 14px;
+        bottom: 0;
+        height: 1px;
+        background: var(--border-subtle);
     }
 
     .head-left {
         display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .pane-kicker {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 7px;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--accent-text);
+    }
+
+    .pane-index {
+        font-family: var(--font-display);
+        font-style: italic;
+        font-size: 12px;
+        letter-spacing: 0;
+    }
+
+    .title-row {
+        display: flex;
         align-items: baseline;
         gap: 8px;
+        min-width: 0;
     }
 
     .pane-count {
-        font-size: 12px;
-        font-weight: 500;
+        font-family: var(--font-display);
+        font-style: italic;
+        font-size: 13.5px;
         color: var(--text-muted);
     }
 
     .pane-title {
-        font-size: 19px;
-        font-weight: 600;
-        letter-spacing: -0.018em;
+        font-size: 21px;
+        font-weight: 700;
+        letter-spacing: -0.028em;
+        line-height: 1.1;
         color: var(--text-primary);
     }
 
@@ -604,10 +657,12 @@
     }
 
     .section-label {
-        font-size: 11.5px;
+        font-size: 10px;
         font-weight: 600;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
         color: var(--text-muted);
-        padding: 6px 14px 4px;
+        padding: 8px 14px 5px;
     }
 
     .roots-section {
@@ -709,9 +764,10 @@
     }
 
     .sub-count {
-        font-size: 12px;
+        font-family: var(--font-display);
+        font-style: italic;
+        font-size: 12.5px;
         color: var(--text-muted);
-        font-variant-numeric: tabular-nums;
     }
 
     .folder-pane :global(.folder-glyph) {

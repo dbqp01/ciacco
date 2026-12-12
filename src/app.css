@@ -42,10 +42,55 @@
     --border-subtle: rgba(255, 255, 255, 0.06);
     --border-strong: rgba(255, 255, 255, 0.13);
 
+    /* Frosted glass chrome & elevated surface tokens */
+    --surface-rail: rgba(255, 255, 255, 0.045);
+    --surface-rail-end: rgba(255, 255, 255, 0.018);
+    --rail-border: rgba(255, 255, 255, 0.065);
+    --rail-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --surface-search: rgba(255, 255, 255, 0.05);
+    --surface-search-hover: rgba(255, 255, 255, 0.08);
+    --search-border: rgba(255, 255, 255, 0.08);
+    --search-shadow: none;
+    --surface-nav-active: color-mix(in srgb, var(--accent-color) 16%, transparent);
+    --nav-active-shadow:
+        inset 0 1px 0 color-mix(in srgb, var(--accent-color) 28%, transparent),
+        inset 0 0 0 1px color-mix(in srgb, var(--accent-color) 14%, transparent);
+    --surface-bar: color-mix(in srgb, var(--bg-footer) 56%, transparent);
+    --bar-border: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.12), transparent);
+    --bar-shadow: none;
+    --surface-pill: color-mix(in oklab, var(--bg-elevated) 48%, transparent);
+    --surface-pill-hover: color-mix(in oklab, var(--bg-elevated) 74%, transparent);
+    --pill-border: color-mix(in srgb, var(--text-primary) 8%, transparent);
+    --pill-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 7%, transparent);
+    --hero-border: rgba(255, 255, 255, 0.1);
+    --hero-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.16),
+        0 24px 64px -32px color-mix(in oklab, var(--accent-color) 55%, transparent);
+    --surface-card: color-mix(in oklab, var(--bg-elevated) 84%, transparent);
+    --surface-card-border: rgba(255, 255, 255, 0.075);
+    --surface-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    --preview-bg: #0d0d14;
+    --preview-border: rgba(255, 255, 255, 0.08);
+    --preview-bokeh-top: #12121a;
+    --preview-bokeh-bot: #060609;
+    --preview-orb-rose: #ff4785;
+    --preview-orb-rose-soft: rgba(255, 71, 133, 0.32);
+    --preview-orb-cyan: #8ff7ff;
+    --preview-orb-cyan-soft: rgba(63, 220, 221, 0.45);
+    --preview-orb-amber: #ffd06b;
+    --preview-orb-amber-soft: rgba(247, 143, 30, 0.45);
+    --preview-lava-1: #2b1420;
+    --preview-lava-2: #e11d6d;
+    --preview-lava-3: #f59e0b;
+    --preview-qr-bg: #fdfdfe;
+
     /* Semantic signal tokens */
     --color-on-accent: #111114;
     --accent-text: #f2f2f2;
     --color-love: #f43f5e;
+    --color-success: #10b981;
+    --color-warning: #f59e0b;
+    --color-error: #ef4444;
     --color-danger: #e81123;
     --color-on-danger: #fdfbfb;
     --color-danger-soft: rgba(239, 68, 68, 0.14);
@@ -97,6 +142,8 @@
     --mobile-mini-bar-height: 76px;
     --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', sans-serif;
     --font-mono: 'Cascadia Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    /* Editorial voice for Explore mastheads, hero titles and ranking numerals. */
+    --font-display: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif;
 
     /* Type scale: body/meta */
     --type-body: 14.5px;
@@ -164,58 +211,96 @@
 :root[data-theme='light'] {
     color-scheme: light;
 
-    --ambient: #f2f2f4;
-    --ambient-2: #ececef;
-    --ambient-soft: rgba(242, 242, 244, 0.6);
-    --bloom-low: #6e6e73;
-    --bloom-mid: #8e8e93;
-    --bloom-high: #b0b0b6;
+    --ambient: #f5f6fa;
+    --ambient-2: #eef1f7;
+    --ambient-soft: rgba(245, 246, 250, 0.52);
+    --bloom-low: #8f9bb0;
+    --bloom-mid: #a6b2c6;
+    --bloom-high: #c7d1e0;
 
-    --accent-color: #366fc9;
-    --accent-color-hover: #295bb0;
-    --accent-soft: rgba(54, 111, 201, 0.09);
+    --accent-color: #2563eb;
+    --accent-color-hover: #1d4ed8;
+    --accent-soft: rgba(37, 99, 235, 0.085);
     --accent-color-subtle: var(--accent-soft);
-    --accent-color-muted: rgba(54, 111, 201, 0.15);
-    --accent-ring: rgba(54, 111, 201, 0.38);
+    --accent-color-muted: rgba(37, 99, 235, 0.14);
+    --accent-ring: rgba(37, 99, 235, 0.36);
 
-    /* White cards on a cooler canvas: layer separation carries the depth. */
-    --bg-primary: #f4f4f6;
-    --bg-secondary: #fbfbfc;
-    --bg-side-pane: #ececef;
-    --bg-elevated: #ffffff;
-    --bg-input: #ebebee;
-    --bg-cover: #e3e3e8;
-    --bg-header: #fbfbfc;
-    --bg-footer: #fbfbfc;
-    --bg-hover: rgba(0, 0, 0, 0.045);
-    --bg-active: rgba(0, 0, 0, 0.085);
+    /* Crisp porcelain canvas + tinted off-white surfaces (never sterile #fff) */
+    --bg-primary: #f6f7fb;
+    --bg-secondary: #fdfdfe;
+    --bg-side-pane: #f1f3f8;
+    --bg-elevated: #fdfdfe;
+    --bg-input: #fafafd;
+    --bg-cover: #e5e8f0;
+    --bg-header: #fcfcfd;
+    --bg-footer: #fcfcfd;
+    --bg-hover: rgba(20, 21, 26, 0.045);
+    --bg-active: rgba(20, 21, 26, 0.085);
 
-    --text-primary: #18181b;
-    --text-secondary: rgba(24, 24, 27, 0.72);
-    --text-muted: rgba(24, 24, 27, 0.60);
+    --text-primary: #14151a;
+    --text-secondary: rgba(20, 21, 26, 0.68);
+    --text-muted: rgba(20, 21, 26, 0.48);
 
-    --border-subtle: rgba(0, 0, 0, 0.08);
-    --border-strong: rgba(0, 0, 0, 0.15);
-    --accent-text: #2c5cb4;
-    --overlay-scrim: rgba(18, 18, 20, 0.38);
+    --border-subtle: rgba(20, 21, 26, 0.075);
+    --border-strong: rgba(20, 21, 26, 0.14);
+    --accent-text: #1d4ed8;
+    --overlay-scrim: rgba(20, 21, 26, 0.36);
+
+    /* Light-mode frosted glass & elevation tokens */
+    --surface-rail: rgba(252, 252, 254, 0.86);
+    --surface-rail-end: rgba(247, 248, 251, 0.78);
+    --rail-border: rgba(20, 21, 26, 0.07);
+    --rail-shadow:
+        inset -1px 0 0 rgba(255, 255, 255, 0.85),
+        1px 0 24px rgba(20, 21, 26, 0.032);
+    --surface-search: rgba(252, 252, 254, 0.9);
+    --surface-search-hover: #fdfdfe;
+    --search-border: rgba(20, 21, 26, 0.08);
+    --search-shadow: 0 1px 2px rgba(20, 21, 26, 0.04);
+    --surface-nav-active: #fdfdfe;
+    --nav-active-shadow:
+        0 2px 10px rgba(20, 21, 26, 0.06),
+        0 1px 2px rgba(20, 21, 26, 0.04),
+        inset 0 0 0 1px rgba(20, 21, 26, 0.06);
+    --surface-bar: rgba(252, 252, 254, 0.86);
+    --bar-border: linear-gradient(90deg, transparent, rgba(20, 21, 26, 0.08), transparent);
+    --bar-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.92),
+        0 -6px 24px rgba(20, 21, 26, 0.042);
+    --surface-pill: rgba(253, 253, 254, 0.72);
+    --surface-pill-hover: #fdfdfe;
+    --pill-border: rgba(20, 21, 26, 0.06);
+    --pill-shadow: 0 1px 2px rgba(20, 21, 26, 0.03);
+    --hero-border: rgba(20, 21, 26, 0.08);
+    --hero-shadow:
+        0 18px 42px -16px rgba(20, 21, 26, 0.24),
+        0 4px 12px rgba(20, 21, 26, 0.08);
+    --surface-card: rgba(253, 253, 254, 0.86);
+    --surface-card-border: rgba(20, 21, 26, 0.075);
+    --surface-card-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 4px 18px rgba(20, 21, 26, 0.045);
+    --color-success: #059669;
+    --color-warning: #d97706;
+    --color-error: #dc2626;
 
     --color-danger-text: #b91c1c;
 
-    --scrim-radial-center: rgba(250, 250, 252, 0.66);
-    --scrim-radial-edge: rgba(244, 244, 247, 0.92);
-    --scrim-top: rgba(252, 252, 254, 0.72);
-    --scrim-mid: rgba(250, 250, 252, 0.48);
-    --scrim-bot: rgba(247, 247, 250, 0.88);
+    --scrim-radial-center: rgba(248, 249, 252, 0.68);
+    --scrim-radial-edge: rgba(244, 246, 250, 0.92);
+    --scrim-top: rgba(250, 251, 253, 0.76);
+    --scrim-mid: rgba(248, 249, 252, 0.5);
+    --scrim-bot: rgba(245, 247, 251, 0.9);
 
-    --scrollbar-thumb: rgba(0, 0, 0, 0.14);
-    --scrollbar-thumb-hover: rgba(0, 0, 0, 0.28);
+    --scrollbar-thumb: rgba(20, 21, 26, 0.14);
+    --scrollbar-thumb-hover: rgba(20, 21, 26, 0.28);
 
-    --picture-shadow: 0 3px 9px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);
-    --picture-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.16), 0 3px 8px rgba(0, 0, 0, 0.08);
+    --picture-shadow: 0 8px 20px rgba(20, 21, 26, 0.1), 0 2px 5px rgba(20, 21, 26, 0.05);
+    --picture-shadow-lg: 0 20px 44px rgba(20, 21, 26, 0.17), 0 4px 10px rgba(20, 21, 26, 0.07);
 
-    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.08);
-    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.11);
-    --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.15);
+    --shadow-sm: 0 2px 10px rgba(20, 21, 26, 0.06), 0 1px 2px rgba(20, 21, 26, 0.04);
+    --shadow-md: 0 12px 30px rgba(20, 21, 26, 0.09), 0 2px 6px rgba(20, 21, 26, 0.04);
+    --shadow-lg: 0 22px 52px rgba(20, 21, 26, 0.14), 0 4px 12px rgba(20, 21, 26, 0.06);
 }
 
 *,
@@ -259,6 +344,9 @@ textarea {
 h1,
 h2 {
     font-style: normal;
+    text-wrap: balance;
+    overflow-wrap: break-word;
+    min-width: 0;
 }
 
 button {
@@ -458,14 +546,14 @@ a {
     scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
-/* Silky GPU-only view & cover animations (transform + opacity only) */
+/* Silky GPU-only view & cover animations (transform + opacity only).
+   Full-screen enters animate transform only: fading from opacity 0 flashed the
+   dark root as a black screen on every Now Playing swap in WebView2. */
 @keyframes dp-view-enter {
     from {
-        opacity: 0;
         transform: translate3d(0, 8px, 0);
     }
     to {
-        opacity: 1;
         transform: none;
     }
 }
@@ -506,17 +594,33 @@ a {
 /* Now Playing rises like a sheet and settles: the immersion should feel entered. */
 @keyframes dp-immersion-in {
     from {
-        opacity: 0;
         transform: translate3d(0, 18px, 0);
     }
     to {
-        opacity: 1;
         transform: translate3d(0, 0, 0);
     }
 }
 
 .dp-view-enter {
     animation: dp-view-enter 210ms var(--ease-out-quart) both;
+}
+
+/* Atomic entrance: each element settles on its own; --i orders it among siblings. */
+@keyframes dp-rise-in {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 12px, 0);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+.atomic-rise {
+    /* backwards, not both: a finished fill would outrank hover transforms. */
+    animation: dp-rise-in 440ms var(--ease-out-quart) backwards;
+    animation-delay: calc(var(--i, 0) * 38ms);
 }
 
 .dp-np-enter {
@@ -626,6 +730,21 @@ a {
     animation-name: dp-vt-in;
 }
 
+/* Circular color-wave theme reveal: old snapshot stays still while new UI sweeps in via clip-path. */
+:root[data-color-wave='true']::view-transition-old(root),
+:root[data-color-wave='true']::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+}
+
+:root[data-color-wave='true']::view-transition-old(root) {
+    z-index: 1;
+}
+
+:root[data-color-wave='true']::view-transition-new(root) {
+    z-index: 2;
+}
+
 @keyframes dp-vt-out {
     to {
         opacity: 0;
@@ -636,6 +755,30 @@ a {
     from {
         opacity: 0;
     }
+}
+
+/* Modo Lite: keeps full color system, borders & typography while cutting heavy GPU blurs & drift loops. */
+:root[data-lite='true'] .playback-pane,
+:root[data-lite='true'] .rail,
+:root[data-lite='true'] .lead,
+:root[data-lite='true'] .mini-player,
+:root[data-lite='true'] .drawer,
+:root[data-lite='true'] .ctx-menu,
+:root[data-lite='true'] .generated-pill {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+:root[data-lite='true'] .playback-pane.mode-collection {
+    background: color-mix(in srgb, var(--bg-footer) 92%, transparent);
+}
+
+:root[data-lite='true'] .lead {
+    background: color-mix(in oklab, var(--bg-elevated) 84%, transparent);
+}
+
+:root[data-lite='true'] .lead-wash {
+    animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

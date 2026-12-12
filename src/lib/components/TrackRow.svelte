@@ -126,12 +126,14 @@
     .track-row {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 12px;
         width: 100%;
-        padding: 6px 8px;
-        border-radius: var(--radius-sm);
+        padding: 8px;
+        border-radius: var(--radius-md);
         cursor: pointer;
-        transition: background-color var(--dur-fast) var(--ease-out-quart);
+        transition:
+            background-color var(--dur-fast) var(--ease-out-quart),
+            transform var(--dur-fast) var(--ease-out-quart);
     }
 
     .track-row.virtualized {
@@ -145,6 +147,10 @@
 
     .track-row:hover {
         background: var(--bg-hover);
+    }
+
+    .track-row:active {
+        background: var(--bg-active);
     }
 
     .track-row.current {

@@ -33,8 +33,8 @@ pub const DISCORD_CLIENT_ID: &str = "1578858998046785639";
 /// LRCLIB API base URL.
 pub const LRCLIB_BASE_URL: &str = "https://lrclib.net/api";
 
-/// Cache TTL for artist info JSON files (14 days).
-pub const ARTIST_INFO_CACHE_TTL_DAYS: u64 = 14;
+/// Default cache TTL for artist info JSON files (monthly).
+pub const ARTIST_INFO_CACHE_TTL_DAYS: u64 = 30;
 
 #[derive(Debug, Error)]
 pub enum IntegrationsError {
@@ -100,10 +100,12 @@ impl Integrations {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
+        let artist_cache = ArtistInfoCache::in_app_data_dir(app_data_dir);
+        artist_cache.spawn_portrait_sweep();
         Self {
             http,
             discord: DiscordPresence::new(),
-            artist_cache: ArtistInfoCache::in_app_data_dir(app_data_dir),
+            artist_cache,
             autoeq: AutoEqStore::in_app_data_dir(app_data_dir),
         }
     }
@@ -136,8 +138,14 @@ impl Integrations {
         lyrics::get_lyrics(&self.http, track, allow_online, save_lrc, force).await
     }
 
-    pub async fn get_artist_info(&self, artist_name: &str) -> IntegrationsResult<ArtistInfo> {
-        artist_info::get_artist_info(&self.http, &self.artist_cache, artist_name).await
+    /// `refresh_days`: 0 forces a refetch, `None` uses the monthly default.
+    pub async fn get_artist_info(
+        &self,
+        artist_name: &str,
+        refresh_days: Option<u32>,
+    ) -> IntegrationsResult<ArtistInfo> {
+        artist_info::get_artist_info(&self.http, &self.artist_cache, artist_name, refresh_days)
+            .await
     }
 
     pub async fn search_autoeq_models(&self, query: &str) -> IntegrationsResult<Vec<AutoEqModel>> {
@@ -148,7 +156,10 @@ impl Integrations {
         self.autoeq.profile(&self.http, model_path).await
     }
 
-    pub fn extract_accent_color(&self, artwork_path: &str) -> IntegrationsResult<Option<String>> {
-        accent::extract_accent_color(artwork_path)
+    pub fn extract_accent_palette(
+        &self,
+        artwork_path: &str,
+    ) -> IntegrationsResult<Option<crate::models::AccentPalette>> {
+        accent::extract_accent_palette(artwork_path)
     }
 }

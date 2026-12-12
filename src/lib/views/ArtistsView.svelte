@@ -6,7 +6,6 @@
     import { formatAlbumArtist } from '../api';
     import AlbumCard from '../components/AlbumCard.svelte';
     import BlurredArt from '../components/BlurredArt.svelte';
-    import CoverArt from '../components/CoverArt.svelte';
     import EmptyState from '../components/EmptyState.svelte';
     import TrackRow from '../components/TrackRow.svelte';
     import { mobileViewport } from '../mobile.svelte';
@@ -88,7 +87,7 @@
     let selectedArtist = $derived(selectedArtistObj?.name ?? null);
     // Track rows start below .detail-top plus the artist grid when "Todos los artistas" shows.
     let trackListMargin = $derived(detailTopHeight + (selectedArtist ? 0 : artistGridHeight));
-    // Deezer/Wikipedia photo beats the album-cover fallback.
+    // Deezer/Wikipedia portrait; album covers are never used as artist photos.
     let heroImage = $derived(appStore.artistImage(selectedArtist));
 
     // Main = credited as album artist (or the album has no album artist tag); otherwise featured.
@@ -370,13 +369,9 @@
 {#snippet artistPortrait(artist: Artist, card = false)}
     {@const photo = appStore.artistImage(artist.name)}
     <span class="portrait" class:portrait-card={card}>
-        {#if artist.artworkId}
-            <CoverArt artworkId={artist.artworkId} alt="" rounded="full" />
-        {:else}
-            <span class="portrait-initial" aria-hidden="true">
-                {(artist.name.trim()[0] ?? '#').toUpperCase()}
-            </span>
-        {/if}
+        <span class="portrait-initial" aria-hidden="true">
+            {(artist.name.trim()[0] ?? '#').toUpperCase()}
+        </span>
         {#if photo && !failedSrcs.has(photo)}
             <img
                 class="portrait-photo"
@@ -430,8 +425,13 @@
     <!-- Browse: virtualized, letter-grouped list of round portraits -->
     <aside class="browse">
         <header class="browse-head">
-            <h1 class="browse-title">Artistas</h1>
-            <span class="browse-count tabular-num">{plural(artists.length, 'artista', 'artistas')}</span>
+            <div class="browse-head-copy">
+                <span class="browse-kicker">Tu música <span class="browse-index">02</span></span>
+                <div class="browse-title-row">
+                    <h1 class="browse-title">Artistas</h1>
+                    <span class="browse-count tabular-num">{plural(artists.length, 'artista', 'artistas')}</span>
+                </div>
+            </div>
             <button
                 class="mobile-search-trigger"
                 aria-label="Buscar en la biblioteca"
@@ -549,13 +549,6 @@
                                 failedSrcs.add(heroImage);
                             }}
                         />
-                    {:else if selectedArtistObj?.artworkId ?? albumSplit.main[0]?.artworkId}
-                        <CoverArt
-                            artworkId={selectedArtistObj?.artworkId ?? albumSplit.main[0]?.artworkId}
-                            alt={selectedArtist ?? 'Todos los artistas'}
-                            rounded="full"
-                            shadow="lg"
-                        />
                     {:else}
                         <span class="hero-initial" aria-hidden="true">
                             {#if selectedArtist}
@@ -567,7 +560,8 @@
                     {/if}
                 </div>
 
-                <div class="hero-text dp-view-enter">
+                <div class="hero-text">
+                    <span class="hero-kicker">{selectedArtist ? 'Artista' : 'Biblioteca'}</span>
                     <h2 class="hero-name">{selectedArtist ?? 'Todos los artistas'}</h2>
                     <div class="hero-meta tabular-num">
                         {#if selectedArtist}
@@ -704,21 +698,71 @@
     }
 
     .browse-head {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 16px 18px 11px;
+    }
+
+    .browse-head::after {
+        content: '';
+        position: absolute;
+        left: 18px;
+        right: 18px;
+        bottom: 0;
+        height: 1px;
+        background: var(--border-subtle);
+    }
+
+    .browse-head-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .browse-kicker {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 7px;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--accent-text);
+    }
+
+    .browse-index,
+    .browse-count {
+        font-family: var(--font-display);
+        font-style: italic;
+        letter-spacing: 0;
+        text-transform: none;
+    }
+
+    .browse-index {
+        font-size: 12px;
+    }
+
+    .browse-title-row {
         display: flex;
         align-items: baseline;
-        gap: 10px;
-        padding: 18px 18px 10px;
+        gap: 8px;
+        min-width: 0;
     }
 
     .browse-title {
         font-size: 24px;
         font-weight: 700;
-        letter-spacing: -0.02em;
+        letter-spacing: -0.028em;
+        line-height: 1.1;
         color: var(--text-primary);
     }
 
     .browse-count {
-        font-size: 13.5px;
+        font-size: 14px;
         color: var(--text-muted);
     }
 
@@ -783,9 +827,12 @@
         height: 100%;
         display: flex;
         align-items: flex-end;
-        padding: 0 10px 6px;
-        font-size: 20px;
-        font-weight: 700;
+        padding: 0 10px 5px;
+        font-family: var(--font-display);
+        font-style: italic;
+        font-size: 22px;
+        font-weight: 400;
+        letter-spacing: 0.02em;
         color: var(--accent-text);
     }
 
@@ -959,6 +1006,17 @@
             linear-gradient(180deg, var(--ambient-2), transparent);
     }
 
+    /* Desktop: browse column and hero reach the window frame; controls float over. */
+    @media (min-width: 769px) {
+        .browse {
+            padding-top: var(--chrome-top);
+        }
+
+        .hero {
+            padding-top: calc(40px + var(--chrome-top));
+        }
+    }
+
     .hero :global(.hero-backdrop) {
         --art-opacity: 0.34;
     }
@@ -982,8 +1040,41 @@
     }
 
     .hero-portrait {
+        position: relative;
+        isolation: isolate;
         width: 200px;
         flex-shrink: 0;
+    }
+
+    /* Two printed backing rings, like a portrait plate. */
+    .hero-portrait::before,
+    .hero-portrait::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 999px;
+        z-index: -1;
+        transition: transform 480ms var(--ease-out-quart);
+    }
+
+    .hero-portrait::before {
+        background: color-mix(in oklab, var(--accent-color) 22%, transparent);
+        transform: translate3d(10px, 12px, 0);
+    }
+
+    .hero-portrait::after {
+        border: 1px solid color-mix(in oklab, var(--text-primary) 15%, transparent);
+        transform: translate3d(-8px, 14px, 0);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+        .hero:hover .hero-portrait::before {
+            transform: translate3d(13px, 16px, 0);
+        }
+
+        .hero:hover .hero-portrait::after {
+            transform: translate3d(-11px, 18px, 0);
+        }
     }
 
     .hero-initial {
@@ -1010,10 +1101,18 @@
         min-width: 0;
     }
 
+    .hero-kicker {
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--accent-text);
+    }
+
     .hero-name {
         font-size: 56px;
         line-height: 1.02;
-        font-weight: 800;
+        font-weight: 700;
         letter-spacing: -0.035em;
         color: var(--text-primary);
         overflow-wrap: break-word;
@@ -1023,9 +1122,49 @@
     .hero-meta {
         display: flex;
         flex-wrap: wrap;
-        gap: 4px 18px;
-        font-size: 15px;
-        color: var(--text-secondary);
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: var(--text-muted);
+    }
+
+    .hero-meta span + span::before {
+        content: '·';
+        margin: 0 8px;
+        color: var(--text-muted);
+    }
+
+    /* Each artist swaps in as a short editorial cascade. */
+    .hero-text > * {
+        animation: artist-rise 400ms var(--ease-out-quart) both;
+    }
+
+    .hero-text > :nth-child(1) {
+        animation-delay: 30ms;
+    }
+
+    .hero-text > :nth-child(2) {
+        animation-delay: 70ms;
+    }
+
+    .hero-text > :nth-child(3) {
+        animation-delay: 110ms;
+    }
+
+    .hero-text > :nth-child(4) {
+        animation-delay: 150ms;
+    }
+
+    @keyframes artist-rise {
+        from {
+            opacity: 0;
+            transform: translate3d(0, 8px, 0);
+        }
+        to {
+            opacity: 1;
+            transform: none;
+        }
     }
 
     .hero-actions {
@@ -1080,15 +1219,31 @@
         min-width: 0;
     }
 
+    .shelf .section-head {
+        position: relative;
+    }
+
+    .shelf .section-head::after {
+        content: '';
+        position: absolute;
+        left: 32px;
+        right: 32px;
+        bottom: 0;
+        height: 1px;
+        background: var(--border-subtle);
+    }
+
     .section-title {
         font-size: 20px;
         font-weight: 700;
-        letter-spacing: -0.015em;
+        letter-spacing: -0.02em;
         color: var(--text-primary);
     }
 
     .section-count {
-        font-size: 13.5px;
+        font-family: var(--font-display);
+        font-style: italic;
+        font-size: 14px;
         color: var(--text-muted);
     }
 
@@ -1234,6 +1389,11 @@
                 padding-right: 20px;
             }
 
+            .shelf .section-head::after {
+                left: 20px;
+                right: 20px;
+            }
+
             .shelf-scroll {
                 grid-auto-columns: 118px;
             }
@@ -1279,11 +1439,21 @@
         }
 
         .browse-head {
-            padding: 16px 16px 8px;
+            padding: 16px 16px 10px;
+        }
+
+        .browse-head::after {
+            left: 16px;
+            right: 16px;
+        }
+
+        .browse-kicker {
+            font-size: 9.5px;
         }
 
         .browse-title {
             font-size: 32px;
+            letter-spacing: -0.032em;
         }
 
         .jump-strip {
@@ -1355,7 +1525,7 @@
 
         .hero-meta {
             justify-content: center;
-            font-size: 13.5px;
+            font-size: 10.5px;
         }
 
         .hero-actions {
@@ -1372,6 +1542,11 @@
 
         .section-head {
             padding: 18px 16px 8px;
+        }
+
+        .shelf .section-head::after {
+            left: 16px;
+            right: 16px;
         }
 
         .shelf-scroll {
@@ -1399,6 +1574,12 @@
         .mini-play {
             width: 44px;
             height: 44px;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .hero-text > * {
+            animation: none;
         }
     }
 </style>

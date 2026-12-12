@@ -128,19 +128,35 @@
         });
     }
 
+    let previewEqRaf = 0;
+    let pendingPreviewEq: EqSettings | null = null;
+
+    function schedulePreviewEq(nextEq: EqSettings) {
+        pendingPreviewEq = nextEq;
+        if (previewEqRaf) return;
+        previewEqRaf = requestAnimationFrame(() => {
+            previewEqRaf = 0;
+            const payload = pendingPreviewEq;
+            pendingPreviewEq = null;
+            if (payload) void setEqualizerCmd(payload, false);
+        });
+    }
+
     function updateBand(index: number, value: number) {
         const next = [...bands];
         while (next.length < 10) next.push(0);
         next[index] = value;
         bands = next;
-        // Live audio preview only; the disk write happens in commitBands.
-        void setEqualizerCmd(
-            { ...eq, enabled: true, preset: 'Custom', bands: next },
-            false,
-        );
+        // Live audio preview coalesced to 1 IPC per frame; disk write happens in commitBands.
+        schedulePreviewEq({ ...eq, enabled: true, preset: 'Custom', bands: next });
     }
 
     function commitBands() {
+        if (previewEqRaf) {
+            cancelAnimationFrame(previewEqRaf);
+            previewEqRaf = 0;
+            pendingPreviewEq = null;
+        }
         void appStore.setEqualizer({
             ...eq,
             enabled: true,
@@ -270,10 +286,15 @@
     }
 
     function previewTone(partial: Partial<EqSettings>) {
-        void setEqualizerCmd(currentEq(partial), false);
+        schedulePreviewEq(currentEq(partial));
     }
 
     function commitTone(partial: Partial<EqSettings>) {
+        if (previewEqRaf) {
+            cancelAnimationFrame(previewEqRaf);
+            previewEqRaf = 0;
+            pendingPreviewEq = null;
+        }
         void appStore.setEqualizer(currentEq(partial));
     }
 

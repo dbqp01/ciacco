@@ -15,15 +15,13 @@ use qrcode::QrCode;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{watch, Mutex};
 
 use crate::db::schema::is_path_under_folder;
 use crate::db::Database;
-use crate::models::{SyncProfile, SyncServerInfo};
+use crate::models::{SyncNowPlaying, SyncProfile, SyncServerInfo};
 use crate::sync::discovery::{self, MdnsRegistration};
-use crate::sync::manifest::{
-    build_sync_manifest, ManifestServeItem, ManifestServeKind, SyncManifest,
-};
+use crate::sync::manifest::{build_sync_manifest, ManifestServeItem, ManifestServeKind};
 use crate::sync::transcode::{ensure_ffmpeg_available, transcode_cache_dir, transcode_to_opus};
 use crate::sync::{decode_url_component, is_safe_rel_path, SYNC_PROTOCOL_VERSION};
 
@@ -33,15 +31,29 @@ const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
 const MAX_HEADER_COUNT: usize = 64;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+/// Rebuild the manifest on demand so lyrics aligned or tracks added after the
+/// server started still reach the next sync. Short TTL coalesces double taps.
+const MANIFEST_TTL: Duration = Duration::from_secs(3);
+
+struct CachedManifest {
+    built_at: Instant,
+    track_count: usize,
+    manifest_json: Arc<Vec<u8>>,
+    serve_map: Arc<HashMap<String, ManifestServeItem>>,
+    allowed_folders: Arc<Vec<String>>,
+}
+
+pub type NowPlayingFn = Arc<dyn Fn() -> SyncNowPlaying + Send + Sync>;
 
 #[derive(Clone)]
 struct ServerContext {
     token: String,
     profile: SyncProfile,
-    manifest_json: Arc<Vec<u8>>,
-    serve_map: Arc<HashMap<String, ManifestServeItem>>,
-    allowed_folders: Arc<Vec<String>>,
+    db: Database,
     cache_dir: PathBuf,
+    manifest: Arc<Mutex<CachedManifest>>,
+    now_playing: NowPlayingFn,
+    device: String,
 }
 
 pub struct RunningSyncServer {
@@ -77,11 +89,12 @@ impl RunningSyncServer {
 pub async fn start_sync_server(
     db: &Database,
     profile: SyncProfile,
+    now_playing: NowPlayingFn,
     token: String,
     preferred_port: u16,
 ) -> Result<RunningSyncServer, String> {
     let listener = bind_sync_listener(preferred_port).await?;
-    start_sync_server_with_listener(db, profile, listener, token).await
+    start_sync_server_with_listener(db, profile, now_playing, listener, token).await
 }
 
 /// Test/embedded helper: binds an explicit address and generates a one-off token.
@@ -94,7 +107,39 @@ pub(crate) async fn start_sync_server_on(
     let listener = TcpListener::bind(bind_addr)
         .await
         .map_err(|e| format!("Failed binding LAN sync server on {bind_addr}: {e}"))?;
-    start_sync_server_with_listener(db, profile, listener, generate_sync_token()).await
+    let now_playing: NowPlayingFn = Arc::new(SyncNowPlaying::default);
+    start_sync_server_with_listener(db, profile, now_playing, listener, generate_sync_token()).await
+}
+
+async fn build_cached_manifest(
+    db: &Database,
+    profile: SyncProfile,
+    cache_dir: &PathBuf,
+) -> Result<CachedManifest, String> {
+    let db_clone = db.clone();
+    let cache_dir_clone = cache_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let allowed_folders = db_clone
+            .get_folders()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|f| f.show_in_collection)
+            .map(|f| f.path)
+            .collect::<Vec<_>>();
+        let (manifest, serve_map) =
+            build_sync_manifest(&db_clone, profile, Some(&cache_dir_clone))?;
+        let manifest_json = serde_json::to_vec(&manifest)
+            .map_err(|e| format!("Failed serializing sync manifest: {e}"))?;
+        Ok::<_, String>(CachedManifest {
+            built_at: Instant::now(),
+            track_count: manifest.tracks.len(),
+            manifest_json: Arc::new(manifest_json),
+            serve_map: Arc::new(serve_map),
+            allowed_folders: Arc::new(allowed_folders),
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed building sync manifest: {e}"))?
 }
 
 async fn bind_sync_listener(preferred_port: u16) -> Result<TcpListener, String> {
@@ -116,6 +161,7 @@ async fn bind_sync_listener(preferred_port: u16) -> Result<TcpListener, String> 
 async fn start_sync_server_with_listener(
     db: &Database,
     profile: SyncProfile,
+    now_playing: NowPlayingFn,
     listener: TcpListener,
     token: String,
 ) -> Result<RunningSyncServer, String> {
@@ -124,31 +170,8 @@ async fn start_sync_server_with_listener(
     }
 
     let cache_dir = transcode_cache_dir(db.app_data_dir());
-    let db_clone = db.clone();
-    let cache_dir_clone = cache_dir.clone();
-
-    let (manifest, serve_map, allowed_folders): (
-        SyncManifest,
-        HashMap<String, ManifestServeItem>,
-        Vec<String>,
-    ) = tokio::task::spawn_blocking(move || {
-        let folders = db_clone
-            .get_folders()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .filter(|f| f.show_in_collection)
-            .map(|f| f.path)
-            .collect::<Vec<_>>();
-        let (manifest, serve_map) =
-            build_sync_manifest(&db_clone, profile, Some(&cache_dir_clone))?;
-        Ok::<_, String>((manifest, serve_map, folders))
-    })
-    .await
-    .map_err(|e| format!("Failed building sync manifest: {e}"))??;
-
-    let track_count = manifest.tracks.len();
-    let manifest_json = serde_json::to_vec(&manifest)
-        .map_err(|e| format!("Failed serializing sync manifest: {e}"))?;
+    let cached = build_cached_manifest(db, profile, &cache_dir).await?;
+    let track_count = cached.track_count;
 
     let local_addr = listener
         .local_addr()
@@ -190,10 +213,11 @@ async fn start_sync_server_with_listener(
     let ctx = ServerContext {
         token,
         profile,
-        manifest_json: Arc::new(manifest_json),
-        serve_map: Arc::new(serve_map),
-        allowed_folders: Arc::new(allowed_folders),
+        db: db.clone(),
         cache_dir,
+        manifest: Arc::new(Mutex::new(cached)),
+        now_playing,
+        device: discovery::device_name(),
     };
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -241,21 +265,73 @@ async fn start_sync_server_with_listener(
     })
 }
 
-/// Detects the primary outbound LAN IPv4 address using a non-transmitting UDP connect,
-/// falling back to `127.0.0.1` when offline or unrouted.
+/// Detects the LAN IPv4 the pairing QR should carry. The default route wins when
+/// it belongs to a physical adapter; otherwise virtual ones (WSL, Hyper-V,
+/// VirtualBox, VPN tunnels) are skipped so a phone can actually reach the PC.
 pub fn detect_lan_ipv4() -> String {
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                if let std::net::IpAddr::V4(ip) = addr.ip() {
-                    if !ip.is_unspecified() && !ip.is_loopback() {
-                        return ip.to_string();
-                    }
-                }
+    let route_ip = default_route_ipv4();
+    let mut physical: Vec<std::net::Ipv4Addr> = Vec::new();
+    let mut any_private: Vec<std::net::Ipv4Addr> = Vec::new();
+    if let Ok(interfaces) = if_addrs::get_if_addrs() {
+        for interface in interfaces {
+            let if_addrs::IfAddr::V4(v4) = interface.addr else {
+                continue;
+            };
+            let ip = v4.ip;
+            if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || !ip.is_private() {
+                continue;
+            }
+            any_private.push(ip);
+            if !is_virtual_adapter(&interface.name) {
+                physical.push(ip);
             }
         }
     }
+    physical.sort_unstable();
+    any_private.sort_unstable();
+
+    if let Some(ip) = route_ip.filter(|ip| physical.contains(ip)) {
+        return ip.to_string();
+    }
+    if let Some(ip) = physical.first() {
+        return ip.to_string();
+    }
+    if let Some(ip) = route_ip {
+        return ip.to_string();
+    }
+    if let Some(ip) = any_private.first() {
+        return ip.to_string();
+    }
     "127.0.0.1".to_string()
+}
+
+fn default_route_ipv4() -> Option<std::net::Ipv4Addr> {
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    match sock.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_unspecified() && !ip.is_loopback() => Some(ip),
+        _ => None,
+    }
+}
+
+fn is_virtual_adapter(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "vethernet",
+        "virtual",
+        "vmware",
+        "virtualbox",
+        "hyper-v",
+        "loopback",
+        "tailscale",
+        "zerotier",
+        "wireguard",
+        "nordlynx",
+        "tap-",
+        "tun",
+    ]
+    .iter()
+    .any(|needle| name.contains(needle))
 }
 
 pub fn generate_sync_token() -> String {
@@ -377,7 +453,8 @@ async fn handle_connection(stream: TcpStream, ctx: ServerContext) -> Result<(), 
 
     let head_only = method == "HEAD";
     match path {
-        "/manifest" => serve_manifest(&mut writer, &ctx.manifest_json, head_only).await,
+        "/manifest" => serve_manifest(&mut writer, &ctx, head_only).await,
+        "/now-playing" => serve_now_playing(&mut writer, &ctx, head_only).await,
         "/file" => serve_file(&mut writer, query, &headers, &ctx, head_only).await,
         _ => write_simple_response(&mut writer, 404, "Not Found", "Unknown endpoint").await,
     }
@@ -474,12 +551,46 @@ fn client_protocol_ok(headers: &HashMap<String, String>, query: &str) -> bool {
 
 async fn serve_manifest<W: AsyncWriteExt + Unpin>(
     writer: &mut W,
-    manifest_json: &[u8],
+    ctx: &ServerContext,
+    head_only: bool,
+) -> Result<(), String> {
+    let mut cache = ctx.manifest.lock().await;
+    if cache.built_at.elapsed() > MANIFEST_TTL {
+        *cache = build_cached_manifest(&ctx.db, ctx.profile, &ctx.cache_dir).await?;
+    }
+    let manifest_json = Arc::clone(&cache.manifest_json);
+    drop(cache);
+    write_json_body(writer, &manifest_json, head_only).await
+}
+
+async fn serve_now_playing<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    ctx: &ServerContext,
+    head_only: bool,
+) -> Result<(), String> {
+    let mut info = (ctx.now_playing)();
+    info.device = ctx.device.clone();
+    info.updated_at = unix_millis();
+    let json = serde_json::to_vec(&info)
+        .map_err(|e| format!("Failed serializing now-playing state: {e}"))?;
+    write_json_body(writer, &json, head_only).await
+}
+
+fn unix_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+async fn write_json_body<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    body: &[u8],
     head_only: bool,
 ) -> Result<(), String> {
     let header = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        manifest_json.len()
+        body.len()
     );
     writer
         .write_all(header.as_bytes())
@@ -487,7 +598,7 @@ async fn serve_manifest<W: AsyncWriteExt + Unpin>(
         .map_err(|e| format!("Socket write failed: {e}"))?;
     if !head_only {
         writer
-            .write_all(manifest_json)
+            .write_all(body)
             .await
             .map_err(|e| format!("Socket write failed: {e}"))?;
     }
@@ -512,13 +623,19 @@ async fn serve_file<W: AsyncWriteExt + Unpin>(
         return write_simple_response(writer, 403, "Forbidden", "Invalid relative path").await;
     }
 
-    let Some(item) = ctx.serve_map.get(&rel) else {
+    let (item, allowed_folders) = {
+        let cache = ctx.manifest.lock().await;
+        (
+            cache.serve_map.get(&rel).cloned(),
+            Arc::clone(&cache.allowed_folders),
+        )
+    };
+    let Some(item) = item else {
         return write_simple_response(writer, 404, "Not Found", "File not in sync manifest").await;
     };
 
     let src_str = item.source_path.to_string_lossy();
-    let in_library = ctx
-        .allowed_folders
+    let in_library = allowed_folders
         .iter()
         .any(|folder| is_path_under_folder(&src_str, folder));
     if !in_library {

@@ -150,6 +150,10 @@ struct SharedAudio {
     output_sample_rate: AtomicU32,
     output_channels: AtomicUsize,
     stream_active: AtomicBool,
+    /// A command or media event is executing right now.
+    worker_busy: AtomicBool,
+    /// The engine reached EOF and waits for the JS queue to advance or stop.
+    awaiting_frontend: AtomicBool,
     played_frames: AtomicU64,
     gapless_boundary_frames: AtomicU64,
     gapless_next_start_frames: AtomicU64,
@@ -169,15 +173,23 @@ struct SharedAudio {
     eq_reset_generation: AtomicU64,
     crossfade_seconds: AtomicU32,
     replay_gain_mode: AtomicU32,
+    /// The UI polls the level meters only while the window is visible; the callback
+    /// skips the per-sample band/pan analysis while this is false.
+    meter_enabled: AtomicBool,
+    /// Test-only: frames that ran the band/pan analysis, so the gate can be asserted.
+    #[cfg(test)]
+    meter_analyzed_frames: AtomicU64,
     /// Smoothed post-gain RMS (f32 bits): written by the audio callback, read by the UI poll.
     level_bits: AtomicU32,
     level_low_bits: AtomicU32,
     level_mid_bits: AtomicU32,
     level_high_bits: AtomicU32,
     stereo_pan_bits: AtomicU32,
-    /// Single-pole filter state for the 3-band splitter, kept across audio callbacks.
-    band_lp_low_bits: AtomicU32,
-    band_lp_mid_bits: AtomicU32,
+    kick_impulse_bits: AtomicU32,
+    /// Output envelope target (f32 bits, 0.0 or 1.0): the callback ramps toward it.
+    output_fade_target_bits: AtomicU32,
+    /// Bumped by the callback each time the output is silent (`gain == 0`).
+    output_fade_ack: AtomicU64,
 }
 
 impl SharedAudio {
@@ -190,6 +202,8 @@ impl SharedAudio {
             output_sample_rate: AtomicU32::new(DEFAULT_SAMPLE_RATE),
             output_channels: AtomicUsize::new(DEFAULT_CHANNELS),
             stream_active: AtomicBool::new(false),
+            worker_busy: AtomicBool::new(false),
+            awaiting_frontend: AtomicBool::new(false),
             played_frames: AtomicU64::new(0),
             gapless_boundary_frames: AtomicU64::new(u64::MAX),
             gapless_next_start_frames: AtomicU64::new(0),
@@ -208,13 +222,17 @@ impl SharedAudio {
             eq_reset_generation: AtomicU64::new(0),
             crossfade_seconds: AtomicU32::new(0),
             replay_gain_mode: AtomicU32::new(ReplayGainMode::Off as u32),
+            meter_enabled: AtomicBool::new(true),
+            #[cfg(test)]
+            meter_analyzed_frames: AtomicU64::new(0),
             level_bits: AtomicU32::new(0.0_f32.to_bits()),
             level_low_bits: AtomicU32::new(0.0_f32.to_bits()),
             level_mid_bits: AtomicU32::new(0.0_f32.to_bits()),
             level_high_bits: AtomicU32::new(0.0_f32.to_bits()),
             stereo_pan_bits: AtomicU32::new(0.0_f32.to_bits()),
-            band_lp_low_bits: AtomicU32::new(0.0_f32.to_bits()),
-            band_lp_mid_bits: AtomicU32::new(0.0_f32.to_bits()),
+            kick_impulse_bits: AtomicU32::new(0.0_f32.to_bits()),
+            output_fade_target_bits: AtomicU32::new(1.0_f32.to_bits()),
+            output_fade_ack: AtomicU64::new(0),
         }
     }
 
@@ -240,8 +258,27 @@ impl SharedAudio {
         Self::load_unit(&self.level_bits)
     }
 
+    /// Zeroes the published level/pan/kick values so a window that comes back does not
+    /// replay measurements taken before it was hidden.
+    fn clear_meter_values(&self) {
+        for slot in [
+            &self.level_bits,
+            &self.level_low_bits,
+            &self.level_mid_bits,
+            &self.level_high_bits,
+            &self.stereo_pan_bits,
+            &self.kick_impulse_bits,
+        ] {
+            slot.store(0.0_f32.to_bits(), Ordering::Relaxed);
+        }
+    }
+
     fn stereo_pan(&self) -> f32 {
         Self::load_signed(&self.stereo_pan_bits)
+    }
+
+    fn kick_impulse(&self) -> f32 {
+        Self::load_unit(&self.kick_impulse_bits)
     }
 
     fn band_levels(&self) -> (f32, f32, f32) {
@@ -354,7 +391,9 @@ fn live_state(state: &Mutex<PlaybackState>, shared: &SharedAudio) -> AudioResult
         .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?
         .clone();
 
-    if snapshot.is_playing && shared.stream_active.load(Ordering::Acquire) {
+    // No stream_active gate: the callback is the only writer of played_frames, so while
+    // is_playing holds it is the truth even between a stream loss and its reopen.
+    if snapshot.is_playing {
         let live_pos = shared.position_ms();
         snapshot.position_ms = if snapshot.duration_ms > 0 {
             live_pos.min(snapshot.duration_ms)
@@ -370,12 +409,14 @@ fn live_state(state: &Mutex<PlaybackState>, shared: &SharedAudio) -> AudioResult
         snapshot.level_mid = mid;
         snapshot.level_high = high;
         snapshot.stereo_pan = shared.stereo_pan();
+        snapshot.kick_impulse = shared.kick_impulse();
     } else {
         snapshot.level = 0.0;
         snapshot.level_low = 0.0;
         snapshot.level_mid = 0.0;
         snapshot.level_high = 0.0;
         snapshot.stereo_pan = 0.0;
+        snapshot.kick_impulse = 0.0;
     }
 
     Ok(snapshot)
@@ -412,9 +453,21 @@ enum EngineCommand {
         device: Option<String>,
         reply: Sender<AudioResult<()>>,
     },
+    /// Publishes a session restored from the frontend as paused OS media
+    /// metadata. Opens no audio and leaves `PlaybackState` untouched.
+    SetRestoredTrack {
+        track: Track,
+        position_ms: u64,
+        reply: Sender<AudioResult<()>>,
+    },
     /// Sent by the watchdog thread only when the system default endpoint changed.
     DeviceWatch {
         default_name: Option<String>,
+    },
+    /// An OS media control event (media keys, notification, headset). Forwarded into
+    /// this channel so the worker can block while idle and still wake for it.
+    OsMedia {
+        event: MediaEvent,
     },
     InitMediaControls {
         /// Native window handle (`HWND` on Windows) as an integer so the command stays `Send`.
@@ -444,11 +497,12 @@ impl AudioEngine {
 
         let worker_state = Arc::clone(&state);
         let worker_shared = Arc::clone(&shared);
+        let worker_cmd_tx = cmd_tx.clone();
 
         let handle = thread::Builder::new()
             .name("ciacco-audio-engine".to_string())
             .spawn(move || {
-                run_audio_worker(cmd_rx, worker_state, worker_shared);
+                run_audio_worker(worker_cmd_tx, cmd_rx, worker_state, worker_shared);
             })
             .expect("failed to spawn Ciacco audio engine thread");
 
@@ -496,6 +550,23 @@ impl AudioEngine {
         self.shared
             .crossfade_seconds
             .store(seconds.min(10), Ordering::Release);
+    }
+
+    /// Stops the per-sample level/pan analysis while no window can consume it.
+    /// The audio output itself is unaffected.
+    pub fn set_meter_enabled(&self, enabled: bool) {
+        self.shared.meter_enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.shared.clear_meter_values();
+        }
+    }
+
+    /// Cheap lock-free check: the tray layer only suspends the WebView while the engine
+    /// cannot need its JS queue (playing, mid-transport, or waiting at EOF).
+    pub fn needs_frontend(&self) -> bool {
+        self.shared.is_playing.load(Ordering::Acquire)
+            || self.shared.worker_busy.load(Ordering::Acquire)
+            || self.shared.awaiting_frontend.load(Ordering::Acquire)
     }
 
     /// Applies ReplayGain to the current track. The worker rescales queued ring audio on
@@ -564,6 +635,16 @@ impl AudioEngine {
         self.request(|reply| EngineCommand::SetOutputDevice { device, reply })
     }
 
+    /// Republishes a paused, not-yet-opened session to OS media controls so
+    /// media keys reach the app after a restore. Never starts playback.
+    pub fn set_restored_track(&self, track: Track, position_ms: u64) -> AudioResult<()> {
+        self.request(|reply| EngineCommand::SetRestoredTrack {
+            track,
+            position_ms,
+            reply,
+        })
+    }
+
     pub fn get_state(&self) -> AudioResult<PlaybackState> {
         live_state(&self.state, &self.shared)
     }
@@ -575,7 +656,7 @@ impl AudioEngine {
             .lock()
             .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
         let is_playing = snapshot.is_playing;
-        let position_ms = if is_playing && self.shared.stream_active.load(Ordering::Acquire) {
+        let position_ms = if is_playing {
             let live = self.shared.position_ms();
             if snapshot.duration_ms > 0 {
                 live.min(snapshot.duration_ms)
@@ -602,6 +683,11 @@ impl AudioEngine {
             level_high,
             stereo_pan: if is_playing {
                 self.shared.stereo_pan()
+            } else {
+                0.0
+            },
+            kick_impulse: if is_playing {
+                self.shared.kick_impulse()
             } else {
                 0.0
             },
@@ -715,23 +801,153 @@ fn open_output_stream(
 
     match stream_res {
         Ok(stream) => {
-            if let Err(err) = stream.play() {
-                log::warn!("[AudioEngine] Failed to start cpal output stream: {}", err);
-                return None;
+            // Only start the device when something is playing: an idle engine keeps the
+            // stream built but paused, so AAudio/WASAPI pay no callback wake-ups at launch
+            // or after Stop. `ensure_stream_running` resumes it in place on the next play.
+            if shared.is_playing.load(Ordering::Acquire) {
+                if let Err(err) = stream.play() {
+                    log::warn!("[AudioEngine] Failed to start cpal output stream: {}", err);
+                    return None;
+                }
+                shared.stream_active.store(true, Ordering::Release);
             }
-            shared.stream_active.store(true, Ordering::Release);
             log::info!(
-                "[AudioEngine] Output stream started on '{}' ({} Hz, {} ch, {:?})",
+                "[AudioEngine] Output stream opened on '{}' ({} Hz, {} ch, {:?}, {})",
                 device_name,
                 sample_rate,
                 channels,
-                sample_format
+                sample_format,
+                if shared.stream_active.load(Ordering::Acquire) {
+                    "playing"
+                } else {
+                    "paused"
+                }
             );
             Some((stream, sample_rate, channels, device_name))
         }
         Err(err) => {
             log::warn!("[AudioEngine] Failed to build cpal output stream: {}", err);
             None
+        }
+    }
+}
+
+/// 2nd-order trapezoidal State-Variable Filter (12 dB/oct, Butterworth Q).
+struct Svf2 {
+    a1: f32,
+    a2: f32,
+    a3: f32,
+    ic1eq: f32,
+    ic2eq: f32,
+}
+
+impl Svf2 {
+    fn new(cutoff_hz: f32, sample_rate: f32) -> Self {
+        let fc = cutoff_hz.clamp(10.0, sample_rate * 0.45);
+        let g = (std::f32::consts::PI * fc / sample_rate).tan();
+        let k = std::f32::consts::SQRT_2;
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        Self {
+            a1,
+            a2,
+            a3,
+            ic1eq: 0.0,
+            ic2eq: 0.0,
+        }
+    }
+
+    #[inline]
+    fn reset(&mut self) {
+        self.ic1eq = 0.0;
+        self.ic2eq = 0.0;
+    }
+
+    #[inline]
+    fn process(&mut self, v0: f32) -> (f32, f32) {
+        let v3 = v0 - self.ic2eq;
+        let v1 = self.a1 * self.ic1eq + self.a2 * v3;
+        let v2 = self.ic2eq + self.a2 * self.ic1eq + self.a3 * v3;
+        self.ic1eq = 2.0 * v1 - self.ic1eq;
+        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        let low = v2;
+        let high = v0 - std::f32::consts::SQRT_2 * v1 - v2;
+        (low, high)
+    }
+}
+
+struct BandMeter {
+    rate: f32,
+    svf_low: Svf2,
+    svf_mid_hp: Svf2,
+    svf_mid_lp: Svf2,
+    svf_high: Svf2,
+    fast_low_env: f32,
+    slow_low_env: f32,
+    kick_env: f32,
+}
+
+impl BandMeter {
+    fn new(sample_rate: u32) -> Self {
+        let rate = sample_rate.max(8000) as f32;
+        Self {
+            rate,
+            svf_low: Svf2::new(120.0, rate),
+            svf_mid_hp: Svf2::new(240.0, rate),
+            svf_mid_lp: Svf2::new(2600.0, rate),
+            svf_high: Svf2::new(3200.0, rate),
+            fast_low_env: 0.0,
+            slow_low_env: 0.0,
+            kick_env: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.svf_low.reset();
+        self.svf_mid_hp.reset();
+        self.svf_mid_lp.reset();
+        self.svf_high.reset();
+        self.fast_low_env = 0.0;
+        self.slow_low_env = 0.0;
+        self.kick_env = 0.0;
+    }
+}
+
+/// Master output envelope. The callback ramps it toward a shared target over ~4 ms
+/// so pause/seek/stop/track changes never cut the waveform mid-sample.
+struct OutputFade {
+    gain: f32,
+    step: f32,
+}
+
+impl OutputFade {
+    /// Starts silent: a freshly opened stream fades in instead of starting on a hard edge.
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            gain: 0.0,
+            step: Self::step_for(sample_rate),
+        }
+    }
+
+    #[cfg(test)]
+    fn at_full_gain(sample_rate: u32) -> Self {
+        Self {
+            gain: 1.0,
+            step: Self::step_for(sample_rate),
+        }
+    }
+
+    fn step_for(sample_rate: u32) -> f32 {
+        1.0 / (sample_rate.max(1) as f32 * 0.004)
+    }
+
+    #[inline]
+    fn advance(&mut self, target: f32) {
+        if self.gain < target {
+            self.gain = (self.gain + self.step).min(target);
+        } else if self.gain > target {
+            self.gain = (self.gain - self.step).max(target);
         }
     }
 }
@@ -757,14 +973,18 @@ where
     let mut eq = TenBandEq::new(sample_rate);
     let mut eq_gen: u64 = 0;
     let mut eq_reset_gen: u64 = 0;
+    let mut meter = BandMeter::new(sample_rate);
+    let mut fade = OutputFade::new(sample_rate);
 
     device.build_output_stream(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            fill_audio_callback(
+            fill_audio_callback_with_meter(
                 data,
                 &shared,
                 channels,
+                &mut meter,
+                &mut fade,
                 &mut eq,
                 &mut eq_gen,
                 &mut eq_reset_gen,
@@ -775,7 +995,7 @@ where
     )
 }
 
-/// Real-time audio callback hot path: ZERO heap allocations, ZERO mutex locks.
+#[cfg(test)]
 fn fill_audio_callback<T>(
     data: &mut [T],
     shared: &SharedAudio,
@@ -786,18 +1006,57 @@ fn fill_audio_callback<T>(
 ) where
     T: SizedSample + FromSample<f32>,
 {
+    let rate = shared.output_sample_rate.load(Ordering::Relaxed);
+    let mut meter = BandMeter::new(rate);
+    let mut fade = OutputFade::at_full_gain(rate);
+    fill_audio_callback_with_meter(
+        data,
+        shared,
+        channels,
+        &mut meter,
+        &mut fade,
+        eq,
+        eq_gen,
+        eq_reset_gen,
+    );
+}
+
+/// Real-time audio callback hot path: ZERO heap allocations, ZERO mutex locks.
+/// The flat argument list is deliberate: no context struct on the hot path.
+#[allow(clippy::too_many_arguments)]
+fn fill_audio_callback_with_meter<T>(
+    data: &mut [T],
+    shared: &SharedAudio,
+    channels: usize,
+    meter: &mut BandMeter,
+    fade: &mut OutputFade,
+    eq: &mut TenBandEq,
+    eq_gen: &mut u64,
+    eq_reset_gen: &mut u64,
+) where
+    T: SizedSample + FromSample<f32>,
+{
     let latest_reset_gen = shared.eq_reset_generation.load(Ordering::Acquire);
     if latest_reset_gen != *eq_reset_gen {
         eq.reset();
+        meter.reset();
+        shared
+            .kick_impulse_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
         *eq_reset_gen = latest_reset_gen;
     }
 
     if !shared.is_playing.load(Ordering::Acquire) {
+        // The worker fades out before clearing this flag; snapping to zero here also
+        // recovers from a timed-out fade so resume always ramps in from silence.
+        fade.gain = 0.0;
         for sample in data.iter_mut() {
             *sample = T::EQUILIBRIUM;
         }
         return;
     }
+
+    let fade_target = SharedAudio::load_unit(&shared.output_fade_target_bits);
 
     let latest_gen = shared.eq_generation.load(Ordering::Acquire);
     if latest_gen != *eq_gen && latest_gen.is_multiple_of(2) {
@@ -837,6 +1096,7 @@ fn fill_audio_callback<T>(
     }
 
     let ch = channels.max(1);
+    let inv_ch = 1.0 / (ch as f32);
     let max_chunk = (512 / ch).max(1) * ch;
     let mut scratch = [0.0_f32; 512];
     let mut total_frames_popped = 0u64;
@@ -846,25 +1106,18 @@ fn fill_audio_callback<T>(
     let mut sum_high_sq = 0.0_f32;
     let mut sum_left_sq = 0.0_f32;
     let mut sum_right_sq = 0.0_f32;
-    let rate = shared.output_sample_rate.load(Ordering::Relaxed).max(8000) as f32;
-    let a_low = 1.0 - (-2.0 * std::f32::consts::PI * 165.0 / rate).exp();
-    let a_mid = 1.0 - (-2.0 * std::f32::consts::PI * 2500.0 / rate).exp();
-    let mut lp_low = {
-        let v = f32::from_bits(shared.band_lp_low_bits.load(Ordering::Relaxed));
-        if v.is_finite() {
-            v
-        } else {
-            0.0
-        }
-    };
-    let mut lp_mid = {
-        let v = f32::from_bits(shared.band_lp_mid_bits.load(Ordering::Relaxed));
-        if v.is_finite() {
-            v
-        } else {
-            0.0
-        }
-    };
+    let rate = meter.rate;
+    // The renderer only consumes these levels while it can draw; skip the analysis
+    // (never the audio) while the window is hidden/minimized.
+    let meter_enabled = shared.meter_enabled.load(Ordering::Relaxed);
+    if !meter_enabled {
+        // Also clears a stale value written by an enabled callback that was already in
+        // flight when the engine turned the meters off, and re-arms the envelopes so a
+        // restored window never replays a kick frozen by the hidden buffers. A paused hide
+        // returns above: audio and envelopes freeze together, so resume stays continuous.
+        shared.clear_meter_values();
+        meter.reset();
+    }
 
     for out_chunk in data.chunks_mut(max_chunk) {
         let len = out_chunk.len();
@@ -886,34 +1139,40 @@ fn fill_audio_callback<T>(
             for c in 0..ch {
                 let raw = scratch[base + c];
                 let s = if raw.is_finite() {
-                    soft_clip(raw as f64 * gain as f64)
+                    soft_clip(raw as f64 * gain as f64) * fade.gain
                 } else {
                     0.0
                 };
-                if c == 0 {
-                    left_s = s;
-                } else if c == 1 {
-                    right_s = s;
+                if meter_enabled {
+                    if c == 0 {
+                        left_s = s;
+                    } else if c == 1 {
+                        right_s = s;
+                    }
+                    sum_sq += s * s;
+                    frame_sum += s;
                 }
-                sum_sq += s * s;
-                frame_sum += s;
                 out_chunk[base + c] = T::from_sample(s);
             }
-            let mono = frame_sum / (ch as f32);
-            lp_low += a_low * (mono - lp_low);
-            lp_mid += a_mid * (mono - lp_mid);
-            let low = lp_low;
-            let mid = lp_mid - lp_low;
-            let high = mono - lp_mid;
-            sum_low_sq += low * low;
-            sum_mid_sq += mid * mid;
-            sum_high_sq += high * high;
-            if ch >= 2 {
-                // Subtract mono bass so pan reflects stereo mid/high placement.
-                let ml = left_s - lp_low;
-                let mr = right_s - lp_low;
-                sum_left_sq += ml * ml;
-                sum_right_sq += mr * mr;
+            fade.advance(fade_target);
+            if meter_enabled {
+                #[cfg(test)]
+                shared.meter_analyzed_frames.fetch_add(1, Ordering::Relaxed);
+                let mono = frame_sum * inv_ch;
+                let (low, _) = meter.svf_low.process(mono);
+                let (_, mid_hp) = meter.svf_mid_hp.process(mono);
+                let (mid, _) = meter.svf_mid_lp.process(mid_hp);
+                let (_, high) = meter.svf_high.process(mono);
+                sum_low_sq += low * low;
+                sum_mid_sq += mid * mid;
+                sum_high_sq += high * high;
+                if ch >= 2 {
+                    // Subtract mono bass so pan reflects stereo mid/high placement.
+                    let ml = left_s - low;
+                    let mr = right_s - low;
+                    sum_left_sq += ml * ml;
+                    sum_right_sq += mr * mr;
+                }
             }
         }
 
@@ -925,14 +1184,7 @@ fn fill_audio_callback<T>(
 
     // Smooth the output energy for the UI: quick swell, slow fade. One atomic store per
     // band keeps this off the UI thread and out of the allocator.
-    if total_frames_popped > 0 {
-        shared
-            .band_lp_low_bits
-            .store(lp_low.to_bits(), Ordering::Relaxed);
-        shared
-            .band_lp_mid_bits
-            .store(lp_mid.to_bits(), Ordering::Relaxed);
-
+    if meter_enabled && total_frames_popped > 0 {
         let frames_f = total_frames_popped as f32;
         let smooth_band = |raw_rms: f32, slot: &AtomicU32, attack: f32, release: f32| {
             let prev = SharedAudio::load_unit(slot);
@@ -943,25 +1195,34 @@ fn fill_audio_callback<T>(
         };
 
         let rms = (sum_sq / (frames_f * ch as f32)).sqrt();
+        let low_rms = (sum_low_sq / frames_f).sqrt();
         smooth_band(rms, &shared.level_bits, 0.12, 0.7);
-        smooth_band(
-            (sum_low_sq / frames_f).sqrt(),
-            &shared.level_low_bits,
-            0.018,
-            0.15,
-        );
+        smooth_band(low_rms, &shared.level_low_bits, 0.003, 0.110);
         smooth_band(
             (sum_mid_sq / frames_f).sqrt(),
             &shared.level_mid_bits,
-            0.025,
-            0.17,
+            0.007,
+            0.190,
         );
         smooth_band(
             (sum_high_sq / frames_f).sqrt(),
             &shared.level_high_bits,
-            0.015,
-            0.11,
+            0.002,
+            0.085,
         );
+
+        // Zero-lag kick onset detector: fast bass envelope (~4 ms) over slower baseline (~180 ms).
+        let fast_alpha = 1.0 - (-frames_f / (rate * 0.004)).exp();
+        let slow_alpha = 1.0 - (-frames_f / (rate * 0.180)).exp();
+        meter.fast_low_env += (low_rms - meter.fast_low_env) * fast_alpha;
+        meter.slow_low_env += (low_rms - meter.slow_low_env) * slow_alpha;
+        let onset =
+            ((meter.fast_low_env - meter.slow_low_env * 1.18).max(0.0) * 6.5).clamp(0.0, 1.0);
+        let kick_decay = (-frames_f / (rate * 0.065)).exp();
+        meter.kick_env = (meter.kick_env * kick_decay).max(onset);
+        shared
+            .kick_impulse_bits
+            .store(meter.kick_env.to_bits(), Ordering::Relaxed);
         if ch >= 2 {
             let rms_l = (sum_left_sq / frames_f).sqrt();
             let rms_r = (sum_right_sq / frames_f).sqrt();
@@ -987,9 +1248,13 @@ fn fill_audio_callback<T>(
 
         if next >= boundary {
             let start_offset = shared.gapless_next_start_frames.swap(0, Ordering::AcqRel);
-            shared.played_frames.store(
-                start_offset.saturating_add(next.saturating_sub(boundary)),
+            let rebased = start_offset.saturating_add(next.saturating_sub(boundary));
+            // Same rule as the branch below: a concurrent rebase by seek/play/stop wins.
+            let _ = shared.played_frames.compare_exchange(
+                prev,
+                rebased,
                 Ordering::Release,
+                Ordering::Relaxed,
             );
             shared
                 .gapless_boundary_frames
@@ -1005,6 +1270,13 @@ fn fill_audio_callback<T>(
                 Ordering::Relaxed,
             );
         }
+    }
+
+    // Only silence acks: a fade-in that reaches full gain while the worker already waits
+    // for a fade-out must not satisfy that wait. `gain == 0` also acks a callback that
+    // entered already silent (fresh stream), and an empty ring is silent regardless.
+    if fade.gain == 0.0 || (fade_target == 0.0 && total_frames_popped == 0) {
+        shared.output_fade_ack.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -1144,6 +1416,9 @@ struct WorkerContext {
     state: Arc<Mutex<PlaybackState>>,
     shared: Arc<SharedAudio>,
     _stream: Option<Stream>,
+    /// Whether the stream is currently started (callbacks running); it stays built
+    /// while paused so an idle app gives the audio HAL nothing to do.
+    stream_started: bool,
     output_rate: u32,
     output_channels: usize,
     /// Name of the device the current stream was opened on (empty when unknown).
@@ -1203,7 +1478,91 @@ impl WorkerContext {
         self.shared
             .level_bits
             .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        self.shared
+            .level_low_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        self.shared
+            .level_mid_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        self.shared
+            .level_high_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        self.shared
+            .stereo_pan_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        self.shared
+            .kick_impulse_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
         self.pending_gapless_track = None;
+    }
+
+    /// Ramps the live output to silence (~4 ms) and waits for the callback to confirm.
+    /// Bounded, so a dead or suspended stream can never wedge the worker.
+    fn fade_output_out(&mut self) {
+        if !self.shared.is_playing.load(Ordering::Acquire)
+            || !self.shared.stream_active.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let start = self.shared.output_fade_ack.load(Ordering::Acquire);
+        self.shared
+            .output_fade_target_bits
+            .store(0.0_f32.to_bits(), Ordering::Release);
+        let deadline = Instant::now() + Duration::from_millis(50);
+        while self.shared.output_fade_ack.load(Ordering::Acquire) == start {
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Lets the callback ramp the output back up (from silence after a transport change).
+    fn fade_output_in(&self) {
+        self.shared
+            .output_fade_target_bits
+            .store(1.0_f32.to_bits(), Ordering::Release);
+    }
+
+    /// Starts the output device after an idle pause. Only acts on a stream this engine
+    /// paused itself; a stream that died is left for the worker's reopen path.
+    fn ensure_stream_running(&mut self) {
+        if self.stream_started {
+            return;
+        }
+        let Some(stream) = self._stream.as_ref() else {
+            return;
+        };
+        match stream.play() {
+            Ok(()) => {
+                self.stream_started = true;
+                self.shared.stream_active.store(true, Ordering::Release);
+            }
+            Err(err) => log::warn!(
+                "[AudioEngine] Failed to restart cpal output stream: {}",
+                err
+            ),
+        }
+    }
+
+    /// Stops device callbacks while nothing plays: no silence is rendered and the audio
+    /// HAL/Bluetooth route sleeps while paused on Android. The stream is kept for a fast
+    /// resume, and a failed pause keeps the old (running) state so nothing regresses.
+    fn pause_output_stream(&mut self) {
+        if !self.stream_started {
+            return;
+        }
+        let Some(stream) = self._stream.as_ref() else {
+            self.stream_started = false;
+            return;
+        };
+        match stream.pause() {
+            Ok(()) => {
+                self.stream_started = false;
+                self.shared.stream_active.store(false, Ordering::Release);
+            }
+            Err(err) => log::warn!("[AudioEngine] Failed to pause cpal output stream: {}", err),
+        }
     }
 
     fn handle_play(&mut self, mut track: Track) -> AudioResult<PlaybackState> {
@@ -1223,6 +1582,8 @@ impl WorkerContext {
         }
 
         // Pause playback briefly while flushing ring buffer and resetting cursors.
+        // Fade first so the outgoing waveform never cuts mid-sample.
+        self.fade_output_out();
         self.shared.is_playing.store(false, Ordering::Release);
         self.flush_buffers();
         self.shared.played_frames.store(0, Ordering::Release);
@@ -1252,6 +1613,7 @@ impl WorkerContext {
             guard.clone()
         };
 
+        self.fade_output_in();
         self.shared.is_playing.store(true, Ordering::Release);
 
         if let Some(mc) = self.media_controls.as_mut() {
@@ -1262,7 +1624,11 @@ impl WorkerContext {
     }
 
     fn handle_pause(&mut self) -> AudioResult<PlaybackState> {
+        self.fade_output_out();
         self.shared.is_playing.store(false, Ordering::Release);
+        self.shared
+            .kick_impulse_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
         let pos = self.shared.position_ms();
 
         let state = {
@@ -1286,6 +1652,8 @@ impl WorkerContext {
             mc.update_playback(false, true, state.position_ms);
         }
 
+        self.pause_output_stream();
+
         Ok(state)
     }
 
@@ -1296,6 +1664,7 @@ impl WorkerContext {
                 .lock()
                 .map_err(|_| AudioError::Message("Playback state lock poisoned".into()))?;
             if guard.current_track.is_some() && self.decoder.is_some() {
+                self.fade_output_in();
                 guard.is_playing = true;
                 guard.is_paused = false;
                 self.shared.is_playing.store(true, Ordering::Release);
@@ -1317,6 +1686,7 @@ impl WorkerContext {
     }
 
     fn handle_stop(&mut self) -> AudioResult<PlaybackState> {
+        self.fade_output_out();
         self.shared.is_playing.store(false, Ordering::Release);
         self.flush_buffers();
         self.preloaded = None;
@@ -1343,7 +1713,26 @@ impl WorkerContext {
             mc.update_playback(false, false, 0);
         }
 
+        self.pause_output_stream();
+
         Ok(state)
+    }
+
+    fn handle_set_restored_track(&mut self, track: Track, position_ms: u64) -> AudioResult<()> {
+        // A restore invoke can race a manual start; never overwrite live playback.
+        if self.decoder.is_some() || self.shared.is_playing.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let Some(mc) = self.media_controls.as_mut() else {
+            return Ok(());
+        };
+        let position_ms = if track.duration_ms > 0 {
+            position_ms.min(track.duration_ms)
+        } else {
+            position_ms
+        };
+        mc.update_now_playing(&track, false, true, position_ms);
+        Ok(())
     }
 
     fn handle_seek(&mut self, position_ms: u64) -> AudioResult<PlaybackState> {
@@ -1360,6 +1749,9 @@ impl WorkerContext {
         };
 
         let was_playing = self.shared.is_playing.load(Ordering::Acquire);
+        if was_playing {
+            self.fade_output_out();
+        }
         self.shared.is_playing.store(false, Ordering::Release);
 
         // After a gapless EOF the decoder already holds the *next* track while
@@ -1382,6 +1774,7 @@ impl WorkerContext {
                         self.current_track_duration_ms = track.duration_ms;
                     }
                     Err(err) => {
+                        self.fade_output_in();
                         self.shared.is_playing.store(was_playing, Ordering::Release);
                         return Err(err);
                     }
@@ -1395,7 +1788,15 @@ impl WorkerContext {
             let seeked = match dec.seek(target_ms) {
                 Ok(ms) => ms,
                 Err(err) => {
-                    self.shared.is_playing.store(was_playing, Ordering::Release);
+                    if self.decoder.as_ref().is_some_and(|dec| dec.is_eof()) {
+                        // A contained panic left the reader dead: stop cleanly instead of
+                        // resuming into a silent end of the track.
+                        let _ = self.handle_stop();
+                        crate::emit_playback_state_changed();
+                    } else {
+                        self.fade_output_in();
+                        self.shared.is_playing.store(was_playing, Ordering::Release);
+                    }
                     return Err(err);
                 }
             };
@@ -1428,6 +1829,7 @@ impl WorkerContext {
         };
 
         if was_playing {
+            self.fade_output_in();
             self.shared.is_playing.store(true, Ordering::Release);
         }
 
@@ -1497,7 +1899,16 @@ impl WorkerContext {
     /// Replaces the output stream (new device or fresh default) and re-anchors playback
     /// at the new device format.
     fn reopen_output_stream(&mut self) -> bool {
+        // Capture the resume spot with the rate its frames were counted at: opening the
+        // new device overwrites output_sample_rate before handle_seek re-anchors.
+        let resume_ms = self
+            .shared
+            .played_frames
+            .load(Ordering::Acquire)
+            .saturating_mul(1000)
+            / self.output_rate.max(1) as u64;
         self._stream = None;
+        self.stream_started = false;
         self.shared.stream_active.store(false, Ordering::Release);
         let Some((stream, rate, channels, name)) =
             open_output_stream(Arc::clone(&self.shared), self.preferred_device.as_deref())
@@ -1505,6 +1916,7 @@ impl WorkerContext {
             return false;
         };
         self._stream = Some(stream);
+        self.stream_started = self.shared.stream_active.load(Ordering::Acquire);
         self.output_rate = rate;
         self.output_channels = channels;
         if self.preferred_device.as_deref().is_some_and(|p| p != name) {
@@ -1520,7 +1932,11 @@ impl WorkerContext {
         self.resampler = Resampler::new(src_rate, src_channels, rate, channels);
         if self.decoder.is_some() {
             // Buffered audio and frame counters were built for the old rate; seek re-syncs both.
-            let pos = self.state.lock().map(|g| g.position_ms).unwrap_or(0);
+            let pos = if self.shared.is_playing.load(Ordering::Acquire) {
+                resume_ms
+            } else {
+                self.state.lock().map(|g| g.position_ms).unwrap_or(0)
+            };
             let _ = self.handle_seek(pos);
         }
         true
@@ -1791,6 +2207,14 @@ impl WorkerContext {
             if self.shared.pcm_ring.available_read() == 0
                 || !self.shared.stream_active.load(Ordering::Acquire)
             {
+                // The JS queue advances at EOF, but only when it can see the natural end:
+                // a track of unknown duration never gets a hand-off to wait for.
+                let duration_ms = self.state.lock().map_or(0, |guard| guard.duration_ms);
+                if duration_ms > 0 {
+                    // Stored before is_playing so a reader that sees playback stopped also
+                    // sees the hand-off (needs_frontend loads is_playing first).
+                    self.shared.awaiting_frontend.store(true, Ordering::Release);
+                }
                 self.shared.is_playing.store(false, Ordering::Release);
                 if let Ok(mut guard) = self.state.lock() {
                     guard.is_playing = false;
@@ -1800,6 +2224,9 @@ impl WorkerContext {
                 if let Some(mc) = self.media_controls.as_mut() {
                     mc.update_playback(false, false, 0);
                 }
+                // Nothing is playing until the JS queue advances: stop device callbacks
+                // like pause/stop do instead of rendering silence until then.
+                self.pause_output_stream();
                 self.decoder = None;
                 self.decoder_eof = false;
                 crate::emit_playback_state_changed();
@@ -1966,6 +2393,11 @@ impl WorkerContext {
 /// (headphones in/out, Bluetooth, HDMI). Never touches the audio worker thread:
 /// a hotplug can stall even the single-endpoint query.
 fn run_output_device_watchdog(cmd_tx: Sender<EngineCommand>, stop: Receiver<()>) {
+    if cfg!(target_os = "android") {
+        // cpal's Oboe host exposes one synthetic "default" device whose name never
+        // changes, so this poll could never observe a route change; skip the wake-ups.
+        return;
+    }
     let host = cpal::default_host();
     let mut last: Option<Option<String>> = None;
     loop {
@@ -1989,6 +2421,7 @@ fn run_output_device_watchdog(cmd_tx: Sender<EngineCommand>, stop: Receiver<()>)
 }
 
 fn run_audio_worker(
+    cmd_tx: Sender<EngineCommand>,
     cmd_rx: Receiver<EngineCommand>,
     state: Arc<Mutex<PlaybackState>>,
     shared: Arc<SharedAudio>,
@@ -2001,10 +2434,27 @@ fn run_audio_worker(
 
     let (media_tx, media_rx) = mpsc::channel::<MediaEvent>();
 
+    // OS media callbacks arrive on JNI/COM threads; forward them into the command
+    // channel so the worker can block while idle and still wake for a media key.
+    {
+        let cmd_tx = cmd_tx.clone();
+        let _ = thread::Builder::new()
+            .name("ciacco-media-events".to_string())
+            .spawn(move || {
+                while let Ok(event) = media_rx.recv() {
+                    if cmd_tx.send(EngineCommand::OsMedia { event }).is_err() {
+                        break;
+                    }
+                }
+            });
+    }
+
+    let stream_started = shared.stream_active.load(Ordering::Acquire);
     let mut ctx = WorkerContext {
         state,
         shared,
         _stream: stream,
+        stream_started,
         output_rate,
         output_channels,
         output_device_name,
@@ -2035,12 +2485,22 @@ fn run_audio_worker(
     let mut last_reopen: Option<Instant> = None;
 
     loop {
+        // Resume a stream this engine paused while idle; only a stream that is gone or
+        // refuses to come back gets reopened. An idle engine must never keep rebuilding
+        // the device: each open probes formats and re-seeks the track.
+        let is_playing = ctx.shared.is_playing.load(Ordering::Acquire);
+        if is_playing && !ctx.stream_started {
+            ctx.ensure_stream_running();
+        }
         if ctx.shared.stream_active.load(Ordering::Acquire) {
             last_reopen = None;
-        } else if ctx.shared.is_playing.load(Ordering::Acquire) || ctx.decoder.is_some() {
+        } else if is_playing {
             if last_reopen.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 last_reopen = Some(Instant::now());
+                // Reopening seeks the current track, which stops output briefly.
+                ctx.shared.worker_busy.store(true, Ordering::Release);
                 ctx.reopen_output_stream();
+                ctx.shared.worker_busy.store(false, Ordering::Release);
             }
         } else {
             last_reopen = None;
@@ -2049,63 +2509,71 @@ fn run_audio_worker(
         // Apply a pending ReplayGain mode change to audio that is already queued.
         ctx.sync_replay_gain_mode();
 
-        // Drain any OS media control events.
-        while let Ok(event) = media_rx.try_recv() {
-            let action = event.frontend_action();
-            ctx.handle_media_event(event);
-            if let Some(name) = action {
-                crate::emit_media_control_action(name);
-            }
-        }
-
         // Check for gapless track boundary crossings.
         ctx.check_gapless_transition();
 
         // Pump decoder while playing and ring buffer has space.
-        let is_playing = ctx.shared.is_playing.load(Ordering::Acquire);
         if is_playing {
             let mut iterations = 0;
             while iterations < 8 && ctx.pump_decoder_once() {
                 iterations += 1;
             }
-            // Keep shared PlaybackState position synced periodically.
-            if ctx.shared.stream_active.load(Ordering::Acquire) {
-                let pos = ctx.shared.position_ms();
-                if let Ok(mut guard) = ctx.state.lock() {
-                    guard.position_ms = if guard.duration_ms > 0 {
-                        pos.min(guard.duration_ms)
-                    } else {
-                        pos
-                    };
-                }
-            }
         }
 
-        let timeout = if is_playing {
-            Duration::from_millis(5)
+        // While playing, poll at buffer cadence to keep the ring fed. While stopped or
+        // paused the output stream itself is paused and OS media events arrive through
+        // this channel, so block until work shows up instead of waking 20 times a second.
+        let cmd = if is_playing {
+            // Sleep longer once >50% of the ~2.7s ring buffer is filled to cut idle wakeups ~6x.
+            let timeout = if ctx.shared.pcm_ring.available_write() < PCM_RING_CAPACITY / 2 {
+                Duration::from_millis(30)
+            } else {
+                Duration::from_millis(5)
+            };
+            match cmd_rx.recv_timeout(timeout) {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         } else {
-            Duration::from_millis(25)
+            match cmd_rx.recv() {
+                Ok(cmd) => Some(cmd),
+                Err(_) => break,
+            }
         };
 
-        match cmd_rx.recv_timeout(timeout) {
-            Ok(cmd) => {
-                if !dispatch_command(&mut ctx, cmd) {
-                    break;
-                }
-                // Drain any additional queued commands immediately.
-                while let Ok(next_cmd) = cmd_rx.try_recv() {
-                    if !dispatch_command(&mut ctx, next_cmd) {
-                        return;
-                    }
+        if let Some(cmd) = cmd {
+            // Commands can stop audio briefly (seek, track open); keep the renderer
+            // awake until the transport settles so a tray timer cannot freeze it.
+            ctx.shared.worker_busy.store(true, Ordering::Release);
+            if !dispatch_command(&mut ctx, cmd) {
+                break;
+            }
+            // Drain any additional queued commands immediately.
+            while let Ok(next_cmd) = cmd_rx.try_recv() {
+                if !dispatch_command(&mut ctx, next_cmd) {
+                    return;
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            ctx.shared.worker_busy.store(false, Ordering::Release);
         }
     }
 }
 
 fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
+    // Any transport command means the frontend is alive and owns the queue: the EOF
+    // hand-off is over (a pause/seek at the end supersedes auto-advance). Volume,
+    // preload and device commands must not clear it.
+    if matches!(
+        &cmd,
+        EngineCommand::Play { .. }
+            | EngineCommand::Stop { .. }
+            | EngineCommand::Pause { .. }
+            | EngineCommand::Resume { .. }
+            | EngineCommand::Seek { .. }
+    ) {
+        ctx.shared.awaiting_frontend.store(false, Ordering::Release);
+    }
     match cmd {
         EngineCommand::Play { track, reply } => {
             let _ = reply.send(ctx.handle_play(track));
@@ -2131,8 +2599,22 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         EngineCommand::SetOutputDevice { device, reply } => {
             let _ = reply.send(ctx.handle_set_output_device(device));
         }
+        EngineCommand::SetRestoredTrack {
+            track,
+            position_ms,
+            reply,
+        } => {
+            let _ = reply.send(ctx.handle_set_restored_track(track, position_ms));
+        }
         EngineCommand::DeviceWatch { default_name } => {
             ctx.handle_device_watch(default_name);
+        }
+        EngineCommand::OsMedia { event } => {
+            let action = event.frontend_action();
+            ctx.handle_media_event(event);
+            if let Some(name) = action {
+                crate::emit_media_control_action(name);
+            }
         }
         EngineCommand::InitMediaControls { hwnd, reply } => {
             if ctx.media_controls.is_none() {
@@ -2166,6 +2648,7 @@ mod tests {
             state: Arc::new(Mutex::new(PlaybackState::default())),
             shared: Arc::new(SharedAudio::new()),
             _stream: None,
+            stream_started: false,
             output_rate: 48_000,
             output_channels: 2,
             output_device_name: String::new(),
@@ -2377,6 +2860,26 @@ mod tests {
         assert!(engine.preload_next(None).is_ok());
 
         let _ = fs::remove_file(wav_path);
+    }
+
+    #[test]
+    fn restored_track_publishes_without_touching_playback() {
+        let engine = AudioEngine::new();
+        assert!(engine.init_media_controls(None).is_ok());
+        let track = Track {
+            path: "C:/no/such/file.flac".into(),
+            title: "Restored".into(),
+            duration_ms: 200_000,
+            ..Default::default()
+        };
+
+        engine
+            .set_restored_track(track, 42_000)
+            .expect("restore metadata must never fail");
+
+        let state = engine.get_state().expect("state");
+        assert!(state.current_track.is_none(), "audio must stay unopened");
+        assert!(!state.is_playing && !state.is_paused);
     }
 
     #[test]
@@ -2935,6 +3438,60 @@ mod tests {
     }
 
     #[test]
+    fn seek_panic_is_contained_and_ends_the_stream() {
+        // A panic inside symphonia's seek used to travel up dispatch_command and kill the
+        // audio worker thread; the wrapper must turn it into an AudioError.
+        let wav = write_test_wav("seek_panic", 44_100, 2, 1.0, 440.0);
+        let path = wav.to_string_lossy().into_owned();
+        let mut dec = SymphoniaDecoder::open(&path).expect("open seek panic wav");
+
+        dec.force_seek_panic_once();
+        let seeked = dec.seek(500);
+        assert!(
+            seeked.is_err(),
+            "a seek panic must surface as an AudioError, got {seeked:?}"
+        );
+        assert!(
+            dec.is_eof(),
+            "a seek panic must end the stream so the worker stops using the reader"
+        );
+        let mut out = Vec::new();
+        assert!(
+            matches!(dec.decode_next(&mut out), Ok(false)),
+            "a decoder dead after a seek panic must report EOF, not decode again"
+        );
+
+        let _ = fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn failed_seek_on_dead_decoder_stops_instead_of_ending_silently() {
+        let wav = write_test_wav("seek_dead_stop", 44_100, 2, 0.5, 440.0);
+        let path = wav.to_string_lossy().into_owned();
+        let mut ctx = test_worker_context();
+        let mut dec = SymphoniaDecoder::open(&path).expect("open seek dead wav");
+        dec.force_seek_panic_once();
+        ctx.decoder = Some(dec);
+        ctx.shared.is_playing.store(true, Ordering::Release);
+        if let Ok(mut guard) = ctx.state.lock() {
+            guard.is_playing = true;
+            guard.duration_ms = 500;
+        }
+
+        let result = ctx.handle_seek(100);
+        assert!(result.is_err(), "the seek panic must surface as an error");
+        assert!(
+            !ctx.shared.is_playing.load(Ordering::Acquire),
+            "playback must stop instead of resuming into a dead decoder"
+        );
+        assert!(ctx.decoder.is_none(), "the dead decoder must be dropped");
+        let state = ctx.state.lock().expect("state");
+        assert!(!state.is_playing && !state.is_paused);
+
+        let _ = fs::remove_file(&wav);
+    }
+
+    #[test]
     fn callback_applies_loudness_compensation_at_low_volume() {
         fn render(loudness: bool) -> Vec<f32> {
             let shared = SharedAudio::new();
@@ -3100,6 +3657,442 @@ mod tests {
         assert!(
             after < loud,
             "silence should decay the level ({loud} -> {after})"
+        );
+    }
+
+    #[test]
+    fn callback_skips_meter_work_when_disabled() {
+        let shared = SharedAudio::new();
+        let mut eq = TenBandEq::new(48_000);
+        let mut meter = BandMeter::new(48_000);
+        let mut fade = OutputFade::at_full_gain(48_000);
+        let mut eq_gen = 0u64;
+        let mut eq_reset_gen = 0u64;
+        let mut out = vec![0.0_f32; 2048];
+
+        // Active AutoEQ preamp (-6 dB) plus halved master volume: the disabled-phase peak
+        // would jump from ~0.2 to ~0.4 if the gate swallowed the EQ or the gain multiply.
+        shared.set_volume(0.5);
+        shared.apply_equalizer(&EqSettings {
+            auto_eq: Some(crate::models::AutoEqProfile {
+                name: "test".into(),
+                preamp_db: -6.0,
+                filters: Vec::new(),
+            }),
+            auto_eq_enabled: true,
+            ..Default::default()
+        });
+        shared.is_playing.store(true, Ordering::Release);
+
+        let tone: Vec<f32> = (0..2048)
+            .map(|i| 0.8 * (2.0 * PI * 60.0 * (i / 2) as f32 / 48_000.0).sin())
+            .collect();
+        let silence = vec![0.0_f32; 2048];
+        let mut render = |shared: &SharedAudio, frames: &[f32], out: &mut [f32]| {
+            shared.pcm_ring.push_slice(frames, 2);
+            fill_audio_callback_with_meter(
+                out,
+                shared,
+                2,
+                &mut meter,
+                &mut fade,
+                &mut eq,
+                &mut eq_gen,
+                &mut eq_reset_gen,
+            );
+        };
+        let peak_of = |out: &[f32]| out.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+
+        for _ in 0..4 {
+            render(&shared, &tone, &mut out);
+        }
+        let level = shared.level();
+        assert!(level > 0.04, "tone should raise the level, got {level}");
+        let analyzed = shared.meter_analyzed_frames.load(Ordering::Relaxed);
+        assert!(analyzed > 0, "enabled meters should analyze frames");
+        let kick_before = shared.kick_impulse();
+        assert!(
+            kick_before > 0.3,
+            "bass hit should charge the kick envelope, got {kick_before}"
+        );
+
+        shared.meter_enabled.store(false, Ordering::Relaxed);
+        out.fill(0.0);
+        let frames_before = shared.played_frames.load(Ordering::Relaxed);
+        for _ in 0..3 {
+            render(&shared, &tone, &mut out);
+        }
+        assert_eq!(
+            shared.level(),
+            0.0,
+            "hidden meters must not replay stale levels when shown again"
+        );
+        assert_eq!(
+            shared.band_levels(),
+            (0.0, 0.0, 0.0),
+            "hidden meters must clear every band"
+        );
+        assert_eq!(shared.stereo_pan(), 0.0, "hidden meters must clear the pan");
+        assert_eq!(
+            shared.kick_impulse(),
+            0.0,
+            "hidden meters must clear the kick envelope"
+        );
+        assert_eq!(
+            shared.meter_analyzed_frames.load(Ordering::Relaxed),
+            analyzed,
+            "disabled meters must skip the per-sample band/pan analysis"
+        );
+        assert!(
+            shared.played_frames.load(Ordering::Relaxed) > frames_before,
+            "playback accounting must keep advancing while the meter is off"
+        );
+        let peak = peak_of(&out);
+        assert!(
+            (0.1..0.3).contains(&peak),
+            "the meter gate must not touch EQ or master gain, got {peak}"
+        );
+
+        // The fade ramp must keep running too: a fade issued while hidden would otherwise
+        // stall at full gain until the hard cut.
+        shared
+            .output_fade_target_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        render(&shared, &tone, &mut out);
+        render(&shared, &tone, &mut out);
+        let faded = peak_of(&out);
+        assert!(
+            faded < 0.01,
+            "the fade ramp must keep running while meters are off, got {faded}"
+        );
+        shared
+            .output_fade_target_bits
+            .store(1.0_f32.to_bits(), Ordering::Relaxed);
+        render(&shared, &tone, &mut out);
+        render(&shared, &tone, &mut out);
+        let recovered = peak_of(&out);
+        assert!(
+            recovered > 0.15,
+            "the fade ramp must recover while meters are off, got {recovered}"
+        );
+
+        // Every published slot must be zeroed, not only the main level.
+        for slot in [
+            &shared.level_bits,
+            &shared.level_low_bits,
+            &shared.level_mid_bits,
+            &shared.level_high_bits,
+            &shared.stereo_pan_bits,
+            &shared.kick_impulse_bits,
+        ] {
+            slot.store(0.5_f32.to_bits(), Ordering::Relaxed);
+        }
+        render(&shared, &silence, &mut out);
+        assert_eq!(shared.level(), 0.0);
+        assert_eq!(shared.band_levels(), (0.0, 0.0, 0.0));
+        assert_eq!(shared.stereo_pan(), 0.0);
+        assert_eq!(shared.kick_impulse(), 0.0);
+
+        // Re-enabling after a quiet hidden stretch must not replay the kick frozen while
+        // the per-sample detector was skipped.
+        shared.meter_enabled.store(true, Ordering::Relaxed);
+        render(&shared, &silence, &mut out);
+        let replayed = shared.kick_impulse();
+        assert!(
+            replayed < 0.1,
+            "restoring the meters must not replay a kick frozen while hidden, got {replayed}"
+        );
+
+        for _ in 0..2 {
+            render(&shared, &tone, &mut out);
+        }
+        assert!(
+            shared.level() > 0.0,
+            "meters must resume after the window is shown again"
+        );
+    }
+
+    #[test]
+    fn svf_band_separation_and_kick_impulse_detects_bass_onset() {
+        fn run_tone(freq_hz: f32) -> (f32, f32, f32) {
+            let shared = SharedAudio::new();
+            let mut eq = TenBandEq::new(48_000);
+            let mut meter = BandMeter::new(48_000);
+            let mut fade = OutputFade::at_full_gain(48_000);
+            let mut eq_gen = 0u64;
+            let mut eq_reset_gen = 0u64;
+            shared.set_volume(1.0);
+            shared.is_playing.store(true, Ordering::Release);
+
+            let mut out = vec![0.0_f32; 960];
+            for block in 0..12 {
+                let tone: Vec<f32> = (0..960)
+                    .map(|i| {
+                        let frame = block * 480 + (i / 2);
+                        0.6 * (2.0 * PI * freq_hz * frame as f32 / 48_000.0).sin()
+                    })
+                    .collect();
+                shared.pcm_ring.push_slice(&tone, 2);
+                fill_audio_callback_with_meter(
+                    &mut out,
+                    &shared,
+                    2,
+                    &mut meter,
+                    &mut fade,
+                    &mut eq,
+                    &mut eq_gen,
+                    &mut eq_reset_gen,
+                );
+            }
+            shared.band_levels()
+        }
+
+        let (low_60, mid_60, high_60) = run_tone(60.0);
+        assert!(
+            low_60 > mid_60 * 3.0 && low_60 > high_60 * 5.0,
+            "60 Hz should isolate in low band: ({low_60:.3}, {mid_60:.3}, {high_60:.3})"
+        );
+        let (low_1k, mid_1k, high_1k) = run_tone(1000.0);
+        assert!(
+            mid_1k > low_1k * 3.0 && mid_1k > high_1k * 3.0,
+            "1 kHz should isolate in mid band: ({low_1k:.3}, {mid_1k:.3}, {high_1k:.3})"
+        );
+        let (low_6k, mid_6k, high_6k) = run_tone(6000.0);
+        assert!(
+            high_6k > mid_6k * 2.5 && high_6k > low_6k * 5.0,
+            "6 kHz should isolate in high band: ({low_6k:.3}, {mid_6k:.3}, {high_6k:.3})"
+        );
+
+        // Kick impulse: sudden 60 Hz hit over silence spikes immediately and decays cleanly.
+        let shared = SharedAudio::new();
+        let mut eq = TenBandEq::new(48_000);
+        let mut meter = BandMeter::new(48_000);
+        let mut fade = OutputFade::at_full_gain(48_000);
+        let mut eq_gen = 0u64;
+        let mut eq_reset_gen = 0u64;
+        shared.set_volume(1.0);
+        shared.is_playing.store(true, Ordering::Release);
+
+        let mut out = vec![0.0_f32; 960];
+        let kick: Vec<f32> = (0..960)
+            .map(|i| 0.7 * (2.0 * PI * 60.0 * (i / 2) as f32 / 48_000.0).sin())
+            .collect();
+        shared.pcm_ring.push_slice(&kick, 2);
+        fill_audio_callback_with_meter(
+            &mut out,
+            &shared,
+            2,
+            &mut meter,
+            &mut fade,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
+        let peak = shared.kick_impulse();
+        assert!(
+            peak > 0.5,
+            "kick hit should spike kick_impulse, got {peak:.3}"
+        );
+
+        let silence = vec![0.0_f32; 960];
+        for _ in 0..15 {
+            shared.pcm_ring.push_slice(&silence, 2);
+            fill_audio_callback_with_meter(
+                &mut out,
+                &shared,
+                2,
+                &mut meter,
+                &mut fade,
+                &mut eq,
+                &mut eq_gen,
+                &mut eq_reset_gen,
+            );
+        }
+        let decayed = shared.kick_impulse();
+        assert!(
+            decayed < peak * 0.25,
+            "kick_impulse should decay quickly on silence ({peak:.3} -> {decayed:.3})"
+        );
+    }
+
+    #[test]
+    fn output_fade_ramps_pause_and_resume_without_discontinuity() {
+        let shared = SharedAudio::new();
+        shared.set_volume(1.0);
+        shared.is_playing.store(true, Ordering::Release);
+        let mut eq = TenBandEq::new(48_000);
+        let mut meter = BandMeter::new(48_000);
+        let mut fade = OutputFade::at_full_gain(48_000);
+        let mut eq_gen = 0u64;
+        let mut eq_reset_gen = 0u64;
+
+        // Constant DC at half scale: any envelope step shows up as a sample jump.
+        let dc = vec![0.5_f32; 960];
+        shared.pcm_ring.push_slice(&dc, 2);
+        let mut out = vec![0.0_f32; 960];
+
+        let ack_before = shared.output_fade_ack.load(Ordering::Acquire);
+        shared
+            .output_fade_target_bits
+            .store(0.0_f32.to_bits(), Ordering::Release);
+        fill_audio_callback_with_meter(
+            &mut out,
+            &shared,
+            2,
+            &mut meter,
+            &mut fade,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
+
+        // 4 ms at 48 kHz = 192 frames; the 480-frame buffer ends at exact silence.
+        assert_eq!(out[out.len() - 1], 0.0);
+        let max_step = out
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_step <= 0.5 / 192.0 + 1e-6,
+            "fade-out left a {max_step:.4} jump between samples"
+        );
+        assert!(
+            shared.output_fade_ack.load(Ordering::Acquire) > ack_before,
+            "callback must acknowledge the completed fade"
+        );
+
+        // Resume: ramp back up from silence with the same bounded step.
+        shared.is_playing.store(false, Ordering::Release);
+        shared
+            .output_fade_target_bits
+            .store(1.0_f32.to_bits(), Ordering::Release);
+        shared.is_playing.store(true, Ordering::Release);
+        shared.pcm_ring.push_slice(&dc, 2);
+        fill_audio_callback_with_meter(
+            &mut out,
+            &shared,
+            2,
+            &mut meter,
+            &mut fade,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
+        assert_eq!(out[0], 0.0);
+        assert!((out[out.len() - 1] - 0.5).abs() < 1e-4);
+        let max_step = out
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_step <= 0.5 / 192.0 + 1e-6,
+            "fade-in left a {max_step:.4} jump between samples"
+        );
+    }
+
+    #[test]
+    fn output_fade_ack_reports_silence_only() {
+        let shared = SharedAudio::new();
+        shared.set_volume(1.0);
+        shared.is_playing.store(true, Ordering::Release);
+        let mut eq = TenBandEq::new(48_000);
+        let mut meter = BandMeter::new(48_000);
+        let mut eq_gen = 0u64;
+        let mut eq_reset_gen = 0u64;
+        let dc = vec![0.5_f32; 960];
+        let mut out = vec![0.0_f32; 960];
+        let ack = |shared: &SharedAudio| shared.output_fade_ack.load(Ordering::Acquire);
+
+        // Already silent at the fade target: the worker must not wait for a ramp.
+        let mut fade = OutputFade::new(48_000);
+        shared
+            .output_fade_target_bits
+            .store(0.0_f32.to_bits(), Ordering::Release);
+        shared.pcm_ring.push_slice(&dc, 2);
+        let before = ack(&shared);
+        fill_audio_callback_with_meter(
+            &mut out,
+            &shared,
+            2,
+            &mut meter,
+            &mut fade,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
+        assert!(
+            ack(&shared) > before,
+            "an already-silent callback must acknowledge immediately"
+        );
+
+        // A fade-in that reaches full gain is not a silence acknowledgement.
+        let mut fade = OutputFade::new(48_000);
+        shared
+            .output_fade_target_bits
+            .store(1.0_f32.to_bits(), Ordering::Release);
+        shared.pcm_ring.push_slice(&dc, 2);
+        let before = ack(&shared);
+        fill_audio_callback_with_meter(
+            &mut out,
+            &shared,
+            2,
+            &mut meter,
+            &mut fade,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
+        assert_eq!(fade.gain, 1.0, "480 frames cover the 192-frame ramp");
+        assert_eq!(
+            ack(&shared),
+            before,
+            "a completed fade-in must not satisfy a pending fade-out wait"
+        );
+
+        // A buffer that ends mid-ramp toward silence must not ack yet: the next callback
+        // still has a discontinuity to smooth.
+        let mut fade = OutputFade::at_full_gain(48_000);
+        shared
+            .output_fade_target_bits
+            .store(0.0_f32.to_bits(), Ordering::Release);
+        shared.pcm_ring.push_slice(&dc[..96], 2); // 48 frames < the 192-frame ramp
+        let before = ack(&shared);
+        fill_audio_callback_with_meter(
+            &mut out,
+            &shared,
+            2,
+            &mut meter,
+            &mut fade,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
+        assert!(
+            fade.gain > 0.0,
+            "48 frames cannot finish the ramp from full gain"
+        );
+        assert_eq!(
+            ack(&shared),
+            before,
+            "a mid-ramp buffer must not acknowledge silence"
+        );
+
+        // An empty ring is silent even when the envelope stopped above zero: ack so the
+        // worker does not burn its timeout waiting for frames to advance the ramp.
+        let before = ack(&shared);
+        fill_audio_callback_with_meter(
+            &mut out,
+            &shared,
+            2,
+            &mut meter,
+            &mut fade,
+            &mut eq,
+            &mut eq_gen,
+            &mut eq_reset_gen,
+        );
+        assert!(
+            ack(&shared) > before,
+            "an empty-ring buffer must acknowledge silence"
         );
     }
 }

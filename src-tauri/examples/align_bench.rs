@@ -3,7 +3,8 @@
 //! cargo run --example align_bench -- <audio> <reference|-> <lite|basic|medium|auto> <out.lrc>
 
 use dafhi_lib::integrations::local_align::{
-    align_track, ensure_runtime, ensure_whisper, AlignOutput,
+    align_track, effective_model_file_for_plan, ensure_runtime, ensure_whisper, whisper_available,
+    AlignOutput,
 };
 use dafhi_lib::integrations::lyrics::parse_lrc;
 use dafhi_lib::models::{LocalSyncPlan, Track};
@@ -52,17 +53,19 @@ fn main() {
 
     let run_plan = |plan: LocalSyncPlan| -> Result<AlignOutput, String> {
         let root = runtime.block_on(ensure_runtime(&app_data))?;
-        let whisper = if plan == LocalSyncPlan::Lite || !reference.trim().is_empty() {
+        let whisper = if plan == LocalSyncPlan::Lite {
             None
         } else {
-            Some(runtime.block_on(ensure_whisper(&app_data, plan))?)
+            Some(runtime.block_on(ensure_whisper(&app_data, plan, ""))?)
         };
+        let model_file = effective_model_file_for_plan(plan, "", whisper.as_deref());
         align_track(
             &track,
             &reference,
             &timed_lines,
             &root,
             whisper.as_deref(),
+            &model_file,
             plan,
             true,
         )
@@ -74,8 +77,13 @@ fn main() {
             return Ok((plan, run_plan(plan)?));
         }
         if !reference.trim().is_empty() {
-            // Like the app: an existing LRC is always aligned by wav2vec2.
-            return Ok((LocalSyncPlan::Lite, run_plan(LocalSyncPlan::Lite)?));
+            // Like the app: an installed Whisper engine adds its timing pass;
+            // otherwise Smart stays on wav2vec2 and downloads nothing.
+            let align_plan = [LocalSyncPlan::Medium, LocalSyncPlan::Basic]
+                .into_iter()
+                .find(|candidate| whisper_available(&app_data, *candidate, ""))
+                .unwrap_or(LocalSyncPlan::Lite);
+            return Ok((align_plan, run_plan(align_plan)?));
         }
         match run_plan(LocalSyncPlan::Medium) {
             Ok(output) => Ok((LocalSyncPlan::Medium, output)),

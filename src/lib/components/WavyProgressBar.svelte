@@ -1,6 +1,8 @@
 <script lang="ts">
     import { onMount } from 'svelte';
     import { MediaQuery } from 'svelte/reactivity';
+    import { appStore } from '../stores/app.svelte';
+    import { isAndroidUA } from '../mobile';
 
     interface Props {
         positionMs: number;
@@ -23,10 +25,15 @@
     let pageVisible = $state(true);
     let inView = $state(true);
     let phase = 0;
+    let smoothLevel = 0;
+    let smoothAmp = 0;
+    let smoothThumbR = 3;
     let ctx: CanvasRenderingContext2D | null = null;
 
-    // The wave only animates when someone can actually see it
-    let animating = $derived(isPlaying && !reducedMotion && pageVisible && inView);
+    // The wave only animates when someone can actually see it (disabled in Modo Lite)
+    let animating = $derived(
+        isPlaying && !reducedMotion && !appStore.settings.liteMode && pageVisible && inView,
+    );
 
     // Cached dimensions & theme colors — zero getBoundingClientRect / getComputedStyle inside 30fps RAF
     let cachedW = 0;
@@ -60,7 +67,7 @@
         if (!canvas || !container) return;
         const rect = container.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return;
-        cachedDpr = Math.min(window.devicePixelRatio || 1, 2);
+        cachedDpr = isAndroidUA ? 1 : Math.min(window.devicePixelRatio || 1, 2);
         cachedW = Math.round(rect.width * cachedDpr);
         cachedH = Math.round(rect.height * cachedDpr);
         if (canvas.width !== cachedW || canvas.height !== cachedH) {
@@ -98,15 +105,24 @@
         ctx.lineWidth = (isHovering || isDragging ? 3 : 2.5) * dpr;
         ctx.lineCap = 'round';
 
-        const amp = animated && !reducedMotion ? (2.2 + Math.min(1, Math.max(0, level)) * 4) * dpr : 0;
+        const ampPx = animated && !reducedMotion ? smoothAmp : 0;
+        const amp = ampPx * dpr;
         const wavelength = 24 * dpr;
-        const step = 2 * dpr;
+        const rippleLen = wavelength * 2.2;
+        const step = 2.5 * dpr;
 
-        if (amp > 0 && progressX > 4 * dpr) {
+        if (amp > 0.15 * dpr && progressX > 4 * dpr) {
+            const rippleDepth = 0.2 * smoothLevel;
             for (let x = 0; x <= progressX; x += step) {
                 const distFromEnd = Math.min(x, progressX - x);
                 const edgeTaper = Math.min(1, distFromEnd / (14 * dpr));
-                const y = midY + Math.sin((x / wavelength) * Math.PI * 2 - phase) * amp * edgeTaper;
+                const envelope =
+                    rippleDepth > 0.01
+                        ? 1 + rippleDepth * Math.sin((x / rippleLen) * Math.PI * 2 - phase * 1.55)
+                        : 1;
+                const y =
+                    midY +
+                    Math.sin((x / wavelength) * Math.PI * 2 - phase) * amp * edgeTaper * envelope;
                 if (x === 0) ctx.moveTo(x, y);
                 else ctx.lineTo(x, y);
             }
@@ -116,10 +132,20 @@
         }
         ctx.stroke();
 
-        // Seek thumb
+        // Seek thumb with smooth hover/drag grow & lightweight translucent halo (no shadowBlur)
         if (durationMs > 0 && (isHovering || isDragging || currentRatio > 0)) {
-            const thumbR = isDragging ? 5.5 : isHovering ? 4.5 : 3;
+            const thumbR = animated ? smoothThumbR : isDragging ? 5.8 : isHovering ? 4.6 : 3;
             const thumbX = Math.max(thumbR * dpr, Math.min(w - thumbR * dpr, progressX));
+            if (thumbR > 3.2) {
+                const haloT = Math.min(1, (thumbR - 3) / 2.8);
+                ctx.save();
+                ctx.globalAlpha = 0.22 * haloT;
+                ctx.beginPath();
+                ctx.fillStyle = cachedAccent;
+                ctx.arc(thumbX, midY, (thumbR + 2.4 * haloT) * dpr, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
             ctx.beginPath();
             ctx.fillStyle = cachedAccent;
             ctx.arc(thumbX, midY, thumbR * dpr, 0, Math.PI * 2);
@@ -174,26 +200,40 @@
     // Static redraw when ratio/hover/drag changes while NOT in the RAF loop
     $effect(() => {
         const ratio = progressRatio;
-        void isHovering;
-        void isDragging;
+        const hover = isHovering;
+        const drag = isDragging;
         if (!animating && pageVisible && inView) {
+            smoothAmp = 0;
+            smoothLevel = 0;
+            smoothThumbR = drag ? 5.8 : hover ? 4.6 : 3;
             drawWave(ratio, false);
         }
     });
 
-    // ~30fps RAF loop; depends only on `animating` (never torn down on 250ms ticks)
+    // ~60fps RAF loop when visible & playing; strictly paused when hidden/offscreen/paused
     $effect(() => {
         if (!animating) return;
 
         let rafId = 0;
         let lastFrame = performance.now();
-        const frameInterval = 1000 / 30;
+        const frameInterval = isAndroidUA ? 1000 / 24 : 1000 / 62;
 
         const loop = (now: number) => {
             if (now - lastFrame >= frameInterval) {
-                const dt = (now - lastFrame) / 1000;
+                const dt = Math.min(0.05, (now - lastFrame) / 1000);
                 lastFrame = now;
-                phase += dt * 5.0;
+
+                const rawLevel = Math.min(1, Math.max(0, level));
+                const levelTau = rawLevel > smoothLevel ? 0.055 : 0.18;
+                smoothLevel += (rawLevel - smoothLevel) * (1 - Math.exp(-dt / levelTau));
+
+                const targetAmp = 1.8 + smoothLevel * 4.2;
+                smoothAmp += (targetAmp - smoothAmp) * (1 - Math.exp(-dt / 0.08));
+
+                const targetThumbR = isDragging ? 5.8 : isHovering ? 4.6 : 3;
+                smoothThumbR += (targetThumbR - smoothThumbR) * (1 - Math.exp(-dt / 0.065));
+
+                phase += dt * (4.6 + smoothLevel * 2.4);
                 drawWave(progressRatio, true);
             }
             rafId = requestAnimationFrame(loop);

@@ -30,6 +30,17 @@
         const result = await appStore.fetchLyricsForTrack(track, true);
         if (!result || (result.text.trim().length === 0 && result.lines.length === 0)) {
             appStore.showToast('LRCLIB no tiene una letra para esta canción');
+            return;
+        }
+        // LRCLIB often has the text with only line timing (or none); align it
+        // now instead of leaving the track half-synced.
+        if (canCreate && !result.hasWordTiming && result.text.trim().length > 0) {
+            const aligned = await appStore.syncLyricsLocally(track);
+            if (aligned) {
+                appStore.showToast('Letra de LRCLIB alineada a la palabra');
+            } else if (appStore.lyricsAlignError) {
+                appStore.showToast(appStore.lyricsAlignError, undefined, 5000);
+            }
         }
     }
 

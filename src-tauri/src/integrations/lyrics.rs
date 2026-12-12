@@ -502,6 +502,30 @@ fn is_ciacco_sidecar(content: &str) -> bool {
     lrc_metadata_value(content, "re").is_some_and(|value| value.eq_ignore_ascii_case(LRC_EDITOR))
 }
 
+/// A word-timed sidecar with several words stacked on one instant cannot be
+/// rendered: the line flashes once and later lines never become active. Treat
+/// the app's own degenerate output as plain text so it can be re-aligned.
+fn sidecar_timing_collapsed(lines: &[LyricsLine]) -> bool {
+    const STACK_TOLERANCE_MS: u64 = 20;
+    lines.iter().any(|line| {
+        // Synthetic timings are spread by the parser and cannot collapse; only
+        // real A2 word tags carry a model's broken output.
+        let mut starts: Vec<u64> = line
+            .words
+            .iter()
+            .filter(|word| !word.synthetic)
+            .map(|word| word.time_ms)
+            .collect();
+        if starts.len() < 3 {
+            return false;
+        }
+        starts.sort_unstable();
+        starts
+            .windows(3)
+            .any(|run| run[2] - run[0] <= STACK_TOLERANCE_MS)
+    })
+}
+
 /// Persist locally generated word-synced lyrics beside the track. Only a missing,
 /// empty or Ciacco-authored sidecar may be replaced: hand-edited lyrics survive.
 pub(crate) fn save_generated_lrc(track: &Track, lrc: &str, save: bool) -> Option<String> {
@@ -599,6 +623,21 @@ fn read_sidecar(path: &Path, title: &str, artist: &str) -> Option<LyricsResult> 
             .map(|l| l.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        // Broken timings from the app's own engine are worse than no timing:
+        // return the text plain so the library analysis aligns it again.
+        if is_ciacco_sidecar(&content) && sidecar_timing_collapsed(&lines) {
+            return Some(LyricsResult {
+                source: LyricsSource::Lrc,
+                text,
+                is_synced: false,
+                lines: Vec::new(),
+                saved_lrc_path: Some(path.to_string_lossy().into_owned()),
+                has_word_timing: false,
+                alignment_quality: None,
+                created_lyrics: false,
+                used_plan: None,
+            });
+        }
         return Some(LyricsResult {
             source: LyricsSource::Lrc,
             text,
@@ -828,8 +867,19 @@ pub async fn get_lyrics(
         if force && local_synced.is_none() {
             retire_sidecar(&track.path).await;
         }
+        // A forced search may return plain online lyrics for a track whose
+        // local sidecar was written by the engine and may have misheard the
+        // vocals. Keep a hand-authored sidecar; let plain text replace the
+        // app's own so the caller can align the real lyrics.
+        let local_is_app_authored = local_synced.as_ref().is_some_and(|local| {
+            local.saved_lrc_path.as_deref().is_some_and(|path| {
+                read_lrc_file(Path::new(path)).is_some_and(|content| is_ciacco_sidecar(&content))
+            })
+        });
         if let Some(local) = local_synced {
-            return Ok(local);
+            if !local_is_app_authored {
+                return Ok(local);
+            }
         }
         return Ok(LyricsResult {
             source: LyricsSource::Lrclib,
@@ -1370,6 +1420,38 @@ mod tests {
             std::fs::read_to_string(dir.join("song.lrc")).unwrap(),
             "user lyrics\n"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collapsed_word_times_in_ciacco_sidecar_fall_back_to_plain_text() {
+        let dir = std::env::temp_dir().join(format!("dafhi_lrc_collapsed_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("song.lrc");
+        std::fs::write(
+            &path,
+            "[ti:Song]\n[ar:Artist]\n[re:Ciacco]\n\
+             [00:10.00]<00:10.00>Hola <00:10.00>mundo <00:10.00>cruel\n\
+             [00:20.00]<00:20.00>Otra <00:20.00>linea\n",
+        )
+        .expect("failed to write collapsed lrc");
+
+        let collapsed = read_sidecar(&path, "Song", "Artist").expect("sidecar");
+        assert!(!collapsed.is_synced);
+        assert!(!collapsed.has_word_timing);
+        assert!(collapsed.lines.is_empty());
+        assert_eq!(collapsed.text, "Hola mundo cruel\nOtra linea");
+
+        std::fs::write(
+            &path,
+            "[ti:Song]\n[ar:Artist]\n[re:Ciacco]\n\
+             [00:10.00]<00:10.00>Hola <00:10.50>mundo <00:11.00>cruel\n",
+        )
+        .expect("failed to write healthy lrc");
+        let healthy = read_sidecar(&path, "Song", "Artist").expect("sidecar");
+        assert!(healthy.is_synced);
+        assert!(healthy.has_word_timing);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

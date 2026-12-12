@@ -38,6 +38,13 @@ export interface AutoEqProfile {
     filters: ParametricFilter[];
 }
 
+/** Cover palette: the accent plus up to two further distinct hues, for the logo parts. */
+export interface AccentPalette {
+    accent: string;
+    secondary: string | null;
+    tertiary: string | null;
+}
+
 export interface AutoEqModel {
     name: string;
     /** URL-encoded directory path inside the AutoEq `results/` tree. */
@@ -173,6 +180,7 @@ export interface PlaybackState {
     levelMid?: number;
     levelHigh?: number;
     stereoPan?: number;
+    kickImpulse?: number;
 }
 
 /** Light polling payload: no Track clone/serialization on every tick. */
@@ -187,6 +195,7 @@ export interface PlaybackProgress {
     levelMid?: number;
     levelHigh?: number;
     stereoPan?: number;
+    kickImpulse?: number;
 }
 
 export interface LyricWord {
@@ -238,6 +247,24 @@ export interface LocalAlignStatus {
     mediumSupported: boolean;
     /** cuda | cpu — runtime Whisper will use with the active plan. */
     whisperBackend: 'cuda' | 'cpu';
+    /** Integrated GPU (no dedicated VRAM) Whisper falls back from to CPU. */
+    gpuIntegrated: string | null;
+    gpuIntegratedSharedBytes: number;
+    systemRamBytes: number;
+    /** Every Whisper model this machine could run, with the compatibility verdict. */
+    whisperModels: WhisperModelOption[];
+}
+
+export interface WhisperModelOption {
+    /** File name inside the whisper install folder (ggml-*.bin). */
+    id: string;
+    label: string;
+    sizeBytes: number;
+    downloaded: boolean;
+    selected: boolean;
+    /** False when this machine cannot run it; `reason` says why. */
+    allowed: boolean;
+    reason: string | null;
 }
 
 export interface SimilarArtist {
@@ -251,12 +278,30 @@ export interface ArtistInfo {
     biography: string;
     url: string;
     imageUrl: string;
+    /** Local copy of `imageUrl` in the app cache; empty when it could not be stored. */
+    imagePath?: string;
     similarArtists: SimilarArtist[];
 }
 
 export type ReplayGainMode = 'off' | 'track' | 'album';
 
 export type BloomIntensity = 'off' | 'subtle' | 'intense';
+
+export type BloomStyle = 'bokeh' | 'aurora';
+
+export interface SynesthesiaTuning {
+    kickBoost: number;   // 0.5 .. 2.0 (default 1.0)
+    flowSpeed: number;   // 0.5 .. 2.0 (default 1.0)
+    vibrance: number;    // 0.6 .. 1.6 (default 1.0)
+    separation: number;  // 0.0 .. 1.0 (default 0.85)
+}
+
+export interface SynesthesiaProfile {
+    id: string;
+    name: string;
+    style: BloomStyle;
+    tuning: SynesthesiaTuning;
+}
 
 export interface UpdateInfo {
     available: boolean;
@@ -300,6 +345,19 @@ export interface DiscoveredSyncServer {
     version: number;
 }
 
+/** Live playback of the paired PC, shown as the ecosystem indicator. */
+export interface SyncNowPlaying {
+    device: string;
+    isPlaying: boolean;
+    isPaused: boolean;
+    title: string | null;
+    artist: string | null;
+    album: string | null;
+    positionMs: number;
+    durationMs: number;
+    updatedAt: number;
+}
+
 export type SyncStage =
     | 'idle'
     | 'connecting'
@@ -336,6 +394,8 @@ export interface AppSettings {
     fallbackAccentColor: string;
     followAlbumCoverColor: boolean;
     volume: number;
+    /** Nivel al que baja el modo ambiente (0.01–0.30). */
+    ambientVolume?: number;
     enableDiscordRichPresence: boolean;
     discordShowCover: boolean;
     discordShowTechnical: boolean;
@@ -346,16 +406,22 @@ export interface AppSettings {
     saveLyricsToLrc: boolean;
     /** Active on-device level: Lite aligns existing lyrics; Turbo and Studio can also create them. */
     localSyncPlan: LocalSyncPlan;
+    /** Whisper model file for Turbo/Smart; '' picks the bundled turbo q5_0. */
+    whisperModelId: string;
     /** Second unconstrained pass when the first one anchored too few words. */
     localLyricsRepair: boolean;
     /** Spread line-level lyrics across words for approximate karaoke. */
     karaokeHeuristic: boolean;
     downloadArtistInformation: boolean;
+    /** How often cached artist info and its photo refresh; monthly by default. */
+    artistInfoRefresh?: 'daily' | 'weekly' | 'monthly';
     gaplessPlayback: boolean;
     equalizer?: EqSettings;
     crossfadeSeconds?: number;
     replayGainMode?: ReplayGainMode;
     bloomIntensity?: BloomIntensity;
+    bloomStyle?: BloomStyle;
+    liteMode?: boolean;
     autoCheckUpdates?: boolean;
     /** Nombre del dispositivo de salida; null sigue el predeterminado del sistema. */
     outputDevice?: string | null;

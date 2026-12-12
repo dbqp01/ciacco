@@ -22,7 +22,7 @@ use crate::db::schema::is_path_under_folder;
 use crate::db::{default_music_dir, Database, Indexer};
 use crate::integrations::encode_url_segment;
 use crate::integrations::lyrics::MAX_LRC_BYTES;
-use crate::models::{SyncProfile, SyncProgress, SyncResult, SyncTrackStats};
+use crate::models::{SyncNowPlaying, SyncProfile, SyncProgress, SyncResult, SyncTrackStats};
 use crate::sync::manifest::{
     compute_full_sha256, compute_partial_sha256, SyncLyricsEntry, SyncManifest, SyncPlaylistEntry,
     SyncTrackEntry,
@@ -128,6 +128,32 @@ pub fn parse_pairing_input(
         .ok_or_else(|| "Missing pairing token".to_string())?;
 
     Ok((format!("{scheme}://{authority}"), token))
+}
+
+/// Polls the paired PC's live playback for the ecosystem indicator. Returns
+/// `None` when there is no saved pairing or the PC is unreachable; presence is
+/// best-effort and never surfaces an error to the UI.
+pub async fn fetch_remote_now_playing(db: &Database) -> Option<SyncNowPlaying> {
+    let pairing = crate::sync::pairing_store::load_pairing(db)
+        .ok()
+        .flatten()?;
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_millis(1200))
+        .timeout(Duration::from_millis(2500))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(format!("{}/now-playing", pairing.url.trim_end_matches('/')))
+        .header(AUTHORIZATION, format!("Bearer {}", pairing.token))
+        .header("x-ciacco-sync-version", SYNC_PROTOCOL_VERSION.to_string())
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.bytes().await.ok()?;
+    serde_json::from_slice::<SyncNowPlaying>(&body).ok()
 }
 
 /// Resolves the mirror directory (`<Music>/Ciacco/Sync` by default or explicit `target_dir`).

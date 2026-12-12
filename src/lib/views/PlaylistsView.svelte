@@ -215,8 +215,13 @@
 >
     <aside class="sidebar-col">
         <div class="pane-head">
-            <h1 class="pane-title">Listas</h1>
-            <span class="pane-count">{appStore.customPlaylists.length}</span>
+            <div class="head-left">
+                <span class="pane-kicker">Tu música <span class="pane-index">06</span></span>
+                <div class="title-row">
+                    <h1 class="pane-title">Listas</h1>
+                    <span class="pane-count">{appStore.customPlaylists.length}</span>
+                </div>
+            </div>
         </div>
 
         <form class="create-form" onsubmit={handleCreate}>
@@ -239,10 +244,11 @@
         </form>
 
         <div class="pl-list">
-            {#each appStore.customPlaylists as pl (pl.id)}
+            {#each appStore.customPlaylists as pl, i (pl.id)}
                 {@const playCount = playlistCounts.get(pl.id) ?? 0}
                 <div
-                    class="pl-item"
+                    class="pl-item atomic-rise"
+                    style="--i:{i};"
                     class:active={!selectedBackend && selectedCustom?.id === pl.id}
                     animate:flip={{ duration: prefersReducedMotion() ? 0 : 160 }}
                     role="button"
@@ -295,9 +301,10 @@
 
             {#if appStore.backendPlaylists.length > 0}
                 <div class="section-divider">Listas de la biblioteca</div>
-                {#each appStore.backendPlaylists as bpl (bpl.path)}
+                {#each appStore.backendPlaylists as bpl, i (bpl.path)}
                     <div
-                        class="pl-item"
+                        class="pl-item atomic-rise"
+                        style="--i:{i};"
                         class:active={selectedBackend?.path === bpl.path}
                         animate:flip={{ duration: prefersReducedMotion() ? 0 : 160 }}
                         role="button"
@@ -337,7 +344,8 @@
                 </button>
             </div>
             <div class="detail-header">
-                <div>
+                <div class="detail-title">
+                    <span class="detail-kicker">Lista</span>
                     {#if selectedCustom && renamingPlaylistId === selectedCustom.id}
                         <input
                             class="rename-input"
@@ -549,32 +557,86 @@
 
     .pane-head {
         display: flex;
+        align-items: flex-end;
+        padding: 2px 6px 9px;
+        border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .head-left {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .pane-kicker {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 7px;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--accent-text);
+    }
+
+    .pane-index {
+        font-family: var(--font-display);
+        font-style: italic;
+        font-size: 12px;
+        letter-spacing: 0;
+    }
+
+    .title-row {
+        display: flex;
         align-items: baseline;
         gap: 8px;
-        padding: 0 6px;
+        min-width: 0;
     }
 
     .pane-count {
-        font-size: 12px;
-        font-weight: 500;
+        font-family: var(--font-display);
+        font-style: italic;
+        font-size: 13.5px;
         color: var(--text-muted);
     }
 
     .pane-title {
-        font-size: 19px;
-        font-weight: 600;
-        letter-spacing: -0.018em;
+        font-size: 21px;
+        font-weight: 700;
+        letter-spacing: -0.028em;
+        line-height: 1.1;
         color: var(--text-primary);
     }
 
+    .detail-title {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .detail-kicker {
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--accent-text);
+    }
+
     h2 {
-        font-size: 20px;
-        font-weight: 300;
-        letter-spacing: -0.015em;
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.024em;
+        line-height: 1.15;
     }
 
     .sub {
-        font-size: 12px;
+        margin-top: 2px;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
         color: var(--text-muted);
     }
 
@@ -620,9 +682,12 @@
     }
 
     .section-divider {
-        font-size: 11.5px;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
         color: var(--text-muted);
-        padding: 10px 8px 4px;
+        padding: 12px 8px 5px;
     }
 
     .pl-item {
@@ -686,6 +751,17 @@
         flex-direction: column;
         gap: 12px;
         overflow: hidden;
+    }
+
+    /* Desktop: the sidebar surface reaches the window frame; controls float over. */
+    @media (min-width: 769px) {
+        .sidebar-col {
+            padding-top: calc(14px + var(--chrome-top));
+        }
+
+        .detail-col {
+            padding-top: calc(16px + var(--chrome-top));
+        }
     }
 
     .detail-header {
@@ -754,9 +830,9 @@
         border-radius: var(--radius-sm);
         background: var(--bg-primary);
         color: var(--text-primary);
-        font-size: 20px;
-        font-weight: 300;
-        letter-spacing: -0.015em;
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.024em;
         outline: none;
     }
 

@@ -19,6 +19,8 @@ src-tauri/gen/
 .lyrics-pilot/
 scripts/lyrics/__pycache__/
 scripts/lyrics/align-proto/target/
+scripts/lyrics/bench/data/
+scripts/lyrics/bench/models/
 
 # Promo media (large binaries)
 promo/

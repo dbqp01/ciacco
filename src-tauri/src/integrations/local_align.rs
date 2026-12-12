@@ -7,8 +7,11 @@
 //! English words inside Spanish survive); Whisper token timestamps fill words
 //! the Spanish model cannot represent.
 //!
+//! Turbo/Studio also isolate the vocals first: Whisper and the CTC model hear
+//! quiet line openings in a stem that they miss in the full mix.
+//!
 //! Everything is downloaded once into app data by the app itself (~378 MB for
-//! Lite, ~950 MB for Turbo): no Python, ffmpeg or user setup.
+//! Lite, ~1.1 GB for Turbo): no Python, ffmpeg or user setup.
 
 use std::io::Cursor;
 use std::os::windows::ffi::OsStrExt;
@@ -24,8 +27,9 @@ use tokio::io::AsyncWriteExt;
 use crate::audio::decoder::SymphoniaDecoder;
 use crate::audio::resampler::Resampler;
 use crate::integrations::lyrics::fold_ascii;
-use crate::models::{LocalAlignStatus, LocalSyncPlan, LyricsLine, Track};
+use crate::models::{LocalAlignStatus, LocalSyncPlan, LyricsLine, Track, WhisperModelOption};
 
+mod separator;
 mod wav2vec2;
 
 const WAV2VEC2_MODEL_URL: &str = "https://huggingface.co/XDcobra/wav2vec2-large-xlsr-53-spanish-ONNX/resolve/main/onnx/model_int8.onnx";
@@ -38,13 +42,20 @@ const WAV2VEC2_VOCAB_URL: &str =
 const WAV2VEC2_VOCAB_SHA256: &str =
     "f73651195659898d08dbeda085d13b249701b83a6731a96213597457cf6cf53f";
 const WAV2VEC2_VOCAB_FILE: &str = "vocab.json";
-/// Official Microsoft wheel; only its ONNX Runtime DLLs are extracted.
-const ORT_WHEEL_URL: &str = "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl";
-const ORT_WHEEL_SHA256: &str = "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40";
-const ORT_DLLS: [&str; 2] = ["onnxruntime.dll", "onnxruntime_providers_shared.dll"];
-/// Pinned whisper.cpp build (b5907) and Whisper large-v3-turbo q5_0. The
-/// official zip is used instead of linking whisper-rs so local MinGW builds
-/// need no libclang.
+/// Official Microsoft DirectML wheel; only its ONNX Runtime DLLs are extracted.
+/// The DirectML provider keeps the separator and wav2vec2 on the GPU and falls
+/// back to CPU on its own when no DX12 GPU is available.
+const ORT_WHEEL_URL: &str = "https://files.pythonhosted.org/packages/88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl";
+const ORT_WHEEL_SHA256: &str = "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614";
+const ORT_DLLS: [&str; 3] = [
+    "onnxruntime.dll",
+    "onnxruntime_providers_shared.dll",
+    "DirectML.dll",
+];
+/// Pinned whisper.cpp build (b5907), Whisper large-v3-turbo q8_0 (Turbo) and
+/// large-v3 f16 (Studio). q8/f16 keep the transcript free of quantization
+/// artifacts; Studio needs the full-precision model. The official zip is used
+/// instead of linking whisper-rs so local MinGW builds need no libclang.
 const WHISPER_ZIP_URL: &str =
     "https://github.com/ggerganov/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
 const WHISPER_ZIP_SHA256: &str = "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b";
@@ -54,15 +65,23 @@ const WHISPER_CUDA_ZIP_URL: &str = "https://github.com/ggml-org/whisper.cpp/rele
 const WHISPER_CUDA_ZIP_SHA256: &str =
     "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039";
 const WHISPER_MODEL_URL: &str =
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin";
 const WHISPER_MODEL_SHA256: &str =
-    "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
-const WHISPER_MODEL_FILE: &str = "ggml-large-v3-turbo-q5_0.bin";
+    "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1";
+const WHISPER_MODEL_FILE: &str = "ggml-large-v3-turbo-q8_0.bin";
 const MEDIUM_MODEL_URL: &str =
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin";
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin";
 const MEDIUM_MODEL_SHA256: &str =
-    "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1";
-const MEDIUM_MODEL_FILE: &str = "ggml-large-v3-q5_0.bin";
+    "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2";
+const MEDIUM_MODEL_FILE: &str = "ggml-large-v3.bin";
+/// Kim_Vocal_2 (MDX-Net) separates the vocals before Whisper and the CTC model
+/// run, so quiet line openings survive.
+const SEPARATOR_MODEL_URL: &str =
+    "https://huggingface.co/aaatmy/uvr-mdx-net-onnx/resolve/main/Kim_Vocal_2.onnx";
+const SEPARATOR_MODEL_SHA256: &str =
+    "ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b";
+const SEPARATOR_MODEL_FILE: &str = "Kim_Vocal_2.onnx";
+const SEPARATOR_MODEL_BYTES: u64 = 66_759_214;
 const WHISPER_PROMPT: &str = "Transcribe literalmente lo que se canta en el idioma original. Conserva las palabras en inglés tal como suenan; no traduzcas.";
 /// Files extracted from `Release/` in the pinned whisper.cpp zip.
 const WHISPER_RUNTIME_FILES: [&str; 13] = [
@@ -133,9 +152,9 @@ const MIN_SPLIT_WORDS: usize = 3;
 /// Refuse a first install when fewer bytes than this are free.
 const MIN_LITE_FREE_BYTES: u64 = 500 * 1024 * 1024;
 const MIN_BASIC_FREE_BYTES: u64 = 1000 * 1024 * 1024;
-const MIN_MEDIUM_FREE_BYTES: u64 = 3_000 * 1024 * 1024;
-/// Medium needs room for large-v3 q5_0 plus CUDA buffers on the card.
-const MIN_MEDIUM_VRAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MIN_MEDIUM_FREE_BYTES: u64 = 4_500 * 1024 * 1024;
+/// Studio needs room for large-v3 f16 plus CUDA buffers on the card.
+const MIN_MEDIUM_VRAM_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 /// Extracted payload caps; the runtime is a few DLLs.
 const MAX_WAV2VEC2_MODEL_BYTES: u64 = 400 * 1024 * 1024;
 const MAX_ORT_WHEEL_BYTES: usize = 30 * 1024 * 1024;
@@ -143,10 +162,14 @@ const MAX_ORT_EXTRACT_BYTES: u64 = 60 * 1024 * 1024;
 const MAX_VOCAB_BYTES: usize = 1024 * 1024;
 const MAX_WHISPER_ZIP_BYTES: usize = 15 * 1024 * 1024;
 const MAX_WHISPER_CUDA_ZIP_BYTES: usize = 800 * 1024 * 1024;
-const MAX_WHISPER_MODEL_BYTES: usize = 650 * 1024 * 1024;
-const MAX_MEDIUM_MODEL_BYTES: usize = 1_200 * 1024 * 1024;
+const MAX_WHISPER_MODEL_BYTES: usize = 1000 * 1024 * 1024;
+const MAX_MEDIUM_MODEL_BYTES: usize = 3_400_000_000;
+const MAX_SEPARATOR_MODEL_BYTES: u64 = 80 * 1024 * 1024;
 const MAX_WHISPER_EXTRACT_BYTES: u64 = 40 * 1024 * 1024;
 const MAX_WHISPER_CUDA_EXTRACT_BYTES: u64 = 1_500 * 1024 * 1024;
+/// Separation holds three 44.1 kHz stereo buffers; beyond this the mix is used.
+const MAX_SEPARATOR_SECONDS: usize = 10 * 60;
+const SEPARATOR_RATE: u32 = 44_100;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -320,74 +343,348 @@ struct GpuInfo {
     cuda: bool,
 }
 
-fn gpu_info() -> Option<GpuInfo> {
-    static GPU: OnceLock<Option<GpuInfo>> = OnceLock::new();
-    GPU.get_or_init(detect_gpu).clone()
+#[derive(Clone, Debug)]
+struct IntegratedGpu {
+    name: String,
+    shared_bytes: u64,
 }
 
-/// Pick the dedicated adapter with the most VRAM. Software adapters (Basic
-/// Render Driver) and integrated GPUs report no dedicated memory and are
-/// ignored, so Optimus/hybrid laptops still find their NVIDIA card.
-fn detect_gpu() -> Option<GpuInfo> {
+#[derive(Clone, Debug, Default)]
+struct HardwareInfo {
+    discrete: Option<GpuInfo>,
+    integrated: Option<IntegratedGpu>,
+    ram_bytes: u64,
+}
+
+fn hardware() -> &'static HardwareInfo {
+    static HW: OnceLock<HardwareInfo> = OnceLock::new();
+    HW.get_or_init(detect_hardware)
+}
+
+/// Enumerates adapters once: the dedicated card with the most VRAM decides the
+/// Whisper runtime, the integrated adapter is only reported (Whisper never runs
+/// on it), and system RAM bounds which models a CPU-only machine can load.
+fn detect_hardware() -> HardwareInfo {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
     };
+    let mut discrete: Option<GpuInfo> = None;
+    let mut integrated: Option<IntegratedGpu> = None;
     unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let mut best: Option<GpuInfo> = None;
-        let mut index = 0;
-        while let Ok(adapter) = factory.EnumAdapters1(index) {
-            index += 1;
-            let Ok(desc) = adapter.GetDesc1() else {
-                continue;
-            };
-            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
-                || desc.DedicatedVideoMemory == 0
-            {
-                continue;
-            }
-            let name = String::from_utf16_lossy(&desc.Description)
-                .trim_end_matches('\0')
-                .trim()
-                .to_string();
-            if name.is_empty() {
-                continue;
-            }
-            let candidate = GpuInfo {
-                cuda: desc.VendorId == 0x10DE,
-                name,
-                vram_bytes: desc.DedicatedVideoMemory as u64,
-            };
-            if best
-                .as_ref()
-                .is_none_or(|current| candidate.vram_bytes > current.vram_bytes)
-            {
-                best = Some(candidate);
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            let mut index = 0;
+            while let Ok(adapter) = factory.EnumAdapters1(index) {
+                index += 1;
+                let Ok(desc) = adapter.GetDesc1() else {
+                    continue;
+                };
+                if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                    continue;
+                }
+                let name = String::from_utf16_lossy(&desc.Description)
+                    .trim_end_matches('\0')
+                    .trim()
+                    .to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                if desc.DedicatedVideoMemory == 0 {
+                    // Integrated GPUs (and APUs with a tiny carve-out) share system RAM.
+                    if desc.SharedSystemMemory > 0
+                        && integrated.as_ref().is_none_or(|current| {
+                            desc.SharedSystemMemory as u64 > current.shared_bytes
+                        })
+                    {
+                        integrated = Some(IntegratedGpu {
+                            name,
+                            shared_bytes: desc.SharedSystemMemory as u64,
+                        });
+                    }
+                    continue;
+                }
+                let candidate = GpuInfo {
+                    cuda: desc.VendorId == 0x10DE,
+                    name,
+                    vram_bytes: desc.DedicatedVideoMemory as u64,
+                };
+                if discrete
+                    .as_ref()
+                    .is_none_or(|current| candidate.vram_bytes > current.vram_bytes)
+                {
+                    discrete = Some(candidate);
+                }
             }
         }
-        best
+    }
+    HardwareInfo {
+        discrete,
+        integrated,
+        ram_bytes: system_ram_bytes(),
+    }
+}
+
+#[repr(C)]
+struct MemoryStatusEx {
+    length: u32,
+    memory_load: u32,
+    total_phys: u64,
+    avail_phys: u64,
+    total_page_file: u64,
+    avail_page_file: u64,
+    total_virtual: u64,
+    avail_virtual: u64,
+    avail_extended_virtual: u64,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+}
+
+fn system_ram_bytes() -> u64 {
+    let mut status = MemoryStatusEx {
+        length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        memory_load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page_file: 0,
+        avail_page_file: 0,
+        total_virtual: 0,
+        avail_virtual: 0,
+        avail_extended_virtual: 0,
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+        0
+    } else {
+        status.total_phys
     }
 }
 
 fn whisper_backend() -> WhisperBackend {
-    if gpu_info().is_some_and(|gpu| gpu.cuda) {
+    if hardware().discrete.as_ref().is_some_and(|gpu| gpu.cuda) {
         WhisperBackend::Cuda
     } else {
         WhisperBackend::Cpu
     }
 }
 
+fn cuda_whisper_available(hw: &HardwareInfo) -> bool {
+    hw.discrete
+        .as_ref()
+        .is_some_and(|gpu| gpu.cuda && gpu.vram_bytes >= MIN_MEDIUM_VRAM_BYTES)
+}
+
 fn medium_supported() -> bool {
-    gpu_info().is_some_and(|gpu| gpu.cuda && gpu.vram_bytes >= MIN_MEDIUM_VRAM_BYTES)
+    cuda_whisper_available(hardware())
+}
+
+/// Catalog entry for a model the app can download itself.
+struct WhisperModelSpec {
+    id: &'static str,
+    url: &'static str,
+    sha256: &'static str,
+    bytes: u64,
+    max_bytes: usize,
+}
+
+const WHISPER_MODELS: [WhisperModelSpec; 2] = [
+    WhisperModelSpec {
+        id: WHISPER_MODEL_FILE,
+        url: WHISPER_MODEL_URL,
+        sha256: WHISPER_MODEL_SHA256,
+        bytes: 874_188_075,
+        max_bytes: MAX_WHISPER_MODEL_BYTES,
+    },
+    WhisperModelSpec {
+        id: MEDIUM_MODEL_FILE,
+        url: MEDIUM_MODEL_URL,
+        sha256: MEDIUM_MODEL_SHA256,
+        bytes: 3_095_033_483,
+        max_bytes: MAX_MEDIUM_MODEL_BYTES,
+    },
+];
+
+fn model_spec(id: &str) -> Option<&'static WhisperModelSpec> {
+    WHISPER_MODELS.iter().find(|spec| spec.id == id)
+}
+
+fn is_quant_part(part: &str) -> bool {
+    if matches!(part, "f16" | "f32") {
+        return true;
+    }
+    part.strip_prefix('q').is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '_' || c == 'k')
+    })
+}
+
+/// "ggml-large-v3-turbo-q8_0.bin" -> "Large v3 Turbo · q8_0". A file with no
+/// quant suffix is whisper.cpp's f16 model.
+fn model_label(id: &str) -> String {
+    let stem = id.strip_suffix(".bin").unwrap_or(id);
+    let stem = stem.strip_prefix("ggml-").unwrap_or(stem);
+    let mut parts: Vec<&str> = stem.split('-').collect();
+    let quant = parts
+        .last()
+        .copied()
+        .filter(|part| is_quant_part(part))
+        .unwrap_or_default();
+    if !quant.is_empty() {
+        parts.pop();
+    }
+    let family = parts
+        .iter()
+        .map(|part| match *part {
+            "large" => "Large".to_string(),
+            "medium" => "Medium".to_string(),
+            "small" => "Small".to_string(),
+            "base" => "Base".to_string(),
+            "tiny" => "Tiny".to_string(),
+            "turbo" => "Turbo".to_string(),
+            version if version.len() > 1 && version.starts_with('v') => version.to_string(),
+            other => {
+                let mut chars = other.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            }
+        })
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let quant = if quant.is_empty() { "f16" } else { quant };
+    format!("{family} · {quant}")
+}
+
+/// Whether whisper.cpp can realistically run `id` on this machine. f16 and
+/// non-turbo large models only fit a dedicated NVIDIA card; on CPU and
+/// integrated graphics they either do not fit or crawl. Full-precision large-v3
+/// needs the same 5 GB Studio asks for. A model bigger than half the system RAM
+/// is refused everywhere.
+fn model_block_reason(id: &str, size_bytes: u64, hw: &HardwareInfo) -> Option<String> {
+    let stem = id.strip_suffix(".bin").unwrap_or(id);
+    let heavy = stem
+        .split('-')
+        .any(|part| matches!(part, "f16" | "f32") || part.ends_with("_k"));
+    let large_non_turbo = stem.contains("-large") && !stem.contains("turbo");
+    let full_large = large_non_turbo && !stem.split('-').any(is_quant_part);
+    let cuda_ok = cuda_whisper_available(hw);
+    if (heavy || large_non_turbo) && !cuda_ok {
+        return Some(
+            "Necesita una GPU NVIDIA dedicada; en CPU o gráfica integrada no es viable."
+                .to_string(),
+        );
+    }
+    if full_large
+        && !hw
+            .discrete
+            .as_ref()
+            .is_some_and(|gpu| gpu.cuda && gpu.vram_bytes >= MIN_MEDIUM_VRAM_BYTES)
+    {
+        return Some("Large v3 f16 necesita una GPU NVIDIA de 5 GB o más.".to_string());
+    }
+    if !cuda_ok && hw.ram_bytes > 0 && size_bytes > hw.ram_bytes / 2 {
+        return Some(format!(
+            "Tu equipo tiene {} GB de RAM; este modelo no cabe con holgura.",
+            hw.ram_bytes / (1024 * 1024 * 1024)
+        ));
+    }
+    None
+}
+
+/// The Whisper model a run will use: Studio is pinned to large-v3 f16; Turbo and
+/// Smart use the configured file when it is known (bundled or dropped in the
+/// folder) and fall back to the bundled turbo q8_0 otherwise.
+fn effective_model_file(plan: LocalSyncPlan, selected: &str, root: &Path) -> String {
+    if plan == LocalSyncPlan::Medium {
+        return MEDIUM_MODEL_FILE.to_string();
+    }
+    let selected = selected.trim();
+    let known = model_spec(selected).is_some()
+        || (selected.starts_with("ggml-")
+            && selected.ends_with(".bin")
+            && root.join(selected).is_file());
+    if !selected.is_empty() && known {
+        selected.to_string()
+    } else {
+        WHISPER_MODEL_FILE.to_string()
+    }
+}
+
+/// Model file the caller must pass to `align_track`; empty when Whisper is not
+/// used for this run.
+pub fn effective_model_file_for_plan(
+    plan: LocalSyncPlan,
+    selected: &str,
+    whisper_root: Option<&Path>,
+) -> String {
+    whisper_root
+        .map(|root| effective_model_file(plan, selected, root))
+        .unwrap_or_default()
+}
+
+fn whisper_model_options(
+    root: &Path,
+    plan: LocalSyncPlan,
+    selected: &str,
+    hw: &HardwareInfo,
+) -> Vec<WhisperModelOption> {
+    let effective = effective_model_file(plan, selected, root);
+    let mut entries: Vec<(String, u64)> = WHISPER_MODELS
+        .iter()
+        .map(|spec| {
+            let size = root
+                .join(spec.id)
+                .metadata()
+                .map_or(spec.bytes, |meta| meta.len());
+            (spec.id.to_string(), size)
+        })
+        .collect();
+    if let Ok(dir) = std::fs::read_dir(root) {
+        let mut extra: Vec<(String, u64)> = dir
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with("ggml-") || !name.ends_with(".bin") {
+                    return None;
+                }
+                let size = entry.metadata().ok()?.len();
+                (size > 0 && !entries.iter().any(|(id, _)| id == &name)).then_some((name, size))
+            })
+            .collect();
+        extra.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.extend(extra);
+    }
+    entries
+        .into_iter()
+        .map(|(id, size_bytes)| {
+            let reason = model_block_reason(&id, size_bytes, hw);
+            WhisperModelOption {
+                downloaded: root.join(&id).is_file(),
+                label: model_label(&id),
+                selected: id == effective,
+                allowed: reason.is_none(),
+                reason,
+                size_bytes,
+                id,
+            }
+        })
+        .collect()
 }
 
 /// Current install state for the active plan. Safe to poll while a download is
 /// in progress. Turbo/Studio need Whisper on top of the wav2vec2 aligner.
-pub fn status(app_data: &Path, plan: LocalSyncPlan) -> LocalAlignStatus {
+pub fn status(app_data: &Path, plan: LocalSyncPlan, selected_model: &str) -> LocalAlignStatus {
+    let hw = hardware();
     let backend = whisper_backend();
     let whisper = whisper_root_for(app_data, backend);
+    let model_file = effective_model_file(plan, selected_model, &whisper);
     let ready = wav2vec2_complete(&wav2vec2_root(app_data))
-        && (plan == LocalSyncPlan::Lite || whisper_complete(&whisper, plan, backend));
+        && (plan == LocalSyncPlan::Lite
+            || (whisper_complete(&whisper, &model_file, backend) && separator_present(&whisper)));
     let progress = PROGRESS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -400,7 +697,6 @@ pub fn status(app_data: &Path, plan: LocalSyncPlan) -> LocalAlignStatus {
         };
         (state.to_string(), progress.error.clone())
     };
-    let gpu = gpu_info();
     LocalAlignStatus {
         supported: true,
         ready,
@@ -409,15 +705,19 @@ pub fn status(app_data: &Path, plan: LocalSyncPlan) -> LocalAlignStatus {
         total_bytes: progress.total,
         free_disk_bytes: free_disk_bytes(app_data),
         error,
-        gpu_name: gpu.as_ref().map(|gpu| gpu.name.clone()),
-        gpu_vram_bytes: gpu.as_ref().map_or(0, |gpu| gpu.vram_bytes),
-        gpu_cuda: gpu.as_ref().is_some_and(|gpu| gpu.cuda),
+        gpu_name: hw.discrete.as_ref().map(|gpu| gpu.name.clone()),
+        gpu_vram_bytes: hw.discrete.as_ref().map_or(0, |gpu| gpu.vram_bytes),
+        gpu_cuda: hw.discrete.as_ref().is_some_and(|gpu| gpu.cuda),
         medium_supported: medium_supported(),
         whisper_backend: match backend {
             WhisperBackend::Cuda => "cuda",
             WhisperBackend::Cpu => "cpu",
         }
         .to_string(),
+        gpu_integrated: hw.integrated.as_ref().map(|gpu| gpu.name.clone()),
+        gpu_integrated_shared_bytes: hw.integrated.as_ref().map_or(0, |gpu| gpu.shared_bytes),
+        system_ram_bytes: hw.ram_bytes,
+        whisper_models: whisper_model_options(&whisper, plan, selected_model, hw),
     }
 }
 
@@ -472,12 +772,13 @@ async fn ensure_wav2vec2(app_data: &Path) -> Result<PathBuf, String> {
 pub async fn prepare_runtime(
     app_data: &Path,
     plan: LocalSyncPlan,
+    selected_model: &str,
 ) -> Result<LocalAlignStatus, String> {
     ensure_runtime(app_data).await?;
     if plan != LocalSyncPlan::Lite {
-        ensure_whisper(app_data, plan).await?;
+        ensure_whisper(app_data, plan, selected_model).await?;
     }
-    Ok(status(app_data, plan))
+    Ok(status(app_data, plan, selected_model))
 }
 
 /// Delete the runtimes and models. Refuses while a song is being analyzed.
@@ -503,7 +804,7 @@ pub async fn remove_runtime(app_data: &Path) -> Result<LocalAlignStatus, String>
         }
     }
     set_progress(Phase::Idle, 0, 0, None);
-    Ok(status(app_data, LocalSyncPlan::Lite))
+    Ok(status(app_data, LocalSyncPlan::Lite, ""))
 }
 
 fn model_file_complete(root: &Path) -> bool {
@@ -571,41 +872,66 @@ fn whisper_runtime_files(backend: WhisperBackend) -> &'static [&'static str] {
     }
 }
 
-fn whisper_model_file(plan: LocalSyncPlan) -> &'static str {
-    if plan == LocalSyncPlan::Medium {
-        MEDIUM_MODEL_FILE
-    } else {
-        WHISPER_MODEL_FILE
-    }
-}
-
-fn whisper_complete(root: &Path, plan: LocalSyncPlan, backend: WhisperBackend) -> bool {
+fn whisper_complete(root: &Path, model_file: &str, backend: WhisperBackend) -> bool {
     whisper_runtime_files(backend)
         .iter()
         .all(|file| root.join(file).is_file())
-        && root.join(whisper_model_file(plan)).is_file()
+        && root.join(model_file).is_file()
 }
 
-/// Download Whisper (CLI + the plan's model) once. Kept separate from the
-/// aligner so Lite never pays for it. A CUDA build is used whenever a dedicated
-/// NVIDIA GPU is present; otherwise the CPU build keeps every machine working.
-pub async fn ensure_whisper(app_data: &Path, plan: LocalSyncPlan) -> Result<PathBuf, String> {
+fn separator_present(root: &Path) -> bool {
+    root.join(SEPARATOR_MODEL_FILE)
+        .metadata()
+        .is_ok_and(|meta| meta.len() == SEPARATOR_MODEL_BYTES)
+}
+
+/// True when the plan's full pipeline (Whisper + vocal separation) is already
+/// installed. Used to add a timing pass to an existing lyric without a download.
+pub fn whisper_available(app_data: &Path, plan: LocalSyncPlan, selected_model: &str) -> bool {
+    let backend = whisper_backend();
+    let root = whisper_root_for(app_data, backend);
+    let model_file = effective_model_file(plan, selected_model, &root);
+    whisper_complete(&root, &model_file, backend) && separator_present(&root)
+}
+
+/// Download Whisper (CLI + the model the plan will run) once. Kept separate
+/// from the aligner so Lite never pays for it. A CUDA build is used whenever a
+/// dedicated NVIDIA GPU is present; otherwise the CPU build keeps every machine
+/// working.
+pub async fn ensure_whisper(
+    app_data: &Path,
+    plan: LocalSyncPlan,
+    selected_model: &str,
+) -> Result<PathBuf, String> {
     static ENSURE_WHISPER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = ENSURE_WHISPER.lock().await;
     CANCEL.store(false, Ordering::SeqCst);
     if plan == LocalSyncPlan::Medium && !medium_supported() {
-        return Err("El nivel Studio necesita una GPU NVIDIA dedicada de 4 GB o más.".to_string());
+        return Err("El nivel Studio necesita una GPU NVIDIA dedicada de 5 GB o más.".to_string());
     }
     let backend = whisper_backend();
     let root = whisper_root_for(app_data, backend);
+    let model_file = effective_model_file(plan, selected_model, &root);
+    let model_bytes = model_spec(&model_file)
+        .map(|spec| spec.bytes)
+        .unwrap_or_else(|| {
+            root.join(&model_file)
+                .metadata()
+                .map_or(0, |meta| meta.len())
+        });
+    if let Some(reason) = model_block_reason(&model_file, model_bytes, hardware()) {
+        return Err(format!(
+            "El modelo seleccionado no es viable en este equipo: {reason}"
+        ));
+    }
 
-    if whisper_complete(&root, plan, backend) {
+    if whisper_complete(&root, &model_file, backend) && separator_present(&root) {
         set_progress(Phase::Ready, 0, 0, None);
         return Ok(root);
     }
 
     set_progress(Phase::Idle, 0, 0, None);
-    match install_whisper(&root, app_data, plan, backend).await {
+    match install_whisper(&root, app_data, plan, backend, &model_file).await {
         Ok(()) => {
             set_progress(Phase::Ready, 0, 0, None);
             Ok(root)
@@ -628,18 +954,28 @@ async fn install_whisper(
     app_data: &Path,
     plan: LocalSyncPlan,
     backend: WhisperBackend,
+    model_file: &str,
 ) -> Result<(), String> {
     std::fs::create_dir_all(root)
         .map_err(|error| format!("No se pudo crear la carpeta de Whisper: {error}"))?;
+    let model_bytes = model_spec(model_file)
+        .map(|spec| spec.bytes)
+        .unwrap_or_else(|| {
+            root.join(model_file)
+                .metadata()
+                .map_or(0, |meta| meta.len())
+        });
     let required = match (plan, backend) {
-        (LocalSyncPlan::Medium, _) => MIN_MEDIUM_FREE_BYTES,
-        (_, WhisperBackend::Cuda) => 2_500 * 1024 * 1024,
-        _ => MIN_BASIC_FREE_BYTES,
+        (LocalSyncPlan::Medium, _) => {
+            (model_bytes + 1_500 * 1024 * 1024).max(MIN_MEDIUM_FREE_BYTES)
+        }
+        (_, WhisperBackend::Cuda) => (model_bytes + 1_500 * 1024 * 1024).max(2_500 * 1024 * 1024),
+        _ => (model_bytes + 512 * 1024 * 1024).max(MIN_BASIC_FREE_BYTES),
     };
     let free = free_disk_bytes(app_data);
     if free > 0 && free < required {
         return Err(format!(
-            "No hay espacio libre suficiente: este nivel necesita ~{:.1} GB y quedan {} MB.",
+            "No hay espacio libre suficiente: este modelo necesita ~{:.1} GB y quedan {} MB.",
             required as f64 / (1024.0 * 1024.0 * 1024.0),
             free / (1024 * 1024)
         ));
@@ -662,33 +998,30 @@ async fn install_whisper(
         }
     }
 
-    let model_file = whisper_model_file(plan);
     let model = root.join(model_file);
     if !model.is_file() {
-        let (url, sha, max) = if plan == LocalSyncPlan::Medium {
-            (
-                MEDIUM_MODEL_URL,
-                MEDIUM_MODEL_SHA256,
-                MAX_MEDIUM_MODEL_BYTES,
-            )
-        } else {
-            (
-                WHISPER_MODEL_URL,
-                WHISPER_MODEL_SHA256,
-                MAX_WHISPER_MODEL_BYTES,
-            )
+        // Only the pinned catalog can be fetched; a custom model the user
+        // deleted is gone until they drop it in again.
+        let Some(spec) = model_spec(model_file) else {
+            return Err(
+                "El modelo seleccionado ya no está instalado. Elige otro en Letras.".to_string(),
+            );
         };
-        let bytes = download_verified(url, sha, max).await?;
-        set_progress(Phase::Extracting, 0, 0, None);
-        let tmp = root.join(format!(".{model_file}.tmp"));
-        std::fs::write(&tmp, &bytes)
-            .map_err(|error| format!("No se pudo escribir el modelo Whisper: {error}"))?;
-        std::fs::rename(&tmp, &model)
-            .map_err(|error| format!("No se pudo instalar el modelo Whisper: {error}"))?;
+        download_to_file_verified(spec.url, spec.sha256, spec.max_bytes as u64, &model).await?;
     }
 
-    if !whisper_complete(root, plan, backend) {
+    if !whisper_complete(root, model_file, backend) {
         return Err("La instalación del motor Whisper quedó incompleta.".to_string());
+    }
+    let separator = root.join(SEPARATOR_MODEL_FILE);
+    if !separator_present(root) {
+        download_to_file_verified(
+            SEPARATOR_MODEL_URL,
+            SEPARATOR_MODEL_SHA256,
+            MAX_SEPARATOR_MODEL_BYTES,
+            &separator,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -972,12 +1305,14 @@ pub async fn lock_alignment() -> tokio::sync::MutexGuard<'static, ()> {
 /// enhanced LRC. With plan "basic" and no reference, transcribe lyrics instead.
 /// Auto is decided by the caller (which has to download each model); here it
 /// runs as Turbo.
+#[allow(clippy::too_many_arguments)]
 pub fn align_track(
     track: &Track,
     reference: &str,
     timed_lines: &[LyricsLine],
     root: &Path,
     whisper_root: Option<&Path>,
+    whisper_model: &str,
     plan: LocalSyncPlan,
     repair: bool,
 ) -> Result<AlignOutput, String> {
@@ -998,10 +1333,15 @@ pub fn align_track(
         }
         let whisper_root =
             whisper_root.ok_or("El motor Whisper no está instalado. Descárgalo en Letras.")?;
-        let samples = decode_16k_mono(&track.path)?;
+        let samples = alignment_samples(track, root, Some(whisper_root))?;
+        let model_file = if whisper_model.is_empty() {
+            WHISPER_MODEL_FILE
+        } else {
+            whisper_model
+        };
         let (lines, whisper_words) = transcribe_whisper(
             whisper_root,
-            whisper_model_file(plan),
+            model_file,
             &samples,
             WHISPER_PROMPT,
             (plan == LocalSyncPlan::Medium).then_some(5),
@@ -1012,11 +1352,12 @@ pub fn align_track(
             .flat_map(|line| line.tokens.iter().cloned())
             .collect();
         // Whisper writes the text; wav2vec2 then gives every word its frames.
-        // Whisper token timings only fill characters the Spanish vocab lacks.
+        // Whisper hears quiet line openings the CTC model skips, so it may pull
+        // a whole line earlier; its token timings also fill missing characters.
         let mut anchors = wav2vec2::align(root, &samples, &lines)?;
-        let mut whisper_anchors = anchor(&tokens, &whisper_words);
-        drop_collapsed_anchors(&mut whisper_anchors);
-        merge_anchors(&mut anchors, whisper_anchors);
+        let whispered = anchor(&tokens, &whisper_words);
+        trust_whisper_line_starts(&lines, &mut anchors, &whispered);
+        merge_anchors(&mut anchors, whispered);
         drop_collapsed_anchors(&mut anchors);
         drop_out_of_order(&mut anchors);
         retime_lead_outlier(&lines, &mut anchors);
@@ -1036,7 +1377,7 @@ pub fn align_track(
     // Every level knows the text, so force-align it instead of recognizing and
     // matching: wav2vec2 gives every word its exact frames, including repeated
     // outros where recognizers lose their place.
-    let samples = decode_16k_mono(&track.path)?;
+    let samples = alignment_samples(track, root, whisper_root)?;
     let mut anchors = wav2vec2::align(root, &samples, &lines)?;
     let mut quality = coverage(&anchors);
     // Repair never runs recognition: it re-aligns the same text without the
@@ -1056,6 +1397,33 @@ pub fn align_track(
             merge_anchors(&mut anchors, extra);
         }
     }
+    // The CTC model treats a quiet held syllable as blank and crams its words
+    // before the next loud one. When Whisper hears a line starting well before
+    // wav2vec2, trust that line; small disagreements keep the CTC timing.
+    if plan != LocalSyncPlan::Lite {
+        if let Some(whisper_root) = whisper_root {
+            let model_file = if whisper_model.is_empty() {
+                WHISPER_MODEL_FILE
+            } else {
+                whisper_model
+            };
+            if let Ok((_, heard)) = transcribe_whisper(
+                whisper_root,
+                model_file,
+                &samples,
+                WHISPER_PROMPT,
+                None,
+                false,
+            ) {
+                let tokens: Vec<String> = lines
+                    .iter()
+                    .flat_map(|line| line.tokens.iter().cloned())
+                    .collect();
+                let whispered = anchor(&tokens, &heard);
+                trust_whisper_line_starts(&lines, &mut anchors, &whispered);
+            }
+        }
+    }
     if anchors.iter().all(Option::is_none) {
         return Err("Ninguna palabra de la letra coincidió con el audio.".to_string());
     }
@@ -1072,11 +1440,29 @@ pub fn align_track(
 }
 
 fn decode_16k_mono(path: &str) -> Result<Vec<f32>, String> {
+    decode_resampled(path, SAMPLE_RATE, 1, MAX_SAMPLES)
+}
+
+fn decode_44k_stereo(path: &str) -> Result<Vec<f32>, String> {
+    decode_resampled(
+        path,
+        SEPARATOR_RATE,
+        2,
+        SEPARATOR_RATE as usize * MAX_SEPARATOR_SECONDS,
+    )
+}
+
+fn decode_resampled(
+    path: &str,
+    rate: u32,
+    channels: usize,
+    max_frames: usize,
+) -> Result<Vec<f32>, String> {
     let mut decoder = SymphoniaDecoder::open(path).map_err(|error| error.to_string())?;
-    let mut resampler = Resampler::new(decoder.sample_rate(), decoder.channels(), SAMPLE_RATE, 1);
+    let mut resampler = Resampler::new(decoder.sample_rate(), decoder.channels(), rate, channels);
     let mut interleaved = Vec::new();
     let mut converted = Vec::new();
-    let mut mono = Vec::new();
+    let mut out = Vec::new();
     loop {
         interleaved.clear();
         if !decoder
@@ -1092,12 +1478,41 @@ fn decode_16k_mono(path: &str) -> Result<Vec<f32>, String> {
         }
         converted.clear();
         resampler.process(&interleaved, &mut converted);
-        mono.extend_from_slice(&converted);
-        if mono.len() > MAX_SAMPLES {
+        out.extend_from_slice(&converted);
+        if out.len() > max_frames * channels {
             return Err("La canción es demasiado larga para el análisis local.".to_string());
         }
     }
-    Ok(mono)
+    Ok(out)
+}
+
+/// Whisper and wav2vec2 listen to the isolated vocal stem when the separator is
+/// installed; the full mix remains the fallback.
+fn alignment_samples(
+    track: &Track,
+    ort_root: &Path,
+    whisper_root: Option<&Path>,
+) -> Result<Vec<f32>, String> {
+    if let Some(model) = whisper_root
+        .map(|root| root.join(SEPARATOR_MODEL_FILE))
+        .filter(|path| path.is_file())
+    {
+        match decode_44k_stereo(&track.path) {
+            Ok(stereo) => match separator::separate_vocals(ort_root, &model, &stereo) {
+                Ok(vocals) => return Ok(resample_16k_mono(&vocals)),
+                Err(error) => log::warn!("No se pudo separar la voz: {error}"),
+            },
+            Err(error) => log::warn!("No se pudo decodificar para separar la voz: {error}"),
+        }
+    }
+    decode_16k_mono(&track.path)
+}
+
+fn resample_16k_mono(stereo: &[f32]) -> Vec<f32> {
+    let mut resampler = Resampler::new(SEPARATOR_RATE, 2, SAMPLE_RATE, 1);
+    let mut mono = Vec::with_capacity(stereo.len() / 4);
+    resampler.process(stereo, &mut mono);
+    mono
 }
 
 #[derive(Debug, Deserialize)]
@@ -1805,6 +2220,55 @@ fn has_alignment_hole(anchors: &[Option<Anchor>], lines: &[RefLine]) -> bool {
     false
 }
 
+/// A line-start disagreement this large means one model lost the line — a
+/// quiet opening or a repeated outro — not a small timing difference.
+const WHISPER_LINE_GAP_MS: u64 = 2_000;
+
+/// Replace a line's anchors with Whisper's when the models disagree on where
+/// it starts (or the CTC aligner missed it), as long as the order holds.
+fn trust_whisper_line_starts(
+    lines: &[RefLine],
+    anchors: &mut [Option<Anchor>],
+    whispered: &[Option<Anchor>],
+) {
+    let mut first = 0;
+    let mut previous_start = None;
+    for line in lines {
+        let end = first + line.tokens.len();
+        let ctc_start = anchors[first..end]
+            .iter()
+            .flatten()
+            .map(|anchor| anchor.start_ms)
+            .min();
+        let whisper_start = whispered[first..end]
+            .iter()
+            .flatten()
+            .map(|anchor| anchor.start_ms)
+            .min();
+        if let Some(whisper_start) = whisper_start {
+            let lost = match ctc_start {
+                None => true,
+                Some(ctc_start) => ctc_start.abs_diff(whisper_start) >= WHISPER_LINE_GAP_MS,
+            };
+            let ordered = previous_start.map_or(true, |start| whisper_start > start);
+            if lost && ordered {
+                for index in first..end {
+                    if whispered[index].is_some() {
+                        anchors[index] = whispered[index].clone();
+                    }
+                }
+                previous_start = Some(whisper_start);
+                first = end;
+                continue;
+            }
+        }
+        if let Some(start) = ctc_start {
+            previous_start = Some(start);
+        }
+        first = end;
+    }
+}
+
 fn merge_anchors(primary: &mut [Option<Anchor>], secondary: Vec<Option<Anchor>>) {
     for (slot, candidate) in primary.iter_mut().zip(secondary) {
         if slot.is_none() {
@@ -1976,6 +2440,38 @@ mod tests {
     }
 
     #[test]
+    fn whisper_moves_lines_only_when_the_gap_is_large_and_ordered() {
+        let lines = reference_lines("uno dos\ntres cuatro\ncinco seis", &[]);
+        let anchored = |start: u64| Anchor {
+            start_ms: start,
+            end_ms: start + 300,
+        };
+        let mut anchors = vec![
+            Some(anchored(10_000)),
+            Some(anchored(10_300)),
+            Some(anchored(20_000)),
+            Some(anchored(20_300)),
+            Some(anchored(30_000)),
+            Some(anchored(30_300)),
+        ];
+        let whispered = vec![
+            Some(anchored(12_500)),
+            Some(anchored(12_800)),
+            Some(anchored(16_000)),
+            Some(anchored(16_500)),
+            Some(anchored(30_700)),
+            Some(anchored(31_000)),
+        ];
+        trust_whisper_line_starts(&lines, &mut anchors, &whispered);
+        // Whisper later: move the line.
+        assert_eq!(anchors[0].as_ref().unwrap().start_ms, 12_500);
+        // Whisper earlier: move the line.
+        assert_eq!(anchors[2].as_ref().unwrap().start_ms, 16_000);
+        // Small disagreement: keep the CTC timing.
+        assert_eq!(anchors[4].as_ref().unwrap().start_ms, 30_000);
+    }
+
+    #[test]
     fn anchors_words_and_interpolates_the_rest() {
         let lines = reference_lines("uno dos tres cuatro", &[]);
         let lrc = render(
@@ -2045,6 +2541,68 @@ mod tests {
     fn rejects_unrelated_words() {
         let lines = reference_lines("uno dos tres", &[]);
         assert!(render(&lines, &heard(&[("zzz", 1.0, 1.2)])).is_err());
+    }
+
+    #[test]
+    fn whisper_model_labels_name_the_family_and_quantization() {
+        assert_eq!(model_label(WHISPER_MODEL_FILE), "Large v3 Turbo · q8_0");
+        assert_eq!(model_label(MEDIUM_MODEL_FILE), "Large v3 · f16");
+        assert_eq!(model_label("ggml-medium-q5_0.bin"), "Medium · q5_0");
+        assert_eq!(model_label("ggml-small.bin"), "Small · f16");
+    }
+
+    #[test]
+    fn heavy_models_are_refused_without_a_cuda_card() {
+        let cpu_only = HardwareInfo {
+            ram_bytes: 16 * 1024 * 1024 * 1024,
+            ..HardwareInfo::default()
+        };
+        assert!(
+            model_block_reason(WHISPER_MODEL_FILE, WHISPER_MODELS[0].bytes, &cpu_only).is_none(),
+            "q8 turbo still runs on CPU"
+        );
+        assert!(
+            model_block_reason(MEDIUM_MODEL_FILE, WHISPER_MODELS[1].bytes, &cpu_only).is_some(),
+            "large-v3 without turbo needs the CUDA card"
+        );
+
+        let cuda_4g = HardwareInfo {
+            discrete: Some(GpuInfo {
+                name: "RTX".to_string(),
+                vram_bytes: 4 * 1024 * 1024 * 1024,
+                cuda: true,
+            }),
+            ram_bytes: 16 * 1024 * 1024 * 1024,
+            ..HardwareInfo::default()
+        };
+        assert!(
+            model_block_reason("ggml-large-v3-turbo-q8_0.bin", 1_200_000_000, &cuda_4g).is_none()
+        );
+        assert!(
+            model_block_reason(MEDIUM_MODEL_FILE, WHISPER_MODELS[1].bytes, &cuda_4g).is_some(),
+            "large-v3 f16 needs 5 GB of VRAM"
+        );
+
+        let cuda_6g = HardwareInfo {
+            discrete: Some(GpuInfo {
+                name: "RTX".to_string(),
+                vram_bytes: 6 * 1024 * 1024 * 1024,
+                cuda: true,
+            }),
+            ram_bytes: 16 * 1024 * 1024 * 1024,
+            ..HardwareInfo::default()
+        };
+        assert!(model_block_reason(MEDIUM_MODEL_FILE, WHISPER_MODELS[1].bytes, &cuda_6g).is_none());
+    }
+
+    #[test]
+    fn models_bigger_than_half_the_ram_are_refused() {
+        let small_ram = HardwareInfo {
+            ram_bytes: 1024 * 1024 * 1024,
+            ..HardwareInfo::default()
+        };
+        let reason = model_block_reason(WHISPER_MODEL_FILE, WHISPER_MODELS[0].bytes, &small_ram);
+        assert!(reason.is_some_and(|reason| reason.contains("RAM")));
     }
 
     #[test]
@@ -2342,6 +2900,7 @@ mod tests {
             &timed,
             &runtime,
             None,
+            "",
             LocalSyncPlan::Lite,
             true,
         )
@@ -2362,7 +2921,7 @@ mod tests {
         let audio = std::env::var("CIACCO_ALIGN_AUDIO").expect("CIACCO_ALIGN_AUDIO");
         let root = std::env::temp_dir().join(format!("ciacco-align-basic-{}", std::process::id()));
         let runtime = ensure_runtime(&root).await.expect("runtime");
-        let whisper = ensure_whisper(&root, LocalSyncPlan::Basic)
+        let whisper = ensure_whisper(&root, LocalSyncPlan::Basic, "")
             .await
             .expect("whisper");
         let track = Track {
@@ -2375,6 +2934,7 @@ mod tests {
             &[],
             &runtime,
             Some(&whisper),
+            WHISPER_MODEL_FILE,
             LocalSyncPlan::Basic,
             true,
         )

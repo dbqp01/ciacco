@@ -75,7 +75,7 @@
 <!-- The C draws itself on mount and breathes while idle. While music plays it
      becomes a record: body and label appear, a gloss rides the rim,
      and the whole mark spins; the center dot swells with the RMS. -->
-<div class="brand-rotor" bind:this={rotorEl}>
+<div class="brand-rotor" bind:this={rotorEl} style:--mark-energy={energy}>
     <svg
         class="brand-mark {className}"
         class:live
@@ -85,7 +85,6 @@
         height={size}
         fill="none"
         aria-hidden="true"
-        style:--mark-energy={energy}
     >
         <circle class="vinyl" cx="12" cy="12" r="8.2" fill="currentColor" />
         <circle class="label" cx="12" cy="12" r="3.3" fill="currentColor" />
@@ -118,15 +117,14 @@
             />
         </g>
     </g>
-        <g class="dot-pop">
-            <circle class="dot" cx="12" cy="12" r="1.8" fill="currentColor" />
-        </g>
     </svg>
+    <span class="dot-pop" aria-hidden="true"><span class="dot"></span></span>
 </div>
 
 <style>
     /* HTML layer so the live spin is composited instead of repainting the rail. */
     .brand-rotor {
+        position: relative;
         display: block;
         transform-origin: center;
         will-change: transform;
@@ -138,9 +136,7 @@
     }
 
     .rotor,
-    .orbit,
-    .dot-pop,
-    .dot {
+    .orbit {
         transform-box: view-box;
         transform-origin: center;
     }
@@ -171,9 +167,16 @@
         animation: brand-draw 950ms var(--ease-out-quart) 120ms forwards;
     }
 
+    /* While a cover with two distinct hues plays, applyThemeToDom sets these so
+       the big C, small c and centre dot each borrow one; otherwise currentColor. */
+    .arc.outer {
+        stroke: var(--brand-c-outer, currentColor);
+    }
+
     .arc.inner {
         animation-duration: 750ms;
         animation-delay: 320ms;
+        stroke: var(--brand-c-inner, currentColor);
     }
 
     .vinyl,
@@ -184,13 +187,10 @@
     }
 
     .brand-mark.live .vinyl,
-    .brand-mark.settling .vinyl {
-        opacity: 0.09;
-    }
-
+    .brand-mark.settling .vinyl,
     .brand-mark.live .label,
     .brand-mark.settling .label {
-        opacity: 0.16;
+        opacity: 0;
     }
 
     .brand-mark.live .gloss,
@@ -208,14 +208,23 @@
     }
 
     .dot-pop {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        pointer-events: none;
         animation: brand-pop 460ms var(--ease-spring) 700ms backwards;
     }
 
-    /* The spark: the spindle dot wears the album accent, at rest and while playing. */
+    /* HTML dot layer: GPU-composited transform so 18 Hz RMS pulse never repaints the SVG or rail blur. */
     .dot {
-        fill: var(--accent-color);
+        width: 15%;
+        height: 15%;
+        border-radius: 50%;
+        background: var(--brand-dot, var(--accent-color));
         transform: scale(calc(1 + var(--mark-energy, 0) * 0.7));
         transition: transform 140ms linear;
+        will-change: transform;
     }
 
     @keyframes brand-sway {

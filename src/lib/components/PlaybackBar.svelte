@@ -1,10 +1,10 @@
 <script lang="ts">
-    import { onDestroy } from 'svelte';
+    import { onDestroy, onMount } from 'svelte';
     import { Slider, Tooltip } from 'bits-ui';
     import {
-        Headphones,
         Heart,
-        ListMusic,
+        ListOrdered,
+        Moon,
         Repeat,
         Repeat1,
         Shuffle,
@@ -21,11 +21,10 @@
         formatCompactTrackTitle,
         formatDuration,
         formatTrackArtist,
-        resolveArtworkUrl,
     } from '../api';
-    import BlurredArt from './BlurredArt.svelte';
     import PlayGlyph from './PlayGlyph.svelte';
     import { appStore } from '../stores/app.svelte';
+    import { mobileViewport } from '../mobile.svelte';
     import CoverArt from './CoverArt.svelte';
     import SleepTimerMenu from './SleepTimerMenu.svelte';
     import WavyProgressBar from './WavyProgressBar.svelte';
@@ -37,17 +36,27 @@
     let { mode = 'collection' }: Props = $props();
 
     let track = $derived(appStore.playback.currentTrack);
+    let coverBtnEl = $state<HTMLButtonElement | null>(null);
     let isPlaying = $derived(appStore.playback.isPlaying && !appStore.playback.isPaused);
     let volume = $derived(appStore.playback.volume);
-    let backdropUrl = $derived(resolveArtworkUrl(track?.artworkId ?? null));
     let progressRatio = $derived(
         appStore.playback.durationMs > 0
             ? Math.max(0, Math.min(1, appStore.playback.positionMs / appStore.playback.durationMs))
             : 0,
     );
+    let positionSecMs = $derived(Math.floor(appStore.playback.positionMs / 1000) * 1000);
     let artistNames = $derived(
         track ? (track.artists.length > 0 ? track.artists : track.albumArtists) : [],
     );
+    // The manual skip follows the queue order; mirror it for the button's tooltip.
+    let nextUpTrack = $derived.by(() => {
+        const { queue, queueIndex, loopMode } = appStore.playback;
+        if (queueIndex === null || queue.length === 0) return null;
+        if (loopMode === 'one') return queue[queueIndex] ?? null;
+        const next = queueIndex + 1;
+        if (next < queue.length) return queue[next];
+        return loopMode === 'all' ? queue[0] : null;
+    });
     // Amplified playback RMS for the play button's live halo.
     let playEnergy = $derived.by(() => {
         if (!isPlaying) return 0;
@@ -93,6 +102,30 @@
         clearTimeout(volumePersistTimer);
         clearTimeout(volumeBadgeTimer);
     });
+
+    onMount(() => {
+        // Reverse flight: leaving Now Playing, the footer cover drops and shrinks
+        // from the hero cover's last position into its slot (transform only).
+        const from = appStore.coverReturnRect;
+        appStore.coverReturnRect = null;
+        const el = coverBtnEl;
+        if (!from || !el || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const to = el.getBoundingClientRect();
+        if (to.width < 1 || from.width < 1) return;
+        const scale = from.width / to.width;
+        if (scale < 1.05) return;
+        const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+        const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+        el.animate(
+            [
+                {
+                    transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`,
+                },
+                { transform: 'translate3d(0, 0, 0) scale(1)' },
+            ],
+            { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        );
+    });
 </script>
 
 <footer
@@ -102,12 +135,14 @@
     class:mode-np={mode === 'now-playing'}
     class:has-track={Boolean(track)}
 >
-    {#if mode === 'collection' && backdropUrl}
-        <div class="pane-art" aria-hidden="true">
-            <BlurredArt src={backdropUrl} class="pane-art-blur" />
-        </div>
-    {/if}
     {#if mode === 'collection' && track}
+        <div
+            class="pane-bloom"
+            style="--bar-energy: {playEnergy.toFixed(3)};"
+            aria-hidden="true"
+        ></div>
+    {/if}
+    {#if mode === 'collection' && track && mobileViewport.current}
         <!-- Mobile floating mini bar (<= 768px only); hidden until something plays. -->
         <div class="mobile-mini-strip" class:playing={isPlaying}>
             <div class="mini-bloom" aria-hidden="true"></div>
@@ -157,14 +192,24 @@
         </div>
     {/if}
 
+    {#if mode === 'now-playing' || !mobileViewport.current}
     <div class="controls-row">
         <!-- Left zone -->
         <div class="zone-left">
             {#if track}
                 <button
                     class="cover-btn"
+                    bind:this={coverBtnEl}
                     aria-label="Abrir reproducción"
-                    onclick={() => appStore.openNowPlaying()}
+                    onclick={(e) => {
+                        // Flight origin for the hero cover's rise-and-grow entrance.
+                        if (appStore.activeSection !== 'now-playing') {
+                            appStore.coverFlipOrigin = (
+                                e.currentTarget as HTMLElement
+                            ).getBoundingClientRect();
+                        }
+                        appStore.openNowPlaying();
+                    }}
                 >
                     {#key track.id}
                         <div class="cover-crossfade-slot" class:dp-cover-crossfade={!appStore.viewTransitionActive}>
@@ -179,7 +224,17 @@
                 </button>
                 {#key track.id}
                 <div class="track-meta meta-swap">
-                    <button class="track-title truncate" onclick={() => appStore.openNowPlaying()}>
+                    <button
+                        class="track-title truncate"
+                        onclick={() => {
+                            // Opening from the title rides the neighbouring cover.
+                            if (appStore.activeSection !== 'now-playing') {
+                                const rect = coverBtnEl?.getBoundingClientRect();
+                                if (rect) appStore.coverFlipOrigin = rect;
+                            }
+                            appStore.openNowPlaying();
+                        }}
+                    >
                         {track.title || track.fileName}
                     </button>
                     <div class="track-artist truncate">
@@ -277,8 +332,13 @@
                         <SkipForward size={mode === 'now-playing' ? 30 : 18} fill="currentColor" />
                     </Tooltip.Trigger>
                     <Tooltip.Portal>
-                        <Tooltip.Content class="ciacco-tooltip" side="top" sideOffset={8}>
-                            Siguiente (Ctrl+→)
+                        <Tooltip.Content class="ciacco-tooltip skip-tip" side="top" sideOffset={8}>
+                            <span>Siguiente (Ctrl+→)</span>
+                            {#if nextUpTrack}
+                                <span class="skip-tip-title"
+                                    >{formatCompactTrackTitle(nextUpTrack.title, nextUpTrack.fileName)}</span
+                                >
+                            {/if}
                         </Tooltip.Content>
                     </Tooltip.Portal>
                 </Tooltip.Root>
@@ -308,7 +368,7 @@
             </div>
 
             <div class="seek-row tabular-num">
-                <span class="time-pos">{formatDuration(appStore.playback.positionMs)}</span>
+                <span class="time-pos">{formatDuration(positionSecMs)}</span>
                 <div class="seek-wave">
                     <WavyProgressBar
                         positionMs={appStore.playback.positionMs}
@@ -345,42 +405,44 @@
                 </Tooltip.Portal>
             </Tooltip.Root>
 
+            <!-- Now Playing already shows the same list in its "A continuación" tab. -->
+            {#if mode !== 'now-playing'}
+                <Tooltip.Root>
+                    <Tooltip.Trigger
+                        class="icon-btn {appStore.queueDrawerOpen ? 'active' : ''}"
+                        aria-label="A continuación"
+                        onclick={() => {
+                            appStore.queueDrawerOpen = !appStore.queueDrawerOpen;
+                        }}
+                    >
+                        <ListOrdered size={17} />
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                        <Tooltip.Content class="ciacco-tooltip" side="top" sideOffset={8}>
+                            A continuación
+                        </Tooltip.Content>
+                    </Tooltip.Portal>
+                </Tooltip.Root>
+            {/if}
+
+            <!-- Outside the volume cluster: the wheel over the volume must not toggle this. -->
             <Tooltip.Root>
                 <Tooltip.Trigger
-                    class="icon-btn {appStore.queueDrawerOpen ? 'active' : ''}"
-                    aria-label="Cola"
-                    onclick={() => {
-                        appStore.queueDrawerOpen = !appStore.queueDrawerOpen;
-                    }}
+                    class="icon-btn {appStore.ambientMode ? 'active' : ''}"
+                    aria-label="Modo ambiente"
+                    aria-pressed={appStore.ambientMode}
+                    onclick={() => appStore.toggleAmbientMode()}
                 >
-                    <ListMusic size={17} />
+                    <Moon size={17} />
                 </Tooltip.Trigger>
                 <Tooltip.Portal>
                     <Tooltip.Content class="ciacco-tooltip" side="top" sideOffset={8}>
-                        Cola de reproducción
+                        {appStore.ambientMode ? 'Desactivar modo ambiente' : 'Modo ambiente'}
                     </Tooltip.Content>
                 </Tooltip.Portal>
             </Tooltip.Root>
 
             <div class="volume-wrap" onwheel={onVolumeWheel}>
-                <Tooltip.Root>
-                    <Tooltip.Trigger
-                        class="icon-btn {appStore.ambientMode ? 'active' : ''}"
-                        aria-label="Modo ambiente"
-                        aria-pressed={appStore.ambientMode}
-                        onclick={() => appStore.toggleAmbientMode()}
-                    >
-                        <Headphones size={17} />
-                    </Tooltip.Trigger>
-                    <Tooltip.Portal>
-                        <Tooltip.Content class="ciacco-tooltip" side="top" sideOffset={8}>
-                            {appStore.ambientMode
-                                ? 'Salir del modo ambiente'
-                                : 'Modo ambiente: música de fondo'}
-                        </Tooltip.Content>
-                    </Tooltip.Portal>
-                </Tooltip.Root>
-
                 <Tooltip.Root>
                     <Tooltip.Trigger
                         class="icon-btn"
@@ -428,6 +490,7 @@
             </div>
         </div>
     </div>
+    {/if}
 </footer>
 
 <style>
@@ -436,8 +499,9 @@
         display: flex;
         flex-direction: column;
         /* Glass over the live ambient bloom; the cover colour flows continuously
-           behind the footer. No hairline: a line here would slice the screen. */
-        background: color-mix(in srgb, var(--bg-footer) 56%, transparent);
+           behind the footer. */
+        background: var(--surface-bar);
+        box-shadow: var(--bar-shadow);
         flex-shrink: 0;
         position: relative;
         z-index: 30;
@@ -464,22 +528,53 @@
         backdrop-filter: none;
     }
 
-    /* Blurred cover under the bar: a hint of the artwork, not a poster. */
-    .pane-art {
+    /* Subtle top hairline gradient highlight for the desktop glass-deck feel */
+    .playback-pane.mode-collection::before {
+        content: '';
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 1px;
+        background: var(--bar-border);
+        pointer-events: none;
+        z-index: 2;
+    }
+
+    /* Soft ambient color blooms from the current track's palette; GPU opacity breathes with --bar-energy. */
+    .pane-bloom {
         position: absolute;
         inset: 0;
         overflow: hidden;
         pointer-events: none;
+        opacity: calc(0.32 + var(--bar-energy, 0) * 0.28);
+        background:
+            radial-gradient(36% 180% at 14% 55%, var(--bloom-low), transparent 72%),
+            radial-gradient(34% 170% at 50% 45%, var(--bloom-mid), transparent 74%),
+            radial-gradient(36% 180% at 86% 60%, var(--bloom-high), transparent 72%),
+            radial-gradient(50% 150% at 32% 50%, var(--ambient-2), transparent 76%);
+        transition: opacity 160ms linear;
+        will-change: opacity;
     }
 
-    .pane-art :global(.pane-art-blur) {
-        --art-opacity: 0.24;
-        filter: blur(34px) saturate(1.15);
-        transform: scale(1.3);
+    :global(:root[data-theme='light']) .pane-bloom {
+        opacity: calc(0.09 + var(--bar-energy, 0) * 0.11);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .pane-bloom {
+            opacity: 0.42;
+            transition: none;
+        }
+
+        :global(:root[data-theme='light']) .pane-bloom {
+            opacity: 0.22;
+        }
     }
 
     @media (max-width: 768px) {
-        .pane-art {
+        .pane-bloom,
+        .playback-pane.mode-collection::before {
             display: none;
         }
     }
@@ -613,7 +708,7 @@
         transition:
             color var(--dur-fast) var(--ease-out-quart),
             background-color var(--dur-fast) var(--ease-out-quart),
-            transform var(--dur-fast) var(--ease-out-quart);
+            transform var(--dur-fast) var(--ease-spring);
     }
 
     @media (hover: hover) {
@@ -624,7 +719,7 @@
     }
 
     .zone-center :global(.ctrl-btn:active:not(:disabled)) {
-        transform: scale(0.88);
+        transform: scale(0.92);
     }
 
     .zone-center :global(.ctrl-btn.active) {
@@ -661,27 +756,44 @@
         display: grid;
         place-items: center;
         position: relative;
+        isolation: isolate;
         background: var(--accent-color);
         color: var(--color-on-accent);
-        /* Live halo: the glow swells with the track's RMS, like the wave. */
         box-shadow:
             0 0 0 1px color-mix(in srgb, var(--accent-color) 32%, transparent),
-            0 calc(4px + var(--play-energy, 0) * 10px) calc(18px + var(--play-energy, 0) * 30px)
-                color-mix(in srgb, var(--accent-color) 36%, transparent),
             var(--shadow-sm);
         transition:
             background-color var(--dur-fast) var(--ease-out-quart),
-            transform var(--dur-fast) var(--ease-spring),
-            box-shadow 120ms linear;
+            transform var(--dur-fast) var(--ease-spring);
+    }
+
+    /* Live halo on a GPU-composited layer (opacity + transform only, no 18 Hz box-shadow repaint). */
+    .play-btn::before {
+        content: '';
+        position: absolute;
+        inset: -12px;
+        z-index: -1;
+        border-radius: 50%;
+        pointer-events: none;
+        background: radial-gradient(
+            circle,
+            color-mix(in srgb, var(--accent-color) 52%, transparent) 0%,
+            color-mix(in srgb, var(--accent-color) 18%, transparent) 46%,
+            transparent 72%
+        );
+        opacity: calc(0.45 + var(--play-energy, 0) * 0.55);
+        transform: translate3d(0, 4px, 0) scale(calc(0.82 + var(--play-energy, 0) * 0.48));
+        transition:
+            opacity 120ms linear,
+            transform 120ms linear;
+        will-change: transform, opacity;
     }
 
     /* Light ground: tighten the halo so live energy reads as a shadow, not smoke. */
-    :global(:root[data-theme='light']) .play-btn {
-        box-shadow:
-            0 0 0 1px color-mix(in srgb, var(--accent-color) 32%, transparent),
-            0 calc(3px + var(--play-energy, 0) * 6px) calc(12px + var(--play-energy, 0) * 18px)
-                color-mix(in srgb, var(--accent-color) 24%, transparent),
-            var(--shadow-sm);
+    :global(:root[data-theme='light']) .play-btn::before {
+        inset: -8px;
+        opacity: calc(0.28 + var(--play-energy, 0) * 0.36);
+        transform: translate3d(0, 3px, 0) scale(calc(0.84 + var(--play-energy, 0) * 0.34));
     }
 
     :global(:root[data-theme='light']) .play-btn.playing::after {
@@ -786,6 +898,22 @@
         gap: 6px;
     }
 
+    /* Tooltip lives in a portal, so these rules are global: one line, clipped title. */
+    :global(.skip-tip) {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 7px;
+        max-width: min(320px, 60vw);
+    }
+
+    :global(.skip-tip-title) {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--text-secondary);
+    }
+
     .playback-pane :global(.icon-btn) {
         width: 36px;
         height: 36px;
@@ -796,7 +924,7 @@
         transition:
             color var(--dur-fast) var(--ease-out-quart),
             background-color var(--dur-fast) var(--ease-out-quart),
-            transform var(--dur-fast) var(--ease-out-quart);
+            transform var(--dur-fast) var(--ease-spring);
     }
 
     @media (hover: hover) {
@@ -807,7 +935,7 @@
     }
 
     .playback-pane :global(.icon-btn:active:not(:disabled)) {
-        transform: scale(0.88);
+        transform: scale(0.92);
     }
 
     .playback-pane :global(.icon-btn.active) {

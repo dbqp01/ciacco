@@ -125,8 +125,13 @@
     <!-- Pane 1: Genres -->
     <div class="pane pane-side pane-genres">
         <div class="pane-head">
-            <h1 class="pane-title">Géneros</h1>
-            <span class="pane-count tabular-num">{genres.length}</span>
+            <div class="head-left">
+                <span class="pane-kicker">Tu música <span class="pane-index">04</span></span>
+                <div class="title-row">
+                    <h1 class="pane-title">Géneros</h1>
+                    <span class="pane-count tabular-num">{genres.length}</span>
+                </div>
+            </div>
             <button
                 class="mobile-search-trigger"
                 aria-label="Buscar en la biblioteca"
@@ -138,7 +143,8 @@
 
         <div class="pane-scroll">
             <button
-                class="list-row"
+                class="list-row atomic-rise"
+                style="--i:0;"
                 class:selected={selectedGenre === null}
                 onclick={() => selectGenre(null)}
             >
@@ -152,9 +158,10 @@
             {#if genres.length === 0 && !appStore.libraryBusy}
                 <div class="empty-inline">No se encontraron géneros.</div>
             {:else}
-                {#each genres as genre (genre.name)}
+                {#each genres as genre, i (genre.name)}
                     <button
-                        class="list-row"
+                        class="list-row atomic-rise"
+                        style="--i:{i + 1};"
                         class:selected={selectedGenre === genre.name}
                         onclick={() => selectGenre(genre.name)}
                         ondblclick={() => {
@@ -195,8 +202,8 @@
     <!-- Pane 2: Albums -->
     <div class="pane pane-center pane-albums">
         <div class="pane-head">
-            <span class="pane-count tabular-num">{genreAlbums.length}</span>
             <span class="pane-title">Álbumes</span>
+            <span class="pane-count tabular-num">{genreAlbums.length}</span>
             {#if selectedAlbumKey}
                 <button
                     class="clear-filter"
@@ -232,8 +239,8 @@
     <!-- Pane 3: Virtualized Tracks -->
     <div class="pane pane-side pane-right">
         <div class="pane-head">
-            <span class="pane-count tabular-num">{visibleTracks.length}</span>
             <span class="pane-title">Canciones</span>
+            <span class="pane-count tabular-num">{visibleTracks.length}</span>
             {#if visibleTracks.length > 0}
                 <div class="head-actions">
                     <button
@@ -311,25 +318,95 @@
         background: transparent;
     }
 
+    /* Desktop: each column reaches the window frame; controls float over the content. */
+    @media (min-width: 769px) {
+        .pane {
+            padding-top: var(--chrome-top);
+        }
+    }
+
     .pane-head {
+        position: relative;
         display: flex;
         align-items: baseline;
         gap: 8px;
-        padding: 14px 16px 10px;
+        padding: 15px 16px 11px;
         flex-shrink: 0;
     }
 
-    .pane-count {
+    .pane-head::after {
+        content: '';
+        position: absolute;
+        left: 16px;
+        right: 16px;
+        bottom: 0;
+        height: 1px;
+        background: var(--border-subtle);
+    }
+
+    .head-left {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .pane-kicker {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 7px;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--accent-text);
+    }
+
+    .pane-index {
+        font-family: var(--font-display);
+        font-style: italic;
         font-size: 12px;
-        font-weight: 500;
+        letter-spacing: 0;
+    }
+
+    .title-row {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        min-width: 0;
+    }
+
+    .pane-count {
+        font-family: var(--font-display);
+        font-style: italic;
+        font-size: 13.5px;
         color: var(--text-muted);
     }
 
     .pane-title {
-        font-size: 19px;
-        font-weight: 600;
-        letter-spacing: -0.018em;
+        font-size: 21px;
+        font-weight: 700;
+        letter-spacing: -0.028em;
+        line-height: 1.1;
         color: var(--text-primary);
+    }
+
+    .pane-albums .pane-title,
+    .pane-right .pane-title {
+        font-size: 16px;
+        letter-spacing: -0.02em;
+    }
+
+    /* All three rules sit on one line; sub-panes tuck their heads to the masthead row. */
+    @media (min-width: 769px) {
+        .pane-head {
+            min-height: 70px;
+        }
+
+        .pane-albums .pane-head,
+        .pane-right .pane-head {
+            align-items: flex-end;
+        }
     }
 
     .clear-filter {
@@ -411,7 +488,9 @@
     }
 
     .row-count {
-        font-size: 11px;
+        font-family: var(--font-display);
+        font-style: italic;
+        font-size: 12.5px;
         color: var(--text-muted);
         flex-shrink: 0;
     }
@@ -425,6 +504,20 @@
         grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
         gap: 16px 14px;
     }
+
+    /* Atomic entrance: the shelf settles card by card. */
+    .album-grid > :global(*) {
+        animation: dp-rise-in 420ms var(--ease-out-quart) backwards;
+        animation-delay: 60ms;
+    }
+
+    .album-grid > :global(:nth-child(2)) { animation-delay: 92ms; }
+    .album-grid > :global(:nth-child(3)) { animation-delay: 124ms; }
+    .album-grid > :global(:nth-child(4)) { animation-delay: 156ms; }
+    .album-grid > :global(:nth-child(5)) { animation-delay: 188ms; }
+    .album-grid > :global(:nth-child(6)) { animation-delay: 220ms; }
+    .album-grid > :global(:nth-child(7)) { animation-delay: 252ms; }
+    .album-grid > :global(:nth-child(n + 8)) { animation-delay: 284ms; }
 
     .virtual-track-scroll {
         flex: 1;
@@ -469,7 +562,11 @@
         .pane-genres .pane-title {
             font-size: 28px;
             font-weight: 700;
-            letter-spacing: -0.025em;
+            letter-spacing: -0.03em;
+        }
+
+        .pane-genres .pane-kicker {
+            font-size: 9.5px;
         }
 
         .mobile-search-trigger {

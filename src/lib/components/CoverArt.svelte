@@ -50,7 +50,12 @@
             class:loaded
             onload={() => {
                 loadedSrc = src;
-                if (src) revealed.add(src);
+                if (src) {
+                    // Cap the session mark set: past a few thousand covers a replayed
+                    // fade is cheaper than unbounded growth in a long mobile session.
+                    if (revealed.size > 4000) revealed.clear();
+                    revealed.add(src);
+                }
             }}
             onerror={() => {
                 failedSrc = src;

@@ -1,31 +1,54 @@
 <script lang="ts">
     import { Tooltip } from 'bits-ui';
-    import { onDestroy, onMount } from 'svelte';
+    import { onDestroy, onMount, type Component } from 'svelte';
     import { resolveArtworkUrl } from './lib/api';
     import BloomCanvas from './lib/components/BloomCanvas.svelte';
-    import EqualizerModal from './lib/components/EqualizerModal.svelte';
-    import MiniPlayer from './lib/components/MiniPlayer.svelte';
     import MobileBottomNav from './lib/components/MobileBottomNav.svelte';
+    import EcosystemPill from './lib/components/EcosystemPill.svelte';
     import PlaybackBar from './lib/components/PlaybackBar.svelte';
     import QueueDrawer from './lib/components/QueueDrawer.svelte';
-    import ShortcutsModal from './lib/components/ShortcutsModal.svelte';
     import Titlebar from './lib/components/Titlebar.svelte';
     import TrackContextMenu from './lib/components/TrackContextMenu.svelte';
     import { isAndroidUA } from './lib/mobile';
     import { appStore } from './lib/stores/app.svelte';
     import type { NavSection } from './lib/types';
-    import AlbumsView from './lib/views/AlbumsView.svelte';
-    import ArtistsView from './lib/views/ArtistsView.svelte';
-    import FoldersView from './lib/views/FoldersView.svelte';
-    import GenresView from './lib/views/GenresView.svelte';
-    import HighlightsView from './lib/views/HighlightsView.svelte';
     import HomeView from './lib/views/HomeView.svelte';
-    import NowPlayingView from './lib/views/NowPlayingView.svelte';
-    import OnboardingView from './lib/views/OnboardingView.svelte';
-    import PlaylistsView from './lib/views/PlaylistsView.svelte';
-    import SettingsView from './lib/views/SettingsView.svelte';
-    import SyncView from './lib/views/SyncView.svelte';
-    import TracksView from './lib/views/TracksView.svelte';
+
+    type LazyLoader = () => Promise<{ default: Component<any> }>;
+
+    const LAZY_LOADERS: Record<string, LazyLoader> = {
+        highlights: () => import('./lib/views/HighlightsView.svelte'),
+        artists: () => import('./lib/views/ArtistsView.svelte'),
+        genres: () => import('./lib/views/GenresView.svelte'),
+        albums: () => import('./lib/views/AlbumsView.svelte'),
+        tracks: () => import('./lib/views/TracksView.svelte'),
+        folders: () => import('./lib/views/FoldersView.svelte'),
+        playlists: () => import('./lib/views/PlaylistsView.svelte'),
+        sync: () => import('./lib/views/SyncView.svelte'),
+        settings: () => import('./lib/views/SettingsView.svelte'),
+        'now-playing': () => import('./lib/views/NowPlayingView.svelte'),
+        'mini-player': () => import('./lib/components/MiniPlayer.svelte'),
+        onboarding: () => import('./lib/views/OnboardingView.svelte'),
+        equalizer: () => import('./lib/components/EqualizerModal.svelte'),
+        shortcuts: () => import('./lib/components/ShortcutsModal.svelte'),
+    };
+
+    const loadedComponents = $state<Record<string, Component<any>>>({});
+    const loadingKeys = new Set<string>();
+
+    function ensureLoaded(key: string) {
+        if (loadedComponents[key] || loadingKeys.has(key)) return;
+        const loader = LAZY_LOADERS[key];
+        if (!loader) return;
+        loadingKeys.add(key);
+        void loader()
+            .then((mod) => {
+                loadedComponents[key] = mod.default;
+            })
+            .catch(() => {
+                loadingKeys.delete(key);
+            });
+    }
 
     let lastCollectionSection = $state<NavSection>('home');
     let shellArtworkUrl = $derived(resolveArtworkUrl(appStore.playback.currentTrack?.artworkId));
@@ -71,7 +94,7 @@
         else if (appStore.shortcutsModalOpen) appStore.shortcutsModalOpen = false;
         else if (appStore.eqModalOpen) appStore.eqModalOpen = false;
         else if (appStore.queueDrawerOpen) appStore.queueDrawerOpen = false;
-        else if (appStore.miniPlayerMode) appStore.setMiniPlayerMode(false);
+        else if (appStore.miniPlayerMode) appStore.leaveMiniPlayer();
         // The mounted view closes its own detail panes before any section change.
         else if (appStore.runViewBack()) return true;
         else if (appStore.activeSection === 'now-playing') exitNowPlaying();
@@ -93,17 +116,27 @@
 
     $effect(() => {
         const sec = appStore.activeSection;
+        if (sec !== 'home') ensureLoaded(sec);
         if (sec !== 'now-playing' && sec !== 'settings') {
             lastCollectionSection = sec;
         }
     });
 
     $effect(() => {
+        if (appStore.miniPlayerMode) ensureLoaded('mini-player');
+        if (onboardingOpen) ensureLoaded('onboarding');
+        if (appStore.eqModalOpen) ensureLoaded('equalizer');
+        if (appStore.shortcutsModalOpen) ensureLoaded('shortcuts');
+    });
+
+    $effect(() => {
         void appStore.effectiveTheme;
         void appStore.themePresetId;
         void appStore.activeAccentColor;
+        void appStore.dynamicAccentPalette;
         void appStore.ambientAccentOverride;
         void appStore.coverStyle;
+        void appStore.settings.liteMode;
         appStore.applyThemeToDom();
     });
 
@@ -116,6 +149,9 @@
     }
 
     function exitNowPlaying() {
+        // Reverse cover flight: the hero's rect rides back down to the footer cover.
+        const hero = document.querySelector('.hero-cover');
+        appStore.coverReturnRect = hero ? hero.getBoundingClientRect() : null;
         appStore.setSection(lastCollectionSection);
     }
 
@@ -157,7 +193,7 @@
             } else if (appStore.queueDrawerOpen) {
                 appStore.queueDrawerOpen = false;
             } else if (appStore.miniPlayerMode) {
-                appStore.setMiniPlayerMode(false);
+                appStore.leaveMiniPlayer();
             } else if (appStore.activeSection === 'now-playing') {
                 exitNowPlaying();
             } else if (appStore.activeSection === 'settings') {
@@ -239,9 +275,15 @@
 
 <Tooltip.Provider delayDuration={150}>
     {#if appStore.miniPlayerMode}
-        <MiniPlayer />
+        {@const MiniPlayerComp = loadedComponents['mini-player']}
+        {#if MiniPlayerComp}
+            <MiniPlayerComp />
+        {/if}
     {:else if appStore.activeSection === 'now-playing'}
-        <NowPlayingView onBack={exitNowPlaying} />
+        {@const NowPlayingComp = loadedComponents['now-playing']}
+        {#if NowPlayingComp}
+            <NowPlayingComp onBack={exitNowPlaying} />
+        {/if}
     {:else}
         <div class="app-shell" class:android-ua={isAndroidUA} inert={onboardingOpen}>
             <!-- Live GPU-upscaled ambient bloom across the entire shell (behind rail, header & footer). -->
@@ -249,6 +291,7 @@
                 artworkSrc={shellArtworkUrl}
                 intensity="subtle"
                 bloomIntensity={appStore.settings.bloomIntensity ?? 'intense'}
+                bloomStyle={appStore.settings.bloomStyle ?? 'bokeh'}
                 class="shell-bloom"
             />
 
@@ -270,29 +313,21 @@
                 <Titlebar onToggleSettings={toggleSettings} />
                 <main class="main-stage" class:bleed-top={appStore.activeSection === 'home'}>
                     {#key appStore.activeSection}
-                        <div class="stage-view" class:dp-view-enter={!appStore.viewTransitionActive}>
+                        <div class="stage-view dp-view-enter">
                             {#if appStore.activeSection === 'home'}
                                 <HomeView />
-                            {:else if appStore.activeSection === 'highlights'}
-                                <HighlightsView />
-                            {:else if appStore.activeSection === 'artists'}
-                                <ArtistsView />
-                            {:else if appStore.activeSection === 'genres'}
-                                <GenresView />
-                            {:else if appStore.activeSection === 'albums'}
-                                <AlbumsView />
-                            {:else if appStore.activeSection === 'tracks'}
-                                <TracksView />
-                            {:else if appStore.activeSection === 'folders'}
-                                <FoldersView />
-                            {:else if appStore.activeSection === 'playlists'}
-                                <PlaylistsView />
-                            {:else if appStore.activeSection === 'sync'}
-                                <SyncView />
                             {:else if appStore.activeSection === 'settings'}
-                                <SettingsView
-                                    onClose={() => appStore.setSection(lastCollectionSection)}
-                                />
+                                {@const SettingsComp = loadedComponents['settings']}
+                                {#if SettingsComp}
+                                    <SettingsComp
+                                        onClose={() => appStore.setSection(lastCollectionSection)}
+                                    />
+                                {/if}
+                            {:else}
+                                {@const SectionComp = loadedComponents[appStore.activeSection]}
+                                {#if SectionComp}
+                                    <SectionComp />
+                                {/if}
                             {/if}
                         </div>
                     {/key}
@@ -303,15 +338,25 @@
 
             <PlaybackBar mode="collection" />
             <MobileBottomNav />
+            <EcosystemPill />
         </div>
     {/if}
 
     {#if onboardingOpen}
-        <OnboardingView />
+        {@const OnboardingComp = loadedComponents['onboarding']}
+        {#if OnboardingComp}
+            <OnboardingComp />
+        {/if}
     {/if}
 
-    <EqualizerModal />
-    <ShortcutsModal />
+    {#if loadedComponents['equalizer']}
+        {@const EqualizerComp = loadedComponents['equalizer']}
+        <EqualizerComp />
+    {/if}
+    {#if loadedComponents['shortcuts']}
+        {@const ShortcutsComp = loadedComponents['shortcuts']}
+        <ShortcutsComp />
+    {/if}
     <TrackContextMenu />
 
     {#if appStore.libraryBusy}
@@ -361,8 +406,15 @@
         flex-direction: column;
         overflow: hidden;
         overflow-x: clip;
-        /* One ambient wash behind every pane; the rail and players sit on it as glass. */
+        /* One ambient wash behind every pane; the chrome strip takes the same hue
+           instead of reading as a black bar above the content. */
         background:
+            linear-gradient(
+                180deg,
+                color-mix(in oklab, var(--ambient) 58%, transparent) 0%,
+                color-mix(in oklab, var(--ambient) 22%, transparent) 76px,
+                transparent 168px
+            ),
             radial-gradient(90% 55% at 15% 0%, var(--ambient-soft), transparent 70%),
             radial-gradient(70% 45% at 95% 5%, color-mix(in oklab, var(--ambient-2) 45%, transparent), transparent 70%),
             var(--bg-primary);
@@ -404,6 +456,15 @@
 
     .main-stage.bleed-top {
         padding-top: 0;
+    }
+
+    /* Desktop: the view owns its top edge so its surface reaches the window frame
+       and the controls float over it; the reserved chrome strip was the black bar. */
+    @media (min-width: 769px) {
+        .main-stage,
+        .main-stage.bleed-top {
+            padding-top: 0;
+        }
     }
 
     @media (max-width: 768px) {

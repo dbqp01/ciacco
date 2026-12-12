@@ -53,33 +53,42 @@
             grid-template-columns: repeat(4, minmax(0, 1fr));
             height: calc(var(--mobile-nav-height) + var(--safe-bottom));
             padding-bottom: var(--safe-bottom);
-            background: color-mix(in srgb, var(--bg-footer) 72%, transparent);
-            border-top: 1px solid var(--border-subtle);
+            /* Opaque by default: touch devices would re-run a 24 px blur over the
+               animating bloom every frame (see PlaybackBar for the same trade). */
+            background: color-mix(in srgb, var(--bg-footer) 94%, transparent);
+            border-top: 1px solid color-mix(in srgb, var(--text-primary) 9%, transparent);
+            box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 7%, transparent);
             flex-shrink: 0;
             z-index: 50;
         }
 
         @media (hover: hover) and (pointer: fine) {
             .mobile-bottom-nav {
-                backdrop-filter: blur(18px) saturate(1.15);
+                background: color-mix(in oklab, var(--bg-footer) 58%, transparent);
+                backdrop-filter: blur(24px) saturate(1.3);
+                -webkit-backdrop-filter: blur(24px) saturate(1.3);
+            }
+
+            :global(:root[data-theme='light']) .mobile-bottom-nav {
+                background: color-mix(in oklab, var(--bg-footer) 76%, transparent);
             }
         }
 
-        @media (hover: none) {
-            .mobile-bottom-nav {
-                background: color-mix(in srgb, var(--bg-footer) 94%, transparent);
-            }
+        :global(:root[data-lite='true']) .mobile-bottom-nav {
+            backdrop-filter: none;
+            -webkit-backdrop-filter: none;
+            background: color-mix(in oklab, var(--bg-footer) 96%, transparent);
         }
 
-        /* Same glide as the desktop rail: one capsule travels between tabs. */
+        /* Same glide as the desktop rail: one glassy capsule travels between tabs on GPU. */
         .m-nav-indicator {
             position: absolute;
             top: 6px;
             bottom: calc(var(--safe-bottom) + 6px);
             left: 0;
             width: 25%;
-            transform: translateX(calc(var(--i) * 100%));
-            transition: transform 380ms var(--ease-out-quart);
+            transform: translate3d(calc(var(--i) * 100%), 0, 0);
+            transition: transform 340ms var(--ease-out-quart);
             pointer-events: none;
         }
 
@@ -88,10 +97,18 @@
             position: absolute;
             inset: 0 8px;
             border-radius: 14px;
-            background: var(--accent-soft);
+            background: color-mix(in oklab, var(--accent-soft) 95%, transparent);
+            border: 1px solid color-mix(in oklab, var(--accent-color) 24%, transparent);
+            box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 10%, transparent);
+        }
+
+        :global(:root[data-theme='light']) .m-nav-indicator::after {
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
         }
 
         .m-nav-item {
+            position: relative;
+            z-index: 1;
             display: flex;
             flex-direction: column;
             align-items: center;
@@ -99,39 +116,72 @@
             gap: 3px;
             min-height: 48px;
             color: var(--text-muted);
+            transition: color var(--dur-fast) var(--ease-out-quart);
         }
 
         .m-nav-item.active {
             color: var(--text-primary);
         }
 
-        .m-nav-item.active .m-nav-icon {
-            color: var(--accent-text);
-        }
-
-        @media (prefers-reduced-motion: reduce) {
-            .m-nav-indicator {
-                transition: none;
-            }
-        }
-
         .m-nav-icon {
             display: grid;
             place-items: center;
-            transition: transform var(--dur-fast) var(--ease-out-quart);
+            transition:
+                transform 240ms var(--ease-spring),
+                color var(--dur-fast) var(--ease-out-quart);
+        }
+
+        .m-nav-item.active .m-nav-icon {
+            color: var(--accent-text);
+            transform: translate3d(0, -1px, 0);
+            animation: m-nav-pop 280ms var(--ease-spring) both;
         }
 
         .m-nav-item:active .m-nav-icon {
-            transform: scale(0.9);
+            transform: scale(0.86);
         }
 
         .m-nav-label {
             font-size: 11.5px;
             font-weight: 500;
+            transition: opacity var(--dur-fast) var(--ease-out-quart);
         }
 
         .m-nav-item.active .m-nav-label {
             font-weight: 600;
+        }
+
+        .m-nav-item:active .m-nav-label {
+            opacity: 0.78;
+        }
+
+        @keyframes m-nav-pop {
+            0% {
+                transform: translate3d(0, 1px, 0) scale(0.88);
+            }
+            65% {
+                transform: translate3d(0, -2px, 0) scale(1.1);
+            }
+            100% {
+                transform: translate3d(0, -1px, 0) scale(1);
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .m-nav-indicator,
+            .m-nav-icon,
+            .m-nav-label {
+                transition: none;
+            }
+
+            .m-nav-item.active .m-nav-icon {
+                animation: none;
+                transform: none;
+            }
+
+            .m-nav-item:active .m-nav-icon {
+                transform: none;
+            }
         }
     }
 </style>

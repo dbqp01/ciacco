@@ -26,6 +26,8 @@ pub struct SymphoniaDecoder {
     time_base: Option<TimeBase>,
     sample_buf: Option<SampleBuffer<f32>>,
     eof: bool,
+    #[cfg(test)]
+    test_panic_on_seek: bool,
 }
 
 impl SymphoniaDecoder {
@@ -124,6 +126,8 @@ impl SymphoniaDecoder {
             time_base,
             sample_buf: None,
             eof: false,
+            #[cfg(test)]
+            test_panic_on_seek: false,
         })
     }
 
@@ -137,6 +141,17 @@ impl SymphoniaDecoder {
 
     pub fn duration_ms(&self) -> u64 {
         self.duration_ms
+    }
+
+    /// True once the stream has ended or a contained panic left it unusable.
+    pub fn is_eof(&self) -> bool {
+        self.eof
+    }
+
+    /// Test hook: the next `seek` panics inside the guarded body on purpose.
+    #[cfg(test)]
+    pub(crate) fn force_seek_panic_once(&mut self) {
+        self.test_panic_on_seek = true;
     }
 
     /// Decodes the next audio packet and appends interleaved `f32` samples to `out`.
@@ -251,7 +266,30 @@ impl SymphoniaDecoder {
     }
 
     /// Seeks to `position_ms` and resets codec state. Returns the actual seeked position in ms.
+    /// A corrupt container can panic inside symphonia's seek; the worker dispatches seeks
+    /// without a catch, so contain it here like `decode_next` does.
     pub fn seek(&mut self, position_ms: u64) -> AudioResult<u64> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.seek_inner(position_ms)
+        })) {
+            Ok(result) => result,
+            Err(_) => {
+                // Unwinding leaves the reader in an unknown state: end the stream so the
+                // worker finalizes this track instead of decoding from a broken reader.
+                self.eof = true;
+                Err(AudioError::Message(format!(
+                    "Decoder panicked while seeking '{}'",
+                    self.path
+                )))
+            }
+        }
+    }
+
+    fn seek_inner(&mut self, position_ms: u64) -> AudioResult<u64> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.test_panic_on_seek) {
+            panic!("test-injected seek panic");
+        }
         let secs = position_ms / 1000;
         let frac = (position_ms % 1000) as f64 / 1000.0;
         let time = Time::new(secs, frac);

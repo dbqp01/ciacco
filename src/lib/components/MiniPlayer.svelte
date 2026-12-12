@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onMount } from 'svelte';
     import {
         Disc3,
         Heart,
@@ -26,6 +27,30 @@
     let artworkUrl = $derived(resolveArtworkUrl(track?.artworkId));
     let tapX = $state('50%');
     let tapY = $state('50%');
+    let miniCoverEl = $state<HTMLButtonElement | null>(null);
+
+    onMount(() => {
+        // Enter flight: the mini cover arrives from the hero cover's last position.
+        const from = appStore.miniCoverOrigin;
+        appStore.miniCoverOrigin = null;
+        const el = miniCoverEl;
+        if (!from || !el || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const to = el.getBoundingClientRect();
+        if (to.width < 1 || from.width < 1) return;
+        const scale = from.width / to.width;
+        const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+        const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+        if (Math.abs(scale - 1) < 0.03 && Math.hypot(dx, dy) < 10) return;
+        el.animate(
+            [
+                {
+                    transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`,
+                },
+                { transform: 'translate3d(0, 0, 0) scale(1)' },
+            ],
+            { duration: 460, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        );
+    });
 
     // Captured once: a View Transition mount must not start the sheet entrance.
     const enterAnimates = !appStore.viewTransitionActive;
@@ -51,7 +76,7 @@
             class="mini-tool-btn"
             title="Salir del minirreproductor"
             aria-label="Salir del minirreproductor"
-            onclick={() => appStore.setMiniPlayerMode(false)}
+            onclick={() => appStore.leaveMiniPlayer()}
         >
             <Maximize2 size={14} />
             <span>Ampliar</span>
@@ -82,6 +107,7 @@
             {#key track.id}
                 <button
                     class="mini-cover"
+                    bind:this={miniCoverEl}
                     class:paused={!isPlaying}
                     class:dp-cover-crossfade={!appStore.viewTransitionActive}
                     style="--tap-x: {tapX}; --tap-y: {tapY};"

@@ -30,10 +30,25 @@
     let smoothPositionMs = $state(untrack(() => positionMs));
     let clockAnchorMs = untrack(() => positionMs);
     let clockAnchorAt = 0;
+    let pageHidden = $state(
+        typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
+    );
+
+    $effect(() => {
+        if (typeof document === 'undefined') return;
+        const onVis = () => {
+            pageHidden = document.visibilityState === 'hidden';
+        };
+        document.addEventListener('visibilitychange', onVis);
+        return () => document.removeEventListener('visibilitychange', onVis);
+    });
 
     $effect(() => {
         const playing = isPlaying;
-        if (!playing) {
+        const hidden = pageHidden;
+        // Plain or missing lyrics render no clock consumer: skip the 30 fps loop.
+        const synced = Boolean(lyrics?.isSynced && lyrics.lines.length > 0);
+        if (!playing || hidden || !synced) {
             clockAnchorMs = positionMs;
             clockAnchorAt = performance.now();
             smoothPositionMs = positionMs;
@@ -392,6 +407,7 @@
             {#each lyrics.lines as line, i (`${line.timeMs}-${i}`)}
                 {@const isActive = i === activeLineIndex}
                 {@const isPast = activeLineIndex >= 0 && i < activeLineIndex}
+                {@const isNear = !isActive && Math.abs(i - activeLineIndex) === 1}
                 {@const words = lineWords[i] ?? []}
                 <!-- The active line and its neighbours keep per-letter spans so a
                      line never changes its metrics when it becomes current. -->
@@ -401,7 +417,7 @@
                     class="lyric-line"
                     class:active={isActive}
                     class:past={isPast}
-                    style={isActive ? `--lyric-bass: ${bassEnergy.toFixed(3)}` : undefined}
+                    class:near={isNear}
                     aria-current={isActive ? 'true' : undefined}
                     dir="auto"
                     onclick={(event) => {
@@ -417,25 +433,33 @@
                 >
                     {#if words.length > 0}
                         {#each words as word, wi}
-                            {@const isCurrentWord = isActive && wi === activeWordIndex}
-                            <span
-                                class="word"
-                                class:word-past={isActive && wi < activeWordIndex}
-                                class:word-current={isCurrentWord}
-                                data-word-index={wi}
-                                data-word-ms={word.synthetic ? undefined : word.timeMs}
-                            ><span class="word-base"
-                                    >{#if detailed}{#each [...word.text] as char, ci (ci)}<span
-                                                class="char">{char}</span
-                                            >{/each}{:else}{word.text}{/if}</span
-                                ><span
-                                    class="word-lit"
-                                    aria-hidden="true"
-                                    style={isCurrentWord ? wordEdgeStyle() : undefined}
-                                    >{#if detailed}{#each [...word.text] as char, ci (ci)}<span
-                                                class="char">{char}</span
-                                            >{/each}{:else}{word.text}{/if}</span
-                                ></span>{wordGap(word.text, words[wi + 1]?.text ?? '')}
+                            {#if detailed}
+                                {@const isCurrentWord = isActive && wi === activeWordIndex}
+                                <span
+                                    class="word"
+                                    class:word-past={isActive && wi < activeWordIndex}
+                                    class:word-current={isCurrentWord}
+                                    data-word-index={wi}
+                                    data-word-ms={word.synthetic ? undefined : word.timeMs}
+                                ><span class="word-base"
+                                        >{#each [...word.text] as char, ci (ci)}<span
+                                                    class="char">{char}</span
+                                                >{/each}</span
+                                    ><span
+                                        class="word-lit"
+                                        aria-hidden="true"
+                                        style={isCurrentWord ? wordEdgeStyle() : undefined}
+                                        >{#each [...word.text] as char, ci (ci)}<span
+                                                    class="char">{char}</span
+                                                >{/each}</span
+                                    ></span>{wordGap(word.text, words[wi + 1]?.text ?? '')}
+                            {:else}
+                                <span
+                                    class="word word-simple"
+                                    data-word-index={wi}
+                                    data-word-ms={word.synthetic ? undefined : word.timeMs}
+                                >{word.text}</span>{wordGap(word.text, words[wi + 1]?.text ?? '')}
+                            {/if}
                         {/each}
                     {:else}
                         {line.text || '♪'}
@@ -534,21 +558,38 @@
         letter-spacing: -0.02em;
         color: var(--text-primary);
         padding: 4px 0;
-        opacity: 0.44;
-        transition: opacity 260ms ease;
+        opacity: 0.38;
+        transform-origin: left center;
+        transform: scale(1);
+        transition:
+            opacity 360ms cubic-bezier(0.22, 1, 0.36, 1),
+            transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .lyric-line:dir(rtl) {
+        transform-origin: right center;
+    }
+
+    .lyric-line.near {
+        opacity: 0.56;
     }
 
     .lyric-line:hover {
-        opacity: 0.68;
+        opacity: 0.78;
     }
 
     .lyric-line.past {
         opacity: 0.3;
     }
 
+    .lyric-line.past.near {
+        opacity: 0.44;
+    }
+
     .lyric-line.active {
-        opacity: calc(0.97 + var(--lyric-bass, 0) * 0.03);
+        opacity: 1;
         color: var(--text-primary);
+        transform: scale(1.015);
     }
 
     .word {
@@ -607,6 +648,10 @@
         mask-image: none;
     }
 
+    .lyric-line.past .word-simple {
+        color: var(--text-primary);
+    }
+
     .lyric-line:dir(rtl) .word-lit {
         -webkit-mask-image: linear-gradient(
             270deg,
@@ -640,9 +685,24 @@
 
     .unsynced-viewport {
         flex: 1;
+        min-height: 0;
         overflow-y: auto;
-        padding: 16px 24px 36px;
+        padding: 20px 24px 40px;
         animation: lyrics-stage-in 300ms var(--ease-out-quart) both;
+        -webkit-mask-image: linear-gradient(
+            to bottom,
+            transparent 0,
+            #000000 20px,
+            #000000 84%,
+            transparent 100%
+        );
+        mask-image: linear-gradient(
+            to bottom,
+            transparent 0,
+            #000000 20px,
+            #000000 84%,
+            transparent 100%
+        );
     }
 
     @keyframes lyrics-stage-in {

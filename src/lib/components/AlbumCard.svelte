@@ -14,8 +14,11 @@
         subtitle?: string;
         coverRounded?: 'none' | 'sm' | 'md' | 'lg';
         coverShadow?: 'none' | 'sm' | 'lg';
-        /** Single click / Enter: select or open the detail. The play button stops propagation. */
-        onopen: (album: Album) => void;
+        /**
+         * Single click / Enter: select or open the detail. The play button stops
+         * propagation. Receives the cover rect so the target view can fly it in.
+         */
+        onopen: (album: Album, coverRect?: DOMRect) => void;
     }
 
     let {
@@ -36,6 +39,11 @@
     let albumPlaying = $derived(
         isCurrentAlbum && appStore.playback.isPlaying && !appStore.playback.isPaused,
     );
+
+    function open(e: Event) {
+        const cover = (e.currentTarget as HTMLElement | null)?.querySelector('.cover');
+        onopen(album, cover ? cover.getBoundingClientRect() : undefined);
+    }
 </script>
 
 <div
@@ -45,13 +53,13 @@
     role="button"
     tabindex="0"
     aria-pressed={selected}
-    onclick={() => onopen(album)}
+    onclick={open}
     ondblclick={() => appStore.playAlbum(album)}
     onkeydown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            onopen(album);
+            open(e);
         }
     }}
 >
@@ -89,20 +97,55 @@
         display: flex;
         flex-direction: column;
         gap: 6px;
-        padding: 6px;
+        padding: 7px;
         border-radius: var(--radius-md);
         background: transparent;
         cursor: pointer;
         content-visibility: auto;
         contain-intrinsic-size: auto 196px;
         transition:
-            transform var(--dur-med) var(--ease-out-quart),
+            transform 240ms var(--ease-out-quart),
             background-color var(--dur-fast) var(--ease-out-quart);
     }
 
-    .album-card:hover {
-        background: var(--bg-hover);
-        transform: translateY(-2px);
+    /* Specular glass rim fades in via opacity only (never animate box-shadow). */
+    .album-card::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        pointer-events: none;
+        box-shadow:
+            inset 0 1px 0 color-mix(in srgb, var(--text-primary) 14%, transparent),
+            inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 8%, transparent);
+        opacity: 0;
+        transition: opacity var(--dur-fast) var(--ease-out-quart);
+    }
+
+    :global(:root[data-theme='light']) .album-card::before {
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.78),
+            inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 9%, transparent);
+    }
+
+    @media (hover: hover) {
+        .album-card:hover {
+            background: color-mix(in oklab, var(--bg-elevated) 54%, transparent);
+            transform: translate3d(0, -4px, 0);
+        }
+
+        :global(:root[data-theme='light']) .album-card:hover {
+            background: color-mix(in oklab, var(--bg-elevated) 82%, transparent);
+        }
+
+        .album-card:hover::before {
+            opacity: 1;
+        }
+
+        .album-card:hover .cover :global(.cover-art img),
+        .album-card:hover .cover :global(.cover-art .placeholder) {
+            transform: scale(1.035);
+        }
     }
 
     /* Selection ring fades with the tint instead of snapping; geometry static. */
@@ -125,15 +168,22 @@
         background: var(--accent-soft);
     }
 
-    /* div[role=button] misses the global button:active scale; dip in place. */
+    /* div[role=button] misses the global button:active scale; tactile dip in place. */
     .album-card:active {
-        transform: translateY(0) scale(0.985);
+        transform: translate3d(0, 0, 0) scale(0.97);
         transition-duration: var(--dur-fast);
     }
 
     .cover {
         position: relative;
         width: 100%;
+    }
+
+    .cover :global(.cover-art img),
+    .cover :global(.cover-art .placeholder) {
+        transition:
+            transform 320ms var(--ease-out-quart),
+            opacity 200ms var(--ease-out-quart);
     }
 
     .play {
@@ -148,19 +198,37 @@
         display: grid;
         place-items: center;
         box-shadow: var(--shadow-sm);
-        opacity: 0;
-        transform: translateY(4px) scale(0.9);
         transition:
             opacity 160ms var(--ease-out-quart),
-            transform 220ms var(--ease-spring),
+            transform 240ms var(--ease-spring),
             background-color var(--dur-fast) var(--ease-out-quart);
     }
 
-    /* Pointer devices reveal it; touch keeps it at rest below. */
-    .album-card:hover .play,
-    .album-card:focus-within .play {
-        opacity: 1;
-        transform: none;
+    .play :global(svg) {
+        transition: transform 200ms var(--ease-spring);
+    }
+
+    /* Pointer devices reveal it with a spring pop-in; touch keeps it at rest below. */
+    @media (hover: hover) {
+        .play {
+            opacity: 0;
+            transform: translate3d(0, 6px, 0) scale(0.86);
+        }
+
+        .album-card:hover .play,
+        .album-card:focus-within .play {
+            opacity: 1;
+            transform: translate3d(0, 0, 0) scale(1);
+        }
+
+        .play:hover {
+            background: var(--accent-color-hover);
+            transform: translate3d(0, 0, 0) scale(1.08);
+        }
+
+        .play:hover :global(svg) {
+            transform: translate3d(1px, 0, 0) scale(1.06);
+        }
     }
 
     .now-badge {
@@ -175,16 +243,18 @@
         background: color-mix(in srgb, var(--bg-primary) 72%, transparent);
         border: 1px solid color-mix(in srgb, var(--text-primary) 14%, transparent);
         backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
         /* No entrance: cards remount while scrolling a virtualized grid. */
     }
 
-    .play:hover {
-        background: var(--accent-color-hover);
-        transform: scale(1.06);
+    :global(:root[data-lite='true']) .now-badge {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: color-mix(in srgb, var(--bg-primary) 90%, transparent);
     }
 
     .play:active {
-        transform: scale(0.94);
+        transform: scale(0.92);
     }
 
     .title {
@@ -231,13 +301,20 @@
 
     @media (prefers-reduced-motion: reduce) {
         .album-card,
-        .play {
+        .album-card::before,
+        .cover :global(.cover-art img),
+        .cover :global(.cover-art .placeholder),
+        .play,
+        .play :global(svg) {
             transition: none;
         }
 
         .album-card:hover,
         .album-card:active,
+        .album-card:hover .cover :global(.cover-art img),
+        .album-card:hover .cover :global(.cover-art .placeholder),
         .play:hover,
+        .play:hover :global(svg),
         .play:active {
             transform: none;
         }

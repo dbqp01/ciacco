@@ -853,9 +853,13 @@ impl Database {
             let mut find_track = tx.prepare(
                 "SELECT TrackID, COALESCE(Path, ''), COALESCE(SafePath, '') FROM Track WHERE SafePath = ?1 LIMIT 1",
             )?;
+            // Merge, never overwrite: plays, skips and ratings earned on the phone
+            // must survive a sync from the PC (and vice versa).
             let mut update_track = tx.prepare(
                 "UPDATE Track
-                 SET Rating = ?1, NewRating = ?2, Love = ?3, PlayCount = ?4, SkipCount = ?5, DateLastPlayed = ?6
+                 SET Rating = MAX(Rating, ?1), NewRating = MAX(NewRating, ?2), Love = MAX(Love, ?3),
+                     PlayCount = MAX(PlayCount, ?4), SkipCount = MAX(SkipCount, ?5),
+                     DateLastPlayed = MAX(DateLastPlayed, ?6)
                  WHERE TrackID = ?7",
             )?;
             let mut find_stat = tx.prepare(
@@ -863,7 +867,9 @@ impl Database {
             )?;
             let mut update_stat = tx.prepare(
                 "UPDATE TrackStatistic
-                 SET Rating = ?1, NewRating = ?2, Love = ?3, PlayCount = ?4, SkipCount = ?5, DateLastPlayed = ?6
+                 SET Rating = MAX(Rating, ?1), NewRating = MAX(NewRating, ?2), Love = MAX(Love, ?3),
+                     PlayCount = MAX(PlayCount, ?4), SkipCount = MAX(SkipCount, ?5),
+                     DateLastPlayed = MAX(DateLastPlayed, ?6)
                  WHERE TrackStatisticID = ?7",
             )?;
             let mut insert_stat = tx.prepare(

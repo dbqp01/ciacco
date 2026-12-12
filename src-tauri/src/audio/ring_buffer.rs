@@ -5,13 +5,17 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
+/// Isolates producer/consumer cursors on separate cache lines to avoid SPSC false sharing.
+#[repr(align(64))]
+struct CachePadded<T>(T);
+
 /// Single-Producer Single-Consumer (SPSC) lock-free ring buffer for interleaved `f32` PCM samples.
 pub struct PcmRingBuffer {
     buf: Box<[AtomicU32]>,
     capacity: usize,
     mask: usize,
-    read_pos: AtomicUsize,
-    write_pos: AtomicUsize,
+    read_pos: CachePadded<AtomicUsize>,
+    write_pos: CachePadded<AtomicUsize>,
     flush_pending: AtomicBool,
     flush_target: AtomicUsize,
 }
@@ -28,8 +32,8 @@ impl PcmRingBuffer {
             buf,
             capacity: cap,
             mask: cap - 1,
-            read_pos: AtomicUsize::new(0),
-            write_pos: AtomicUsize::new(0),
+            read_pos: CachePadded(AtomicUsize::new(0)),
+            write_pos: CachePadded(AtomicUsize::new(0)),
             flush_pending: AtomicBool::new(false),
             flush_target: AtomicUsize::new(0),
         }
@@ -37,8 +41,8 @@ impl PcmRingBuffer {
 
     /// Number of samples currently available to read.
     pub fn available_read(&self) -> usize {
-        let write = self.write_pos.load(Ordering::Acquire);
-        let read = self.read_pos.load(Ordering::Acquire);
+        let write = self.write_pos.0.load(Ordering::Acquire);
+        let read = self.read_pos.0.load(Ordering::Acquire);
         write.wrapping_sub(read)
     }
 
@@ -52,8 +56,8 @@ impl PcmRingBuffer {
     /// multiple of the channel count.
     pub fn push_slice(&self, samples: &[f32], channels: usize) -> usize {
         let ch = channels.max(1);
-        let write = self.write_pos.load(Ordering::Relaxed);
-        let read = self.read_pos.load(Ordering::Acquire);
+        let write = self.write_pos.0.load(Ordering::Relaxed);
+        let read = self.read_pos.0.load(Ordering::Acquire);
         let used = write.wrapping_sub(read);
         let free = self.capacity.saturating_sub(used);
         let to_write = samples.len().min(free) / ch * ch;
@@ -64,6 +68,7 @@ impl PcmRingBuffer {
         }
 
         self.write_pos
+            .0
             .store(write.wrapping_add(to_write), Ordering::Release);
         to_write
     }
@@ -72,14 +77,14 @@ impl PcmRingBuffer {
     /// Never allocates, never locks.
     pub fn pop_slice(&self, out: &mut [f32], channels: usize) -> usize {
         let ch = channels.max(1);
-        let mut read = self.read_pos.load(Ordering::Relaxed);
+        let mut read = self.read_pos.0.load(Ordering::Relaxed);
 
         if self.flush_pending.swap(false, Ordering::AcqRel) {
             read = self.flush_target.load(Ordering::Acquire);
-            self.read_pos.store(read, Ordering::Release);
+            self.read_pos.0.store(read, Ordering::Release);
         }
 
-        let write = self.write_pos.load(Ordering::Acquire);
+        let write = self.write_pos.0.load(Ordering::Acquire);
         let available = write.wrapping_sub(read);
         let to_read = out.len().min(available) / ch * ch;
 
@@ -89,6 +94,7 @@ impl PcmRingBuffer {
         }
 
         self.read_pos
+            .0
             .store(read.wrapping_add(to_read), Ordering::Release);
         to_read
     }
@@ -100,8 +106,8 @@ impl PcmRingBuffer {
         if !factor.is_finite() || (factor - 1.0).abs() <= f32::EPSILON {
             return;
         }
-        let read = self.read_pos.load(Ordering::Acquire);
-        let write = self.write_pos.load(Ordering::Acquire);
+        let read = self.read_pos.0.load(Ordering::Acquire);
+        let write = self.write_pos.0.load(Ordering::Acquire);
         let len = write.wrapping_sub(read);
         for i in 0..len {
             let idx = read.wrapping_add(i) & self.mask;
@@ -113,13 +119,13 @@ impl PcmRingBuffer {
     /// Requests the consumer to discard all currently buffered samples up to the current write cursor.
     /// If `consumer_active` is false (no output stream running), clears immediately.
     pub fn request_flush(&self, consumer_active: bool) {
-        let write = self.write_pos.load(Ordering::Acquire);
+        let write = self.write_pos.0.load(Ordering::Acquire);
         if consumer_active {
             self.flush_target.store(write, Ordering::Release);
             self.flush_pending.store(true, Ordering::Release);
         } else {
             self.flush_pending.store(false, Ordering::Release);
-            self.read_pos.store(write, Ordering::Release);
+            self.read_pos.0.store(write, Ordering::Release);
         }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "dafhi"
-version = "4.0.2"
+version = "4.5.0"
 description = "Ciacco audio player (Tauri 2 + Rust + Svelte 5)"
 authors = ["dbqp01"]
 license = "MIT"
@@ -26,6 +26,7 @@ sha2 = "0.10"
 getrandom = "0.3"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 mdns-sd = "0.22"
+if-addrs = "0.15"
 rusqlite = { version = "0.32", features = ["bundled"] }
 lofty = "0.22"
 symphonia = { version = "0.5", features = ["all"] }
@@ -46,8 +47,10 @@ souvlaki = "0.8"
 discord-rich-presence = "1.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "directml"] }
+rustfft = "6"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -57,3 +60,9 @@ ndk-context = "0.1"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

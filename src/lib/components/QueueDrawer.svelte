@@ -157,14 +157,14 @@
         class="queue-drawer"
         role={isMobileDrawer ? 'dialog' : undefined}
         aria-modal={isMobileDrawer ? 'true' : undefined}
-        aria-label="Cola de reproducción"
+        aria-label="A continuación"
         tabindex="-1"
         transition:fly={drawerMotion()}
         onkeydown={handleDrawerKeydown}
     >
         <div class="drawer-header">
             <div>
-                <h3>Cola</h3>
+                <h3>A continuación</h3>
                 <span class="sub tabular-num">
                     {appStore.playback.queue.length} {appStore.playback.queue.length === 1 ? 'canción' : 'canciones'}
                 </span>
@@ -173,7 +173,7 @@
                 {#if appStore.playback.queue.length > 0}
                     <button
                         class="text-btn"
-                        title="Guardar cola como lista"
+                        title="Guardar como lista"
                         onclick={() => {
                             savingPlaylist = !savingPlaylist;
                         }}
@@ -185,7 +185,7 @@
                 {#if appStore.playback.queue.length > 1}
                     <button
                         class="text-btn"
-                        title="Vaciar lo que sigue en la cola"
+                        title="Vaciar lo que sigue"
                         onclick={() => appStore.clearQueue()}
                     >
                         <Trash2 size={13} />
@@ -194,7 +194,7 @@
                 {/if}
                 <button
                     class="icon-btn"
-                    aria-label="Cerrar cola"
+                    aria-label="Cerrar A continuación"
                     onclick={() => {
                         appStore.queueDrawerOpen = false;
                     }}
@@ -219,7 +219,7 @@
 
         <div bind:this={listEl} class="queue-list">
             {#if appStore.playback.queue.length === 0}
-                <div class="empty">La cola está vacía. Reproduce cualquier canción o álbum para llenarla.</div>
+                <div class="empty">No hay nada a continuación. Reproduce cualquier canción o álbum para llenarla.</div>
             {:else}
                 <div class="virtual-inner" role="list" style="height: {$virtualizer.getTotalSize()}px;">
                 {#each $virtualizer.getVirtualItems() as row (row.key)}
@@ -323,6 +323,14 @@
         overflow: hidden;
         z-index: 25;
         box-shadow: var(--shadow-lg);
+    }
+
+    /* Desktop: the panel reaches the top edge, but its header clears the floating
+       window controls that now sit over the content. */
+    @media (min-width: 769px) {
+        .queue-drawer {
+            padding-top: var(--chrome-top);
+        }
     }
 
     .drawer-header {

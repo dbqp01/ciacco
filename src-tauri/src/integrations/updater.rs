@@ -10,6 +10,8 @@ use std::cmp::Ordering;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::OnceLock;
 use std::time::Duration;
+#[cfg(target_os = "android")]
+use std::time::Instant;
 
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -27,7 +29,9 @@ const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
 #[cfg(target_os = "android")]
 const MAX_APK_BYTES: u64 = 512 * 1024 * 1024;
 #[cfg(target_os = "android")]
-const PROGRESS_EMIT_STEP_BYTES: u64 = 64 * 1024;
+/// APK progress cadence: a per-chunk emit floods the WebView with hundreds of IPC
+/// events per second at phone download speeds.
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(250);
 
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
@@ -645,7 +649,7 @@ async fn install_android_update(app: &AppHandle) -> Result<String, String> {
             .map_err(|e| format!("Failed to create temp APK file: {e}"))?;
         let mut writer = BufWriter::new(file);
         let mut downloaded: u64 = 0;
-        let mut last_emitted: u64 = 0;
+        let mut last_emit = Instant::now();
 
         while let Some(chunk) = resp
             .chunk()
@@ -660,10 +664,10 @@ async fn install_android_update(app: &AppHandle) -> Result<String, String> {
                 .write_all(&chunk)
                 .map_err(|e| format!("Failed to write APK data: {e}"))?;
 
-            if downloaded.saturating_sub(last_emitted) >= PROGRESS_EMIT_STEP_BYTES
+            if last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL
                 || total.is_some_and(|t| downloaded >= t)
             {
-                last_emitted = downloaded;
+                last_emit = Instant::now();
                 emit_progress(app, downloaded, total);
             }
         }

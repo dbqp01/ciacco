@@ -314,12 +314,16 @@ pub struct TenBandEq {
     coeffs: [BiquadCoeffs; EQ_BAND_COUNT],
     states: [[BiquadState; EQ_BAND_COUNT]; MAX_CHANNELS],
     all_flat: bool,
+    active_bands: [usize; EQ_BAND_COUNT],
+    active_band_count: usize,
     auto_enabled: bool,
     auto_filter_count: usize,
     auto_filters: [ParametricFilter; MAX_AUTOEQ_FILTERS],
     auto_coeffs: [BiquadCoeffs; MAX_AUTOEQ_FILTERS],
     auto_states: [[BiquadState; MAX_AUTOEQ_FILTERS]; MAX_CHANNELS],
     auto_all_flat: bool,
+    active_auto: [usize; MAX_AUTOEQ_FILTERS],
+    active_auto_count: usize,
     bass_gain_db: f32,
     bass_frequency_hz: f32,
     bass_coeff: BiquadCoeffs,
@@ -330,6 +334,8 @@ pub struct TenBandEq {
     left_gain: f32,
     right_gain: f32,
     loudness_enabled: bool,
+    loudness_last_volume: f32,
+    loudness_settled: bool,
     loudness_low_db: f32,
     loudness_high_db: f32,
     loudness_low_coeff: BiquadCoeffs,
@@ -347,12 +353,16 @@ impl TenBandEq {
             coeffs: [BiquadCoeffs::IDENTITY; EQ_BAND_COUNT],
             states: [[BiquadState::default(); EQ_BAND_COUNT]; MAX_CHANNELS],
             all_flat: true,
+            active_bands: [0; EQ_BAND_COUNT],
+            active_band_count: 0,
             auto_enabled: false,
             auto_filter_count: 0,
             auto_filters: std::array::from_fn(|_| ParametricFilter::default()),
             auto_coeffs: [BiquadCoeffs::IDENTITY; MAX_AUTOEQ_FILTERS],
             auto_states: [[BiquadState::default(); MAX_AUTOEQ_FILTERS]; MAX_CHANNELS],
             auto_all_flat: true,
+            active_auto: [0; MAX_AUTOEQ_FILTERS],
+            active_auto_count: 0,
             bass_gain_db: 0.0,
             bass_frequency_hz: BASS_DEFAULT_FREQ_HZ,
             bass_coeff: BiquadCoeffs::IDENTITY,
@@ -363,6 +373,8 @@ impl TenBandEq {
             left_gain: 1.0,
             right_gain: 1.0,
             loudness_enabled: false,
+            loudness_last_volume: f32::NAN,
+            loudness_settled: false,
             loudness_low_db: 0.0,
             loudness_high_db: 0.0,
             loudness_low_coeff: BiquadCoeffs::IDENTITY,
@@ -483,6 +495,7 @@ impl TenBandEq {
             return;
         }
         self.loudness_enabled = enabled;
+        self.loudness_settled = false;
         // Disabling fades out in `set_loudness_volume`; only a cold start needs
         // clean delay lines.
         if enabled && self.loudness_low_db < 1e-4 && self.loudness_high_db < 1e-4 {
@@ -494,6 +507,10 @@ impl TenBandEq {
     /// disabled, so toggling fades instead of jumping). Called once per
     /// callback; the per-call step limits the fade to a few hundred ms.
     pub fn set_loudness_volume(&mut self, volume: f32) {
+        if self.loudness_settled && self.loudness_last_volume.to_bits() == volume.to_bits() {
+            return;
+        }
+        self.loudness_last_volume = volume;
         let (target_low, target_high) = if self.loudness_enabled {
             loudness_shelf_gains(volume)
         } else {
@@ -527,6 +544,8 @@ impl TenBandEq {
                 self.loudness_high_states = [BiquadState::default(); MAX_CHANNELS];
             }
         }
+        self.loudness_settled = (self.loudness_low_db - target_low).abs() <= 1e-4
+            && (self.loudness_high_db - target_high).abs() <= 1e-4;
     }
 
     pub fn reset(&mut self) {
@@ -558,31 +577,35 @@ impl TenBandEq {
     }
 
     fn recompute_coeffs(&mut self) {
-        let mut all_flat = true;
+        let mut count = 0;
         for (i, coeff) in self.coeffs.iter_mut().enumerate() {
             let c =
                 BiquadCoeffs::peaking(EQ_FREQUENCIES[i], self.sample_rate, EQ_Q, self.bands_db[i]);
             if !c.bypass {
-                all_flat = false;
+                self.active_bands[count] = i;
+                count += 1;
             }
             *coeff = c;
         }
-        self.all_flat = all_flat;
+        self.active_band_count = count;
+        self.all_flat = count == 0;
     }
 
     fn recompute_auto_coeffs(&mut self) {
-        let mut all_flat = true;
+        let mut count = 0;
         for i in 0..self.auto_filter_count {
             let c = BiquadCoeffs::for_filter(&self.auto_filters[i], self.sample_rate);
             if !c.bypass {
-                all_flat = false;
+                self.active_auto[count] = i;
+                count += 1;
             }
             self.auto_coeffs[i] = c;
         }
         for c in self.auto_coeffs[self.auto_filter_count..].iter_mut() {
             *c = BiquadCoeffs::IDENTITY;
         }
-        self.auto_all_flat = all_flat;
+        self.active_auto_count = count;
+        self.auto_all_flat = count == 0;
     }
 
     /// Processes an interleaved `f32` buffer in-place with zero heap allocations,
@@ -633,24 +656,17 @@ impl TenBandEq {
                     x = 0.0;
                 }
                 if manual_active {
-                    for band in 0..EQ_BAND_COUNT {
-                        let coeff = self.coeffs[band];
-                        if !coeff.bypass {
-                            x = self.states[c][band].process(x, &coeff);
-                        }
+                    for &band in &self.active_bands[..self.active_band_count] {
+                        x = self.states[c][band].process(x, &self.coeffs[band]);
                     }
                 }
                 if auto_active {
-                    for i in 0..self.auto_filter_count {
-                        let coeff = self.auto_coeffs[i];
-                        if !coeff.bypass {
-                            x = self.auto_states[c][i].process(x, &coeff);
-                        }
+                    for &i in &self.active_auto[..self.active_auto_count] {
+                        x = self.auto_states[c][i].process(x, &self.auto_coeffs[i]);
                     }
                 }
                 if bass_active {
-                    let coeff = self.bass_coeff;
-                    x = self.bass_states[c].process(x, &coeff);
+                    x = self.bass_states[c].process(x, &self.bass_coeff);
                 }
                 if preamp_active {
                     x *= self.preamp_linear;
@@ -663,13 +679,11 @@ impl TenBandEq {
                     };
                 }
                 if loudness_active {
-                    let low = self.loudness_low_coeff;
-                    if !low.bypass {
-                        x = self.loudness_low_states[c].process(x, &low);
+                    if !self.loudness_low_coeff.bypass {
+                        x = self.loudness_low_states[c].process(x, &self.loudness_low_coeff);
                     }
-                    let high = self.loudness_high_coeff;
-                    if !high.bypass {
-                        x = self.loudness_high_states[c].process(x, &high);
+                    if !self.loudness_high_coeff.bypass {
+                        x = self.loudness_high_states[c].process(x, &self.loudness_high_coeff);
                     }
                 }
                 samples[base + c] = if limit { soft_clip(x) } else { x as f32 };

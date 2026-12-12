@@ -7,7 +7,7 @@ pub mod sync;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "android"))]
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(not(target_os = "android"))]
 use tauri::{
@@ -63,6 +63,10 @@ fn queue_open_files(app: &tauri::AppHandle, paths: Vec<String>) {
 /// Emits a `"media-control-action"` event to the Svelte frontend so queue, UI,
 /// and native OS / Android media session controls stay in sync.
 pub fn emit_media_control_action(action: &str) {
+    #[cfg(target_os = "windows")]
+    if let Some(app) = APP_HANDLE.get() {
+        resume_webview_for_action(app);
+    }
     if let Some(handle) = APP_HANDLE.get() {
         let _ = handle.emit("media-control-action", action);
     }
@@ -105,17 +109,17 @@ use crate::integrations::Integrations;
 #[cfg(target_os = "windows")]
 use crate::models::LyricsSource;
 use crate::models::{
-    AppSettings, ArtistInfo, AutoEqModel, AutoEqProfile, CustomPlaylist, DirectoryEntry,
-    DirectoryListing, EqSettings, Folder, LibrarySnapshot, LocalAlignStatus, LocalSyncPlan,
-    LyricsLine, LyricsResult, PlaybackProgress, PlaybackState, Playlist, SyncProfile, SyncResult,
-    SyncServerInfo, Track,
+    AccentPalette, AppSettings, ArtistInfo, AutoEqModel, AutoEqProfile, CustomPlaylist,
+    DirectoryEntry, DirectoryListing, EqSettings, Folder, LibrarySnapshot, LocalAlignStatus,
+    LocalSyncPlan, LyricsLine, LyricsResult, PlaybackProgress, PlaybackState, Playlist,
+    SyncNowPlaying, SyncProfile, SyncResult, SyncServerInfo, Track,
 };
 use crate::sync::SyncManager;
 
 pub struct AppState {
     pub db: Database,
     pub indexer: Indexer,
-    pub audio: AudioEngine,
+    pub audio: Arc<AudioEngine>,
     pub integrations: Integrations,
     pub settings: Mutex<AppSettings>,
     pub sync: SyncManager,
@@ -343,6 +347,21 @@ fn pause_playback(state: State<'_, AppState>) -> Result<PlaybackState, String> {
     state.audio.pause().map_err(|e| e.to_string())
 }
 
+/// After a restart the frontend restores the last session paused; publishing it
+/// to OS media controls lets media keys reach the app before audio is opened.
+#[tauri::command(async)]
+fn set_restored_track(
+    state: State<'_, AppState>,
+    track: Track,
+    position_ms: u64,
+) -> Result<(), String> {
+    ensure_library_path(&state, &track.path)?;
+    state
+        .audio
+        .set_restored_track(track, position_ms)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 fn resume_playback(state: State<'_, AppState>) -> Result<PlaybackState, String> {
     state.audio.resume().map_err(|e| e.to_string())
@@ -398,6 +417,20 @@ fn get_playback_state(state: State<'_, AppState>) -> Result<PlaybackState, Strin
 #[tauri::command(async)]
 fn get_playback_progress(state: State<'_, AppState>) -> Result<PlaybackProgress, String> {
     state.audio.get_progress().map_err(|e| e.to_string())
+}
+
+/// The renderer stops polling the level meters while hidden; mirror that on the audio
+/// thread too (Android has no desktop window event reporting backgrounding).
+#[tauri::command]
+fn set_audio_meter_enabled(window: tauri::Window, state: State<'_, AppState>, enabled: bool) {
+    // A media/tray action resumes the WebView (page back to "visible") while its window
+    // stays hidden; the window state is authoritative.
+    #[cfg(target_os = "windows")]
+    let enabled =
+        enabled && window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+    #[cfg(not(target_os = "windows"))]
+    let _ = &window;
+    state.audio.set_meter_enabled(enabled);
 }
 
 #[tauri::command]
@@ -468,17 +501,29 @@ async fn get_lyrics(
 /// Downloads/installs the on-device engines the plan needs and reports their
 /// state. No Python or external tools: the app fetches the verified runtimes.
 #[tauri::command]
-fn local_align_status(plan: LocalSyncPlan) -> Result<LocalAlignStatus, String> {
+fn local_align_status(
+    state: State<'_, AppState>,
+    plan: LocalSyncPlan,
+) -> Result<LocalAlignStatus, String> {
     #[cfg(target_os = "windows")]
     {
+        let selected_model = state
+            .db
+            .load_settings()
+            .map(|settings| settings.whisper_model_id)
+            .unwrap_or_default();
         let app_data =
             app_data_dir_cached().ok_or("App data directory is not available".to_string())?;
-        Ok(crate::integrations::local_align::status(app_data, plan))
+        Ok(crate::integrations::local_align::status(
+            app_data,
+            plan,
+            &selected_model,
+        ))
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = plan;
+        let _ = (state, plan);
         Ok(LocalAlignStatus {
             supported: false,
             state: "unavailable".to_string(),
@@ -488,17 +533,25 @@ fn local_align_status(plan: LocalSyncPlan) -> Result<LocalAlignStatus, String> {
 }
 
 #[tauri::command]
-async fn prepare_local_align(plan: LocalSyncPlan) -> Result<LocalAlignStatus, String> {
+async fn prepare_local_align(
+    state: State<'_, AppState>,
+    plan: LocalSyncPlan,
+) -> Result<LocalAlignStatus, String> {
     #[cfg(target_os = "windows")]
     {
+        let selected_model = state
+            .db
+            .load_settings()
+            .map(|settings| settings.whisper_model_id)
+            .unwrap_or_default();
         let app_data =
             app_data_dir_cached().ok_or("App data directory is not available".to_string())?;
-        crate::integrations::local_align::prepare_runtime(app_data, plan).await
+        crate::integrations::local_align::prepare_runtime(app_data, plan, &selected_model).await
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = plan;
+        let _ = (state, plan);
         Err("El motor de letras local solo está disponible en Windows por ahora".to_string())
     }
 }
@@ -527,6 +580,7 @@ async fn remove_local_align_model() -> Result<LocalAlignStatus, String> {
 /// Runs one engine end to end: download what it needs, then align off the
 /// async runtime. Auto never reaches here (the command picks the tier).
 #[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
 async fn run_local_plan(
     app_data: &Path,
     track: &Track,
@@ -534,13 +588,20 @@ async fn run_local_plan(
     timed_lines: &[LyricsLine],
     root: &Path,
     plan: LocalSyncPlan,
+    selected_model: &str,
     repair: bool,
 ) -> Result<crate::integrations::local_align::AlignOutput, String> {
-    // Whisper only writes the lyric when none exists (Turbo turbo, Studio
-    // large-v3). An existing LRC is aligned by wav2vec2 alone, at every level.
-    let wants_whisper = plan != LocalSyncPlan::Lite && reference.trim().is_empty();
+    // Whisper writes the lyric when none exists. With a reference, it adds a
+    // timing pass when the plan's engine is already installed, so an existing
+    // lyric never triggers a surprise download.
+    let wants_whisper = plan != LocalSyncPlan::Lite
+        && (reference.trim().is_empty()
+            || crate::integrations::local_align::whisper_available(app_data, plan, selected_model));
     let whisper = if wants_whisper {
-        Some(crate::integrations::local_align::ensure_whisper(app_data, plan).await?)
+        Some(
+            crate::integrations::local_align::ensure_whisper(app_data, plan, selected_model)
+                .await?,
+        )
     } else {
         None
     };
@@ -548,6 +609,11 @@ async fn run_local_plan(
     let reference = reference.to_string();
     let timed_lines = timed_lines.to_vec();
     let root = root.to_path_buf();
+    let model_file = crate::integrations::local_align::effective_model_file_for_plan(
+        plan,
+        selected_model,
+        whisper.as_deref(),
+    );
     tokio::task::spawn_blocking(move || {
         crate::integrations::local_align::align_track(
             &track,
@@ -555,6 +621,7 @@ async fn run_local_plan(
             &timed_lines,
             &root,
             whisper.as_deref(),
+            &model_file,
             plan,
             repair,
         )
@@ -566,9 +633,10 @@ async fn run_local_plan(
 /// Adds word-level timings with the on-device models and returns the same
 /// enhanced-LRC shape as `get_lyrics`, saving a sidecar unless the user owns one.
 /// Plans `basic`/`auto` can also create the lyric (Whisper) when `lyrics_text`
-/// is empty. With a reference, every level just runs wav2vec2; Auto uses Lite.
-/// Without one, Auto goes straight to Studio when the GPU supports it and
-/// falls back to Turbo.
+/// is empty. With a reference, Lite runs wav2vec2 alone; Turbo/Studio add a
+/// Whisper timing pass when their engine is already installed. Without one,
+/// Auto goes straight to Studio when the GPU supports it and falls back to
+/// Turbo.
 #[tauri::command]
 async fn align_lyrics_local(
     state: State<'_, AppState>,
@@ -583,6 +651,11 @@ async fn align_lyrics_local(
 
     #[cfg(target_os = "windows")]
     {
+        let selected_model = state
+            .db
+            .load_settings()
+            .map(|settings| settings.whisper_model_id)
+            .unwrap_or_default();
         let app_data =
             app_data_dir_cached().ok_or("App data directory is not available".to_string())?;
         let _analysis = crate::integrations::local_align::begin_analysis();
@@ -602,6 +675,7 @@ async fn align_lyrics_local(
                     &[],
                     &root,
                     LocalSyncPlan::Medium,
+                    &selected_model,
                     true,
                 )
                 .await
@@ -616,25 +690,39 @@ async fn align_lyrics_local(
                             &[],
                             &root,
                             LocalSyncPlan::Basic,
+                            &selected_model,
                             true,
                         )
                         .await?,
                     ),
                 }
             } else {
-                // Existing LRC: every level uses the same wav2vec2 aligner, so
-                // Smart runs it once and never loads Whisper.
+                // Existing LRC: Smart uses the installed Whisper engine for its
+                // timing pass when there is one, because the CTC aligner can
+                // skip quiet line openings. Without one it stays on wav2vec2,
+                // so Smart never downloads a model just to re-time a lyric.
+                let align_plan = [LocalSyncPlan::Medium, LocalSyncPlan::Basic]
+                    .into_iter()
+                    .find(|candidate| {
+                        crate::integrations::local_align::whisper_available(
+                            app_data,
+                            *candidate,
+                            &selected_model,
+                        )
+                    })
+                    .unwrap_or(LocalSyncPlan::Lite);
                 let output = run_local_plan(
                     app_data,
                     &track,
                     &lyrics_text,
                     &lyrics_lines,
                     &root,
-                    LocalSyncPlan::Lite,
+                    align_plan,
+                    &selected_model,
                     true,
                 )
                 .await?;
-                (LocalSyncPlan::Lite, output)
+                (align_plan, output)
             }
         } else {
             (
@@ -646,6 +734,7 @@ async fn align_lyrics_local(
                     &lyrics_lines,
                     &root,
                     plan,
+                    &selected_model,
                     repair,
                 )
                 .await?,
@@ -684,10 +773,11 @@ async fn align_lyrics_local(
 async fn get_artist_info(
     state: State<'_, AppState>,
     artist_name: String,
+    refresh_days: Option<u32>,
 ) -> Result<ArtistInfo, String> {
     state
         .integrations
-        .get_artist_info(&artist_name)
+        .get_artist_info(&artist_name, refresh_days)
         .await
         .map_err(|e| e.to_string())
 }
@@ -725,7 +815,7 @@ async fn import_autoeq_profile(name: String, content: String) -> Result<AutoEqPr
 fn extract_accent_color(
     state: State<'_, AppState>,
     artwork_path: String,
-) -> Result<Option<String>, String> {
+) -> Result<Option<AccentPalette>, String> {
     let cover_art_dir = state.db.cover_art_dir();
     let folders = state.db.get_folders().map_err(|e| e.to_string())?;
     let allowed =
@@ -738,7 +828,7 @@ fn extract_accent_color(
     }
     state
         .integrations
-        .extract_accent_color(&artwork_path)
+        .extract_accent_palette(&artwork_path)
         .map_err(|e| e.to_string())
 }
 
@@ -785,6 +875,45 @@ async fn clear_discord_presence(state: State<'_, AppState>) -> Result<(), String
 
 // --- LAN Sync IPC commands ---
 
+/// Snapshot of local playback served by the LAN `/now-playing` endpoint.
+fn now_playing_snapshot(audio: &AudioEngine, device: &str) -> SyncNowPlaying {
+    let state = match audio.get_state() {
+        Ok(state) => state,
+        Err(_) => {
+            return SyncNowPlaying {
+                device: device.to_string(),
+                ..Default::default()
+            }
+        }
+    };
+    let (title, artist, album, duration_ms) = match state.current_track.as_ref() {
+        Some(track) => (
+            (!track.title.trim().is_empty()).then(|| track.title.clone()),
+            (!track.artists.is_empty()).then(|| track.artists.join(", ")),
+            (!track.album_title.trim().is_empty()).then(|| track.album_title.clone()),
+            track.duration_ms,
+        ),
+        None => (None, None, None, state.duration_ms),
+    };
+    SyncNowPlaying {
+        device: device.to_string(),
+        is_playing: state.is_playing && !state.is_paused,
+        is_paused: state.is_paused && title.is_some(),
+        title,
+        artist,
+        album,
+        position_ms: state.position_ms,
+        duration_ms,
+        updated_at: 0,
+    }
+}
+
+fn lan_now_playing_fn(audio: &Arc<AudioEngine>) -> crate::sync::server::NowPlayingFn {
+    let audio = Arc::clone(audio);
+    let device = crate::sync::discovery::device_name();
+    Arc::new(move || now_playing_snapshot(&audio, &device))
+}
+
 #[tauri::command]
 async fn start_lan_sync_server(
     state: State<'_, AppState>,
@@ -810,7 +939,13 @@ async fn start_lan_sync_server(
     };
     let info = state
         .sync
-        .start_server(&state.db, profile, token, port)
+        .start_server(
+            &state.db,
+            profile,
+            lan_now_playing_fn(&state.audio),
+            token,
+            port,
+        )
         .await?;
     if info.port != 0 {
         let mut settings = state
@@ -864,6 +999,15 @@ fn forget_sync_pairing(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 async fn get_lan_sync_status(state: State<'_, AppState>) -> Result<SyncServerInfo, String> {
     Ok(state.sync.server_status().await)
+}
+
+/// Best-effort live playback of the paired PC; `None` means no pairing or the
+/// PC is not reachable right now.
+#[tauri::command]
+async fn get_lan_sync_now_playing(
+    state: State<'_, AppState>,
+) -> Result<Option<SyncNowPlaying>, String> {
+    Ok(crate::sync::client::fetch_remote_now_playing(&state.db).await)
 }
 
 #[tauri::command]
@@ -1228,7 +1372,9 @@ fn window_close(window: tauri::Window) -> Result<(), String> {
     // Closing keeps the app (and the music) running in the tray; "Salir" in the tray quits.
     #[cfg(not(target_os = "android"))]
     {
-        window.hide().map_err(|e| e.to_string())
+        window.hide().map_err(|e| e.to_string())?;
+        after_main_window_hidden(window.app_handle(), window.label());
+        Ok(())
     }
     #[cfg(target_os = "android")]
     {
@@ -1285,13 +1431,224 @@ fn update_tray(
     let _ = (app, title, artist, playing);
 }
 
+/// Whether the WebView2 renderer is currently suspended to trim tray memory.
+#[cfg(target_os = "windows")]
+static WEBVIEW_SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Bumped on every tray/media action so a stale re-suspend timer can detect newer input.
+#[cfg(target_os = "windows")]
+static WEBVIEW_ACTION_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Invalidates older TrySuspend completion callbacks when a newer call supersedes them.
+#[cfg(target_os = "windows")]
+static WEBVIEW_SUSPEND_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Tracks the main window's minimized state so window events only act on transitions.
+#[cfg(not(target_os = "android"))]
+static MAIN_WINDOW_MINIMIZED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
+fn engine_needs_frontend(app: &tauri::AppHandle) -> bool {
+    app.try_state::<AppState>()
+        .is_some_and(|state| state.audio.needs_frontend())
+}
+
+/// Suspends/resumes the WebView2 renderer. The Rust audio engine lives on its own
+/// thread, so playback keeps running while the window sits in the tray.
+#[cfg(target_os = "windows")]
+fn set_webview_suspended(
+    app: &tauri::AppHandle,
+    label: &str,
+    suspended: bool,
+    show_controller: bool,
+) {
+    use std::sync::atomic::Ordering;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows::core::Interface;
+
+    let Some(webview_window) = app.get_webview_window(label) else {
+        return;
+    };
+    let _ = webview_window.with_webview(move |webview| unsafe {
+        let controller = webview.controller();
+        let gen = WEBVIEW_SUSPEND_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        let Ok(core) = controller.CoreWebView2() else {
+            return;
+        };
+        let Ok(core3) = core.cast::<ICoreWebView2_3>() else {
+            return;
+        };
+        if suspended {
+            // TrySuspend rejects calls while the controller reports itself visible; hiding
+            // the Tauri window only hides its HWND, not the WebView2 controller.
+            let _ = controller.SetIsVisible(false);
+            let handler = webview2_com::TrySuspendCompletedHandler::create(Box::new(
+                move |error, is_suspended| {
+                    if error.is_err() || !is_suspended {
+                        log::debug!("[WebView] TrySuspend was rejected by the renderer");
+                        // A late callback from an older attempt must not clobber a newer state.
+                        if WEBVIEW_SUSPEND_GEN.load(Ordering::Acquire) == gen {
+                            WEBVIEW_SUSPENDED.store(false, Ordering::Release);
+                        }
+                    } else {
+                        log::debug!("[WebView] Renderer suspended");
+                    }
+                    Ok(())
+                },
+            ));
+            WEBVIEW_SUSPENDED.store(true, Ordering::Release);
+            // ERROR_INVALID_STATE comes back synchronously and never invokes the handler.
+            if let Err(err) = core3.TrySuspend(&handler) {
+                log::debug!("[WebView] TrySuspend failed: {err}");
+                if WEBVIEW_SUSPEND_GEN.load(Ordering::Acquire) == gen {
+                    WEBVIEW_SUSPENDED.store(false, Ordering::Release);
+                }
+            }
+        } else {
+            WEBVIEW_SUSPENDED.store(false, Ordering::Release);
+            let _ = core3.Resume();
+            // A wake while the window stays hidden (media key, tray action) must not
+            // restart compositing: only a window that is on screen should draw.
+            if show_controller {
+                let _ = controller.SetIsVisible(true);
+            }
+        }
+    });
+}
+
+/// Stops compositing without freezing the renderer: a tray-hidden window still needs
+/// the JS queue running for the EOF hand-off, but nothing has to draw off screen.
+#[cfg(target_os = "windows")]
+fn set_webview_hidden(app: &tauri::AppHandle, label: &str) {
+    let Some(webview_window) = app.get_webview_window(label) else {
+        return;
+    };
+    let _ = webview_window.with_webview(|webview| unsafe {
+        let _ = webview.controller().SetIsVisible(false);
+    });
+}
+
+/// Keeps checking until the hidden renderer can be frozen: the window must stay hidden
+/// and the engine must stop needing its JS queue (playback stopped, EOF hand-off done).
+#[cfg(target_os = "windows")]
+fn schedule_webview_suspend_check(app: &tauri::AppHandle, epoch: u64) {
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        if WEBVIEW_ACTION_EPOCH.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        let hidden = app
+            .get_webview_window("main")
+            .and_then(|window| window.is_visible().ok())
+            .is_some_and(|visible| !visible);
+        if !hidden {
+            return;
+        }
+        if engine_needs_frontend(&app) {
+            continue;
+        }
+        // Decide on the main thread: a show/close that lands in between then wins.
+        let (tx, rx) = mpsc::channel();
+        let suspend_app = app.clone();
+        let retry = app
+            .run_on_main_thread(move || {
+                let retry = if WEBVIEW_ACTION_EPOCH.load(Ordering::Acquire) != epoch {
+                    false
+                } else {
+                    let hidden = suspend_app
+                        .get_webview_window("main")
+                        .and_then(|window| window.is_visible().ok())
+                        .is_some_and(|visible| !visible);
+                    if !hidden {
+                        false
+                    } else if engine_needs_frontend(&suspend_app) {
+                        true
+                    } else {
+                        set_webview_suspended(&suspend_app, "main", true, false);
+                        false
+                    }
+                };
+                let _ = tx.send(retry);
+            })
+            .is_ok()
+            && matches!(rx.recv_timeout(std::time::Duration::from_secs(2)), Ok(true));
+        if !retry {
+            return;
+        }
+    });
+}
+
+/// Tray and media keys are handled in JS, which is frozen while suspended: wake the
+/// WebView for the action, then suspend again once it has been idle for a moment.
+#[cfg(target_os = "windows")]
+fn resume_webview_for_action(app: &tauri::AppHandle) {
+    use std::sync::atomic::Ordering;
+
+    // Every action extends the awake window, even when a previous action already woke
+    // the renderer: otherwise a stale timer can freeze it right after the new action.
+    let epoch = WEBVIEW_ACTION_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+    // Wake on the main thread: the decision then cannot interleave with a suspend task
+    // that already passed its epoch check.
+    let wake_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if WEBVIEW_SUSPENDED.swap(false, Ordering::Acquire) {
+            // The window is hidden here (only a hidden renderer gets suspended), so the
+            // wake resumes JS without restarting compositing.
+            set_webview_suspended(&wake_app, "main", false, false);
+        }
+    });
+    schedule_webview_suspend_check(app, epoch);
+}
+
 #[cfg(not(target_os = "android"))]
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        MAIN_WINDOW_MINIMIZED.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(state) = app.try_state::<AppState>() {
+            state.audio.set_meter_enabled(true);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // Abort a pending re-suspend from a tray action: the window is visible again.
+            WEBVIEW_ACTION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            set_webview_memory_low(app, "main", false);
+            set_webview_suspended(app, "main", false, true);
+        }
     }
+}
+
+/// Applies the background cost cuts once the main window leaves the screen.
+#[cfg(not(target_os = "android"))]
+fn after_main_window_hidden(app: &tauri::AppHandle, label: &str) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.audio.set_meter_enabled(false);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        set_webview_memory_low(app, label, true);
+        // Suspending freezes the JS queue that advances tracks at EOF, so only pause
+        // the renderer once the engine stops needing it; otherwise keep re-checking
+        // while playback winds down.
+        if engine_needs_frontend(app) {
+            // The renderer must stay alive for the EOF hand-off, so it cannot be
+            // suspended yet; hiding it from the compositor stops the drawing anyway.
+            set_webview_hidden(app, label);
+            let epoch = WEBVIEW_ACTION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+            schedule_webview_suspend_check(app, epoch);
+        } else {
+            set_webview_suspended(app, label, true, false);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = label;
 }
 
 #[cfg(not(target_os = "android"))]
@@ -1374,6 +1731,31 @@ fn resolve_app_data_dir(app: &tauri::App) -> PathBuf {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn set_webview_memory_low(app: &tauri::AppHandle, label: &str, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows::core::Interface;
+
+    let Some(webview_window) = app.get_webview_window(label) else {
+        return;
+    };
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    let _ = webview_window.with_webview(move |webview| unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                let _ = core19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     init_logging();
@@ -1404,6 +1786,35 @@ pub fn run() {
                 if window.label() == "main" {
                     api.prevent_close();
                     let _ = window.hide();
+                    after_main_window_hidden(window.app_handle(), window.label());
+                }
+            }
+            #[cfg(not(target_os = "android"))]
+            if let tauri::WindowEvent::Resized(..) = event {
+                if window.label() == "main" {
+                    let minimized = window.is_minimized().unwrap_or(false);
+                    if MAIN_WINDOW_MINIMIZED.swap(minimized, std::sync::atomic::Ordering::AcqRel)
+                        != minimized
+                    {
+                        if let Some(state) = window.app_handle().try_state::<AppState>() {
+                            state.audio.set_meter_enabled(!minimized);
+                        }
+                        #[cfg(target_os = "windows")]
+                        set_webview_memory_low(window.app_handle(), window.label(), minimized);
+                    }
+                }
+            }
+            #[cfg(target_os = "windows")]
+            if let tauri::WindowEvent::Focused(focused) = event {
+                if window.label() == "main" {
+                    set_webview_memory_low(window.app_handle(), window.label(), !focused);
+                    // Focus returning means the window is on screen again; re-arm the
+                    // meters even if a minimize/restore resize event was missed.
+                    if *focused {
+                        if let Some(state) = window.app_handle().try_state::<AppState>() {
+                            state.audio.set_meter_enabled(true);
+                        }
+                    }
                 }
             }
             #[cfg(target_os = "android")]
@@ -1444,7 +1855,7 @@ pub fn run() {
             loaded_settings.volume = crate::audio::sanitize_volume(loaded_settings.volume);
             loaded_settings.crossfade_seconds = loaded_settings.crossfade_seconds.min(10);
 
-            let audio = AudioEngine::new();
+            let audio = Arc::new(AudioEngine::new());
             let _ = audio.set_volume(loaded_settings.volume);
             audio.set_equalizer(loaded_settings.equalizer.clone());
             loaded_settings.equalizer = audio.get_equalizer();
@@ -1510,7 +1921,13 @@ pub fn run() {
                     };
                     if let Err(err) = state
                         .sync
-                        .start_server(&state.db, profile, token, port)
+                        .start_server(
+                            &state.db,
+                            profile,
+                            lan_now_playing_fn(&state.audio),
+                            token,
+                            port,
+                        )
                         .await
                     {
                         log::warn!("[SyncServer] Auto-start failed: {err}");
@@ -1572,10 +1989,12 @@ pub fn run() {
             resume_playback,
             stop_playback,
             seek_playback,
+            set_restored_track,
             set_volume,
             preload_next_track,
             get_playback_state,
             get_playback_progress,
+            set_audio_meter_enabled,
             get_equalizer,
             set_equalizer,
             list_output_devices,
@@ -1595,6 +2014,7 @@ pub fn run() {
             start_lan_sync_server,
             stop_lan_sync_server,
             get_lan_sync_status,
+            get_lan_sync_now_playing,
             start_lan_sync_client,
             cancel_lan_sync_client,
             discover_lan_sync_servers,

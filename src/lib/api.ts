@@ -4,6 +4,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { isMobile } from './mobile';
 import type {
+    AccentPalette,
     Album,
     AppSettings,
     ArtistInfo,
@@ -22,6 +23,7 @@ import type {
     PlaybackProgress,
     PlaybackState,
     Playlist,
+    SyncNowPlaying,
     SyncPairing,
     SyncProfile,
     SyncResult,
@@ -303,6 +305,14 @@ export async function seekPlaybackCmd(positionMs: number): Promise<PlaybackState
     return invoke<PlaybackState>('seek_playback', { positionMs: Math.max(0, Math.round(positionMs)) });
 }
 
+export async function setRestoredTrackCmd(track: Track, positionMs: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('set_restored_track', {
+        track,
+        positionMs: Math.max(0, Math.round(positionMs)),
+    });
+}
+
 export async function setVolumeCmd(volume: number, persist = true): Promise<PlaybackState> {
     return invoke<PlaybackState>('set_volume', {
         volume: Math.max(0, Math.min(1, volume)),
@@ -321,6 +331,11 @@ export async function getPlaybackStateCmd(): Promise<PlaybackState> {
 
 export async function getPlaybackProgressCmd(): Promise<PlaybackProgress> {
     return invoke<PlaybackProgress>('get_playback_progress');
+}
+
+export async function setAudioMeterEnabledCmd(enabled: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>('set_audio_meter_enabled', { enabled });
 }
 
 // --- Integrations IPC ---
@@ -368,13 +383,16 @@ export async function removeLocalAlignModelCmd(): Promise<LocalAlignStatus> {
     return invoke<LocalAlignStatus>('remove_local_align_model');
 }
 
-export async function getArtistInfoCmd(artistName: string): Promise<ArtistInfo> {
-    return invoke<ArtistInfo>('get_artist_info', { artistName });
+export async function getArtistInfoCmd(
+    artistName: string,
+    refreshDays?: number,
+): Promise<ArtistInfo> {
+    return invoke<ArtistInfo>('get_artist_info', { artistName, refreshDays });
 }
 
-export async function extractAccentColorCmd(artworkPath: string): Promise<string | null> {
+export async function extractAccentPaletteCmd(artworkPath: string): Promise<AccentPalette | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<string | null>('extract_accent_color', { artworkPath });
+    return invoke<AccentPalette | null>('extract_accent_color', { artworkPath });
 }
 
 export async function updateDiscordPresenceCmd(
@@ -533,6 +551,11 @@ export async function stopLanSyncServerCmd(): Promise<void> {
 export async function discoverLanSyncServersCmd(): Promise<DiscoveredSyncServer[]> {
     if (!isTauriRuntime()) return [];
     return invoke<DiscoveredSyncServer[]>('discover_lan_sync_servers');
+}
+
+export async function getLanSyncNowPlayingCmd(): Promise<SyncNowPlaying | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<SyncNowPlaying | null>('get_lan_sync_now_playing');
 }
 
 export async function getLanSyncStatusCmd(): Promise<SyncServerInfo> {

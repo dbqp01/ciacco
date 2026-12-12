@@ -523,6 +523,19 @@ async fn localhost_e2e_sync_range_resume_cancellation_and_incremental_prune() {
     let partial_bytes = range_resp.bytes().await.unwrap();
     assert_eq!(partial_bytes.len(), 1024);
 
+    // Ecosystem presence: a paired device can read live playback as JSON.
+    let now_playing = http
+        .get(format!("{base_url}/now-playing"))
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(now_playing.status(), StatusCode::OK);
+    let np: crate::models::SyncNowPlaying =
+        serde_json::from_slice(&now_playing.bytes().await.unwrap()).unwrap();
+    assert!(!np.device.is_empty());
+    assert!(np.title.is_none());
+
     // --- Test 1: Pre-seed a partial `.sync.tmp` for track1 and verify HTTP Range resume ---
     let mobile_db = open_test_db(tmp.path(), "mobile");
     let mobile_mirror = tmp.path().join("mobile_mirror");

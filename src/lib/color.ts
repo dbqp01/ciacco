@@ -6,6 +6,8 @@
  * never collapse into muddy browns, unreadable darks, or blinding neon yellows.
  */
 
+import type { AccentPalette } from './types';
+
 export type ThemePresetId =
     | 'ciacco'
     | 'zune'
@@ -44,22 +46,21 @@ interface ThemePreset {
 }
 
 const CLASSIC_LIGHT_SURFACES: ThemeSurfacePalette = {
-    // White cards on a cooler, slightly deeper canvas: with every layer at
-    // #f7f7f8-ish the light theme lost its depth and read as one flat sheet.
-    bgPrimary: '#f4f4f6',
-    bgSidePane: '#ececef',
-    bgHeader: '#fbfbfc',
-    bgFooter: '#fbfbfc',
-    bgElevated: '#ffffff',
-    bgInput: '#ebebee',
-    bgCover: '#e3e3e8',
-    bgHover: 'rgba(0, 0, 0, 0.045)',
-    bgActive: 'rgba(0, 0, 0, 0.085)',
-    textPrimary: '#18181b',
-    textSecondary: 'rgba(24, 24, 27, 0.72)',
-    textMuted: 'rgba(24, 24, 27, 0.60)',
-    borderSubtle: 'rgba(0, 0, 0, 0.08)',
-    borderStrong: 'rgba(0, 0, 0, 0.15)',
+    // Crisp porcelain canvas with tinted off-white glass surfaces and warm charcoal ink.
+    bgPrimary: '#f6f7fb',
+    bgSidePane: '#f1f3f8',
+    bgHeader: '#fcfcfd',
+    bgFooter: '#fcfcfd',
+    bgElevated: '#fdfdfe',
+    bgInput: '#fafafd',
+    bgCover: '#e5e8f0',
+    bgHover: 'rgba(20, 21, 26, 0.045)',
+    bgActive: 'rgba(20, 21, 26, 0.085)',
+    textPrimary: '#14151a',
+    textSecondary: 'rgba(20, 21, 26, 0.68)',
+    textMuted: 'rgba(20, 21, 26, 0.48)',
+    borderSubtle: 'rgba(20, 21, 26, 0.075)',
+    borderStrong: 'rgba(20, 21, 26, 0.14)',
 };
 
 export const THEME_PRESETS: readonly ThemePreset[] = [
@@ -480,6 +481,27 @@ export function calibrateAccentTokens(
     };
 }
 
+/**
+ * Calibrated colours for the logo's parts (big C, small c, centre dot), from the
+ * cover palette. Returns null when the cover has no distinct second hue, so the
+ * mark keeps its monochrome accent and B&W/few-colour covers stay clean.
+ */
+export function brandPartColors(
+    palette: AccentPalette | null,
+    mode: 'dark' | 'light',
+): { outer: string; inner: string; dot: string } | null {
+    if (!palette?.secondary) return null;
+    const text = (hex: string) =>
+        calibrateAccentTokens(hex, mode, { isDynamicCover: true }).accentText;
+    return {
+        outer: text(palette.accent),
+        inner: text(palette.secondary),
+        dot: calibrateAccentTokens(palette.tertiary ?? palette.accent, mode, {
+            isDynamicCover: true,
+        }).accent,
+    };
+}
+
 /** Pure-black OLED surfaces: pixels off, depth carried by faint lifts. */
 export const AMOLED_SURFACES: ThemeSurfacePalette = {
     bgPrimary: '#000000',
@@ -511,25 +533,37 @@ export function inkFloor(ink: string, minAlpha: number): string {
  */
 export function ambientTokens(rawHex: string, mode: 'dark' | 'light') {
     const { c, h } = rgbToOklch(parseHex(rawHex) ?? parseHex('#4883e0')!);
-    // Kept low: the wash should tint the black, not paint it.
+    // Kept low: in dark it tints black; in light it adds an airy watercolor tint without muddying white.
     const chroma =
-        c < ACHROMATIC_CHROMA ? 0 : Math.max(0.03, Math.min(0.075, c * 0.6));
-    const L = mode === 'dark' ? 0.2 : 0.92;
+        c < ACHROMATIC_CHROMA
+            ? 0
+            : mode === 'dark'
+              ? Math.max(0.03, Math.min(0.075, c * 0.6))
+              : Math.max(0.016, Math.min(0.04, c * 0.32));
+    const L = mode === 'dark' ? 0.2 : 0.968;
     const a = oklchToSrgbGamutMapped({ l: L, c: chroma, h });
-    const b = oklchToSrgbGamutMapped({ l: L - (mode === 'dark' ? 0.06 : -0.03), c: chroma * 0.8, h: (h + 40) % 360 });
+    const b = oklchToSrgbGamutMapped({
+        l: mode === 'dark' ? L - 0.06 : Math.min(0.985, L + 0.012),
+        c: chroma * 0.85,
+        h: (h + 40) % 360,
+    });
 
     // Vivid 3-band bloom stops derived from the cover hue (lows, mids, highs).
     const bloomC =
-        c < ACHROMATIC_CHROMA ? 0 : Math.min(0.2, Math.max(0.06, c * 1.15));
-    const bloomL = mode === 'dark' ? 0.56 : 0.72;
+        c < ACHROMATIC_CHROMA
+            ? 0
+            : mode === 'dark'
+              ? Math.min(0.2, Math.max(0.06, c * 1.15))
+              : Math.min(0.14, Math.max(0.045, c * 0.82));
+    const bloomL = mode === 'dark' ? 0.56 : 0.78;
     const lowRgb = oklchToSrgbGamutMapped({ l: bloomL, c: bloomC, h });
     const midRgb = oklchToSrgbGamutMapped({ l: bloomL + 0.04, c: bloomC * 0.95, h: (h + 38) % 360 });
-    const highRgb = oklchToSrgbGamutMapped({ l: bloomL + 0.08, c: bloomC * 0.9, h: (h - 36 + 360) % 360 });
+    const highRgb = oklchToSrgbGamutMapped({ l: bloomL + 0.07, c: bloomC * 0.9, h: (h - 36 + 360) % 360 });
 
     return {
         ambient: rgbToHex(a),
         ambient2: rgbToHex(b),
-        ambientSoft: rgbaString(a, mode === 'dark' ? 0.55 : 0.6),
+        ambientSoft: rgbaString(a, mode === 'dark' ? 0.55 : 0.45),
         bloomLow: rgbToHex(lowRgb),
         bloomMid: rgbToHex(midRgb),
         bloomHigh: rgbToHex(highRgb),

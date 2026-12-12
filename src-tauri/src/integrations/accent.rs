@@ -7,12 +7,21 @@ use image::imageops::FilterType;
 use image::DynamicImage;
 
 use crate::integrations::IntegrationsResult;
+use crate::models::AccentPalette;
 
-/// Extract a vibrant accent hex color (`#rrggbb`) from a local cover image path.
+/// At least this hue gap (OKLCH degrees) between logo part colours; closer hues
+/// read as a rendering bug rather than a palette.
+const MIN_PART_HUE_GAP: f64 = 30.0;
+/// Below this OKLCH chroma a colour reads as gray and cannot be a part hue.
+/// Mirrors `ACHROMATIC_CHROMA` in `src/lib/color.ts`.
+const ACHROMATIC_CHROMA: f64 = 0.05;
+
+/// Extract the cover palette (`#rrggbb`): the accent plus up to two further
+/// distinct hues, for painting the logo's parts.
 ///
 /// Returns `Ok(None)` safely when `artwork_path` is empty, missing, unreadable,
 /// or purely monochrome/black/white.
-pub fn extract_accent_color(artwork_path: &str) -> IntegrationsResult<Option<String>> {
+pub fn extract_accent_palette(artwork_path: &str) -> IntegrationsResult<Option<AccentPalette>> {
     let trimmed = artwork_path.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -35,15 +44,16 @@ pub fn extract_accent_color(artwork_path: &str) -> IntegrationsResult<Option<Str
         }
     };
 
-    Ok(extract_accent_color_from_image(&img))
+    Ok(extract_accent_palette_from_image(&img))
 }
 
-/// Extract a vibrant accent hex color (`#rrggbb`) from an in-memory image.
+/// Extract the cover palette (`#rrggbb`) from an in-memory image.
 ///
 /// Downsamples to 32x32, ignores transparent, near-black, near-white, and near-gray
-/// pixels, then takes the ten most salient colour clusters and picks the one that
-/// best survives theme calibration: dominant, perceptually vivid, and mid-toned.
-pub fn extract_accent_color_from_image(img: &DynamicImage) -> Option<String> {
+/// pixels, then scores the ten most salient colour clusters: the winner is the
+/// accent, and the next most salient clusters that sit at least
+/// `MIN_PART_HUE_GAP` away in hue become `secondary`/`tertiary`.
+pub fn extract_accent_palette_from_image(img: &DynamicImage) -> Option<AccentPalette> {
     let small = img.resize_exact(32, 32, FilterType::Triangle).to_rgba8();
 
     // 5-bit per channel quantization buckets: (r>>3, g>>3, b>>3) -> (count, sum_r, sum_g, sum_b)
@@ -87,9 +97,14 @@ pub fn extract_accent_color_from_image(img: &DynamicImage) -> Option<String> {
     candidates.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
     candidates.truncate(10);
 
-    let mut best_score = 0.0_f64;
-    let mut best_rgb: Option<(u8, u8, u8)> = None;
+    struct Candidate {
+        rgb: (u8, u8, u8),
+        chroma: f64,
+        hue: f64,
+        score: f64,
+    }
 
+    let mut scored: Vec<Candidate> = Vec::new();
     for (count, sum_r, sum_g, sum_b) in candidates {
         if count == 0 {
             continue;
@@ -102,19 +117,47 @@ pub fn extract_accent_color_from_image(img: &DynamicImage) -> Option<String> {
         // share keeps the accent recognisable as this cover, chroma rejects
         // washed-out fields that HSL calls saturated, and the window rejects
         // tones too dark or too pale to work as an interface colour.
-        let (ok_l, ok_c) = rgb_to_oklch(avg_r, avg_g, avg_b);
+        let (ok_l, ok_c, hue) = rgb_to_oklch(avg_r, avg_g, avg_b);
         let share = (count as f64 / colorful_pixels as f64).powf(0.55);
         let vividness = (ok_c / 0.16).clamp(0.05, 1.0);
         let light_window = (1.0 - (ok_l - 0.60).abs() / 0.42).clamp(0.10, 1.0);
-        let score = share * vividness * light_window;
+        scored.push(Candidate {
+            rgb: (avg_r, avg_g, avg_b),
+            chroma: ok_c,
+            hue,
+            score: share * vividness * light_window,
+        });
+    }
+    scored.sort_by(|a, b| b.score.total_cmp(&a.score));
 
-        if score > best_score {
-            best_score = score;
-            best_rgb = Some((avg_r, avg_g, avg_b));
+    let accent = scored.first()?;
+    let mut parts = vec![(accent.rgb, accent.hue)];
+    for cand in &scored[1..] {
+        if parts.len() == 3 {
+            break;
+        }
+        if cand.chroma < ACHROMATIC_CHROMA {
+            continue;
+        }
+        if parts
+            .iter()
+            .all(|(_, hue)| hue_distance(*hue, cand.hue) >= MIN_PART_HUE_GAP)
+        {
+            parts.push((cand.rgb, cand.hue));
         }
     }
 
-    best_rgb.map(|(r, g, b)| format!("#{:02x}{:02x}{:02x}", r, g, b))
+    let hex = |(r, g, b): (u8, u8, u8)| format!("#{:02x}{:02x}{:02x}", r, g, b);
+    Some(AccentPalette {
+        accent: hex(parts[0].0),
+        secondary: parts.get(1).map(|(rgb, _)| hex(*rgb)),
+        tertiary: parts.get(2).map(|(rgb, _)| hex(*rgb)),
+    })
+}
+
+fn hue_distance(a: f64, b: f64) -> f64 {
+    let d = (a - b).abs();
+    d.min(360.0 - d)
 }
 
 fn srgb_to_linear(v: u8) -> f64 {
@@ -126,8 +169,8 @@ fn srgb_to_linear(v: u8) -> f64 {
     }
 }
 
-/// OKLab lightness and chroma: the perceptual axes the front-end calibrates on.
-fn rgb_to_oklch(r: u8, g: u8, b: u8) -> (f64, f64) {
+/// OKLab lightness, chroma and hue: the perceptual axes the front-end calibrates on.
+fn rgb_to_oklch(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
     let lr = srgb_to_linear(r);
     let lg = srgb_to_linear(g);
     let lb = srgb_to_linear(b);
@@ -140,7 +183,12 @@ fn rgb_to_oklch(r: u8, g: u8, b: u8) -> (f64, f64) {
     let a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
     let bb = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
 
-    (l, (a * a + bb * bb).sqrt())
+    let hue = bb.atan2(a).to_degrees();
+    (
+        l,
+        (a * a + bb * bb).sqrt(),
+        if hue < 0.0 { hue + 360.0 } else { hue },
+    )
 }
 
 fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
@@ -182,11 +230,12 @@ mod tests {
 
     #[test]
     fn returns_none_for_empty_and_missing_paths() {
-        assert_eq!(extract_accent_color("").unwrap(), None);
-        assert_eq!(extract_accent_color("   ").unwrap(), None);
-        assert_eq!(
-            extract_accent_color("/nonexistent/path/to/cover_image_12345.png").unwrap(),
-            None
+        assert!(extract_accent_palette("").unwrap().is_none());
+        assert!(extract_accent_palette("   ").unwrap().is_none());
+        assert!(
+            extract_accent_palette("/nonexistent/path/to/cover_image_12345.png")
+                .unwrap()
+                .is_none()
         );
     }
 
@@ -203,7 +252,9 @@ mod tests {
         }
 
         let dyn_img = DynamicImage::ImageRgb8(img);
-        let hex = extract_accent_color_from_image(&dyn_img).expect("expected vibrant accent color");
+        let hex = extract_accent_palette_from_image(&dyn_img)
+            .expect("expected vibrant accent color")
+            .accent;
         assert!(hex.starts_with('#') && hex.len() == 7, "invalid hex: {hex}");
 
         let r = u8::from_str_radix(&hex[1..3], 16).unwrap();
@@ -220,17 +271,20 @@ mod tests {
         let img = ImageBuffer::from_pixel(32, 32, Rgb([230u8, 57u8, 70u8])); // #e63946
         img.save(&path).expect("failed to save synthetic png");
 
-        let result = extract_accent_color(path.to_str().unwrap()).unwrap();
+        let result = extract_accent_palette(path.to_str().unwrap()).unwrap();
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(result.as_deref(), Some("#e63946"));
+        assert_eq!(
+            result.map(|palette| palette.accent).as_deref(),
+            Some("#e63946")
+        );
     }
 
     #[test]
     fn returns_none_for_pure_grayscale_image() {
         let img = ImageBuffer::from_pixel(32, 32, Rgb([128u8, 128u8, 128u8]));
         let dyn_img = DynamicImage::ImageRgb8(img);
-        assert_eq!(extract_accent_color_from_image(&dyn_img), None);
+        assert!(extract_accent_palette_from_image(&dyn_img).is_none());
     }
 
     #[test]
@@ -239,9 +293,8 @@ mod tests {
         for (r, g, b) in [(240u8, 208u8, 216u8), (232u8, 220u8, 200u8)] {
             let img = ImageBuffer::from_pixel(32, 32, Rgb([r, g, b]));
             let dyn_img = DynamicImage::ImageRgb8(img);
-            assert_eq!(
-                extract_accent_color_from_image(&dyn_img),
-                None,
+            assert!(
+                extract_accent_palette_from_image(&dyn_img).is_none(),
                 "pale cast #{r:02x}{g:02x}{b:02x} must stay neutral"
             );
         }
@@ -258,7 +311,7 @@ mod tests {
             };
         }
         let dyn_img = DynamicImage::ImageRgb8(img);
-        assert_eq!(extract_accent_color_from_image(&dyn_img), None);
+        assert!(extract_accent_palette_from_image(&dyn_img).is_none());
     }
 
     #[test]
@@ -272,7 +325,7 @@ mod tests {
             };
         }
         let dyn_img = DynamicImage::ImageRgb8(img);
-        assert!(extract_accent_color_from_image(&dyn_img).is_some());
+        assert!(extract_accent_palette_from_image(&dyn_img).is_some());
     }
 
     #[test]
@@ -288,9 +341,28 @@ mod tests {
             };
         }
         let dyn_img = DynamicImage::ImageRgb8(img);
-        let hex = extract_accent_color_from_image(&dyn_img).expect("expected an accent");
+        let hex = extract_accent_palette_from_image(&dyn_img)
+            .expect("expected an accent")
+            .accent;
         let r = u8::from_str_radix(&hex[1..3], 16).unwrap();
         let b = u8::from_str_radix(&hex[5..7], 16).unwrap();
         assert!(b > r + 60, "expected violet, got {hex}");
+    }
+
+    #[test]
+    fn picks_a_distinct_second_hue_for_the_logo_parts() {
+        // Red and blue halves: secondary must be a different hue, not a shade of red.
+        let mut img = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(64, 64);
+        for (_, y, pixel) in img.enumerate_pixels_mut() {
+            *pixel = if y < 32 {
+                Rgb([29, 125, 212]) // blue
+            } else {
+                Rgb([230, 57, 70]) // red
+            };
+        }
+        let palette = extract_accent_palette_from_image(&DynamicImage::ImageRgb8(img))
+            .expect("expected a palette");
+        let secondary = palette.secondary.expect("expected a distinct second hue");
+        assert_ne!(palette.accent, secondary);
     }
 }

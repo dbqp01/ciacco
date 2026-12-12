@@ -142,13 +142,13 @@
             id: 'basic',
             name: 'Turbo',
             purpose: 'Escritorio, GPU opcional: escribe la letra y la alinea.',
-            specs: 'Whisper turbo + wav2vec2 · ~1 GB',
+            specs: 'Whisper turbo q8 + wav2vec2 · ~1.1 GB',
         },
         {
             id: 'medium',
             name: 'Studio',
             purpose: 'Escritorio potente: máxima precisión al escribir desde el audio.',
-            specs: 'Whisper large-v3 + wav2vec2 · NVIDIA 4 GB · ~2.8 GB',
+            specs: 'Whisper large-v3 f16 + wav2vec2 · NVIDIA 5 GB · ~3.4 GB',
         },
         {
             id: 'auto',
@@ -587,6 +587,7 @@
             void listOutputDevicesCmd()
                 .then((devices) => (outputDevices = devices))
                 .catch(() => {});
+            void appStore.refreshLanSyncStatus();
         }
     });
 

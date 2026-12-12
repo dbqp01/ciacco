@@ -1,5 +1,4 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { flushSync } from 'svelte';
 import {
     addFolder,
     cancelLanSyncClientCmd,
@@ -13,7 +12,7 @@ import {
     updateTrayCmd,
     alignLyricsLocalCmd,
     discoverLanSyncServersCmd,
-    extractAccentColorCmd,
+    extractAccentPaletteCmd,
     forgetSyncPairingCmd,
     getArtistInfoCmd,
     getEqualizerCmd,
@@ -41,9 +40,12 @@ import {
     recordTrackSkipCmd,
     removeFolder,
     removeLocalAlignModelCmd,
+    resolveArtworkUrl,
     resumePlaybackCmd,
     saveSyncPairingCmd,
     seekPlaybackCmd,
+    setRestoredTrackCmd,
+    setAudioMeterEnabledCmd,
     setEqualizerCmd,
     setTrackLove,
     setTrackRating,
@@ -59,6 +61,7 @@ import {
 import {
     AMOLED_SURFACES,
     ambientTokens,
+    brandPartColors,
     calibrateAccentTokens,
     inkFloor,
     getThemePreset,
@@ -74,14 +77,17 @@ import {
 } from '../queue-math';
 import { didNativeNextAdvance, planNext, planPrev, preloadIndex, resolveQueueAdvance } from '../playback-machine';
 import { pathKey } from '../playlist-match';
+import { isAndroidUA } from '../mobile';
 import { sleepTimerRemainingSec } from '../sleep-timer';
 import type {
+    AccentPalette,
     Album,
     AppSettings,
     Artist,
     ArtistInfo,
     AutoEqProfile,
     BloomIntensity,
+    BloomStyle,
     CoverStyle,
     CustomPlaylist,
     DiscoveredSyncServer,
@@ -103,6 +109,8 @@ import type {
     SyncProgress,
     SyncResult,
     SyncServerInfo,
+    SynesthesiaProfile,
+    SynesthesiaTuning,
     Track,
     UpdateInfo,
     UpdateProgress,
@@ -113,11 +121,18 @@ const SETTINGS_STORAGE_KEY = 'ciacco.settings.v1';
 const THEME_PRESET_STORAGE_KEY = 'ciacco.themePreset.v1';
 const BACKDROP_MODE_KEY = 'ciacco.backdropMode.v1';
 const COVER_STYLE_KEY = 'ciacco.coverStyle.v1';
+const SYNESTHESIA_TUNING_KEY = 'ciacco.synesthesiaTuning.v1';
+const SYNESTHESIA_PROFILES_KEY = 'ciacco.synesthesiaProfiles.v1';
+const MAX_SYNESTHESIA_PROFILES = 12;
 const ARTIST_IMAGES_KEY = 'ciacco.artist-images.v1';
 // Musicolet-style playback session: queue, order, shuffle state and position survive
 // app death (Android WebView may be killed without a beforeunload), always restored paused.
 const PLAYBACK_SESSION_KEY = 'ciacco.playbackSession.v1';
 const LEGACY_PLAYBACK_SESSION_KEY = '{{SECRET_8nq2wz3r}}';
+
+// Tiny companion to the session snapshot: written by the 10 s playing-clock tick so a
+// large queue is not re-serialized on the UI thread while nothing but time changes.
+const PLAYBACK_POSITION_KEY = `${PLAYBACK_SESSION_KEY}:position`;
 
 interface StoredPlaybackSession {
     queuePaths: string[];
@@ -126,6 +141,11 @@ interface StoredPlaybackSession {
     trackPath: string | null;
     isShuffled: boolean;
     loopMode: LoopMode;
+    positionMs: number;
+}
+
+interface StoredPlaybackPosition {
+    trackPath: string;
     positionMs: number;
 }
 
@@ -160,6 +180,9 @@ function localAlignErrorText(error: unknown): string {
     if (/modelo de voz|wav2vec2|ONNX|reconocedor|Whisper/i.test(message)) {
         return 'El motor local no pudo arrancar. Revisa la instalación en Letras.';
     }
+    if (isAndroidUA || /no está disponible|solo.*windows|unsupported/i.test(message)) {
+        return 'El alineado local con IA solo está disponible en PC; sincroniza tus .lrc desde PC por LAN.';
+    }
     return 'El modelo local no pudo alinear esta canción.';
 }
 
@@ -181,6 +204,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     fallbackAccentColor: NEUTRAL_ACCENT,
     followAlbumCoverColor: true,
     volume: 0.75,
+    ambientVolume: 0.05,
     enableDiscordRichPresence: true,
     discordShowCover: true,
     discordShowTechnical: true,
@@ -190,14 +214,18 @@ const DEFAULT_SETTINGS: AppSettings = {
     downloadLyricsOnline: true,
     saveLyricsToLrc: true,
     localSyncPlan: 'lite',
+    whisperModelId: '',
     localLyricsRepair: true,
     karaokeHeuristic: true,
     downloadArtistInformation: true,
+    artistInfoRefresh: 'monthly',
     gaplessPlayback: true,
     equalizer: { ...DEFAULT_EQ, bands: [...DEFAULT_EQ.bands] },
     crossfadeSeconds: 0,
     replayGainMode: 'off',
     bloomIntensity: 'intense',
+    bloomStyle: 'bokeh',
+    liteMode: false,
     autoCheckUpdates: true,
     outputDevice: null,
     syncEnabled: false,
@@ -217,9 +245,11 @@ class ReactivePlaybackState implements PlaybackState {
     isMuted = $state(false);
     level = $state(0);
     levelLow = $state(0);
-    levelMid = $state(0);
-    levelHigh = $state(0);
-    stereoPan = $state(0);
+    // Read directly by BloomCanvas's rAF loop; keeping them non-reactive avoids 18 Hz Svelte churn.
+    levelMid = 0;
+    levelHigh = 0;
+    stereoPan = 0;
+    kickImpulse = 0;
     isShuffled = $state(false);
     loopMode = $state<LoopMode>('none');
     queue = $state.raw<Track[]>([]);
@@ -271,6 +301,52 @@ function loadInitialThemePreset(): ThemePresetId {
         return 'ciacco';
     }
     return getThemePreset(raw).id;
+}
+
+export const DEFAULT_SYNESTHESIA_TUNING: SynesthesiaTuning = {
+    kickBoost: 1,
+    flowSpeed: 1,
+    vibrance: 1,
+    separation: 0.85,
+};
+
+function clampSynesthesiaTuning(
+    raw: Partial<SynesthesiaTuning> | null | undefined,
+    base: SynesthesiaTuning = DEFAULT_SYNESTHESIA_TUNING,
+): SynesthesiaTuning {
+    return {
+        kickBoost: clampNumber(raw?.kickBoost, 0.5, 2.0, base.kickBoost),
+        flowSpeed: clampNumber(raw?.flowSpeed, 0.5, 2.0, base.flowSpeed),
+        vibrance: clampNumber(raw?.vibrance, 0.6, 1.6, base.vibrance),
+        separation: clampNumber(raw?.separation, 0.0, 1.0, base.separation),
+    };
+}
+
+function loadStoredTuning(): SynesthesiaTuning {
+    return clampSynesthesiaTuning(
+        loadStoredJson<Partial<SynesthesiaTuning> | null>(SYNESTHESIA_TUNING_KEY, null),
+    );
+}
+
+function loadStoredProfiles(): SynesthesiaProfile[] {
+    const raw = loadStoredJson<unknown>(SYNESTHESIA_PROFILES_KEY, []);
+    if (!Array.isArray(raw)) return [];
+    const out: SynesthesiaProfile[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Partial<SynesthesiaProfile>;
+        const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : '';
+        const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : '';
+        if (!id || !name) continue;
+        out.push({
+            id,
+            name,
+            style: rec.style === 'aurora' ? 'aurora' : 'bokeh',
+            tuning: clampSynesthesiaTuning(rec.tuning),
+        });
+        if (out.length >= MAX_SYNESTHESIA_PROFILES) break;
+    }
+    return out;
 }
 
 function clampVolume(value: unknown, fallback = DEFAULT_SETTINGS.volume): number {
@@ -379,11 +455,21 @@ class AppStore {
     shortcutsModalOpen = $state(false);
     miniPlayerMode = $state(false);
     /**
-     * True only while navigate() flushes a route/mode update inside startViewTransition.
-     * Plain on purpose (not $state): views read it once as they mount; a reactive flip would
-     * re-run their class bindings after the transition and replay entry animations.
+     * Gates the cover crossfade and entry animations in the player views. View
+     * transitions were removed (black flash in WebView2), so this stays false.
      */
     viewTransitionActive = false;
+    /**
+     * Viewport rect of the playback-bar cover that opened Now Playing. Consumed
+     * once by NowPlayingView for the cover's rise-and-grow flight.
+     */
+    coverFlipOrigin: DOMRect | null = null;
+    /** Hero cover rect captured on exit; the footer cover flies back down into place. */
+    coverReturnRect: DOMRect | null = null;
+    /** Hero cover rect captured when entering the mini player; its cover flies in. */
+    miniCoverOrigin: DOMRect | null = null;
+    /** Album card cover rect; the album detail cover flies from it into the pane. */
+    albumFlipOrigin: DOMRect | null = null;
     selectedAlbumKey = $state<string | null>(null);
     selectedArtistName = $state<string | null>(null);
     selectedGenreName = $state<string | null>(null);
@@ -436,7 +522,13 @@ class AppStore {
     // Ambient mode: one tap drops to a quiet, non-distracting level; tap again restores.
     ambientMode = $state(false);
     // Near-muted but audible: background music for calls, classes or late nights.
-    private ambientTarget = 0.05;
+    // The level the user picks in the ambient popover, clamped to the safe band.
+    private get ambientTarget(): number {
+        const value = this.settings.ambientVolume;
+        return typeof value === 'number' && Number.isFinite(value)
+            ? Math.max(0.01, Math.min(0.3, value))
+            : 0.05;
+    }
     private ambientRestoreVolume = 0.75;
     private ambientRaf = 0;
     private ambientTick = false;
@@ -446,7 +538,9 @@ class AppStore {
     private pendingVolume: number | null = null;
     private originalQueue: Track[] = [];
     private pollTimer: ReturnType<typeof setInterval> | null = null;
+    private pollIntervalMs = 0;
     private pollInFlight = false;
+    private artistImageSaveTimer: ReturnType<typeof setTimeout> | null = null;
     private autoIndexTimer: ReturnType<typeof setTimeout> | null = null;
     private lastTickMs = 0;
     private lastDiscordSyncMs = 0;
@@ -537,8 +631,12 @@ class AppStore {
             'dopamine.coverStyle.v1',
         ]),
     );
+    synesthesiaTuning = $state<SynesthesiaTuning>(loadStoredTuning());
+    synesthesiaProfiles = $state<SynesthesiaProfile[]>(loadStoredProfiles());
     searchOpen = $state(false);
     dynamicAccentColor = $state<string | null>(null);
+    /** Whole cover palette; drives the logo's per-part colours. */
+    dynamicAccentPalette = $state<AccentPalette | null>(null);
     // Bumped when an off-playback accent extraction lands, so views that preview
     // another cover's palette recompute.
     accentRevision = $state(0);
@@ -573,7 +671,7 @@ class AppStore {
             loadStoredJson<Record<string, string>>(ARTIST_IMAGES_KEY, {}, ['dafhi.artist-images.v1']),
         ),
     );
-    private accentCache = new Map<string, string | null>();
+    private accentCache = new Map<string, AccentPalette | null>();
     private accentPending = new Set<string>();
     private lastLyricsTrackPath: string | null = null;
     private lastArtistInfoName: string | null = null;
@@ -695,6 +793,8 @@ class AppStore {
 
         const normalizeBloom = (v: unknown): BloomIntensity =>
             v === 'off' || v === 'subtle' || v === 'intense' ? v : 'intense';
+        const normalizeBloomStyle = (v: unknown): BloomStyle =>
+            v === 'bokeh' || v === 'aurora' ? v : 'bokeh';
 
         // Load persisted settings (in Tauri, backend DB is authoritative for volume)
         const storedSettings = loadStoredJson<Partial<AppSettings> | null>(
@@ -723,6 +823,7 @@ class AppStore {
                 });
                 merged.equalizer = normalizeEq(merged.equalizer);
                 merged.bloomIntensity = normalizeBloom(merged.bloomIntensity);
+                merged.bloomStyle = normalizeBloomStyle(merged.bloomStyle);
                 // The backend owns the sync connection state; a stale localStorage copy
                 // would otherwise wipe the stable pairing token on the next full save.
                 merged.syncEnabled = backendSettings.syncEnabled ?? merged.syncEnabled;
@@ -752,6 +853,7 @@ class AppStore {
                     volume: fallbackVolume,
                     equalizer: normalizeEq(storedSettings?.equalizer),
                     bloomIntensity: normalizeBloom(storedSettings?.bloomIntensity),
+                    bloomStyle: normalizeBloomStyle(storedSettings?.bloomStyle),
                 });
             }
             try {
@@ -778,6 +880,7 @@ class AppStore {
                 volume: localVolume,
                 equalizer: normalizeEq(storedSettings?.equalizer),
                 bloomIntensity: normalizeBloom(storedSettings?.bloomIntensity),
+                bloomStyle: normalizeBloomStyle(storedSettings?.bloomStyle),
             });
             saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
             this.playback.volume = localVolume;
@@ -871,6 +974,7 @@ class AppStore {
         if (typeof window !== 'undefined') {
             const onPageHide = () => this.savePlaybackSession();
             const onVisibilityChange = () => {
+                setAudioMeterEnabledCmd(document.visibilityState !== 'hidden').catch(() => {});
                 if (document.visibilityState === 'hidden') {
                     this.savePlaybackSession();
                     this.stopPolling();
@@ -917,13 +1021,27 @@ class AppStore {
             positionMs: Math.round(positionMs),
         };
         saveStoredJson(PLAYBACK_SESSION_KEY, session);
+        this.savePlaybackPosition();
+    }
+
+    /// Persists only the playing clock. The queue snapshot above is rewritten on track
+    /// and queue changes, so the periodic tick stays cheap with thousands of tracks.
+    private savePlaybackPosition(): void {
+        const track = this.playback.currentTrack;
+        if (!track) return;
+        const positionMs =
+            this.restorePositionMs > 0 ? this.restorePositionMs : this.playback.positionMs;
+        saveStoredJson(PLAYBACK_POSITION_KEY, {
+            trackPath: track.path,
+            positionMs: Math.round(positionMs),
+        } satisfies StoredPlaybackPosition);
     }
 
     private maybeSavePlaybackSession(): void {
         const now = performance.now();
         if (now - this.lastSessionSaveMs < 10000) return;
         this.lastSessionSaveMs = now;
-        this.savePlaybackSession();
+        this.savePlaybackPosition();
     }
 
     private restorePlaybackSession(): void {
@@ -932,6 +1050,12 @@ class AppStore {
             LEGACY_PLAYBACK_SESSION_KEY,
         ]);
         if (!stored || !stored.trackPath) return;
+
+        // The queue snapshot is written on track changes; the companion clock is newer.
+        const clock = loadStoredJson<StoredPlaybackPosition | null>(PLAYBACK_POSITION_KEY, null);
+        if (clock?.trackPath === stored.trackPath) {
+            stored.positionMs = clock.positionMs;
+        }
 
         const byPath = new Map(this.tracks.map((t) => [this.normalizeTrackPath(t.path), t]));
         const resolve = (paths: string[]) =>
@@ -964,6 +1088,9 @@ class AppStore {
         this.restorePositionMs = Math.max(0, Math.min(stored.positionMs, maxPos));
         this.restoreTrackPath = current.path;
         this.playback.positionMs = this.restorePositionMs;
+        // Publish the paused session to OS media controls; otherwise media keys
+        // stay unrouted until the user starts a track from the UI.
+        void setRestoredTrackCmd(current, this.restorePositionMs).catch(() => {});
         void this.refreshAccentColor(current.artworkId);
     }
 
@@ -1190,6 +1317,21 @@ class AppStore {
         root.style.setProperty('--accent-text', tokens.accentText);
         root.style.setProperty('--accent-gradient-end', tokens.gradientEnd);
 
+        // Logo parts: with two or more distinct cover hues, the two Cs and the
+        // centre dot borrow them; without a palette the mark stays monochrome.
+        const brandParts = this.settings.followAlbumCoverColor
+            ? brandPartColors(this.dynamicAccentPalette, mode)
+            : null;
+        if (brandParts) {
+            root.style.setProperty('--brand-c-outer', brandParts.outer);
+            root.style.setProperty('--brand-c-inner', brandParts.inner);
+            root.style.setProperty('--brand-dot', brandParts.dot);
+        } else {
+            root.style.removeProperty('--brand-c-outer');
+            root.style.removeProperty('--brand-c-inner');
+            root.style.removeProperty('--brand-dot');
+        }
+
         const amb = ambientTokens(this.activeAccentColor, mode);
         // Browsing an album recolors the wash only; the bloom stays the music's.
         const wash = this.ambientAccentOverride
@@ -1201,6 +1343,7 @@ class AppStore {
         root.style.setProperty('--bloom-low', amb.bloomLow);
         root.style.setProperty('--bloom-mid', amb.bloomMid);
         root.style.setProperty('--bloom-high', amb.bloomHigh);
+        root.dataset.lite = this.settings.liteMode ? 'true' : 'false';
         // Canvas widgets cache --accent-color; tell them the vars are written, so they
         // never read a stale accent when their effect runs before this one in a flush.
         window.dispatchEvent(new Event('ciacco:theme-applied'));
@@ -1590,32 +1733,13 @@ class AppStore {
 
     // --- Navigation helpers ---
 
-    /** Swaps the visible screen inside a crossfade when the platform supports it. */
+    /**
+     * Swaps the visible screen. Plain Svelte update: the View Transitions API was
+     * freezing the WebGL Now Playing page and flashing black in WebView2 — the CSS
+     * enter animations (dp-view-enter / dp-np-enter) carry the motion instead.
+     */
     private navigate(update: () => void): void {
-        if (typeof document === 'undefined') {
-            update();
-            return;
-        }
-        const doc = document as Document & {
-            startViewTransition?: (callback: () => void) => { finished: Promise<void> };
-        };
-        const reduceMotion =
-            typeof window !== 'undefined' &&
-            window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-        if (!doc.startViewTransition || reduceMotion) {
-            update();
-            return;
-        }
-        // Rapid navigation skips the running transition; that rejection is expected.
-        const transition = doc.startViewTransition(() => {
-            this.viewTransitionActive = true;
-            try {
-                flushSync(update);
-            } finally {
-                this.viewTransitionActive = false;
-            }
-        });
-        transition.finished.catch(() => {});
+        update();
     }
 
     registerViewBack(handler: () => boolean): void {
@@ -1660,6 +1784,20 @@ class AppStore {
         this.navigate(() => {
             this.miniPlayerMode = enabled;
         });
+    }
+
+    // Mini player transitions carry the cover between the two layouts. Kept here
+    // so every entry point (button, Esc) leaves the same flight origin behind.
+    enterMiniPlayer(): void {
+        const hero = document.querySelector('.hero-cover');
+        this.miniCoverOrigin = hero ? hero.getBoundingClientRect() : null;
+        this.setMiniPlayerMode(true);
+    }
+
+    leaveMiniPlayer(): void {
+        const cover = document.querySelector('.mini-cover');
+        this.coverFlipOrigin = cover ? cover.getBoundingClientRect() : null;
+        this.setMiniPlayerMode(false);
     }
 
     // Ctrl/Cmd+K from the player views: land on the collection and open the search field.
@@ -1825,6 +1963,7 @@ class AppStore {
             return;
         }
         this.preloadNextIfNeeded();
+        this.savePlaybackSession();
     }
 
     playNext(track: Track): void {
@@ -1853,6 +1992,7 @@ class AppStore {
         }
         this.playback.queue = nextQueue;
         this.preloadNextIfNeeded();
+        this.savePlaybackSession();
         this.showToast(`Sonará después: ${track.title || track.fileName}`);
     }
 
@@ -1867,6 +2007,7 @@ class AppStore {
             this.originalQueue = [...this.originalQueue, track];
         }
         this.preloadNextIfNeeded();
+        this.savePlaybackSession();
         this.showToast(`Agregada a la cola: ${track.title || track.fileName}`);
     }
 
@@ -1894,6 +2035,7 @@ class AppStore {
         this.playback.queue = result.queue;
         this.playback.queueIndex = result.queueIndex;
         this.preloadNextIfNeeded();
+        this.savePlaybackSession();
     }
 
     async saveQueueAsPlaylist(name?: string): Promise<CustomPlaylist | null> {
@@ -1920,6 +2062,7 @@ class AppStore {
         }
         this.originalQueue = [...this.playback.queue];
         this.preloadNextIfNeeded();
+        this.savePlaybackSession();
     }
 
     private async startTrackInternal(track: Track): Promise<void> {
@@ -2007,6 +2150,8 @@ class AppStore {
         this.playback.levelMid = Number.isFinite(state.levelMid) ? state.levelMid! : this.playback.level;
         this.playback.levelHigh = Number.isFinite(state.levelHigh) ? state.levelHigh! : this.playback.level;
         this.playback.stereoPan = Number.isFinite(state.stereoPan) ? state.stereoPan! : 0;
+        this.playback.kickImpulse =
+            state.isPlaying && !state.isPaused ? clampNumber(state.kickImpulse, 0, 1, 0) : 0;
 
         const incoming = state.currentTrack;
         if (!incoming) return;
@@ -2357,13 +2502,31 @@ class AppStore {
     toggleAmbientMode(): void {
         if (this.ambientMode) {
             this.ambientMode = false;
-            this.fadeVolume(this.ambientRestoreVolume > 0 ? this.ambientRestoreVolume : 0.75);
+            const restore = this.ambientRestoreVolume > 0 ? this.ambientRestoreVolume : 0.75;
+            this.fadeVolume(restore);
+            this.settings.volume = restore;
+            saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
             return;
         }
         const current = this.playback.volume > 0 ? this.playback.volume : this.preMuteVolume;
         this.ambientRestoreVolume = current > 0 ? current : 0.75;
         this.ambientMode = true;
         this.fadeVolume(Math.min(this.ambientTarget, this.ambientRestoreVolume));
+    }
+
+    // Settings slider: applies the level now if ambient mode is on, else on next activation.
+    setAmbientVolume(volume: number): void {
+        const clamped = Math.max(0.01, Math.min(0.3, volume));
+        this.settings.ambientVolume = clamped;
+        if (this.ambientMode) {
+            const target = Math.min(clamped, this.ambientRestoreVolume);
+            this.lastAmbientVolume = target;
+            this.ambientTick = true;
+            this.setVolumeLive(target, true);
+            this.ambientTick = false;
+            this.settings.volume = target;
+        }
+        saveStoredJson(SETTINGS_STORAGE_KEY, this.settings);
     }
 
     private fadeVolume(target: number): void {
@@ -2448,22 +2611,48 @@ class AppStore {
         void preloadNextTrackCmd(index === null ? null : queue[index] ?? null).catch(() => {});
     }
 
+    private desiredPollIntervalMs(): number {
+        const immersive = this.activeSection === 'now-playing' || this.miniPlayerMode;
+        if (this.settings.liteMode) {
+            return immersive ? 100 : 250;
+        }
+        const bloomOn = (this.settings.bloomIntensity ?? 'intense') !== 'off';
+        // Android WebView JNI bridge is heavier than desktop IPC; keep mobile cadence gentle.
+        if (isAndroidUA) {
+            if (immersive && bloomOn) return 50;
+            if (bloomOn) return 120;
+            if (immersive) return 80;
+            return 250;
+        }
+        if (immersive && bloomOn) return 16;
+        if (bloomOn) return 33;
+        if (immersive) return 55;
+        return 250;
+    }
+
     private ensurePolling(): void {
-        if (this.pollTimer !== null) return;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        const targetMs = this.desiredPollIntervalMs();
+        if (this.pollTimer !== null && this.pollIntervalMs === targetMs) return;
+        if (this.pollTimer !== null) {
+            clearInterval(this.pollTimer);
+        }
+        this.pollIntervalMs = targetMs;
         this.lastTickMs = performance.now();
-        // ~18 Hz keeps reactive bloom & synced lyrics locked to kicks without saturating IPC.
+        // ~60 Hz immersive+bloom, ~30 Hz shell+bloom, ~18 Hz lyrics-only, 4 Hz idle.
         this.pollTimer = setInterval(() => {
             void this.pollPlaybackTick();
-        }, 55);
+        }, targetMs);
     }
 
     private stopPolling(): void {
         if (this.pollTimer !== null) {
             clearInterval(this.pollTimer);
             this.pollTimer = null;
+            this.pollIntervalMs = 0;
         }
         this.pollInFlight = false;
+        this.playback.kickImpulse = 0;
     }
 
     private async pollPlaybackTick(): Promise<void> {
@@ -2475,6 +2664,9 @@ class AppStore {
         if (!this.playback.isPlaying || this.playback.isPaused) {
             this.stopPolling();
             return;
+        }
+        if (this.pollIntervalMs !== this.desiredPollIntervalMs()) {
+            this.ensurePolling();
         }
 
         if (isTauriRuntime()) {
@@ -2510,6 +2702,10 @@ class AppStore {
                 this.playback.stereoPan = Number.isFinite(progress.stereoPan)
                     ? progress.stereoPan!
                     : 0;
+                this.playback.kickImpulse =
+                    progress.isPlaying && !progress.isPaused
+                        ? clampNumber(progress.kickImpulse, 0, 1, 0)
+                        : 0;
                 this.playback.isPlaying = progress.isPlaying;
                 this.playback.isPaused = progress.isPaused;
 
@@ -2644,13 +2840,18 @@ class AppStore {
         }
     }
 
+    private setDynamicAccent(palette: AccentPalette | null): void {
+        this.dynamicAccentColor = palette?.accent ?? null;
+        this.dynamicAccentPalette = palette;
+    }
+
     async refreshAccentColor(artworkId: string | null): Promise<void> {
         if (!this.settings.followAlbumCoverColor) {
-            this.dynamicAccentColor = null;
+            this.setDynamicAccent(null);
             return;
         }
         if (!artworkId) {
-            this.dynamicAccentColor = null;
+            this.setDynamicAccent(null);
             this.lastAccentArtwork = null;
             return;
         }
@@ -2658,29 +2859,29 @@ class AppStore {
             // Drop the previous cover's hue immediately; the cached value (which may
             // be null for monochrome art) applies before the async lookup resolves.
             this.lastAccentArtwork = artworkId;
-            this.dynamicAccentColor = this.accentCache.get(artworkId) ?? null;
+            this.setDynamicAccent(this.accentCache.get(artworkId) ?? null);
         }
         if (this.accentCache.has(artworkId)) {
-            this.dynamicAccentColor = this.accentCache.get(artworkId) ?? null;
+            this.setDynamicAccent(this.accentCache.get(artworkId) ?? null);
             return;
         }
         try {
-            const color = await extractAccentColorCmd(artworkId);
-            setCapped(this.accentCache, artworkId, color, MAX_ACCENT_CACHE);
+            const palette = await extractAccentPaletteCmd(artworkId);
+            setCapped(this.accentCache, artworkId, palette, MAX_ACCENT_CACHE);
             if (this.lastAccentArtwork === artworkId) {
-                this.dynamicAccentColor = color;
+                this.setDynamicAccent(palette);
             }
         } catch {
             setCapped(this.accentCache, artworkId, null, MAX_ACCENT_CACHE);
             if (this.lastAccentArtwork === artworkId) {
-                this.dynamicAccentColor = null;
+                this.setDynamicAccent(null);
             }
         }
     }
 
     /** Cached accent for an artwork path, without triggering a lookup. */
     peekAccent(artworkId: string | null): string | null {
-        return artworkId ? (this.accentCache.get(artworkId) ?? null) : null;
+        return artworkId ? (this.accentCache.get(artworkId)?.accent ?? null) : null;
     }
 
     /** Resolve and cache an artwork accent for views that preview a cover they are not playing. */
@@ -2688,8 +2889,8 @@ class AppStore {
         if (this.accentCache.has(artworkId) || this.accentPending.has(artworkId)) return;
         this.accentPending.add(artworkId);
         try {
-            const color = await extractAccentColorCmd(artworkId);
-            setCapped(this.accentCache, artworkId, color, MAX_ACCENT_CACHE);
+            const palette = await extractAccentPaletteCmd(artworkId);
+            setCapped(this.accentCache, artworkId, palette, MAX_ACCENT_CACHE);
         } catch {
             setCapped(this.accentCache, artworkId, null, MAX_ACCENT_CACHE);
         } finally {
@@ -2857,7 +3058,14 @@ class AppStore {
             // the saved timing may come from a bad pass or a different recording.
             if (reference.hasWordTiming && !force) return reference;
             this.lyricsAnalyzeStage = 'aligning';
-            const aligned = await this.runLocalAlignment(track, reference.text, reference.lines, true);
+            // A forced re-run must ignore the saved line times: they may be the
+            // very thing that is wrong, and the aligner only fills gaps.
+            const aligned = await this.runLocalAlignment(
+                track,
+                reference.text,
+                force ? [] : reference.lines,
+                true,
+            );
             if (
                 !aligned &&
                 !this.lyricsAlignError &&
@@ -2909,6 +3117,10 @@ class AppStore {
                       gpuCuda: false,
                       mediumSupported: false,
                       whisperBackend: 'cpu',
+                      gpuIntegrated: null,
+                      gpuIntegratedSharedBytes: 0,
+                      systemRamBytes: 0,
+                      whisperModels: [],
                   };
             return this.localAlignStatus;
         }
@@ -3035,9 +3247,9 @@ class AppStore {
         }
         this.artistInfoLoading = true;
         try {
-            const info = await getArtistInfoCmd(normalized);
+            const info = await getArtistInfoCmd(normalized, force ? 0 : this.artistRefreshDays());
             setCapped(this.artistInfoCache, key, info, MAX_ARTIST_INFO_CACHE);
-            this.rememberArtistImage(key, info.imageUrl);
+            this.rememberArtistImage(key, info.imagePath || info.imageUrl);
             this.artistInfoVersion += 1;
             if (this.lastArtistInfoName === key) {
                 this.artistInfo = info;
@@ -3053,16 +3265,39 @@ class AppStore {
         }
     }
 
-    // Persists only real URLs; empty lookups stay in-memory so a later session retries them.
-    private rememberArtistImage(key: string, imageUrl: string | undefined): void {
-        if (!imageUrl) return;
-        this.artistImageStore.set(key, imageUrl);
-        while (this.artistImageStore.size > MAX_ARTIST_IMAGE_CACHE) {
-            const oldest = this.artistImageStore.keys().next().value;
-            if (oldest === undefined) break;
-            this.artistImageStore.delete(oldest);
+    /** Days until cached artist info refreshes, from the Settings cadence. */
+    private artistRefreshDays(): number {
+        switch (this.settings.artistInfoRefresh) {
+            case 'daily':
+                return 1;
+            case 'weekly':
+                return 7;
+            default:
+                return 30;
         }
-        saveStoredJson(ARTIST_IMAGES_KEY, Object.fromEntries(this.artistImageStore));
+    }
+
+    // Persists only real sources (local cache path preferred over the remote URL).
+    // A lookup with no portrait drops the stored one, so a stale generic avatar
+    // does not outlive it; the in-memory miss is retried on the next session.
+    private rememberArtistImage(key: string, imageSource: string | undefined): void {
+        if (imageSource) {
+            this.artistImageStore.set(key, imageSource);
+            while (this.artistImageStore.size > MAX_ARTIST_IMAGE_CACHE) {
+                const oldest = this.artistImageStore.keys().next().value;
+                if (oldest === undefined) break;
+                this.artistImageStore.delete(oldest);
+            }
+        } else if (!this.artistImageStore.delete(key)) {
+            return;
+        }
+        if (this.artistImageSaveTimer) {
+            clearTimeout(this.artistImageSaveTimer);
+        }
+        this.artistImageSaveTimer = setTimeout(() => {
+            this.artistImageSaveTimer = null;
+            saveStoredJson(ARTIST_IMAGES_KEY, Object.fromEntries(this.artistImageStore));
+        }, 1500);
     }
 
     // Lets a new visit to Artistas retry artists whose photo lookup failed earlier.
@@ -3100,10 +3335,10 @@ class AppStore {
             const name = this.artistPrefetchQueue.shift()!;
             const key = name.toLowerCase();
             this.artistPrefetchActive += 1;
-            void getArtistInfoCmd(name)
+            void getArtistInfoCmd(name, this.artistRefreshDays())
                 .then((info) => {
                     setCapped(this.artistInfoCache, key, info, MAX_ARTIST_INFO_CACHE);
-                    this.rememberArtistImage(key, info.imageUrl);
+                    this.rememberArtistImage(key, info.imagePath || info.imageUrl);
                     this.artistInfoVersion += 1;
                 })
                 .catch(() => {
@@ -3124,9 +3359,13 @@ class AppStore {
         void this.artistInfoVersion;
         const key = artistName.trim().toLowerCase();
         const info = this.artistInfo;
-        if (info && info.name.trim().toLowerCase() === key) return info.imageUrl || null;
-        return (
-            this.artistInfoCache.get(key)?.imageUrl || this.artistImageStore.get(key) || null
+        if (info && info.name.trim().toLowerCase() === key) {
+            return resolveArtworkUrl(info.imagePath || info.imageUrl);
+        }
+        return resolveArtworkUrl(
+            this.artistInfoCache.get(key)?.imagePath ||
+                this.artistInfoCache.get(key)?.imageUrl ||
+                this.artistImageStore.get(key),
         );
     }
 
@@ -3525,6 +3764,16 @@ class AppStore {
 
     // --- LAN Sync ---
 
+    /// Re-reads the backend server state: auto-start finishes after the initial
+    /// status call, so the QR would otherwise stay hidden until a toggle.
+    async refreshLanSyncStatus(): Promise<void> {
+        try {
+            this.syncServer = await getLanSyncStatusCmd();
+        } catch {
+            // Keep the last known state; the next refresh will retry.
+        }
+    }
+
     async toggleLanSyncServer(profile: SyncProfile = this.syncServer.profile): Promise<void> {
         if (this.syncServerBusy) return;
         this.syncServerBusy = true;
@@ -3734,11 +3983,15 @@ class AppStore {
             this.preloadNextIfNeeded();
         }
 
+        if ('bloomIntensity' in patch && this.playback.isPlaying && !this.playback.isPaused) {
+            this.ensurePolling();
+        }
+
         if (prevFollowCover !== this.settings.followAlbumCoverColor) {
             if (this.settings.followAlbumCoverColor) {
                 void this.refreshAccentColor(this.playback.currentTrack?.artworkId ?? null);
             } else {
-                this.dynamicAccentColor = null;
+                this.setDynamicAccent(null);
             }
         }
 
@@ -3757,6 +4010,56 @@ class AppStore {
     toggleTheme(): void {
         const next = this.effectiveTheme === 'dark' ? 'light' : 'dark';
         void this.updateSettings({ theme: next });
+    }
+
+    setSynesthesiaTuning(partial: Partial<SynesthesiaTuning>): void {
+        this.synesthesiaTuning = clampSynesthesiaTuning(partial, this.synesthesiaTuning);
+        saveStoredJson(SYNESTHESIA_TUNING_KEY, this.synesthesiaTuning);
+    }
+
+    resetSynesthesiaTuning(): void {
+        this.synesthesiaTuning = { ...DEFAULT_SYNESTHESIA_TUNING };
+        saveStoredJson(SYNESTHESIA_TUNING_KEY, this.synesthesiaTuning);
+    }
+
+    saveSynesthesiaProfile(name: string): void {
+        const trimmed = name.trim();
+        if (!trimmed) return;
+        const style: BloomStyle = this.settings.bloomStyle ?? 'bokeh';
+        const tuning: SynesthesiaTuning = { ...this.synesthesiaTuning };
+        const key = trimmed.toLowerCase();
+        const existingIdx = this.synesthesiaProfiles.findIndex(
+            (p) => p.name.toLowerCase() === key,
+        );
+        if (existingIdx >= 0) {
+            const updated = [...this.synesthesiaProfiles];
+            updated[existingIdx] = { ...updated[existingIdx], name: trimmed, style, tuning };
+            this.synesthesiaProfiles = updated;
+        } else {
+            const profile: SynesthesiaProfile = {
+                id: `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                name: trimmed,
+                style,
+                tuning,
+            };
+            this.synesthesiaProfiles = [profile, ...this.synesthesiaProfiles].slice(
+                0,
+                MAX_SYNESTHESIA_PROFILES,
+            );
+        }
+        saveStoredJson(SYNESTHESIA_PROFILES_KEY, this.synesthesiaProfiles);
+    }
+
+    deleteSynesthesiaProfile(id: string): void {
+        const next = this.synesthesiaProfiles.filter((p) => p.id !== id);
+        if (next.length === this.synesthesiaProfiles.length) return;
+        this.synesthesiaProfiles = next;
+        saveStoredJson(SYNESTHESIA_PROFILES_KEY, this.synesthesiaProfiles);
+    }
+
+    applySynesthesiaProfile(profile: SynesthesiaProfile): void {
+        this.setSynesthesiaTuning(profile.tuning);
+        void this.updateSettings({ bloomStyle: profile.style });
     }
 
     destroy(): void {
@@ -3788,6 +4091,11 @@ class AppStore {
         if (this.sleepTimerInterval) {
             clearInterval(this.sleepTimerInterval);
             this.sleepTimerInterval = null;
+        }
+        if (this.artistImageSaveTimer) {
+            clearTimeout(this.artistImageSaveTimer);
+            this.artistImageSaveTimer = null;
+            saveStoredJson(ARTIST_IMAGES_KEY, Object.fromEntries(this.artistImageStore));
         }
         this.dismissToast();
     }

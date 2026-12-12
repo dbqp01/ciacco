@@ -1,6 +1,6 @@
 <script lang="ts">
     import { ExternalLink, RefreshCw, UserRound } from 'lucide-svelte';
-    import { openExternalUrl } from '../api';
+    import { openExternalUrl, resolveArtworkUrl } from '../api';
     import type { ArtistInfo } from '../types';
 
     interface Props {
@@ -22,9 +22,11 @@
     }: Props = $props();
 
     let heroImgFailed = $state(false);
+    // The local cache copy outlives the remote URL and needs no network at display time.
+    let heroSrc = $derived(resolveArtworkUrl(artistInfo?.imagePath || artistInfo?.imageUrl));
 
     $effect(() => {
-        void artistInfo?.imageUrl;
+        void heroSrc;
         heroImgFailed = false;
     });
 </script>
@@ -40,9 +42,9 @@
             <!-- Left column: Large rounded artist photo + real artist name (Ciacco style) -->
             <div class="artist-left">
                 <div class="artist-picture">
-                    {#if artistInfo.imageUrl && !heroImgFailed}
+                    {#if heroSrc && !heroImgFailed}
                         <img
-                            src={artistInfo.imageUrl}
+                            src={heroSrc}
                             alt={artistInfo.name || artistName}
                             draggable="false"
                             onerror={() => {

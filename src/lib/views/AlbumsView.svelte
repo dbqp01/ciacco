@@ -148,6 +148,77 @@
     const ALBUM_MIN = 156;
     const CARD_EXTRA = 52; // cover→title gap, title, subtitle and card padding
     let gridScroller = $state<HTMLDivElement | null>(null);
+    let detailCoverEl = $state<HTMLElement | null>(null);
+
+    // Card → detail flight: a fixed clone of the hero cover travels above the
+    // panes and lands on the real one underneath. The hero itself sits inside
+    // .detail-pane's overflow clip, so animating it would only surface once it
+    // crossed into the pane.
+    let flightCleanup: (() => void) | null = null;
+    onDestroy(() => flightCleanup?.());
+
+    $effect(() => {
+        const origin = appStore.albumFlipOrigin;
+        const el = detailCoverEl;
+        if (!origin || !el) return;
+        appStore.albumFlipOrigin = null;
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const target = el.getBoundingClientRect();
+        if (target.width < 1 || origin.width < 1) return;
+        // On mobile the sheet is still sliding in when this runs: aim at its
+        // settled spot, one frame's +28px away from the raw rect.
+        const pane = el.closest('.detail-pane');
+        const sheet = pane ? getComputedStyle(pane).transform : 'none';
+        const sheetMatrix = sheet === 'none' ? null : new DOMMatrixReadOnly(sheet);
+        const targetX = target.left - (sheetMatrix?.m41 ?? 0);
+        const targetY = target.top - (sheetMatrix?.m42 ?? 0);
+        const scale = origin.width / target.width;
+        const dx = origin.left + origin.width / 2 - (targetX + target.width / 2);
+        const dy = origin.top + origin.height / 2 - (targetY + target.height / 2);
+        if (Math.abs(scale - 1) < 0.03 && Math.hypot(dx, dy) < 10) return;
+
+        flightCleanup?.();
+        const clone = el.cloneNode(true) as HTMLElement;
+        clone.classList.remove('dp-cover-crossfade');
+        clone.setAttribute('aria-hidden', 'true');
+        Object.assign(clone.style, {
+            position: 'fixed',
+            left: `${targetX}px`,
+            top: `${targetY}px`,
+            width: `${target.width}px`,
+            height: `${target.height}px`,
+            margin: '0',
+            zIndex: '9999',
+            pointerEvents: 'none',
+            willChange: 'transform',
+        });
+        // The clone may not have run the load fade yet; the artwork is already
+        // decoded for the card, so show it outright.
+        for (const img of clone.querySelectorAll('img')) img.style.opacity = '1';
+        document.body.appendChild(clone);
+        el.style.visibility = 'hidden';
+
+        const anim = clone.animate(
+            [
+                {
+                    transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`,
+                },
+                { transform: 'translate3d(0, 0, 0) scale(1)' },
+            ],
+            { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        );
+        let done = false;
+        const cleanup = () => {
+            if (done) return;
+            done = true;
+            anim.cancel();
+            clone.remove();
+            if (el.isConnected) el.style.visibility = '';
+            if (flightCleanup === cleanup) flightCleanup = null;
+        };
+        flightCleanup = cleanup;
+        anim.finished.then(cleanup, cleanup);
+    });
     let gridWidth = $state(0);
     let colGap = $derived(isMobile ? 12 : 20);
     let rowGap = $derived(isMobile ? 16 : 24);
@@ -204,8 +275,11 @@
     <div class="grid-pane">
         <div class="pane-head">
             <div class="head-left">
-                <h1 class="pane-title">Álbumes</h1>
-                <span class="pane-count tabular-num">{albums.length}</span>
+                <span class="pane-kicker">Tu música <span class="pane-index">01</span></span>
+                <div class="title-row">
+                    <h1 class="pane-title">Álbumes</h1>
+                    <span class="pane-count tabular-num">{albums.length}</span>
+                </div>
             </div>
 
             <div class="head-right">
@@ -286,8 +360,13 @@
                                 <AlbumCard
                                     {album}
                                     selected={!isMobile && selectedAlbum?.albumKey === album.albumKey}
-                                    onopen={() => {
-                                        appStore.selectedAlbumKey = album.albumKey;
+                                    onopen={(picked, coverRect) => {
+                                        // Only a change of album remounts the hero (and flies).
+                                        appStore.albumFlipOrigin =
+                                            picked.albumKey !== selectedAlbum?.albumKey
+                                                ? (coverRect ?? null)
+                                                : null;
+                                        appStore.selectedAlbumKey = picked.albumKey;
                                         mobileDetailOpen = true;
                                     }}
                                 />
@@ -315,7 +394,11 @@
             </div>
             {#key selectedAlbum.albumKey}
             <div class="album-hero">
-                <div class="album-hero-cover dp-cover-crossfade">
+                <div
+                    class="album-hero-cover"
+                    class:dp-cover-crossfade={!appStore.albumFlipOrigin}
+                    bind:this={detailCoverEl}
+                >
                     <CoverArt
                         artworkId={selectedAlbum.artworkId}
                         alt={selectedAlbum.title}
@@ -407,29 +490,72 @@
     }
 
     .pane-head {
+        position: relative;
         display: flex;
-        align-items: center;
+        align-items: flex-end;
         justify-content: space-between;
-        padding: 14px 20px 10px;
+        gap: 12px;
+        padding: 15px 20px 11px;
         flex-shrink: 0;
+    }
+
+    .pane-head::after {
+        content: '';
+        position: absolute;
+        left: 20px;
+        right: 20px;
+        bottom: 0;
+        height: 1px;
+        background: var(--border-subtle);
     }
 
     .head-left {
         display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .pane-kicker {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 7px;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--accent-text);
+    }
+
+    .pane-index,
+    .pane-count {
+        font-family: var(--font-display);
+        font-style: italic;
+        letter-spacing: 0;
+        text-transform: none;
+    }
+
+    .pane-index {
+        font-size: 12px;
+    }
+
+    .title-row {
+        display: flex;
         align-items: baseline;
         gap: 8px;
+        min-width: 0;
     }
 
     .pane-count {
-        font-size: 12px;
-        font-weight: 500;
+        font-size: 14px;
         color: var(--text-muted);
     }
 
     .pane-title {
-        font-size: 19px;
-        font-weight: 600;
-        letter-spacing: -0.018em;
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.028em;
+        line-height: 1.1;
         color: var(--text-primary);
     }
 
@@ -464,16 +590,56 @@
         background: var(--bg-side-pane);
     }
 
+    /* Desktop: both panes reach the window frame; the floating controls sit above. */
+    @media (min-width: 769px) {
+        .grid-pane,
+        .detail-pane {
+            padding-top: var(--chrome-top);
+        }
+    }
+
     .album-hero {
         display: flex;
         align-items: center;
-        gap: 16px;
-        padding: 20px 18px 16px;
+        gap: 18px;
+        padding: 22px 18px 18px;
         flex-shrink: 0;
     }
 
+    /* The browsed sleeve sits on a small stack of printed backing layers. */
     .album-hero-cover {
         position: relative;
+        isolation: isolate;
+    }
+
+    .album-hero-cover::before,
+    .album-hero-cover::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: var(--cover-radius-sm);
+        z-index: -1;
+        transition: transform 420ms var(--ease-out-quart);
+    }
+
+    .album-hero-cover::before {
+        background: color-mix(in oklab, var(--accent-color) 26%, transparent);
+        transform: translate3d(6px, 7px, 0) rotate(1.8deg);
+    }
+
+    .album-hero-cover::after {
+        border: 1px solid color-mix(in oklab, var(--text-primary) 13%, transparent);
+        transform: translate3d(-4px, 9px, 0) rotate(-1.4deg);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+        .album-hero:hover .album-hero-cover::before {
+            transform: translate3d(9px, 10px, 0) rotate(2.6deg);
+        }
+
+        .album-hero:hover .album-hero-cover::after {
+            transform: translate3d(-6px, 12px, 0) rotate(-2deg);
+        }
     }
 
     .hero-meta {
@@ -486,25 +652,36 @@
     }
 
     h2 {
-        font-size: 19px;
-        font-weight: 300;
-        letter-spacing: -0.015em;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.024em;
+        line-height: 1.18;
         overflow-wrap: break-word;
         min-width: 0;
     }
 
     .hero-artist {
         font-size: 13px;
+        font-weight: 500;
         color: var(--text-secondary);
     }
 
     .hero-sub {
         display: flex;
         align-items: center;
-        gap: 10px;
-        font-size: 12px;
+        flex-wrap: wrap;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
         color: var(--text-muted);
-        margin-top: 2px;
+        margin-top: 3px;
+    }
+
+    .hero-sub span + span::before {
+        content: '·';
+        margin: 0 7px;
+        color: var(--text-muted);
     }
 
     .hero-actions {
@@ -630,13 +807,23 @@
         }
 
         .pane-head {
+            align-items: center;
             padding: 14px 16px 10px;
+        }
+
+        .pane-head::after {
+            left: 16px;
+            right: 16px;
+        }
+
+        .pane-kicker {
+            font-size: 9.5px;
         }
 
         .pane-title {
             font-size: 28px;
             font-weight: 700;
-            letter-spacing: -0.025em;
+            letter-spacing: -0.03em;
         }
 
         .mobile-search-trigger {
@@ -706,6 +893,12 @@
         .album-hero-cover {
             border-radius: var(--cover-radius-lg);
             overflow: hidden;
+        }
+
+        /* The sheet's hero keeps a single clean cover; the print stack is a desktop detail. */
+        .album-hero-cover::before,
+        .album-hero-cover::after {
+            display: none;
         }
 
         .hero-meta {

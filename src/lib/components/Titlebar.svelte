@@ -196,7 +196,7 @@
 <aside class="rail" aria-label="Biblioteca">
     <div class="brand" data-tauri-drag-region role="img" aria-label="Ciacco">
         <span class="brand-emblem" data-tauri-drag-region>
-            <BrandMark size={26} live={brandPlaying} level={brandEnergy} />
+            <BrandMark size={30} live={brandPlaying} level={brandEnergy} />
         </span>
         <span class="brand-name" data-tauri-drag-region aria-hidden="true">iacco</span>
     </div>
@@ -248,11 +248,14 @@
                     <Tooltip.Root disabled={!compactRail.current}>
                         <Tooltip.Trigger
                             class="nav-item {active ? 'active' : ''}"
+                            data-nav={tab.id}
                             aria-current={active ? 'page' : undefined}
                             aria-label={tab.label}
                             onclick={() => appStore.setSection(tab.id)}
                         >
-                            <Icon size={18} strokeWidth={active ? 2.2 : 1.8} />
+                            <span class="nav-ico" aria-hidden="true">
+                                <Icon size={18} strokeWidth={active ? 2.2 : 1.8} />
+                            </span>
                             <span class="nav-label">{tab.label}</span>
                         </Tooltip.Trigger>
                         <Tooltip.Portal>
@@ -269,64 +272,66 @@
 </aside>
 
 {#if !isAndroidUA}
-    <!-- Frameless window: a transparent drag strip and controls, no visible bar -->
+    <!-- Frameless window: a quiet glass island instead of a full-width bar. -->
     <div class="drag-strip" data-tauri-drag-region></div>
-    <!-- Quiet utility cluster beside the caption buttons, out of the music's way. -->
-    <div class="win-tools">
-        <button
-            class="tool-btn"
-            aria-label="Minirreproductor"
-            title="Minirreproductor"
-            onclick={() => appStore.setMiniPlayerMode(true)}
-        >
-            <Minimize2 size={15} />
-        </button>
-        <button
-            class="tool-btn"
-            aria-label="Atajos de teclado"
-            title="Atajos de teclado (?)"
-            onclick={() => {
-                appStore.shortcutsModalOpen = true;
-            }}
-        >
-            <Keyboard size={15} />
-        </button>
-        <button
-            class="tool-btn"
-            aria-label={appStore.effectiveTheme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
-            title="Tema"
-            onclick={() => appStore.toggleTheme()}
-        >
-            {#key appStore.effectiveTheme}
-                <span class="tool-swap">
-                    {#if appStore.effectiveTheme === 'dark'}
-                        <Sun size={15} />
-                    {:else}
-                        <Moon size={15} />
-                    {/if}
-                </span>
-            {/key}
-        </button>
-        <button
-            class="tool-btn"
-            class:active={appStore.activeSection === 'settings'}
-            aria-label="Ajustes"
-            title="Ajustes"
-            onclick={onToggleSettings}
-        >
-            <Settings size={15} />
-        </button>
-    </div>
-    <div class="win-controls">
-        <button class="win-btn" aria-label="Minimizar" onclick={() => void minimizeWindow()}>
-            <Minus size={14} />
-        </button>
-        <button class="win-btn" aria-label="Maximizar" onclick={() => void toggleMaximizeWindow()}>
-            <Square size={11} />
-        </button>
-        <button class="win-btn close" aria-label="Cerrar" onclick={() => void closeWindow()}>
-            <X size={14} />
-        </button>
+    <div class="window-chrome" data-tauri-drag-region>
+        <div class="win-tools">
+            <button
+                class="tool-btn"
+                aria-label="Minirreproductor"
+                title="Minirreproductor"
+                onclick={() => appStore.setMiniPlayerMode(true)}
+            >
+                <Minimize2 size={14} />
+            </button>
+            <button
+                class="tool-btn"
+                aria-label="Atajos de teclado"
+                title="Atajos de teclado (?)"
+                onclick={() => {
+                    appStore.shortcutsModalOpen = true;
+                }}
+            >
+                <Keyboard size={14} />
+            </button>
+            <button
+                class="tool-btn"
+                aria-label={appStore.effectiveTheme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
+                title="Tema"
+                onclick={() => appStore.toggleTheme()}
+            >
+                {#key appStore.effectiveTheme}
+                    <span class="tool-swap">
+                        {#if appStore.effectiveTheme === 'dark'}
+                            <Sun size={14} />
+                        {:else}
+                            <Moon size={14} />
+                        {/if}
+                    </span>
+                {/key}
+            </button>
+            <button
+                class="tool-btn"
+                class:active={appStore.activeSection === 'settings'}
+                aria-label="Ajustes"
+                title="Ajustes"
+                onclick={onToggleSettings}
+            >
+                <Settings size={14} />
+            </button>
+        </div>
+        <span class="chrome-divider" aria-hidden="true"></span>
+        <div class="win-controls">
+            <button class="win-btn" aria-label="Minimizar" onclick={() => void minimizeWindow()}>
+                <Minus size={13} />
+            </button>
+            <button class="win-btn" aria-label="Maximizar" onclick={() => void toggleMaximizeWindow()}>
+                <Square size={10} />
+            </button>
+            <button class="win-btn close" aria-label="Cerrar" onclick={() => void closeWindow()}>
+                <X size={13} />
+            </button>
+        </div>
     </div>
 {/if}
 
@@ -400,7 +405,9 @@
                                 <div class="ms-top-meta">
                                     <div class="ms-top-name truncate">{topArtist.name}</div>
                                     <div class="ms-top-sub tabular-num">
-                                        Artista · {topArtist.albumCount} {topArtist.albumCount === 1 ? 'álbum' : 'álbumes'} · {topArtist.trackCount} canciones
+                                        <span>Artista</span>
+                                        <span>{topArtist.albumCount} {topArtist.albumCount === 1 ? 'álbum' : 'álbumes'}</span>
+                                        <span>{topArtist.trackCount} canciones</span>
                                     </div>
                                 </div>
                                 <button
@@ -528,16 +535,17 @@
         display: flex;
         flex-direction: column;
         gap: 4px;
-        padding: 0 10px 12px;
-        /* Translucent glass over the live bloom so the rail blends seamlessly into the canvas. */
-        background: color-mix(in oklab, var(--bg-side-pane) 56%, transparent);
-        border-right: 1px solid var(--border-subtle);
+        padding: 0 12px 12px;
+        /* True luminous frosted glass driven by theme tokens. */
+        background: linear-gradient(180deg, var(--surface-rail) 0%, var(--surface-rail-end) 100%);
+        border-right: 1px solid var(--rail-border);
+        box-shadow: var(--rail-shadow);
         z-index: 40;
     }
 
     @media (hover: hover) and (pointer: fine) {
         .rail {
-            backdrop-filter: blur(20px) saturate(1.1);
+            backdrop-filter: blur(28px) saturate(1.45);
         }
     }
 
@@ -548,22 +556,23 @@
     }
 
     .brand {
-        height: 56px;
+        height: 62px;
         display: flex;
         align-items: center;
         gap: 0;
-        padding: 0 8px;
+        padding: 4px 10px 0;
         flex-shrink: 0;
     }
 
-    /* The mark is the capital C of the wordmark, not an icon beside it. */
+    /* The mark is the capital C of the wordmark, with a crisp subtle accent glow. */
     .brand-emblem {
-        width: 30px;
-        height: 34px;
+        width: 34px;
+        height: 36px;
         flex-shrink: 0;
         display: grid;
         place-items: center;
         color: var(--accent-text);
+        filter: drop-shadow(0 0 10px color-mix(in srgb, var(--accent-color) 42%, transparent));
         transition: transform 260ms var(--ease-spring);
     }
 
@@ -575,9 +584,9 @@
         /* The C's arc leaves ~20% air on the right of its box; pull the word back
            so the lockup reads as one word instead of mark + label. */
         margin-left: -4px;
-        font-size: 18px;
-        font-weight: 700;
-        letter-spacing: -0.02em;
+        font-size: 21px;
+        font-weight: 800;
+        letter-spacing: -0.03em;
         line-height: 1;
         color: var(--text-primary);
     }
@@ -587,16 +596,24 @@
         display: flex;
         align-items: center;
         height: 36px;
-        margin-bottom: 10px;
+        margin-bottom: 12px;
         border-radius: 999px;
-        background: var(--bg-input);
+        background: var(--surface-search);
         color: var(--text-muted);
-        border: 1px solid transparent;
-        transition: border-color var(--dur-fast) var(--ease-out-quart);
+        border: 1px solid var(--search-border);
+        box-shadow: var(--search-shadow);
+        transition:
+            border-color var(--dur-fast) var(--ease-out-quart),
+            background-color var(--dur-fast) var(--ease-out-quart);
+    }
+
+    .search-box:hover {
+        background: var(--surface-search-hover);
     }
 
     .search-box:focus-within {
         border-color: var(--accent-ring);
+        background: var(--surface-search-hover);
     }
 
     .search-box :global(.search-icon) {
@@ -664,8 +681,7 @@
         display: none;
     }
 
-    /* Sliding highlight: the active state moves with the selection instead of
-       blinking between items. */
+    /* Sliding glassy highlight with subtle accent indicator. */
     .nav-pill {
         position: absolute;
         left: 0;
@@ -673,9 +689,21 @@
         top: 0;
         z-index: 0;
         border-radius: var(--radius-md);
-        background: var(--accent-soft);
+        background: var(--surface-nav-active);
+        box-shadow: var(--nav-active-shadow);
         opacity: 0;
         pointer-events: none;
+    }
+
+    .nav-pill::before {
+        content: '';
+        position: absolute;
+        left: 4px;
+        top: 9px;
+        bottom: 9px;
+        width: 2.5px;
+        border-radius: 999px;
+        background: var(--accent-color);
     }
 
     .nav-pill.ready {
@@ -695,10 +723,8 @@
 
     .nav-group-label {
         padding: 0 12px 4px;
-        font-size: 10.5px;
+        font-size: 12px;
         font-weight: 600;
-        letter-spacing: 0.09em;
-        text-transform: uppercase;
         color: var(--text-muted);
     }
 
@@ -717,11 +743,19 @@
         font-weight: 500;
         color: var(--text-secondary);
         text-align: left;
+        transition:
+            color var(--dur-fast) var(--ease-out-quart),
+            background-color var(--dur-fast) var(--ease-out-quart),
+            transform 180ms var(--ease-spring);
+    }
+
+    .rail :global(.nav-item:active) {
+        transform: scale(0.97);
     }
 
     .rail :global(.nav-item:hover) {
         color: var(--text-primary);
-        background: var(--bg-hover);
+        background: color-mix(in srgb, var(--text-primary) 6%, transparent);
     }
 
     .rail :global(.nav-item.active) {
@@ -733,29 +767,114 @@
         background: transparent;
     }
 
+    /* Independent GPU micro-animations per nav icon (zero idle cost). */
+    .nav-ico {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        transition:
+            transform 340ms var(--ease-spring),
+            color var(--dur-fast) var(--ease-out-quart);
+        will-change: transform;
+    }
+
+    .rail :global(.nav-item.active .nav-ico) {
+        color: var(--accent-text);
+    }
+
+    .rail :global(.nav-item[data-nav='albums']:hover .nav-ico),
+    .rail :global(.nav-item[data-nav='albums'].active .nav-ico) {
+        transform: rotate(180deg) scale(1.1);
+    }
+
+    .rail :global(.nav-item[data-nav='highlights']:hover .nav-ico),
+    .rail :global(.nav-item[data-nav='highlights'].active .nav-ico) {
+        transform: rotate(45deg) scale(1.16);
+    }
+
+    .rail :global(.nav-item[data-nav='home']:hover .nav-ico),
+    .rail :global(.nav-item[data-nav='home'].active .nav-ico) {
+        transform: translate3d(0, -2px, 0) scale(1.1);
+    }
+
+    .rail :global(.nav-item[data-nav='artists']:hover .nav-ico),
+    .rail :global(.nav-item[data-nav='artists'].active .nav-ico) {
+        transform: translate3d(0, -1.5px, 0) rotate(-7deg) scale(1.12);
+    }
+
+    .rail :global(.nav-item[data-nav='tracks']:hover .nav-ico),
+    .rail :global(.nav-item[data-nav='tracks'].active .nav-ico) {
+        transform: rotate(-14deg) translate3d(0, -1.5px, 0) scale(1.13);
+    }
+
+    .rail :global(.nav-item[data-nav='genres']:hover .nav-ico),
+    .rail :global(.nav-item[data-nav='genres'].active .nav-ico) {
+        transform: rotate(14deg) scale(1.13);
+    }
+
+    .rail :global(.nav-item[data-nav='folders']:hover .nav-ico),
+    .rail :global(.nav-item[data-nav='folders'].active .nav-ico) {
+        transform: rotate(-8deg) translate3d(1px, -1.5px, 0) scale(1.12);
+    }
+
+    .rail :global(.nav-item[data-nav='playlists']:hover .nav-ico),
+    .rail :global(.nav-item[data-nav='playlists'].active .nav-ico) {
+        transform: translate3d(2.5px, 0, 0) scale(1.11);
+    }
+
+    .rail :global(.nav-item[data-nav='sync']:hover .nav-ico),
+    .rail :global(.nav-item[data-nav='sync'].active .nav-ico) {
+        transform: scale(1.15) translate3d(0, -1px, 0);
+    }
+
     .rail :global(.nav-item.active svg) {
         color: var(--accent-text);
     }
 
-    /* Caption-style utility cluster: same strip height and ghost glyphs as the
-       window buttons, sitting just to their left. */
-    .win-tools {
+    /* Utilities and caption buttons float directly over the artwork: no capsule,
+       no boxes, just the glyphs fused with the top edge. */
+    .window-chrome {
         position: fixed;
-        top: 0;
-        right: 138px;
-        display: flex;
-        gap: 2px;
+        top: 5px;
+        right: 8px;
         z-index: 45;
+        display: flex;
+        align-items: center;
+        height: 26px;
+        padding: 0;
+        border: none;
+        background: transparent;
+        box-shadow: none;
+    }
+
+    .win-tools,
+    .win-controls {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+    }
+
+    .chrome-divider {
+        width: 1px;
+        height: 12px;
+        margin: 0 5px;
+        background: color-mix(in srgb, var(--text-primary) 16%, transparent);
     }
 
     .tool-btn {
-        width: 40px;
-        height: var(--chrome-top);
+        width: 30px;
+        height: 22px;
         display: grid;
         place-items: center;
         color: var(--text-muted);
         border-radius: 0;
+        background: transparent;
         flex-shrink: 0;
+        filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.32));
+        transition:
+            color var(--dur-fast) var(--ease-out-quart),
+            transform 160ms var(--ease-spring);
     }
 
     .tool-swap {
@@ -773,7 +892,11 @@
 
     .tool-btn:hover {
         color: var(--text-primary);
-        background: var(--bg-hover);
+        transform: scale(1.1);
+    }
+
+    .tool-btn:active {
+        transform: scale(0.94);
     }
 
     .tool-btn.active {
@@ -784,36 +907,32 @@
         position: fixed;
         top: 0;
         left: 216px;
-        right: 138px;
+        right: 250px;
         height: var(--chrome-top);
         z-index: 30;
     }
 
-    .win-controls {
-        position: fixed;
-        top: 0;
-        right: 0;
-        display: flex;
-        z-index: 45;
-    }
-
     .win-btn {
-        width: 46px;
-        height: var(--chrome-top);
+        width: 34px;
+        height: 22px;
         display: grid;
         place-items: center;
         color: var(--text-secondary);
         border-radius: 0;
+        background: transparent;
+        filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.32));
+        transition:
+            color var(--dur-fast) var(--ease-out-quart),
+            transform 160ms var(--ease-spring);
     }
 
     .win-btn:hover {
-        background: var(--bg-hover);
         color: var(--text-primary);
+        transform: scale(1.08);
     }
 
     .win-btn.close:hover {
-        background: var(--color-danger);
-        color: var(--color-on-danger);
+        color: var(--color-danger);
     }
 
     .rail-search-btn {
@@ -936,8 +1055,7 @@
     @media (max-width: 768px) {
         .rail,
         .drag-strip,
-        .win-tools,
-        .win-controls {
+        .window-chrome {
             display: none;
         }
     }
@@ -984,10 +1102,8 @@
         }
 
         .ms-label {
-            font-size: 11.5px;
+            font-size: 12.5px;
             font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.08em;
             color: var(--text-muted);
         }
 
@@ -1035,6 +1151,9 @@
         }
 
         .ms-top-sub {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 2px 8px;
             font-size: 12.5px;
             color: var(--text-secondary);
             margin-top: 2px;

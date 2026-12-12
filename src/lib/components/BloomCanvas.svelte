@@ -1,10 +1,38 @@
+<script module lang="ts">
+    // Parked BloomCanvas canvases keep their WebGL2 context and compiled shaders alive
+    // across view swaps. WebView2 spends 100–250 ms compiling these shaders on mount,
+    // which stalled every Now Playing transition and any interaction right after it.
+    // Bounded: one parked canvas per pipeline variant (intensity + size + power pref).
+    interface BloomCacheEntry {
+        canvas: HTMLCanvasElement;
+        pipe: unknown;
+    }
+    const bloomGlCache = new Map<string, BloomCacheEntry>();
+    let bloomParking: HTMLDivElement | null = null;
+
+    function bloomParkCanvas(canvas: HTMLCanvasElement): void {
+        if (typeof document === 'undefined' || !document.body) return;
+        if (!bloomParking) {
+            bloomParking = document.createElement('div');
+            // Kept connected and off-screen so the context is never dropped for being detached.
+            bloomParking.style.cssText =
+                'position:fixed;left:-20000px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none;';
+            document.body.appendChild(bloomParking);
+        }
+        bloomParking.appendChild(canvas);
+    }
+</script>
+
 <script lang="ts">
     import { onDestroy, onMount, untrack } from 'svelte';
     import { MediaQuery } from 'svelte/reactivity';
     import { appStore } from '../stores/app.svelte';
+    import { isAndroidUA } from '../mobile';
     import type { BloomIntensity } from '../types';
 
     const reduceMotion = new MediaQuery('(prefers-reduced-motion: reduce)');
+
+    type BloomStyle = 'bokeh' | 'aurora';
 
     interface Props {
         /** Resolved artwork URL used to extract weighted cover colors. */
@@ -13,6 +41,8 @@
         intensity?: 'full' | 'subtle';
         /** User preference: 'off' | 'subtle' | 'intense'. Defaults to store setting. */
         bloomIntensity?: BloomIntensity;
+        /** Visual style: 'bokeh' or 'aurora'. Defaults to store setting. */
+        bloomStyle?: BloomStyle;
         /** Extra class for positioning/masking. */
         class?: string;
     }
@@ -21,12 +51,17 @@
         artworkSrc = null,
         intensity = 'full',
         bloomIntensity,
+        bloomStyle,
         class: className = '',
     }: Props = $props();
 
     let effectiveBloom = $derived<BloomIntensity>(
         bloomIntensity ?? appStore.settings.bloomIntensity ?? 'intense',
     );
+    let effectiveStyle = $derived<BloomStyle>(
+        bloomStyle ?? appStore.settings.bloomStyle ?? 'bokeh',
+    );
+    let isLite = $derived(Boolean(appStore.settings.liteMode));
     let isOff = $derived(effectiveBloom === 'off');
     let isHidden = $state(
         typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
@@ -294,6 +329,54 @@
         return hslToRgb01(h, s, l);
     }
 
+    type AuroraPalette = [
+        [number, number, number],
+        [number, number, number],
+        [number, number, number],
+        [number, number, number],
+    ];
+
+    function buildAuroraColors(pal: HslColor[], isLight: boolean): AuroraPalette {
+        const p0 = pal[0] ?? { h: 220, s: 0.4, l: 0.45, w: 1 };
+        const chromatic = p0.s >= 0.02;
+        const p1 = pal[1] ?? {
+            h: chromatic ? (p0.h + 28) % 360 : p0.h,
+            s: chromatic ? Math.min(0.95, p0.s * 1.08) : 0,
+            l: p0.l,
+            w: 0.3,
+        };
+        const p2 = pal[2] ?? {
+            h: chromatic ? (p0.h + 58) % 360 : p0.h,
+            s: chromatic ? Math.min(0.92, Math.max(0.42, p0.s * 0.95)) : 0,
+            l: p0.l,
+            w: 0.2,
+        };
+        const p3 = pal[3] ?? {
+            h: chromatic ? (p0.h - 34 + 360) % 360 : p0.h,
+            s: chromatic ? Math.min(0.96, p0.s * 1.1) : 0,
+            l: p0.l,
+            w: 0.15,
+        };
+
+        const sat = (s: number, boost: number) =>
+            chromatic ? Math.max(0.38, Math.min(0.96, s * boost)) : 0;
+
+        if (isLight) {
+            return [
+                hslToRgb01(p0.h, sat(p0.s, 0.9), Math.min(0.62, Math.max(0.46, p0.l + 0.06))),
+                hslToRgb01(p1.h, sat(p1.s, 1.05), Math.min(0.66, Math.max(0.48, p1.l + 0.08))),
+                hslToRgb01(p2.h, sat(p2.s, 1.0), Math.min(0.68, Math.max(0.5, p2.l + 0.1))),
+                hslToRgb01(p3.h, sat(p3.s, 1.1), Math.min(0.76, Math.max(0.58, p3.l + 0.16))),
+            ];
+        }
+        return [
+            hslToRgb01(p0.h, sat(p0.s, 1.05), Math.min(0.34, Math.max(0.2, p0.l * 0.58))),
+            hslToRgb01(p1.h, sat(p1.s, 1.12), Math.min(0.56, Math.max(0.38, p1.l * 1.02))),
+            hslToRgb01(p2.h, sat(p2.s, 1.08), Math.min(0.58, Math.max(0.4, p2.l * 1.06))),
+            hslToRgb01(p3.h, sat(p3.s, 1.14), Math.min(0.72, Math.max(0.54, p3.l * 1.28))),
+        ];
+    }
+
     // --- WebGL2 renderer (transparent premultiplied alpha for AMOLED + Light + BlurredArt) ---
     const VS_QUAD = `#version 300 es
         precision highp float;
@@ -313,7 +396,7 @@
         const int MAX_ORBS = ${MAX_ORBS};
         uniform vec4 uOrbPos[MAX_ORBS];   // x, y, radius, softness
         uniform vec4 uOrbColor[MAX_ORBS]; // r, g, b, alpha
-        uniform vec4 uOrbMeta[MAX_ORBS];  // band (0/1/2), isAmbient (0/1), reserved, reserved
+        uniform vec4 uOrbMeta[MAX_ORBS];  // band (0/1/2), isAmbient (0/1), kickProgress (0..1), reserved
         uniform int uOrbCount;
         uniform float uAspect;
         uniform float uBassDuck;
@@ -409,6 +492,7 @@
         uniform float uCeiling;
         uniform float uTime;
         uniform float uOpacityScale;
+        uniform float uVibrance;
 
         float hash12(vec2 p) {
             vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -443,7 +527,7 @@
             vec3 mapped = col * (compressedMax / max(maxC, 1e-5));
 
             float lum = dot(mapped, vec3(0.2126, 0.7152, 0.0722));
-            mapped = mix(vec3(lum), mapped, 1.18);
+            mapped = mix(vec3(lum), mapped, 1.18 * uVibrance);
             mapped = clamp(mapped, 0.0, uCeiling);
             mapped = pow(mapped, vec3(1.06));
 
@@ -459,14 +543,151 @@
         }
     `;
 
+    // Single-pass lava-lamp Aurora: samples distinct vivid pockets of the actual album cover
+    // and flows them as living, merging & separating colored liquid blobs (no flat color averaging).
+    const FS_AURORA = `#version 300 es
+        precision highp float;
+        in vec2 vUv;
+        out vec4 fragColor;
+
+        uniform sampler2D uCoverTex;
+        uniform float uHasCover;
+        uniform float uTime;
+        uniform float uAspect;
+        uniform vec3 uC0;
+        uniform vec3 uC1;
+        uniform vec3 uC2;
+        uniform vec3 uC3;
+        uniform vec4 uBands;  // x: kick, y: low, z: mid, w: high
+        uniform float uPan;
+        uniform vec4 uParams; // x: opacityScale, y: ceiling, z: isLight, w: isFull
+        uniform float uVibrance;
+
+        float hash12(vec2 p) {
+            vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.x + p3.y) * p3.z);
+        }
+
+        // Sample a localized pocket of the cover with minimal blur so each hue stays vivid & distinct.
+        vec3 samplePocket(vec2 uv) {
+            vec2 c = clamp(uv, 0.06, 0.94);
+            vec3 acc = texture(uCoverTex, c).rgb * 0.52;
+            acc += texture(uCoverTex, clamp(c + vec2( 0.032,  0.022), 0.04, 0.96)).rgb * 0.12;
+            acc += texture(uCoverTex, clamp(c + vec2(-0.032,  0.022), 0.04, 0.96)).rgb * 0.12;
+            acc += texture(uCoverTex, clamp(c + vec2( 0.022, -0.032), 0.04, 0.96)).rgb * 0.12;
+            acc += texture(uCoverTex, clamp(c + vec2(-0.022, -0.032), 0.04, 0.96)).rgb * 0.12;
+            return acc;
+        }
+
+        void main() {
+            float kick = uBands.x;
+            float low  = uBands.y;
+            float mid  = uBands.z;
+            float high = uBands.w;
+            float isLight = uParams.z;
+            float isFull  = uParams.w;
+            float t = uTime;
+
+            vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
+            vec2 p = (uv - 0.5) * vec2(uAspect, 1.0);
+
+            // Liquid fluid warp so blob boundaries undulate like warm wax in a lava lamp.
+            float flow = 0.09 + mid * 0.075;
+            vec2 q = vec2(
+                sin(p.y * 2.4 + t * 0.65 + cos(p.x * 1.7 - t * 0.42)),
+                cos(p.x * 2.1 - t * 0.54 + sin(p.y * 1.9 + t * 0.48))
+            );
+            vec2 pw = p + q * flow;
+
+            // 4 independent lava-lamp blobs drifting across the viewport in organic Lissajous paths.
+            float spreadX = 0.36 * uAspect;
+            vec2 b0 = vec2(sin(t * 0.41) * spreadX + uPan * 0.12 * uAspect, cos(t * 0.33) * 0.30 - 0.08);
+            vec2 b1 = vec2(cos(t * 0.37 + 1.4) * spreadX,                    sin(t * 0.46 + 0.8) * 0.32 + 0.06);
+            vec2 b2 = vec2(sin(t * 0.51 + 2.9) * spreadX * 0.92,             cos(t * 0.43 + 2.1) * 0.34);
+            vec2 b3 = vec2(cos(t * 0.47 + 4.3) * spreadX * 0.85 - uPan * 0.18 * uAspect, sin(t * 0.39 + 3.7) * 0.28);
+
+            // Metaball-style soft radial fields: bass/kick swells blobs, mids stretch them.
+            float swell = 1.0 + kick * 0.28 + low * 0.14;
+            float w0 = exp(-dot(pw - b0, pw - b0) / (0.28 * swell));
+            float w1 = exp(-dot(pw - b1, pw - b1) / (0.24 * (1.0 + mid * 0.24)));
+            float w2 = exp(-dot(pw - b2, pw - b2) / (0.22 * (1.0 + mid * 0.20)));
+            float w3 = exp(-dot(pw - b3, pw - b3) / (0.18 * (1.0 + high * 0.32)));
+
+            // Sharpen blob competition slightly so each lava pocket keeps its own distinct hue!
+            float p0 = pow(w0, 1.35) + 0.04;
+            float p1 = pow(w1, 1.35) + 0.04;
+            float p2 = pow(w2, 1.35) + 0.04;
+            float p3 = pow(w3, 1.35) + 0.03;
+            float wSum = p0 + p1 + p2 + p3;
+
+            vec3 col;
+            if (uHasCover > 0.5) {
+                // Each lava blob carries a different real color quadrant of the album cover
+                // (slowly touring the cover so every hue—cyan sky, pink, violet, gold—stays vivid).
+                vec2 s0 = vec2(0.24 + 0.14 * sin(t * 0.19), 0.24 + 0.14 * cos(t * 0.15));
+                vec2 s1 = vec2(0.76 + 0.14 * cos(t * 0.17), 0.28 + 0.14 * sin(t * 0.21));
+                vec2 s2 = vec2(0.26 + 0.14 * cos(t * 0.23), 0.74 + 0.14 * sin(t * 0.16));
+                vec2 s3 = vec2(0.74 + 0.14 * sin(t * 0.20), 0.72 + 0.14 * cos(t * 0.18));
+
+                vec3 c0 = samplePocket(s0);
+                vec3 c1 = samplePocket(s1);
+                vec3 c2 = samplePocket(s2);
+                vec3 c3 = samplePocket(s3);
+
+                // Liquid carrier + glowing lava blobs blended by normalized metaball weights
+                vec3 lava = (c0 * p0 + c1 * p1 + c2 * p2 + c3 * p3) / wSum;
+                float blobEnergy = clamp(w0 + w1 + w2 + w3, 0.0, 2.2);
+                // Deepen the surrounding liquid so the colored lava pops with rich contrast
+                float depthShade = mix(0.42, 1.18, smoothstep(0.18, 1.35, blobEnergy));
+                col = lava * depthShade;
+
+                // Musical reactivity: kick warms/brightens core, highs illuminate stereo lava edges
+                col *= (0.90 + kick * 0.34 + low * 0.14 + mid * 0.12);
+                float highRim = smoothstep(0.35, 0.95, w3 + w1 * 0.4) * high * (isFull > 0.5 ? 0.38 : 0.18);
+                col += c3 * highRim;
+            } else {
+                vec3 lava = (uC0 * p0 + uC1 * p1 + uC2 * p2 + uC3 * p3) / wSum;
+                float blobEnergy = clamp(w0 + w1 + w2 + w3, 0.0, 2.2);
+                col = lava * mix(0.45, 1.15, smoothstep(0.18, 1.35, blobEnergy)) * (0.90 + kick * 0.28);
+            }
+
+            float edgeFade = 1.0 - smoothstep(0.24, 1.38, length((uv - 0.5) * vec2(1.08, 1.04)));
+            col *= mix(0.62, 1.0, edgeFade);
+
+            float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+            float satBoost = ((isLight > 0.5 ? 1.22 : 1.48) + kick * 0.22 + high * 0.18) * uVibrance;
+            vec3 mapped = mix(vec3(lum), col, satBoost);
+
+            float ceiling = uParams.y;
+            float maxC = max(mapped.r, max(mapped.g, mapped.b));
+            if (maxC > 1e-4) {
+                float compressedMax = (maxC * ceiling) / (maxC + 0.58);
+                mapped *= compressedMax / maxC;
+            }
+            mapped = clamp(mapped, 0.0, ceiling);
+            mapped = pow(mapped, vec3(isLight > 0.5 ? 0.94 : 1.05));
+
+            float n1 = hash12(gl_FragCoord.xy + fract(t * 13.7));
+            float n2 = hash12(gl_FragCoord.xy + fract(t * 29.3) + 17.1);
+            float dither = (n1 + n2 - 1.0) / 255.0;
+            mapped = max(vec3(0.0), mapped + dither) * uParams.x;
+
+            float outAlpha = clamp((isFull > 0.5 ? 0.92 : 0.66) * uParams.x, 0.0, 1.0);
+            fragColor = vec4(mapped * outAlpha, outAlpha);
+        }
+    `;
+
     interface GlPipeline {
         gl: WebGL2RenderingContext;
         progOrbs: WebGLProgram;
         progBlurH: WebGLProgram;
         progComp: WebGLProgram;
+        progAurora: WebGLProgram;
         vao: WebGLVertexArrayObject;
         fboA: { fb: WebGLFramebuffer; tex: WebGLTexture };
         fboB: { fb: WebGLFramebuffer; tex: WebGLTexture };
+        coverTex: WebGLTexture;
         fboW: number;
         fboH: number;
         locOrbs: {
@@ -488,18 +709,38 @@
             ceiling: WebGLUniformLocation | null;
             time: WebGLUniformLocation | null;
             opacityScale: WebGLUniformLocation | null;
+            vibrance: WebGLUniformLocation | null;
+        };
+        locAurora: {
+            coverTex: WebGLUniformLocation | null;
+            hasCover: WebGLUniformLocation | null;
+            time: WebGLUniformLocation | null;
+            aspect: WebGLUniformLocation | null;
+            c0: WebGLUniformLocation | null;
+            c1: WebGLUniformLocation | null;
+            c2: WebGLUniformLocation | null;
+            c3: WebGLUniformLocation | null;
+            bands: WebGLUniformLocation | null;
+            pan: WebGLUniformLocation | null;
+            params: WebGLUniformLocation | null;
+            vibrance: WebGLUniformLocation | null;
         };
         destroy: () => void;
     }
 
-    function initWebGl2(canvas: HTMLCanvasElement, fboW: number, fboH: number): GlPipeline | null {
+    function initWebGl2(
+        canvas: HTMLCanvasElement,
+        fboW: number,
+        fboH: number,
+        powerPreference: WebGLPowerPreference = 'default',
+    ): GlPipeline | null {
         const gl = canvas.getContext('webgl2', {
             alpha: true,
             premultipliedAlpha: true,
             antialias: false,
             depth: false,
             stencil: false,
-            powerPreference: 'high-performance',
+            powerPreference,
         });
         if (!gl) return null;
 
@@ -540,11 +781,13 @@
         const progOrbs = createProgram(VS_QUAD, FS_BOKEH_ORBS);
         const progBlurH = createProgram(VS_QUAD, FS_BLUR_H);
         const progComp = createProgram(VS_QUAD, FS_COMPOSITE);
+        const progAurora = createProgram(VS_QUAD, FS_AURORA);
         const vao = gl.createVertexArray();
-        if (!progOrbs || !progBlurH || !progComp || !vao) {
+        if (!progOrbs || !progBlurH || !progComp || !progAurora || !vao) {
             if (progOrbs) gl.deleteProgram(progOrbs);
             if (progBlurH) gl.deleteProgram(progBlurH);
             if (progComp) gl.deleteProgram(progComp);
+            if (progAurora) gl.deleteProgram(progAurora);
             if (vao) gl.deleteVertexArray(vao);
             return null;
         }
@@ -595,18 +838,51 @@
             gl.deleteProgram(progOrbs);
             gl.deleteProgram(progBlurH);
             gl.deleteProgram(progComp);
+            gl.deleteProgram(progAurora);
             gl.deleteVertexArray(vao);
             return null;
         }
+
+        const coverTex = gl.createTexture();
+        if (!coverTex) {
+            for (const f of [fboA, fboB]) {
+                gl.deleteFramebuffer(f.fb);
+                gl.deleteTexture(f.tex);
+            }
+            gl.deleteProgram(progOrbs);
+            gl.deleteProgram(progBlurH);
+            gl.deleteProgram(progComp);
+            gl.deleteProgram(progAurora);
+            gl.deleteVertexArray(vao);
+            return null;
+        }
+        gl.bindTexture(gl.TEXTURE_2D, coverTex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            gl.RGBA,
+            1,
+            1,
+            0,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            new Uint8Array([16, 16, 20, 255]),
+        );
 
         return {
             gl,
             progOrbs,
             progBlurH,
             progComp,
+            progAurora,
             vao,
             fboA,
             fboB,
+            coverTex,
             fboW,
             fboH,
             locOrbs: {
@@ -628,30 +904,78 @@
                 ceiling: gl.getUniformLocation(progComp, 'uCeiling'),
                 time: gl.getUniformLocation(progComp, 'uTime'),
                 opacityScale: gl.getUniformLocation(progComp, 'uOpacityScale'),
+                vibrance: gl.getUniformLocation(progComp, 'uVibrance'),
+            },
+            locAurora: {
+                coverTex: gl.getUniformLocation(progAurora, 'uCoverTex'),
+                hasCover: gl.getUniformLocation(progAurora, 'uHasCover'),
+                time: gl.getUniformLocation(progAurora, 'uTime'),
+                aspect: gl.getUniformLocation(progAurora, 'uAspect'),
+                c0: gl.getUniformLocation(progAurora, 'uC0'),
+                c1: gl.getUniformLocation(progAurora, 'uC1'),
+                c2: gl.getUniformLocation(progAurora, 'uC2'),
+                c3: gl.getUniformLocation(progAurora, 'uC3'),
+                bands: gl.getUniformLocation(progAurora, 'uBands'),
+                pan: gl.getUniformLocation(progAurora, 'uPan'),
+                params: gl.getUniformLocation(progAurora, 'uParams'),
+                vibrance: gl.getUniformLocation(progAurora, 'uVibrance'),
             },
             destroy() {
                 gl.deleteFramebuffer(fboA.fb);
                 gl.deleteTexture(fboA.tex);
                 gl.deleteFramebuffer(fboB.fb);
                 gl.deleteTexture(fboB.tex);
+                gl.deleteTexture(coverTex);
                 gl.deleteProgram(progOrbs);
                 gl.deleteProgram(progBlurH);
                 gl.deleteProgram(progComp);
+                gl.deleteProgram(progAurora);
                 gl.deleteVertexArray(vao);
+                // Free the GPU context now; repeated NP↔shell swaps otherwise pile up
+                // contexts until Chromium starts force-losing the oldest ones.
+                gl.getExtension('WEBGL_lose_context')?.loseContext();
             },
         };
     }
 
-    let canvasEl = $state<HTMLCanvasElement | null>(null);
+    // Plain (not $state): effect A assigns it before glPipe flips, and $state would
+    // re-run the mounting effect on its own assignment.
+    let canvasEl: HTMLCanvasElement | null = null;
+    let hostEl = $state<HTMLElement | null>(null);
     let palette: HslColor[] = readFallbackPalette();
     let paletteVersion = $state(0);
+    let coverBlurCanvas: HTMLCanvasElement | null = null;
+    let coverTextureReady = $state(false);
+    let coverTextureVersion = $state(0);
 
     function bumpPaletteVersion() {
         paletteVersion = untrack(() => paletteVersion) + 1;
     }
 
+    function updateBlurredCoverSource(img: HTMLImageElement | null) {
+        if (!img || typeof document === 'undefined') {
+            coverTextureReady = false;
+            coverTextureVersion = untrack(() => coverTextureVersion) + 1;
+            return;
+        }
+        if (!coverBlurCanvas) {
+            coverBlurCanvas = document.createElement('canvas');
+            coverBlurCanvas.width = 64;
+            coverBlurCanvas.height = 64;
+        }
+        const ctx = coverBlurCanvas.getContext('2d');
+        if (!ctx) return;
+        ctx.clearRect(0, 0, 64, 64);
+        // Keep cover pockets crisp & vibrant so lava blobs never average into flat mauve.
+        ctx.filter = 'saturate(1.35) contrast(1.08)';
+        ctx.drawImage(img, 0, 0, 64, 64);
+        ctx.filter = 'none';
+        coverTextureReady = true;
+        coverTextureVersion = untrack(() => coverTextureVersion) + 1;
+    }
+
     $effect(() => {
-        if (isOff) return;
+        if (isOff || isLite) return;
         const src = artworkSrc;
         const followCover = appStore.settings.followAlbumCoverColor;
         void appStore.activeAccentColor;
@@ -659,6 +983,7 @@
 
         if (!followCover || !src) {
             palette = readFallbackPalette();
+            updateBlurredCoverSource(null);
             bumpPaletteVersion();
             return;
         }
@@ -667,7 +992,6 @@
         if (cached) {
             palette = cached;
             bumpPaletteVersion();
-            return;
         }
 
         let cancelled = false;
@@ -678,19 +1002,25 @@
         img.decoding = 'async';
         img.onload = () => {
             if (cancelled) return;
-            const extracted = extractWeightedPaletteFromImage(img);
-            if (paletteCache.size >= MAX_CACHE) {
-                const firstKey = paletteCache.keys().next().value;
-                if (firstKey) paletteCache.delete(firstKey);
+            updateBlurredCoverSource(img);
+            if (!cached) {
+                const extracted = extractWeightedPaletteFromImage(img);
+                if (paletteCache.size >= MAX_CACHE) {
+                    const firstKey = paletteCache.keys().next().value;
+                    if (firstKey) paletteCache.delete(firstKey);
+                }
+                paletteCache.set(src, extracted);
+                palette = extracted;
+                bumpPaletteVersion();
             }
-            paletteCache.set(src, extracted);
-            palette = extracted;
-            bumpPaletteVersion();
         };
         img.onerror = () => {
             if (cancelled) return;
-            palette = readFallbackPalette();
-            bumpPaletteVersion();
+            updateBlurredCoverSource(null);
+            if (!cached) {
+                palette = readFallbackPalette();
+                bumpPaletteVersion();
+            }
         };
         img.src = src;
 
@@ -701,39 +1031,156 @@
         };
     });
 
-    // Compact FBO dimensions: fast 144Hz GPU bokeh with low Android thermal budget.
-    const W = $derived(intensity === 'full' ? 360 : 240);
-    const H = $derived(intensity === 'full' ? 210 : 140);
+    // Compact FBO dimensions: smaller on Android to cut mobile GPU fillrate 4x.
+    const W = $derived(isAndroidUA ? (intensity === 'full' ? 180 : 120) : intensity === 'full' ? 360 : 240);
+    const H = $derived(isAndroidUA ? (intensity === 'full' ? 105 : 70) : intensity === 'full' ? 210 : 140);
 
     let rafId = 0;
     let orbs: SynOrb[] = [];
     let sustainedVoice: SynOrb | null = null;
     let lastReducedPaletteVersion = -1;
+    let glPipe = $state.raw<GlPipeline | null>(null);
+    let ctx2dRef = $state.raw<CanvasRenderingContext2D | null>(null);
+    let glRestoreTick = $state(0);
+    let cachedAspect = 16 / 9;
+    let auroraPhase = 0;
+    let auroraCur: AuroraPalette = buildAuroraColors(palette, false);
+    const bandCeiling = [0.1, 0.09, 0.06];
+
+    const arrPos = new Float32Array(MAX_ORBS * 4);
+    const arrColor = new Float32Array(MAX_ORBS * 4);
+    const arrMeta = new Float32Array(MAX_ORBS * 4);
+
+    // Keep the WebGL2 pipeline alive across play/pause, focus, theme changes, and view
+    // swaps: the canvas is adopted from the parked cache when one exists for this variant.
+    $effect(() => {
+        const off = isOff || isLite;
+        const host = hostEl;
+        const width = W;
+        const height = H;
+        const pref: WebGLPowerPreference =
+            isAndroidUA || intensity === 'subtle' ? 'low-power' : 'default';
+        void glRestoreTick;
+
+        if (off || !host) {
+            canvasEl = null;
+            glPipe = null;
+            ctx2dRef = null;
+            return;
+        }
+
+        const key = `bloom:${intensity}:${width}x${height}:${pref}`;
+        let cached = bloomGlCache.get(key) ?? null;
+        const cachedGl = cached
+            ? (cached.canvas.getContext('webgl2') as WebGL2RenderingContext | null)
+            : null;
+        // A parked context can die while off-screen (GPU reset, driver pressure).
+        if (cached && (!cachedGl || cachedGl.isContextLost())) {
+            (cached.pipe as GlPipeline).destroy();
+            bloomGlCache.delete(key);
+            cached = null;
+        }
+
+        const canvas = cached?.canvas ?? document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        canvas.style.cssText =
+            'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;';
+        host.appendChild(canvas);
+        canvasEl = canvas;
+
+        const updateAspect = () => {
+            cachedAspect = Math.max(
+                0.5,
+                (canvas.clientWidth || width) / Math.max(1, canvas.clientHeight || height),
+            );
+        };
+        updateAspect();
+
+        let ro: ResizeObserver | null = null;
+        if (typeof ResizeObserver !== 'undefined') {
+            ro = new ResizeObserver(updateAspect);
+            ro.observe(canvas);
+        }
+
+        let contextLost = false;
+        const onContextLost = (e: Event) => {
+            e.preventDefault();
+            contextLost = true;
+            bloomGlCache.delete(key);
+            glPipe = null;
+        };
+        const onContextRestored = () => {
+            glRestoreTick += 1;
+        };
+        canvas.addEventListener('webglcontextlost', onContextLost);
+        canvas.addEventListener('webglcontextrestored', onContextRestored);
+
+        // Try WebGL2 bokeh pipeline; fall back to Canvas 2D if the context is unavailable.
+        // shortcut: if WebGL2 context creation succeeds but shader/FBO setup fails, the
+        // canvas cannot switch to 2d and stays blank; recreate the element if that matters.
+        // A parked canvas already owns its compiled pipeline: adopt it with zero compile.
+        // A fresh canvas compiles after the entry animation (dp-view-enter 210 ms /
+        // dp-immersion-in 220 ms): compiling inside the slide froze it to ~5 fps in WebView2.
+        let pipe: GlPipeline | null = cached ? (cached.pipe as GlPipeline) : null;
+        let initTimer: ReturnType<typeof setTimeout> | null = null;
+        if (pipe) {
+            glPipe = pipe;
+            ctx2dRef = null;
+        } else {
+            initTimer = setTimeout(() => {
+                pipe = initWebGl2(canvas, width, height, pref);
+                glPipe = pipe;
+                ctx2dRef = pipe ? null : canvas.getContext('2d');
+            }, 320);
+        }
+
+        return () => {
+            if (initTimer !== null) clearTimeout(initTimer);
+            ro?.disconnect();
+            canvas.removeEventListener('webglcontextlost', onContextLost);
+            canvas.removeEventListener('webglcontextrestored', onContextRestored);
+            if (pipe && !contextLost) {
+                bloomGlCache.set(key, { canvas, pipe });
+                bloomParkCanvas(canvas);
+            } else {
+                if (pipe) pipe.destroy();
+                canvas.remove();
+            }
+            glPipe = null;
+            ctx2dRef = null;
+        };
+    });
+
+    // Upload blurred 64x64 cover art to WebGL2 texture whenever the artwork or GL pipeline changes.
+    $effect(() => {
+        const pipe = glPipe;
+        const ready = coverTextureReady;
+        void coverTextureVersion;
+        if (!pipe || !ready || !coverBlurCanvas) return;
+        const { gl } = pipe;
+        gl.bindTexture(gl.TEXTURE_2D, pipe.coverTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, coverBlurCanvas);
+    });
 
     $effect(() => {
-        const off = isOff;
+        const off = isOff || isLite;
         const inactive = isHidden || !isFocused;
         const canvas = canvasEl;
+        const pipe = glPipe;
+        const ctx2d = ctx2dRef;
         const isPlaying = appStore.playback.isPlaying && !appStore.playback.isPaused;
         const isLight = appStore.effectiveTheme === 'light';
+        const style = effectiveStyle;
         const reduced = reduceMotion.current;
         const userSubtle = effectiveBloom === 'subtle';
         const full = intensity === 'full' && !userSubtle;
         const width = W;
         const height = H;
 
-        if (off || !canvas) return;
+        if (off || !canvas || (!pipe && !ctx2d)) return;
 
-        // Try WebGL2 bokeh pipeline; fall back to Canvas 2D if the context is unavailable.
-        // shortcut: if WebGL2 context creation succeeds but shader/FBO setup fails, the
-        // canvas cannot switch to 2d and stays blank; recreate the element if that matters.
-        const pipe = initWebGl2(canvas, width, height);
-        const ctx2d = pipe ? null : canvas.getContext('2d');
-        if (!pipe && !ctx2d) return;
-
-        const arrPos = new Float32Array(MAX_ORBS * 4);
-        const arrColor = new Float32Array(MAX_ORBS * 4);
-        const arrMeta = new Float32Array(MAX_ORBS * 4);
+        let auroraTarget: AuroraPalette = buildAuroraColors(palette, isLight);
 
         const seedAmbientOrbs = () => {
             const targetAmbient = full ? 3 : 3;
@@ -770,12 +1217,117 @@
             seedAmbientOrbs();
         }
 
-        const drawScene = (bassDuck: number, timeSec: number, ambientGain: number) => {
+        const drawScene = (
+            bassDuck: number,
+            timeSec: number,
+            ambientGain: number,
+            kickVal: number,
+            lowVal: number,
+            midVal: number,
+            highVal: number,
+            panVal: number,
+            vibrance: number,
+            separation: number,
+        ) => {
             const subtleScale = userSubtle ? 0.65 : 1.0;
-            const opacityScale = (isLight ? 0.44 : full ? 1.0 : 0.64) * subtleScale;
-            const ceiling = full ? 0.92 : 0.76;
+            const vibOpacity = 0.72 + vibrance * 0.28;
+            const opacityScale = Math.min(
+                1.15,
+                (isLight ? (full ? 0.36 : 0.18) : full ? 1.0 : 0.64) * subtleScale * vibOpacity,
+            );
+            const ceiling = Math.min(0.96, (full ? 0.92 : 0.76) * (0.88 + vibrance * 0.12));
             const bokehScale = full ? 1.9 : 1.45;
-            const aspect = Math.max(0.5, (canvas.clientWidth || width) / Math.max(1, canvas.clientHeight || height));
+            const aspect = cachedAspect;
+
+            if (style === 'aurora') {
+                const auroraOpacity = Math.min(
+                    1.0,
+                    (isLight ? (full ? 0.42 : 0.2) : full ? 0.96 : 0.56) * subtleScale * vibOpacity,
+                );
+                if (pipe) {
+                    const { gl } = pipe;
+                    gl.bindVertexArray(pipe.vao);
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.useProgram(pipe.progAurora);
+                    gl.activeTexture(gl.TEXTURE0);
+                    gl.bindTexture(gl.TEXTURE_2D, pipe.coverTex);
+                    gl.uniform1i(pipe.locAurora.coverTex, 0);
+                    gl.uniform1f(pipe.locAurora.hasCover, coverTextureReady ? 1.0 : 0.0);
+                    gl.uniform1f(pipe.locAurora.time, auroraPhase);
+                    gl.uniform1f(pipe.locAurora.aspect, aspect);
+                    gl.uniform3fv(pipe.locAurora.c0, auroraCur[0]);
+                    gl.uniform3fv(pipe.locAurora.c1, auroraCur[1]);
+                    gl.uniform3fv(pipe.locAurora.c2, auroraCur[2]);
+                    gl.uniform3fv(pipe.locAurora.c3, auroraCur[3]);
+                    gl.uniform4f(pipe.locAurora.bands, kickVal, lowVal, midVal, highVal);
+                    gl.uniform1f(pipe.locAurora.pan, panVal);
+                    gl.uniform4f(
+                        pipe.locAurora.params,
+                        auroraOpacity,
+                        ceiling,
+                        isLight ? 1.0 : 0.0,
+                        full ? 1.0 : 0.0,
+                    );
+                    gl.uniform1f(pipe.locAurora.vibrance, vibrance);
+                    gl.drawArrays(gl.TRIANGLES, 0, 3);
+                    return;
+                }
+
+                if (ctx2d) {
+                    ctx2d.globalCompositeOperation = 'source-over';
+                    ctx2d.clearRect(0, 0, width, height);
+                    ctx2d.globalCompositeOperation = isLight ? 'source-over' : 'lighter';
+                    const spots: Array<[number, number, number, [number, number, number], number]> = [
+                        [
+                            0.5 + panVal * 0.14,
+                            0.72 - kickVal * 0.08,
+                            0.72 + kickVal * 0.25 + lowVal * 0.12,
+                            auroraCur[0],
+                            (0.48 + kickVal * 0.35 + lowVal * 0.18) * auroraOpacity,
+                        ],
+                        [
+                            0.32 + Math.sin(auroraPhase * 0.35) * 0.16,
+                            0.46 + Math.cos(auroraPhase * 0.28) * 0.12,
+                            0.62 + midVal * 0.2,
+                            auroraCur[1],
+                            (0.42 + midVal * 0.36) * auroraOpacity,
+                        ],
+                        [
+                            0.68 + Math.cos(auroraPhase * 0.31) * 0.16,
+                            0.42 + Math.sin(auroraPhase * 0.25) * 0.14,
+                            0.58 + midVal * 0.18,
+                            auroraCur[2],
+                            (0.36 + midVal * 0.34) * auroraOpacity,
+                        ],
+                        [
+                            0.5 + panVal * 0.38,
+                            0.28 + Math.sin(auroraPhase * 0.45) * 0.08,
+                            0.36 + highVal * 0.22,
+                            auroraCur[3],
+                            (0.18 + highVal * 0.55) * auroraOpacity,
+                        ],
+                    ];
+                    const maxDim = Math.max(width, height);
+                    for (const [nx, ny, nr, col, a] of spots) {
+                        const alpha = Math.min(1, Math.max(0, a));
+                        if (alpha <= 0.004) continue;
+                        const cx = nx * width;
+                        const cy = ny * height;
+                        const r = nr * maxDim;
+                        const [cr, cg, cb] = col.map((v) => Math.round(v * 255));
+                        const g = ctx2d.createRadialGradient(cx, cy, 0, cx, cy, r);
+                        g.addColorStop(0, `rgba(${cr},${cg},${cb},${(alpha * 0.85).toFixed(3)})`);
+                        g.addColorStop(0.55, `rgba(${cr},${cg},${cb},${(alpha * 0.28).toFixed(3)})`);
+                        g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+                        ctx2d.fillStyle = g;
+                        ctx2d.beginPath();
+                        ctx2d.arc(cx, cy, r, 0, Math.PI * 2);
+                        ctx2d.fill();
+                    }
+                }
+                return;
+            }
 
             if (pipe) {
                 const { gl } = pipe;
@@ -816,7 +1368,9 @@
                 gl.uniform1i(pipe.locOrbs.orbCount, activeCount);
                 gl.uniform1f(pipe.locOrbs.aspect, aspect);
                 gl.uniform1f(pipe.locOrbs.bassDuck, bassDuck);
-                gl.uniform1f(pipe.locOrbs.duckDepth, full ? 0.98 : 0.55);
+                // Keep bass ducking subtle when separation is high so mids, vocals & highs stay independent.
+                const duckDepth = Math.max(0.02, Math.min(0.65, 0.65 - separation * 0.58));
+                gl.uniform1f(pipe.locOrbs.duckDepth, full ? duckDepth : duckDepth * 0.75);
                 gl.drawArrays(gl.TRIANGLES, 0, 3);
 
                 const dynBokeh = bokehScale * (1.0 + bassDuck * 0.14);
@@ -842,6 +1396,7 @@
                 gl.uniform1f(pipe.locComp.ceiling, ceiling);
                 gl.uniform1f(pipe.locComp.time, timeSec);
                 gl.uniform1f(pipe.locComp.opacityScale, opacityScale);
+                gl.uniform1f(pipe.locComp.vibrance, vibrance);
                 gl.drawArrays(gl.TRIANGLES, 0, 3);
                 return;
             }
@@ -871,9 +1426,7 @@
         };
 
         if (inactive) {
-            return () => {
-                pipe?.destroy();
-            };
+            return;
         }
 
         if (reduced) {
@@ -884,10 +1437,10 @@
                     orbs[i].color = pickSynestheticColor(palette, orbs[i].band, 0);
                 }
             }
-            drawScene(0, 0, isPlaying ? 0.85 : 0.65);
-            return () => {
-                pipe?.destroy();
-            };
+            auroraCur = buildAuroraColors(palette, isLight);
+            const t = appStore.synesthesiaTuning;
+            drawScene(0, 0, isPlaying ? 0.85 : 0.65, 0, 0.15, 0.2, 0.1, 0, t.vibrance, t.separation);
+            return;
         }
 
         const pickPos = (pan: number, band: 0 | 1 | 2, yBias: number) => {
@@ -947,6 +1500,7 @@
         const spawnKick = (strength: number, pan: number) => {
             const pos = pickPos(pan * 0.25, 0, 0.44);
             const toneShift = (Math.random() - 0.5) * 1.4;
+            const peak = (full ? 0.65 : 0.36) + strength * (full ? 0.72 : 0.34);
             pushOrb({
                 x: pos.x,
                 y: pos.y,
@@ -959,54 +1513,65 @@
                 radius: 0.055,
                 softness: 1.9,
                 color: pickSynestheticColor(palette, 0, toneShift),
-                peakAlpha: (full ? 0.65 : 0.36) + strength * (full ? 0.72 : 0.34),
-                alpha: 0,
+                peakAlpha: peak,
+                alpha: peak * 0.78,
                 band: 0,
                 kind: 'kick',
                 age: 0,
-                life: 0.78 + strength * 0.42,
+                life: 0.68 + strength * 0.38,
                 silentTime: 0,
             });
         };
 
         const spawnSpark = (band: 1 | 2, strength: number, pan: number, yBias: number) => {
-            const pos = pickPos(pan, band, yBias);
+            const pos = pickPos(band === 2 ? pan * 1.15 : pan, band, yBias);
             const toneShift = (yBias - 0.5) * 1.6 + (Math.random() - 0.5) * 0.8;
-            const r = band === 2 ? 0.032 + strength * 0.048 : 0.068 + strength * 0.075;
+            const r = band === 2 ? 0.026 + strength * 0.042 : 0.066 + strength * 0.072;
+            const peak = ((band === 2 ? 0.52 : 0.34) + strength * 0.58) * (full ? 1.0 : 0.58);
             pushOrb({
                 x: pos.x,
                 y: pos.y,
                 targetX: pos.x,
                 targetY: pos.y,
-                vx: (Math.random() - 0.5) * (band === 2 ? 0.035 : 0.022),
-                vy: (Math.random() - 0.5) * (band === 2 ? 0.035 : 0.02),
-                rStart: r * 0.7,
+                vx: (Math.random() - 0.5) * (band === 2 ? 0.038 : 0.022),
+                vy: (Math.random() - 0.5) * (band === 2 ? 0.038 : 0.02),
+                rStart: r * 0.72,
                 rEnd: r * 1.15,
-                radius: r * 0.7,
-                softness: band === 2 ? 2.8 : 2.2,
+                radius: r * 0.72,
+                softness: band === 2 ? 3.2 : 2.2,
                 color: pickSynestheticColor(palette, band, toneShift),
-                peakAlpha: ((band === 2 ? 0.45 : 0.34) + strength * 0.55) * (full ? 1.0 : 0.58),
-                alpha: 0,
+                peakAlpha: peak,
+                alpha: band === 2 ? peak * 0.65 : 0,
                 band,
                 kind: 'spark',
                 age: 0,
-                life: band === 2 ? 0.22 + Math.random() * 0.18 : 0.55 + Math.random() * 0.35,
+                life: band === 2 ? 0.18 + Math.random() * 0.14 : 0.52 + Math.random() * 0.32,
                 silentTime: 0,
             });
         };
 
-        const bandCeiling = [0.06, 0.06, 0.04];
+        const bandFloors = [0.08, 0.07, 0.05];
+        const bandContrast = [1.35, 1.25, 1.4];
+        const bandRelease = [0.1, 0.13, 0.065];
         const liveNorm = [0, 0, 0];
         const fastBase = [0, 0, 0];
         const cooldown = [0, 0, 0];
+        let kickEnv = 0;
+        let prevRawKick = 0;
         let bassDuckEnv = 0;
         // Ambient immersion stays visible in Home ('subtle') and when paused; recedes cleanly during full playback.
         let ambientGain = isPlaying && full ? 0.0 : 1.0;
         let seenPaletteVersion = untrack(() => paletteVersion);
-        let lastTs = performance.now();
-        // Soft bokeh does not need 60 fps; 30 halves the canvas updates and the
-        // glass backdrop re-blur that each update triggers.
-        const frameInterval = 1000 / 30;
+        // Desktop: 60 fps in full playback, 24 fps in subtle/paused.
+        // Android: 24 fps in full playback, 15 fps in subtle/paused to keep mobile WebView fluid.
+        const frameInterval = isAndroidUA
+            ? intensity === 'full' && isPlaying
+                ? 1000 / 24
+                : 1000 / 15
+            : intensity === 'full' && isPlaying
+              ? 1000 / 60 - 1.5
+              : 1000 / 24;
+        let lastTs = performance.now() - frameInterval;
 
         const tick = (now: number) => {
             if (now - lastTs < frameInterval) {
@@ -1019,6 +1584,7 @@
 
             if (seenPaletteVersion !== paletteVersion) {
                 seenPaletteVersion = paletteVersion;
+                auroraTarget = buildAuroraColors(palette, isLight);
                 for (let i = 0; i < orbs.length; i++) {
                     orbs[i].color = pickSynestheticColor(palette, orbs[i].band, (Math.random() - 0.5) * 0.6);
                 }
@@ -1031,18 +1597,30 @@
                       Math.max(0, appStore.playback.levelHigh || 0),
                   ]
                 : [0, 0, 0];
+            const rawKick = isPlaying
+                ? Math.max(0, Math.min(1, appStore.playback.kickImpulse || 0))
+                : 0;
             const pan = isPlaying ? Math.max(-1, Math.min(1, appStore.playback.stereoPan || 0)) : 0;
+
+            // Instant attack on kickImpulse (zero smoothing lag), snappy 110ms release.
+            if (rawKick > kickEnv) {
+                kickEnv = rawKick;
+            } else {
+                kickEnv *= Math.exp(-dt / 0.11);
+            }
 
             for (let b = 0; b < 3; b++) {
                 if (isPlaying) {
-                    bandCeiling[b] = Math.max(0.035, bandCeiling[b] * Math.exp(-dt / 4.5));
+                    // Slow ceiling decay (12s) + moderate attack (220ms) preserves dynamic headroom across drops.
+                    bandCeiling[b] = Math.max(bandFloors[b], bandCeiling[b] * Math.exp(-dt / 12.0));
                     if (rawBands[b] > bandCeiling[b]) {
-                        bandCeiling[b] += (rawBands[b] - bandCeiling[b]) * (1 - Math.exp(-dt / 0.06));
+                        bandCeiling[b] += (rawBands[b] - bandCeiling[b]) * (1 - Math.exp(-dt / 0.22));
                     }
-                    const target = Math.min(1, rawBands[b] / bandCeiling[b]);
-                    const tau = target > liveNorm[b] ? 0.015 : b === 2 ? 0.08 : 0.12;
+                    const linear = Math.min(1, rawBands[b] / bandCeiling[b]);
+                    const target = Math.pow(linear, bandContrast[b]);
+                    const tau = target > liveNorm[b] ? 0.008 : bandRelease[b];
                     liveNorm[b] += (target - liveNorm[b]) * (1 - Math.exp(-dt / tau));
-                    fastBase[b] += (liveNorm[b] - fastBase[b]) * (1 - Math.exp(-dt / (b === 0 ? 0.12 : 0.14)));
+                    fastBase[b] += (liveNorm[b] - fastBase[b]) * (1 - Math.exp(-dt / (b === 0 ? 0.11 : 0.14)));
                 } else {
                     liveNorm[b] *= Math.exp(-dt * 6.0);
                     fastBase[b] *= Math.exp(-dt * 5.0);
@@ -1054,16 +1632,78 @@
             const targetAmbient = !isPlaying ? (full ? 0.82 : 0.78) : full ? 0.0 : 0.68;
             ambientGain += (targetAmbient - ambientGain) * (1 - Math.exp(-dt / 0.45));
 
-            if (isPlaying) {
-                // 1) Explosive kick / bass (calibrated to 2.00x sensitivity, 98% duck, 80ms release)
-                const kickJump = Math.max(0, liveNorm[0] - fastBase[0]);
-                if (kickJump > 0.07 && liveNorm[0] > 0.22 && cooldown[0] <= 0) {
-                    const strength = Math.min(1, Math.max(0.35, liveNorm[0] * 0.85 + kickJump * 1.1));
-                    spawnKick(strength, pan);
-                    bassDuckEnv = Math.min(1, Math.max(bassDuckEnv, 0.6 + strength * 0.4));
-                    cooldown[0] = full ? 0.13 : 0.28;
+            const tuning = appStore.synesthesiaTuning;
+            const kickBoost = tuning.kickBoost;
+            const flowSpeed = tuning.flowSpeed;
+            const vibrance = tuning.vibrance;
+            const separation = tuning.separation;
+
+            let auroraColorDelta = 0;
+            if (style === 'aurora') {
+                const boostedKick = Math.min(1.8, kickEnv * kickBoost);
+                // Organic lava-lamp drift speed: clearly alive while playing, gentle slow breath when paused.
+                const driftRate =
+                    (isPlaying
+                        ? (full ? 0.88 : 0.56) + liveNorm[1] * 0.62 + boostedKick * 0.52
+                        : 0.22) * flowSpeed;
+                auroraPhase += dt * driftRate;
+
+                const colorLerp = 1 - Math.exp(-dt * 2.8);
+                for (let c = 0; c < 4; c++) {
+                    for (let ch = 0; ch < 3; ch++) {
+                        const diff = auroraTarget[c][ch] - auroraCur[c][ch];
+                        auroraCur[c][ch] += diff * colorLerp;
+                        auroraColorDelta = Math.max(auroraColorDelta, Math.abs(diff));
+                    }
+                }
+
+                prevRawKick = rawKick;
+                drawScene(
+                    boostedKick,
+                    now * 0.001,
+                    ambientGain,
+                    boostedKick,
+                    liveNorm[0],
+                    liveNorm[1],
+                    liveNorm[2],
+                    pan,
+                    vibrance,
+                    separation,
+                );
+
+                const settled =
+                    !isPlaying &&
+                    kickEnv < 0.005 &&
+                    liveNorm[0] < 0.005 &&
+                    liveNorm[1] < 0.005 &&
+                    liveNorm[2] < 0.005 &&
+                    auroraColorDelta < 0.004;
+
+                if (!settled) {
+                    rafId = requestAnimationFrame(tick);
                 } else {
-                    bassDuckEnv *= Math.exp(-dt / 0.08);
+                    rafId = 0;
+                }
+                return;
+            }
+
+            if (isPlaying) {
+                // 1) Immediate kick onset via kickImpulse (with levelLow delta fallback)
+                const kickEdge = rawKick > 0.14 && rawKick - prevRawKick > 0.04;
+                const kickJump = Math.max(0, liveNorm[0] - fastBase[0]);
+                const kickTriggered =
+                    kickEdge || rawKick > 0.24 || (kickJump > 0.075 && liveNorm[0] > 0.22);
+                if (kickTriggered && cooldown[0] <= 0) {
+                    const baseStrength = Math.min(
+                        1,
+                        Math.max(0.35, rawKick * 1.15, liveNorm[0] * 0.8 + kickJump * 1.15),
+                    );
+                    const strength = Math.min(1.65, baseStrength * kickBoost);
+                    spawnKick(strength, pan);
+                    bassDuckEnv = Math.min(1, Math.max(bassDuckEnv, 0.55 + Math.min(1, strength) * 0.45));
+                    cooldown[0] = full ? 0.11 : 0.24;
+                } else {
+                    bassDuckEnv = Math.max(bassDuckEnv * Math.exp(-dt / 0.085), kickEnv * 0.72);
                 }
 
                 // 2) Living sustained voice / mid orb (only in 'full' Now Playing / MiniPlayer)
@@ -1098,13 +1738,28 @@
                     } else if (sustainedVoice) {
                         if (liveNorm[1] > 0.08) {
                             sustainedVoice.silentTime = 0;
+                            sustainedVoice.age += dt;
                             sustainedVoice.targetX = 0.5 + pan * 0.36;
                             sustainedVoice.targetY = 0.24 + tonalBias * 0.54;
-                            const follow = 1 - Math.exp(-dt * 4.5);
+                            const follow = 1 - Math.exp(-dt * 4.5 * flowSpeed);
                             sustainedVoice.x += (sustainedVoice.targetX - sustainedVoice.x) * follow;
                             sustainedVoice.y += (sustainedVoice.targetY - sustainedVoice.y) * follow;
-                            const targetR = 0.045 + liveNorm[1] * 0.145;
-                            const targetA = Math.min(0.86, liveNorm[1] * 0.9);
+                            // Held high/bright vocal notes ("aaaaaa") swell into a more vivid, luminous color.
+                            const sepLift = 0.5 + separation * 0.6;
+                            const vocalLift =
+                                Math.max(0, Math.min(1, (tonalBias - 0.44) * 2.2)) *
+                                Math.min(1, sustainedVoice.age * 1.4) *
+                                sepLift;
+                            if (vocalLift > 0.08) {
+                                const vivid = pickSynestheticColor(palette, 2, (tonalBias - 0.5) * 1.4);
+                                const cLerp = 1 - Math.exp(-dt * 3.2);
+                                const liftGlow = Math.min(0.45, vocalLift * 0.25 * vibrance);
+                                sustainedVoice.color[0] += (Math.min(1, vivid[0] * (1 + liftGlow)) - sustainedVoice.color[0]) * cLerp;
+                                sustainedVoice.color[1] += (Math.min(1, vivid[1] * (1 + liftGlow)) - sustainedVoice.color[1]) * cLerp;
+                                sustainedVoice.color[2] += (Math.min(1, vivid[2] * (1 + liftGlow)) - sustainedVoice.color[2]) * cLerp;
+                            }
+                            const targetR = 0.048 + liveNorm[1] * 0.15 + Math.min(0.06, vocalLift * 0.045);
+                            const targetA = Math.min(0.94, (liveNorm[1] * 0.9 + vocalLift * 0.18) * (0.78 + vibrance * 0.22));
                             const envFollow = 1 - Math.exp(-dt * 15.0);
                             sustainedVoice.radius += (targetR - sustainedVoice.radius) * envFollow;
                             sustainedVoice.alpha += (targetA - sustainedVoice.alpha) * envFollow;
@@ -1123,16 +1778,16 @@
 
                 // Melodic attack sparks
                 const midJump = Math.max(0, liveNorm[1] - fastBase[1]);
-                if (midJump > 0.12 && liveNorm[1] > 0.2 && cooldown[1] <= 0) {
-                    spawnSpark(1, Math.min(1, liveNorm[1] * 0.9), pan, tonalBias);
-                    cooldown[1] = full ? 0.17 : 0.45;
+                if (midJump > 0.11 && liveNorm[1] > 0.18 && cooldown[1] <= 0) {
+                    spawnSpark(1, Math.min(1, liveNorm[1] * 0.92), pan, tonalBias);
+                    cooldown[1] = full ? 0.16 : 0.42;
                 }
 
-                // 3) Ultra-ephemeral stereo highs
+                // 3) Crisp stereo-panned high-band sparkles
                 const highJump = Math.max(0, liveNorm[2] - fastBase[2]);
-                if (highJump > 0.1 && liveNorm[2] > 0.16 && cooldown[2] <= 0) {
-                    spawnSpark(2, Math.min(1, liveNorm[2] * 0.95), pan, 0.68 + Math.random() * 0.24);
-                    cooldown[2] = full ? 0.09 : 0.35;
+                if (highJump > 0.085 && liveNorm[2] > 0.14 && cooldown[2] <= 0) {
+                    spawnSpark(2, Math.min(1, liveNorm[2] * 0.98), pan, 0.68 + Math.random() * 0.24);
+                    cooldown[2] = full ? 0.08 : 0.32;
                 }
             } else {
                 bassDuckEnv *= Math.exp(-dt * 8.0);
@@ -1145,6 +1800,7 @@
                     }
                 }
             }
+            prevRawKick = rawKick;
 
             // Advance orbs and prune expired transients.
             let activeTransients = 0;
@@ -1156,9 +1812,9 @@
                 }
 
                 if (o.kind === 'ambient') {
-                    o.age += dt * (isPlaying ? 0.85 : 0.35);
-                    o.x += o.vx * dt;
-                    o.y += o.vy * dt;
+                    o.age += dt * (isPlaying ? 0.85 : 0.35) * flowSpeed;
+                    o.x += o.vx * dt * flowSpeed;
+                    o.y += o.vy * dt * flowSpeed;
                     if (o.x < 0.08 || o.x > 0.92) o.vx *= -1;
                     if (o.y < 0.12 || o.y > 0.88) o.vy *= -1;
                     if (o.age >= o.life) {
@@ -1173,8 +1829,8 @@
 
                 activeTransients++;
                 o.age += dt;
-                o.x += o.vx * dt;
-                o.y += o.vy * dt;
+                o.x += o.vx * dt * flowSpeed;
+                o.y += o.vy * dt * flowSpeed;
                 if (o.age >= o.life) {
                     orbs.splice(i, 1);
                     continue;
@@ -1182,13 +1838,13 @@
 
                 const t = o.age / o.life;
                 if (o.kind === 'kick') {
-                    const attack = Math.min(1, t / 0.04);
-                    const explode = 1 - Math.pow(1 - t, 4.2);
-                    const decay = Math.pow(1 - t, 1.9);
+                    const attack = Math.min(1, 0.72 + t / 0.03);
+                    const explode = 1 - Math.pow(1 - t, 4.8);
+                    const decay = Math.pow(1 - t, 1.85);
                     o.radius = o.rStart + (o.rEnd - o.rStart) * explode;
                     o.alpha = o.peakAlpha * attack * decay;
                 } else {
-                    const attackEnd = 0.08;
+                    const attackEnd = o.band === 2 ? 0.04 : 0.08;
                     const env =
                         t < attackEnd
                             ? Math.sin((t / attackEnd) * Math.PI * 0.5)
@@ -1203,12 +1859,24 @@
                 seedAmbientOrbs();
             }
 
-            drawScene(bassDuckEnv, now * 0.001, ambientGain);
+            drawScene(
+                bassDuckEnv,
+                now * 0.001,
+                ambientGain,
+                kickEnv,
+                liveNorm[0],
+                liveNorm[1],
+                liveNorm[2],
+                pan,
+                vibrance,
+                separation,
+            );
 
             // Stop spinning rAF once paused and settled to save battery on Android/laptop.
             const settled =
                 !isPlaying &&
                 activeTransients === 0 &&
+                kickEnv < 0.005 &&
                 liveNorm[0] < 0.005 &&
                 liveNorm[1] < 0.005 &&
                 liveNorm[2] < 0.005 &&
@@ -1225,7 +1893,6 @@
         return () => {
             if (rafId) cancelAnimationFrame(rafId);
             rafId = 0;
-            pipe?.destroy();
         };
     });
 
@@ -1234,14 +1901,19 @@
     });
 </script>
 
-{#if !isOff}
-    <canvas
-        bind:this={canvasEl}
-        class="bloom-canvas {className}"
-        width={W}
-        height={H}
+{#if !isOff && isLite}
+    <div
+        class="bloom-lite-wash {className}"
+        class:subtle={intensity === 'subtle'}
         aria-hidden="true"
-    ></canvas>
+    ></div>
+{:else if !isOff}
+    <div
+        bind:this={hostEl}
+        class="bloom-canvas {className}"
+        class:ready={glPipe !== null || ctx2dRef !== null}
+        aria-hidden="true"
+    ></div>
 {/if}
 
 <style>
@@ -1252,5 +1924,39 @@
         height: 100%;
         pointer-events: none;
         display: block;
+    }
+
+    /* The pipeline may initialize after the view-entry animation; fade the bloom in
+       instead of popping it, and never paint an empty (black) first frame. */
+    .bloom-canvas > :global(canvas) {
+        opacity: 0;
+        transition: opacity 480ms var(--ease-out-quart);
+    }
+
+    .bloom-canvas.ready > :global(canvas) {
+        opacity: 1;
+    }
+
+    .bloom-lite-wash {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        opacity: 0.56;
+        background:
+            radial-gradient(52% 58% at 24% 34%, var(--bloom-low), transparent 72%),
+            radial-gradient(48% 54% at 74% 62%, var(--bloom-mid), transparent 74%),
+            radial-gradient(42% 46% at 62% 24%, var(--bloom-high), transparent 76%);
+    }
+
+    .bloom-lite-wash.subtle {
+        opacity: 0.34;
+    }
+
+    :global(:root[data-theme='light']) .bloom-lite-wash {
+        opacity: 0.24;
+    }
+
+    :global(:root[data-theme='light']) .bloom-lite-wash.subtle {
+        opacity: 0.16;
     }
 </style>

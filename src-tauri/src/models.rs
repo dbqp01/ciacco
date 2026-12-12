@@ -19,6 +19,16 @@ pub enum LyricsSource {
     None,
 }
 
+/// Album-cover palette for the multi-tone logo mark. `secondary`/`tertiary`
+/// stay `None` when the cover has no other usable hue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AccentPalette {
+    pub accent: String,
+    pub secondary: Option<String>,
+    pub tertiary: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Track {
@@ -164,6 +174,9 @@ pub struct PlaybackState {
     pub level_high: f32,
     /// Smoothed mid/high stereo balance (-1 = left, +1 = right) for spatial blooms.
     pub stereo_pan: f32,
+    /// Instantaneous bass-onset impulse (0..1) for zero-lag kick-reactive visuals.
+    #[serde(default)]
+    pub kick_impulse: f32,
 }
 
 impl Default for PlaybackState {
@@ -181,6 +194,7 @@ impl Default for PlaybackState {
             level_mid: 0.0,
             level_high: 0.0,
             stereo_pan: 0.0,
+            kick_impulse: 0.0,
         }
     }
 }
@@ -200,6 +214,8 @@ pub struct PlaybackProgress {
     pub level_mid: f32,
     pub level_high: f32,
     pub stereo_pan: f32,
+    #[serde(default)]
+    pub kick_impulse: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -285,6 +301,31 @@ pub struct LocalAlignStatus {
     /// cuda | cpu — which Whisper runtime the active plan will use.
     #[serde(default)]
     pub whisper_backend: String,
+    /// Integrated GPU (no dedicated VRAM) that Whisper falls back from to CPU.
+    #[serde(default)]
+    pub gpu_integrated: Option<String>,
+    #[serde(default)]
+    pub gpu_integrated_shared_bytes: u64,
+    #[serde(default)]
+    pub system_ram_bytes: u64,
+    /// Every Whisper model this machine could run, with the compatibility verdict.
+    #[serde(default)]
+    pub whisper_models: Vec<WhisperModelOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperModelOption {
+    /// File name inside the whisper install folder (`ggml-*.bin`).
+    pub id: String,
+    pub label: String,
+    pub size_bytes: u64,
+    pub downloaded: bool,
+    pub selected: bool,
+    /// False when this machine cannot run it; `reason` says why.
+    pub allowed: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -302,6 +343,9 @@ pub struct ArtistInfo {
     pub biography: String,
     pub url: String,
     pub image_url: String,
+    /// Local copy of `image_url` in the app cache; empty when it could not be stored.
+    #[serde(default)]
+    pub image_path: String,
     pub similar_artists: Vec<SimilarArtist>,
 }
 
@@ -457,6 +501,9 @@ pub struct AppSettings {
     /// Active on-device tier: `lite` aligns existing lyrics, `basic` can also create them.
     #[serde(default)]
     pub local_sync_plan: LocalSyncPlan,
+    /// Whisper model file for Turbo/Smart (empty picks the bundled turbo q5_0).
+    #[serde(default)]
+    pub whisper_model_id: String,
     /// Re-aligns without the LRC line times when the first pass anchored too
     /// few words (bad .lrc timings).
     #[serde(default = "default_true")]
@@ -465,6 +512,9 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub karaoke_heuristic: bool,
     pub download_artist_information: bool,
+    /// How often cached artist info and its photo refresh: daily | weekly | monthly.
+    #[serde(default = "default_artist_info_refresh")]
+    pub artist_info_refresh: String,
     pub gapless_playback: bool,
     #[serde(default)]
     pub equalizer: EqSettings,
@@ -475,6 +525,10 @@ pub struct AppSettings {
     pub replay_gain_mode: ReplayGainMode,
     #[serde(default)]
     pub bloom_intensity: BloomIntensity,
+    #[serde(default = "default_bloom_style")]
+    pub bloom_style: String,
+    #[serde(default)]
+    pub lite_mode: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     /// Preferred audio output device name; `None` follows the system default.
@@ -498,6 +552,14 @@ pub struct AppSettings {
 
 fn default_onboarding_version() -> u32 {
     1
+}
+
+fn default_bloom_style() -> String {
+    "bokeh".to_string()
+}
+
+fn default_artist_info_refresh() -> String {
+    "monthly".to_string()
 }
 
 fn default_fallback_accent_color() -> String {
@@ -525,14 +587,18 @@ impl Default for AppSettings {
             download_lyrics_online: true,
             save_lyrics_to_lrc: true,
             local_sync_plan: LocalSyncPlan::Lite,
+            whisper_model_id: String::new(),
             local_lyrics_repair: true,
             karaoke_heuristic: true,
             download_artist_information: true,
+            artist_info_refresh: default_artist_info_refresh(),
             gapless_playback: true,
             equalizer: EqSettings::default(),
             crossfade_seconds: 0,
             replay_gain_mode: ReplayGainMode::Off,
             bloom_intensity: BloomIntensity::Intense,
+            bloom_style: default_bloom_style(),
+            lite_mode: false,
             auto_check_updates: true,
             output_device: None,
             sync_enabled: false,
@@ -583,6 +649,25 @@ pub struct DiscoveredSyncServer {
     pub url: String,
     pub token: String,
     pub version: u32,
+}
+
+/// Live playback exposed over LAN sync so paired devices can show the
+/// ecosystem ("reproduciendo en <PC>") without sharing control.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncNowPlaying {
+    pub device: String,
+    pub is_playing: bool,
+    pub is_paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]

@@ -5,7 +5,7 @@
         Copy,
         Disc3,
         Heart,
-        ListMusic,
+        ListOrdered,
         ListPlus,
         Minimize2,
         Minus,
@@ -76,6 +76,7 @@
     // Player column that carries --np-energy. Not the shell: a per-frame write
     // there would invalidate the lyric pane's whole span tree every frame.
     let heroEl = $state<HTMLDivElement | null>(null);
+    let heroCoverEl = $state<HTMLButtonElement | null>(null);
     let moreBtnEl = $state<HTMLButtonElement | null>(null);
     let moreSheetEl = $state<HTMLDivElement | null>(null);
     let moreSheetWasOpen = false;
@@ -103,6 +104,41 @@
         moreSubView = 'main';
         morePlaylistsOpen = false;
         moreSheetOpen = true;
+    }
+
+    // The playback-bar cover rises and grows into the hero cover: a transform-only
+    // WAAPI flight on the real element (composited, no snapshot, no extra node).
+    function flyCoverIn(origin: DOMRect | null) {
+        const el = heroCoverEl;
+        if (!origin || !el || reduceMotion.current) return;
+        const target = el.getBoundingClientRect();
+        if (target.width < 1 || origin.width < 1) return;
+        const scale = origin.width / target.width;
+        const dx = origin.left + origin.width / 2 - (target.left + target.width / 2);
+        const dy = origin.top + origin.height / 2 - (target.top + target.height / 2);
+        // A same-size cover still reads as the flight when it has somewhere to travel.
+        if (Math.abs(scale - 1) < 0.03 && Math.hypot(dx, dy) < 10) return;
+        el.animate(
+            [
+                {
+                    transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`,
+                },
+                { transform: 'translate3d(0, 0, 0) scale(1)' },
+            ],
+            { duration: 480, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        );
+        // The reflection sits at the landing spot from the first frame; hold it back
+        // until the cover is nearly home, then let it surface with the landing.
+        const reflection = el.parentElement?.querySelector<HTMLElement>('.cover-reflection');
+        if (reflection) {
+            const settled = getComputedStyle(reflection).opacity;
+            reflection.animate([{ opacity: 0 }, { opacity: settled }], {
+                duration: 220,
+                delay: 260,
+                easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                fill: 'backwards',
+            });
+        }
     }
 
     function onHeroCoverClick(e: MouseEvent) {
@@ -170,19 +206,40 @@
     const IDLE_MS = 5000;
     let chromeIdle = $state(false);
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let topbarEl = $state<HTMLElement | null>(null);
+
+    function scheduleIdle() {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+            // Never retreat under a resting pointer or focused control: the first
+            // click would then only wake the bar instead of pressing the button.
+            // Unfocused windows get no pointermove, so the bar must stay live there.
+            if (
+                !document.hasFocus() ||
+                appStore.queueDrawerOpen ||
+                appStore.eqModalOpen ||
+                topbarEl?.matches(':hover') ||
+                topbarEl?.contains(document.activeElement)
+            ) {
+                scheduleIdle();
+                return;
+            }
+            chromeIdle = true;
+        }, IDLE_MS);
+    }
 
     function wakeChrome() {
         if (chromeIdle) chromeIdle = false;
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => {
-            if (!appStore.queueDrawerOpen && !appStore.eqModalOpen) {
-                chromeIdle = true;
-            }
-        }, IDLE_MS);
+        scheduleIdle();
     }
 
     onMount(() => {
         wakeChrome();
+        // One-shot: the rect the playback bar left for this mount. Consumed here so
+        // every later visit (sidebar, keyboard, back) keeps the plain enter animation.
+        const flipOrigin = appStore.coverFlipOrigin;
+        appStore.coverFlipOrigin = null;
+        flyCoverIn(flipOrigin);
         const onVis = () => {
             isHidden = document.visibilityState === 'hidden';
         };
@@ -241,19 +298,30 @@
     // opacity 0 and translate are baked into the new-state screenshot.
     const enterAnimates = !appStore.viewTransitionActive;
 
-    // Music energy: backend RMS eased into --np-energy for PlayingBars & cover glow.
-    // Plain local + direct DOM write, so loudness never re-renders Svelte state.
+    // Music energy: backend RMS & low-band transients eased into --np-energy / --np-kick
+    // for PlayingBars & cover glow. Plain locals + direct DOM writes avoid Svelte re-renders.
     let energy = 0;
+    let lowEnergy = 0;
+    let lowBaseline = 0;
+    let kickImpulse = 0;
 
     $effect(() => {
+        const hero = heroEl; // dependency: re-arm when the styled hero mounts (Lyrics mode has none)
         const playing = isPlaying; // dependency: re-arm on play/pause transitions
         const hidden = isHidden;
-        if (hidden) return;
-        let lastWritten = -1;
+        const lite = Boolean(appStore.settings.liteMode);
+        if (hidden || lite || !hero) {
+            if (hero) {
+                hero.style.setProperty('--np-energy', '0');
+                hero.style.setProperty('--np-kick', '0');
+            }
+            return;
+        }
+        let lastWritten = '';
         let lastTs = performance.now();
         let raf = 0;
-        // The energy glow is a slow ease; updating it at 30 fps halves style recalc.
-        const frameInterval = 1000 / 30;
+        // 45 fps on desktop for snappy cover thump; 24 fps on Android to keep mobile WebView fluid.
+        const frameInterval = isAndroidUA ? 1000 / 24 : 1000 / 45;
 
         const easeBand = (cur: number, target: number, dt: number, attack: number, release: number) => {
             const tau = target > cur ? attack : release;
@@ -270,18 +338,32 @@
             const dt = Math.min(64, now - lastTs); // clamp after stalls/tab switches
             lastTs = now;
             const target = playing ? Math.min(1, appStore.playback.level * 2.6) : 0;
-            energy = reduceMotion.current
-                ? playing
-                    ? 0.55
-                    : 0
-                : easeBand(energy, target, dt, 100, 360);
+            const rawLow = playing
+                ? Math.min(1, (appStore.playback.levelLow ?? appStore.playback.level) * 2.4)
+                : 0;
 
-            const sig = Math.round(energy * 500);
-            if (heroEl && sig !== lastWritten) {
-                lastWritten = sig;
-                heroEl.style.setProperty('--np-energy', energy.toFixed(3));
+            if (reduceMotion.current) {
+                energy = playing ? 0.55 : 0;
+                lowEnergy = 0;
+                lowBaseline = 0;
+                kickImpulse = 0;
+            } else {
+                energy = easeBand(energy, target, dt, 90, 320);
+                lowEnergy = easeBand(lowEnergy, rawLow, dt, 35, 190);
+                lowBaseline = easeBand(lowBaseline, rawLow, dt, 240, 400);
+                const backendKick = playing ? Math.min(1, Math.max(0, appStore.playback.kickImpulse ?? 0)) : 0;
+                const transient = Math.max(backendKick, Math.max(0, (rawLow - lowBaseline) * 2.8));
+                kickImpulse = easeBand(kickImpulse, Math.min(1, transient), dt, 12, 125);
             }
-            if (playing || energy > 0) {
+
+            const kick = Math.min(1, kickImpulse * 0.92 + lowEnergy * 0.28);
+            const sig = `${Math.round(energy * 500)}:${Math.round(kick * 500)}`;
+            if (sig !== lastWritten) {
+                lastWritten = sig;
+                hero.style.setProperty('--np-energy', energy.toFixed(3));
+                hero.style.setProperty('--np-kick', kick.toFixed(3));
+            }
+            if (playing || energy > 0 || kick > 0) {
                 raf = requestAnimationFrame(frame);
             } else {
                 raf = 0;
@@ -530,12 +612,13 @@
                 artworkSrc={backdropUrl}
                 intensity="full"
                 bloomIntensity={appStore.settings.bloomIntensity ?? 'intense'}
+                bloomStyle={appStore.settings.bloomStyle ?? 'bokeh'}
                 class="np-bloom-canvas"
             />
         {/if}
     </div>
 
-    <header class="np-topbar" class:android-ua={isAndroidUA}>
+    <header class="np-topbar" class:android-ua={isAndroidUA} bind:this={topbarEl}>
         <button
             class="square-btn back-btn"
             title="Volver (Esc)"
@@ -608,7 +691,7 @@
                     class="square-btn"
                     title="Minirreproductor"
                     aria-label="Cambiar al minirreproductor"
-                    onclick={() => appStore.setMiniPlayerMode(true)}
+                    onclick={() => appStore.enterMiniPlayer()}
                 >
                     <Minimize2 size={15} />
                 </button>
@@ -701,9 +784,9 @@
                 >
                     <div class="hero-inner">
                         <div class="cover-stage" class:paused={!isPlaying}>
-                            <div class="cover-glow" aria-hidden="true"></div>
                             <button
                                 class="hero-cover"
+                                bind:this={heroCoverEl}
                                 style="--tap-x: {tapX}; --tap-y: {tapY};"
                                 title={isPlaying ? 'Pausar' : 'Reproducir'}
                                 aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
@@ -739,7 +822,7 @@
                             </button>
                             <div class="cover-reflection" aria-hidden="true">
                                 {#if backdropUrl}
-                                    <img src={backdropUrl} alt="" draggable="false" />
+                                    <img src={backdropUrl} alt="" draggable="false" decoding="async" />
                                 {/if}
                             </div>
                         </div>
@@ -827,7 +910,7 @@
                                     {:else if paneTab === 'artist'}
                                         {@render artistBlock()}
                                     {:else if upNextTracks.length === 0}
-                                        <p class="up-next-empty">No hay nada en cola después de esta canción.</p>
+                                        <p class="up-next-empty">No hay nada más a continuación.</p>
                                     {:else}
                                         <div class="up-next">
                                             {#each upNextTracks as t, j (`${t.id}-${upNextStart + j}`)}
@@ -858,7 +941,7 @@
                         appStore.queueDrawerOpen = true;
                     }}
                 >
-                    <ListMusic size={17} />
+                    <ListOrdered size={17} />
                     <span>A continuación</span>
                     {#if upNextTracks.length > 0}
                         <span class="mq-count tabular-num">{upNextTracks.length}</span>
@@ -995,6 +1078,7 @@
         overflow: hidden;
         background: var(--bg-primary);
         --np-energy: 0;
+        --np-kick: 0;
     }
 
     /* Backdrop */
@@ -1105,12 +1189,21 @@
         place-items: center;
         color: var(--text-primary);
         opacity: 0.82;
+        transition:
+            opacity var(--dur-fast) var(--ease-out-quart),
+            background-color var(--dur-fast) var(--ease-out-quart),
+            color var(--dur-fast) var(--ease-out-quart),
+            transform var(--dur-fast) var(--ease-spring);
     }
 
     .square-btn:hover {
         opacity: 1;
         background: var(--accent-color);
         color: var(--color-on-accent);
+    }
+
+    .square-btn:active {
+        transform: scale(0.92);
     }
 
     .square-btn.close:hover {
@@ -1133,11 +1226,17 @@
         font-weight: 500;
         color: var(--text-secondary);
         white-space: nowrap;
-        transition: color var(--dur-fast) var(--ease-out-quart);
+        transition:
+            color var(--dur-fast) var(--ease-out-quart),
+            transform var(--dur-fast) var(--ease-spring);
     }
 
     .tab:hover {
         color: var(--text-primary);
+    }
+
+    .tab:active {
+        transform: scale(0.94);
     }
 
     .tab.active {
@@ -1153,8 +1252,9 @@
         display: flex;
         justify-content: center;
         pointer-events: none;
-        transform: translateX(calc(var(--i) * 100%));
-        transition: transform 320ms var(--ease-out-quart);
+        transform: translate3d(calc(var(--i) * 100%), 0, 0);
+        transition: transform 340ms cubic-bezier(0.34, 1.25, 0.64, 1);
+        will-change: transform;
     }
 
     .tab-indicator::before {
@@ -1272,33 +1372,13 @@
         align-self: center;
         /* Room for the reflection below the cover */
         margin-bottom: calc(var(--cover-size) * 0.1);
+        transform: scale(1) translate3d(0, 0, 0);
+        transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+        will-change: transform;
     }
 
-    /* Loudness halo: --np-energy (0..1, eased by the view's rAF loop) drives glow and size. */
-    .cover-glow {
-        position: absolute;
-        inset: -18%;
-        border-radius: 50%;
-        background: radial-gradient(
-            closest-side,
-            color-mix(in srgb, var(--accent-color) 58%, transparent),
-            transparent
-        );
-        opacity: calc(0.26 + var(--np-energy) * 0.74);
-        transform: scale(calc(0.88 + var(--np-energy) * 0.24));
-        pointer-events: none;
-        will-change: opacity, transform;
-    }
-
-    /* Light ground: the ink accent as a halo turns into a gray smudge; keep a
-       faint tinted shadow that follows the energy instead. */
-    :global(:root[data-theme='light']) .cover-glow {
-        background: radial-gradient(
-            closest-side,
-            color-mix(in srgb, var(--accent-color) 22%, transparent),
-            transparent
-        );
-        opacity: calc(0.12 + var(--np-energy) * 0.28);
+    .cover-stage.paused {
+        transform: scale(0.95) translate3d(0, 3px, 0);
     }
 
     /* Mirrored bottom edge of the cover: energy stretches and brightens it.
@@ -1339,12 +1419,44 @@
         cursor: pointer;
         overflow: hidden;
         border-radius: var(--cover-radius-lg);
-        transition: transform 240ms var(--ease-out-quart);
+        /* Weighted studio beat pulse driven directly by JS-eased --np-kick (no double CSS transition). */
+        transform: scale(calc(1 + var(--np-kick, 0) * 0.028 + var(--np-energy, 0) * 0.01));
+        will-change: transform;
         view-transition-name: np-art;
     }
 
-    .hero-cover:hover {
-        transform: scale(1.015);
+    .cover-stage.paused .hero-cover {
+        transform: scale(1);
+        transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Crisp static specular top rim highlight over the artwork */
+    .hero-cover::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        pointer-events: none;
+        z-index: 2;
+    }
+
+    :global(:root[data-theme='light']) .hero-cover::after {
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
+    }
+
+    @media (hover: hover) {
+        .hero-cover:hover {
+            transform: scale(1.018) translate3d(0, -2px, 0);
+        }
+
+        .cover-stage.paused .hero-cover:hover {
+            transform: scale(0.975) translate3d(0, 0, 0);
+        }
+    }
+
+    .hero-cover:active {
+        transform: scale(0.97);
     }
 
     .cover-fade-wrap {
@@ -1449,7 +1561,7 @@
     }
 
     .love-btn:active {
-        transform: scale(0.86);
+        transform: scale(0.92);
     }
 
     .love-btn.loved {
@@ -1590,7 +1702,8 @@
         transition:
             opacity var(--dur-fast) ease,
             color var(--dur-fast) ease,
-            background-color var(--dur-fast) ease;
+            background-color var(--dur-fast) ease,
+            transform var(--dur-fast) var(--ease-spring);
     }
 
     .up-row:hover .up-remove,
@@ -1601,6 +1714,10 @@
     .up-remove:hover {
         color: var(--text-primary);
         background: var(--bg-active);
+    }
+
+    .up-remove:active {
+        transform: scale(0.92);
     }
 
     .up-meta {
@@ -1724,7 +1841,7 @@
     }
 
     .cover-stage.paused .hero-cover {
-        transform: scale(0.96);
+        transform: scale(0.96) translate3d(0, 2px, 0);
     }
 
     .cover-stage.paused .cover-reflection {
@@ -1861,6 +1978,11 @@
         color: var(--color-on-accent);
         box-shadow: var(--shadow-md);
         flex-shrink: 0;
+        transition: transform var(--dur-fast) var(--ease-spring);
+    }
+
+    .ml-play-btn:active {
+        transform: scale(0.92);
     }
 
     /* Clean floating "A continuación" pill on mobile with gradient fade scrim */
@@ -2015,6 +2137,44 @@
 
     .artist-scroll-card {
         padding-bottom: calc(96px + var(--safe-bottom)) !important;
+    }
+
+    /* Atomic entrance: the stage assembles part by part, never as one block. */
+    .np-topbar > * {
+        animation: dp-rise-in 420ms var(--ease-out-quart) backwards;
+    }
+
+    .np-topbar > :nth-child(2) { animation-delay: 40ms; }
+    .np-topbar > :nth-child(3) { animation-delay: 70ms; }
+    .np-topbar > :nth-child(4) { animation-delay: 100ms; }
+    .np-topbar > :nth-child(n + 5) { animation-delay: 120ms; }
+
+    .cover-stage {
+        animation: dp-rise-in 620ms var(--ease-out-quart) 60ms backwards;
+    }
+
+    .sc-title {
+        animation: dp-rise-in 480ms var(--ease-out-quart) 150ms backwards;
+    }
+
+    .sc-artist-row {
+        animation: dp-rise-in 480ms var(--ease-out-quart) 190ms backwards;
+    }
+
+    .sc-album {
+        animation: dp-rise-in 480ms var(--ease-out-quart) 230ms backwards;
+    }
+
+    .inline-love {
+        animation: dp-rise-in 480ms var(--ease-out-quart) 270ms backwards;
+    }
+
+    .np-transport {
+        animation: dp-rise-in 520ms var(--ease-out-quart) 300ms backwards;
+    }
+
+    .np-pane .pane-head {
+        animation: dp-rise-in 520ms var(--ease-out-quart) 340ms backwards;
     }
 
     @media (max-width: 768px) {

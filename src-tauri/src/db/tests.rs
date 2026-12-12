@@ -14,7 +14,7 @@ use crate::db::{
     migrate_legacy_layout_with_music, Database, Indexer, DB_FILE, LEGACY_APP_DIR,
     LEGACY_DAFHI_APP_DIR, LEGACY_DAFHI_DB_FILE, LEGACY_DB_FILE,
 };
-use crate::models::{ReplayGainMode, SyncProfile};
+use crate::models::{BloomIntensity, LocalSyncPlan, ReplayGainMode, SyncProfile, SyncTrackStats};
 
 fn unique_temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -569,6 +569,15 @@ fn persists_and_restores_settings() {
     let defaults = db.load_settings().expect("load defaults");
     assert_eq!(defaults.theme, "dark");
     assert_eq!(defaults.onboarding_version, 0);
+    // Fresh installs must get the accent/equalizer the frontend defaults assume.
+    assert_eq!(defaults.accent_color, "#ededed");
+    assert_eq!(defaults.fallback_accent_color, "#8a8a8a");
+    assert!(defaults.follow_album_cover_color);
+    assert_eq!(defaults.equalizer.preset, "Flat");
+    assert!(!defaults.equalizer.enabled);
+    assert_eq!(defaults.bloom_intensity, BloomIntensity::Intense);
+    assert_eq!(defaults.local_sync_plan, LocalSyncPlan::Lite);
+    assert_eq!(defaults.whisper_model_id, "");
 
     let mut custom = defaults;
     custom.theme = "light".into();
@@ -580,6 +589,43 @@ fn persists_and_restores_settings() {
     assert_eq!(reloaded.theme, "light");
     assert_eq!(reloaded.accent_color, "#ff5500");
     assert!(reloaded.follow_album_cover_color);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn partial_settings_file_keeps_defaults_for_missing_fields() {
+    let tmp = unique_temp_dir("settings-partial");
+    fs::create_dir_all(&tmp).expect("create app data dir");
+    // Older settings files carry the original keys only; every newer field must
+    // merge to the product defaults instead of failing or zeroing out.
+    fs::write(
+        crate::db::settings::settings_path(&tmp),
+        r##"{
+            "theme": "light",
+            "accentColor": "#ff5500",
+            "followAlbumCoverColor": true,
+            "volume": 0.6,
+            "enableDiscordRichPresence": true,
+            "downloadLyricsOnline": true,
+            "saveLyricsToLrc": true,
+            "downloadArtistInformation": true,
+            "gaplessPlayback": true
+        }"##,
+    )
+    .expect("write partial settings");
+
+    let db = Database::open_at(tmp.clone()).expect("open db");
+    let merged = db.load_settings().expect("load merged settings");
+
+    assert_eq!(merged.theme, "light");
+    assert_eq!(merged.accent_color, "#ff5500");
+    assert!(merged.follow_album_cover_color);
+    assert_eq!(merged.equalizer.preset, "Flat");
+    assert_eq!(merged.local_sync_plan, LocalSyncPlan::Lite);
+    assert_eq!(merged.whisper_model_id, "");
+    // Files written before onboarding existed must not show the tour again.
+    assert_eq!(merged.onboarding_version, 1);
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1673,6 +1719,75 @@ fn safe_path_and_containment_block_dotdot_traversal_and_normalize_separators() {
         "/storage/emulated/0/Music/Sub/../track.flac",
         "/storage/emulated/0/Music"
     ));
+}
+
+#[test]
+fn sync_stats_merge_keeps_local_progress() {
+    let tmp = unique_temp_dir("sync_stats_merge");
+    let db = Database::open_at(tmp.clone()).expect("open db");
+    let path = "C:\\Music\\Artist\\Track.flac";
+    let sp = safe_path(path);
+    {
+        let conn = db.lock_conn().expect("lock");
+        conn.execute(
+            "INSERT INTO Track (
+                TrackID, Artists, AlbumTitle, AlbumKey, Path, SafePath, FileName,
+                TrackTitle, IndexingSuccess, Rating, NewRating, Love, PlayCount,
+                SkipCount, DateLastPlayed
+            ) VALUES (
+                1, ';Artist;', 'Album', ';Album;;Artist;', ?1, ?2, 'Track.flac',
+                'Track', 1, 2, 4, 1, 10, 3, 5000
+            )",
+            params![path, sp],
+        )
+        .expect("insert track");
+    }
+
+    let lower = vec![(
+        path.to_string(),
+        SyncTrackStats {
+            rating: 2,
+            love: 0,
+            play_count: 1,
+            skip_count: 0,
+            date_last_played: 1000,
+        },
+    )];
+    assert_eq!(db.apply_sync_stats_snapshot(&lower).expect("apply"), 1);
+
+    let higher = vec![(
+        path.to_string(),
+        SyncTrackStats {
+            rating: 5,
+            love: 1,
+            play_count: 12,
+            skip_count: 4,
+            date_last_played: 9000,
+        },
+    )];
+    assert_eq!(db.apply_sync_stats_snapshot(&higher).expect("apply"), 1);
+
+    let conn = db.lock_conn().expect("lock");
+    let row: (i32, i32, i32, i32, i32, i64) = conn
+        .query_row(
+            "SELECT Rating, NewRating, Love, PlayCount, SkipCount, DateLastPlayed
+             FROM Track WHERE TrackID = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .expect("read merged stats");
+    assert_eq!(row, (3, 5, 1, 12, 4, 9000));
+    drop(conn);
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
