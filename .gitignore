@@ -5,12 +5,28 @@ node_modules/
 dist/
 .svelte-kit/
 
-# Rust / Tauri build artifacts
+# Rust / Tauri / v5 workspace build artifacts
+target/
 src-tauri/target/
 src-tauri/gen/
 cli/target/
 cli/npm/bin/ciacco.exe
 cli/npm/*.tgz
+
+# Desktop & Android v5 build outputs
+desktop/build*/
+devices/.gradle/
+devices/**/build/
+devices/.cxx/
+devices/local.properties
+
+# Bench runtime & caches (keep QML/C++/shader sources tracked)
+bench/.venv/
+bench/**/build*/
+bench/qt_archives/
+bench/*.xml
+bench/**/out/
+bench/mobile/*.keystore
 
 # Hallmark & browser QA artifacts
 .hallmark/

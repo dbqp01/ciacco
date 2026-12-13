@@ -1,0 +1,11 @@
+[package]
+name = "ciacco-core"
+version = "5.0.0-alpha.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Pure Rust core for Ciacco v5 (audio/DSP, library, player, sync, ML, agent API)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
