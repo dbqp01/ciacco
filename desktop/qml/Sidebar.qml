@@ -7,6 +7,14 @@ Item {
 
     property var store
     property Item backdropSource: null
+    readonly property bool searchFocused: searchField.activeFocus
+    signal closeSearchRequested()
+    signal searchResultsRequested()
+
+    function focusSearch(selectExisting) {
+        searchField.forceActiveFocus();
+        if (selectExisting) searchField.selectAll();
+    }
 
     readonly property bool compact: height < 608
     readonly property var sidebarPlaylists: {
@@ -148,19 +156,14 @@ Item {
 
             onTextEdited: {
                 store.searchQuery = text;
-                if (text.trim().length > 0) {
-                    store.openSearch();
-                } else if (store.section === "search") {
-                    store.closeSearch();
-                }
+                if (!store.searchOpen) store.openSearch();
             }
-            Keys.onEscapePressed: {
-                text = "";
-                store.searchQuery = "";
-                if (store.section === "search") {
-                    store.closeSearch();
+            onAccepted: root.searchResultsRequested()
+            Keys.onEscapePressed: function (event) {
+                if (store.searchOpen) {
+                    root.closeSearchRequested();
+                    event.accepted = true;
                 }
-                event.accepted = true;
             }
         }
 
@@ -196,22 +199,13 @@ Item {
                 onClicked: {
                     searchField.text = "";
                     store.searchQuery = "";
-                    if (store.section === "search") {
-                        store.closeSearch();
-                    }
-                    searchField.forceActiveFocus();
+                    if (!store.searchOpen) store.openSearch();
+                    root.focusSearch(false);
                 }
             }
         }
 
-        Shortcut {
-            sequence: "Ctrl+K"
-            context: Qt.WindowShortcut
-            onActivated: {
-                searchField.forceActiveFocus();
-                searchField.selectAll();
-            }
-        }
+
     }
 
     Flickable {

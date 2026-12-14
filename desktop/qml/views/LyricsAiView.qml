@@ -56,7 +56,7 @@ Item {
     Flickable {
         anchors.fill: parent
         contentWidth: width
-        contentHeight: body.height + Theme.footerHeight + 48
+        contentHeight: body.height + 48
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }

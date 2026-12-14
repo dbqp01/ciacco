@@ -189,6 +189,7 @@ Item {
                 anchors.topMargin: Math.max(0, (parent.height - height - 220) / 2)
                 width: parent.coverSize
                 height: parent.coverSize
+                animateReveal: true
                 radius: Theme.radiusLg
                 masked: true
                 title: root.track ? root.track.title : ""
@@ -317,6 +318,8 @@ Item {
                 SeekBar {
                     width: parent.width
                     value: root.store.progressFraction
+                    interactionKey: root.store.playbackInteractionKey
+                    stepFraction: root.store.durationMs > 0 ? 5000 / root.store.durationMs : 0.02
                     wavy: true
                     playing: root.store.playing
                     level: root.store.meters.level
@@ -449,9 +452,6 @@ Item {
                     anchors.top: parent.top
                     anchors.topMargin: tabs.width + width + 24 < parent.width ? -32 : 10
                     spacing: 6
-                    opacity: (root.store.playing && !lyricsActionsHover.hovered) ? 0.35 : 1.0
-                    Behavior on opacity { NumberAnimation { duration: Theme.durMed } }
-                    HoverHandler { id: lyricsActionsHover }
 
                     ActionButton {
                         text: root.store.lyricsAligning ? qsTr("Alineando…")
@@ -509,10 +509,8 @@ Item {
                             color: parent.active ? Theme.text : Theme.textSecondary
                             opacity: {
                                 if (parent.active || linePointer.containsMouse) return 1.0;
-                                if (root.store.activeLyricIndex < 0) return 0.72;
-                                if (parent.distance === 1) return 0.56;
-                                if (parent.distance === 2) return 0.36;
-                                return 0.22;
+                                if (root.store.activeLyricIndex < 0 || parent.distance === 1) return 0.94;
+                                return 0.78;
                             }
                             scale: parent.active ? 1.02 : 1.0
                             transformOrigin: Item.Left

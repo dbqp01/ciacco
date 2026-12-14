@@ -10,6 +10,7 @@ Item {
     property Item backdropSource: null
     height: Theme.footerHeight
 
+    readonly property bool compactDock: width < 1120
     readonly property real currentVolume: root.store.player.volume !== undefined ? root.store.player.volume : 0.75
     readonly property real playEnergy: {
         if (!root.store.playing) return 0;
@@ -100,7 +101,7 @@ Item {
         anchors.left: parent.left
         anchors.leftMargin: 16
         anchors.verticalCenter: parent.verticalCenter
-        width: Math.min(340, Math.max(220, root.width * 0.27))
+        width: Math.min(320, Math.max(220, root.width * (root.compactDock ? 0.24 : 0.265)))
         height: 60
 
         // Dedicated empty state (never truncates)
@@ -279,9 +280,11 @@ Item {
     // ----- Center zone: Transport + Wavy SeekBar -----
     Item {
         id: center
-        anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: parent.verticalCenter
-        width: Math.min(560, Math.max(300, root.width - 2 * Math.max(left.width + 24, right.width + 24)))
+        readonly property real start: left.x + left.width + 16
+        readonly property real end: right.x - 16
+        width: Math.max(0, Math.min(560, end - start))
+        x: start + Math.max(0, (end - start - width) / 2)
         height: 64
 
         Row {
@@ -483,6 +486,8 @@ Item {
                 height: 20
                 enabled: root.store.currentTrack !== null
                 value: root.store.progressFraction
+                interactionKey: root.store.playbackInteractionKey
+                stepFraction: root.store.durationMs > 0 ? 5000 / root.store.durationMs : 0.02
                 wavy: true
                 playing: root.store.playing
                 level: root.store.meters.level
@@ -619,7 +624,7 @@ Item {
 
         Item {
             id: volumeCluster
-            width: 142
+            width: root.compactDock ? 100 : 142
             height: 36
             anchors.verticalCenter: parent.verticalCenter
             visible: root.store.hasControl("volume")
@@ -657,8 +662,10 @@ Item {
 
                 SeekBar {
                     id: volumeBar
-                    width: 96
+                    width: root.compactDock ? 54 : 96
                     height: 20
+                    continuous: true
+                    stepFraction: 0.05
                     anchors.verticalCenter: parent.verticalCenter
                     value: root.currentVolume
                     alwaysShowThumb: false

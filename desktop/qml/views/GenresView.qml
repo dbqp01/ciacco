@@ -66,36 +66,43 @@ Item {
         anchors.bottom: parent.bottom
         visible: root.store.selectedGenre.length === 0
 
-        Flickable {
+        Item {
             anchors.fill: parent
             anchors.leftMargin: Theme.pagePadding
             anchors.rightMargin: Theme.pagePadding
-            contentWidth: width
-            contentHeight: Math.max(height, genreFlow.height + 32)
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-            Flow {
-                id: genreFlow
-                y: 18
-                width: parent.width
-                spacing: 14
+            GridView {
+                id: catalogGrid
+                anchors.fill: parent
+                anchors.topMargin: 12
+                readonly property int columns: Math.max(1, Math.min(6, Math.floor(width / 180)))
+                cellWidth: Math.max(1, Math.floor(width / columns))
+                cellHeight: 134
+                cacheBuffer: cellHeight
+                clip: true
+                model: root.store.genres
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                Repeater {
-                    model: root.store.genres
+                delegate: Item {
+                    id: cell
+                    required property var modelData
+                    width: catalogGrid.cellWidth
+                    height: catalogGrid.cellHeight
 
                     Rectangle {
                         id: genreCard
-                        required property var modelData
+                        x: 8
+                        y: 8
+                        readonly property var modelData: cell.modelData
                         readonly property real hue: root.seedHue(modelData.name)
-                        width: Math.max(150, Math.min(210, (genreFlow.width - 56) / 4))
+                        width: Math.max(1, Math.min(240, cell.width - 16))
                         height: 116
                         radius: Theme.radiusLg
                         color: Qt.hsla(hue, Theme.dark ? 0.3 : 0.32, Theme.dark ? 0.11 : 0.84, 1)
                         border.width: 1
                         border.color: genrePointer.containsMouse ? Theme.borderStrong : Theme.border
-                        scale: genrePointer.containsMouse ? 1.008 : 1
+                        scale: Theme.motion && genrePointer.containsMouse ? 1.008 : 1
                         activeFocusOnTab: true
                         Accessible.role: Accessible.Button
                         Accessible.name: modelData.name
@@ -207,136 +214,136 @@ Item {
         anchors.bottom: parent.bottom
         visible: root.store.selectedGenre.length > 0
 
-        Flickable {
+        ListView {
+            id: detailTracks
             anchors.fill: parent
-            contentWidth: width
-            contentHeight: genreDetailColumn.height + 32
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            model: root.store.selectedGenreTracks
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            footer: Item { width: 1; height: 16 }
 
-            Column {
-                id: genreDetailColumn
-                x: Theme.pagePadding
-                y: 14
-                width: parent.width - Theme.pagePadding * 2
-                spacing: 16
+            Connections {
+                target: root.store
+                function onSelectedGenreChanged() { detailTracks.positionViewAtBeginning(); }
+            }
 
-                ActionButton {
-                    text: qsTr("Todos los géneros")
-                    icon: "chevron-left"
-                    small: true
-                    onClicked: root.store.selectedGenre = ""
-                }
+            header: Item {
+                width: detailTracks.width
+                height: genreDetailColumn.implicitHeight + 20
 
-                Row {
-                    width: parent.width
-                    spacing: 18
+                Column {
+                    id: genreDetailColumn
+                    x: Theme.pagePadding
+                    y: 14
+                    width: parent.width - Theme.pagePadding * 2
+                    spacing: 16
 
-                    Rectangle {
-                        width: 128
-                        height: 128
-                        radius: Theme.radiusLg
-                        color: Qt.hsla(root.seedHue(root.store.selectedGenre), Theme.dark ? 0.3 : 0.32,
-                                       Theme.dark ? 0.11 : 0.84, 1)
-                        border.width: 1
-                        border.color: Theme.border
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: root.store.selectedGenre.substring(0, 2).toUpperCase()
-                            color: Theme.textSecondary
-                            font.family: Theme.display
-                            font.pixelSize: 38
-                            font.weight: 700
-                        }
+                    ActionButton {
+                        text: qsTr("Todos los géneros")
+                        icon: "chevron-left"
+                        small: true
+                        onClicked: root.store.selectedGenre = ""
                     }
 
-                    Column {
-                        width: parent.width - 146
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
+                    Row {
+                        width: parent.width
+                        spacing: 18
 
-                        Text {
-                            width: parent.width
-                            text: root.store.selectedGenre
-                            color: Theme.text
-                            font.family: Theme.display
-                            font.pixelSize: 34
-                            font.weight: 700
-                            elide: Text.ElideRight
-                        }
+                        Rectangle {
+                            width: 128
+                            height: 128
+                            radius: Theme.radiusLg
+                            color: Qt.hsla(root.seedHue(root.store.selectedGenre), Theme.dark ? 0.3 : 0.32,
+                                           Theme.dark ? 0.11 : 0.84, 1)
+                            border.width: 1
+                            border.color: Theme.border
 
-                        Text {
-                            text: root.store.selectedGenreTracks.length
-                                  + (root.store.selectedGenreTracks.length === 1 ? qsTr(" canción") : qsTr(" canciones"))
-                            color: Theme.muted
-                            font.family: Theme.font
-                            font.pixelSize: 12
-                        }
-
-                        Row {
-                            spacing: 8
-
-                            ActionButton {
-                                text: qsTr("Reproducir")
-                                icon: "play"
-                                primary: true
-                                onClicked: root.store.playGenre(root.store.selectedGenre)
+                            Text {
+                                anchors.centerIn: parent
+                                text: root.store.selectedGenre.substring(0, 2).toUpperCase()
+                                color: Theme.textSecondary
+                                font.family: Theme.display
+                                font.pixelSize: 38
+                                font.weight: 700
                             }
-                            ActionButton {
-                                text: qsTr("Aleatorio")
-                                icon: "shuffle"
-                                onClicked: {
-                                    const list = root.store.selectedGenreTracks.slice();
-                                    for (let i = list.length - 1; i > 0; --i) {
-                                        const j = Math.floor(Math.random() * (i + 1));
-                                        const temp = list[i];
-                                        list[i] = list[j];
-                                        list[j] = temp;
+                        }
+
+                        Column {
+                            width: parent.width - 146
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 6
+
+                            Text {
+                                width: parent.width
+                                text: root.store.selectedGenre
+                                color: Theme.text
+                                font.family: Theme.display
+                                font.pixelSize: 34
+                                font.weight: 700
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                text: root.store.selectedGenreTracks.length
+                                      + (root.store.selectedGenreTracks.length === 1 ? qsTr(" canción") : qsTr(" canciones"))
+                                color: Theme.muted
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                            }
+
+                            Row {
+                                spacing: 8
+
+                                ActionButton {
+                                    text: qsTr("Reproducir")
+                                    icon: "play"
+                                    primary: true
+                                    onClicked: root.store.playGenre(root.store.selectedGenre)
+                                }
+                                ActionButton {
+                                    text: qsTr("Aleatorio")
+                                    icon: "shuffle"
+                                    onClicked: {
+                                        const list = root.store.selectedGenreTracks.slice();
+                                        for (let i = list.length - 1; i > 0; --i) {
+                                            const j = Math.floor(Math.random() * (i + 1));
+                                            const temp = list[i];
+                                            list[i] = list[j];
+                                            list[j] = temp;
+                                        }
+                                        root.store.playTracksList(list, 0);
                                     }
-                                    root.store.playTracksList(list, 0);
                                 }
                             }
                         }
                     }
-                }
 
-                Rectangle {
-                    width: parent.width
-                    height: 1
-                    color: Theme.border
-                }
-
-                ListView {
-                    width: parent.width
-                    height: root.store.selectedGenreTracks.length * 54 + 8
-                    interactive: false
-                    model: root.store.selectedGenreTracks
-
-                    delegate: Item {
-                        id: genreTrackDelegate
-                        required property var modelData
-                        required property int index
-                        width: ListView.view.width
-                        height: 54
-
-                        TrackRow {
-                            width: parent.width
-                            store: root.store
-                            track: genreTrackDelegate.modelData
-                            index: genreTrackDelegate.index
-                            showAlbum: true
-                        }
+                    Rectangle {
+                        width: parent.width
+                        height: 1
+                        color: Theme.border
                     }
-                }
 
-                EmptyState {
-                    visible: root.store.selectedGenreTracks.length === 0
+                }
+            }
+
+            delegate: Item {
+                id: genreTrackDelegate
+                required property var modelData
+                required property int index
+                x: Theme.pagePadding
+                width: ListView.view.width - Theme.pagePadding * 2
+                height: 54
+
+                TrackRow {
                     width: parent.width
-                    height: 180
-                    icon: "music"
-                    title: qsTr("Sin canciones en este género")
-                    body: qsTr("Es posible que la etiqueta haya cambiado al volver a escanear.")
+                    store: root.store
+                    track: genreTrackDelegate.modelData
+                    index: genreTrackDelegate.index
+                    externalPlayback: true
+                    onPlayRequested: root.store.playTracksList(root.store.selectedGenreTracks, genreTrackDelegate.index)
+                    showAlbum: true
                 }
             }
         }

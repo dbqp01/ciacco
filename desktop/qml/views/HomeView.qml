@@ -163,7 +163,7 @@ Item {
         visible: root.store.trackCount > 0
         anchors.fill: parent
         contentWidth: width
-        contentHeight: pageColumn.height + Theme.footerHeight + 36
+        contentHeight: pageColumn.height + 36
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -175,40 +175,36 @@ Item {
             width: parent.width - Theme.pagePadding * 2
             spacing: 24
 
-            // ----- Editorial Masthead -----
+            // Personal masthead. The cover carries the visual identity below.
             Item {
                 width: parent.width
-                height: 76
+                height: 71
 
                 Column {
                     anchors.left: parent.left
+                    anchors.right: libraryMetrics.visible ? libraryMetrics.left : parent.right
+                    anchors.rightMargin: libraryMetrics.visible ? 24 : 0
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 2
+                    spacing: 4
 
                     Text {
-                        text: qsTr("CIACCO · BIBLIOTECA")
-                        color: Theme.muted
-                        font.family: Theme.font
-                        font.pixelSize: 10
-                        font.weight: 600
-                        font.letterSpacing: 1.4
-                    }
-
-                    Text {
+                        width: parent.width
                         text: root.store.greeting
                         color: Theme.text
                         font.family: Theme.display
-                        font.pixelSize: 32
-                        font.weight: 700
-                        font.letterSpacing: -0.8
+                        font.pixelSize: 36
+                        font.weight: 650
+                        font.letterSpacing: -0.9
+                        elide: Text.ElideRight
                     }
 
                     Text {
-                        text: root.store.todayLabel.toUpperCase()
-                        color: Theme.muted
+                        width: parent.width
+                        text: root.store.todayLabel
+                        color: Theme.textSecondary
                         font.family: Theme.font
-                        font.pixelSize: 10
-                        font.letterSpacing: 1.1
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
                     }
                 }
 
@@ -216,46 +212,50 @@ Item {
                 Row {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: parent.width >= 820
-                    spacing: 22
+                    id: libraryMetrics
+                    visible: parent.width >= 720
+                    spacing: 18
 
                     MetricBlock {
                         value: String(root.store.trackCount)
-                        label: qsTr("CANCIONES")
+                        label: qsTr("Canciones")
                     }
 
                     Rectangle { width: 1; height: 30; anchors.verticalCenter: parent.verticalCenter; color: Theme.border }
 
                     MetricBlock {
                         value: String(root.store.albums.length)
-                        label: qsTr("ÁLBUMES")
+                        label: qsTr("Álbumes")
                     }
 
                     Rectangle { width: 1; height: 30; anchors.verticalCenter: parent.verticalCenter; color: Theme.border }
 
                     MetricBlock {
                         value: String(root.store.artists.length)
-                        label: qsTr("ARTISTAS")
+                        label: qsTr("Artistas")
                     }
 
                     Rectangle { width: 1; height: 30; anchors.verticalCenter: parent.verticalCenter; color: Theme.border }
 
                     MetricBlock {
                         value: (root.store.totalHours || 0).toFixed(1)
-                        label: qsTr("HORAS")
+                        label: qsTr("Horas")
                     }
                 }
             }
 
-            // ----- Two-column editorial stage -----
-            Row {
+            // A compact window keeps the context rail below the collection.
+            Item {
                 id: body
                 width: parent.width
-                spacing: 28
+                readonly property bool alongside: width >= 960 && rightColumn.visible
+                height: rightColumn.visible
+                        ? Math.max(shelves.height, rightColumn.y + rightColumn.height)
+                        : shelves.height
 
                 Column {
                     id: shelves
-                    width: rightColumn.visible ? parent.width - rightColumn.width - 28 : parent.width
+                    width: body.alongside ? body.width - rightColumn.width - 28 : body.width
                     readonly property int columns: Math.max(2, Math.min(5, Math.floor((width + 18) / 172)))
                     readonly property real tile: (width - (columns - 1) * 18) / columns
                     spacing: 28
@@ -264,7 +264,7 @@ Item {
                     Rectangle {
                         id: hero
                         width: parent.width
-                        height: heroCoverWrap.visible ? 248 : 210
+                        height: heroCoverWrap.visible ? 276 : 224
                         radius: Theme.radiusXl
                         clip: true
                         gradient: Gradient {
@@ -333,8 +333,8 @@ Item {
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: root.store.currentTrack
-                                          ? (root.store.playing ? qsTr("EN REPRODUCCIÓN") : qsTr("EN PAUSA"))
-                                          : qsTr("CONTINUAR ESCUCHANDO")
+                                          ? (root.store.playing ? qsTr("En reproducción") : qsTr("En pausa"))
+                                          : qsTr("De tu colección")
                                     color: Theme.textSecondary
                                     font.family: Theme.font
                                     font.pixelSize: 10
@@ -388,6 +388,8 @@ Item {
                                     anchors.top: parent.top
                                     height: 16
                                     value: root.store.progressFraction
+                                    interactionKey: root.store.playbackInteractionKey
+                                    stepFraction: root.store.durationMs > 0 ? 5000 / root.store.durationMs : 0.02
                                     wavy: true
                                     playing: root.store.playing
                                     level: root.store.meters.level
@@ -419,6 +421,21 @@ Item {
                                 spacing: 10
 
                                 ActionButton {
+                                    primary: true
+                                    text: root.store.currentTrack && root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
+                                    icon: root.store.currentTrack && root.store.playing ? "pause" : "play"
+                                    onClicked: {
+                                        if (root.store.currentTrack) {
+                                            root.store.togglePlay();
+                                        } else if (root.store.sortedAlbums.length > 0) {
+                                            root.store.playAlbum(root.store.sortedAlbums[0]);
+                                        } else {
+                                            root.store.playTracksList(root.store.sortedTracks, 0);
+                                        }
+                                    }
+                                }
+
+                                ActionButton {
                                     text: qsTr("Aleatorio")
                                     icon: "shuffle"
                                     onClicked: root.store.shuffleAll()
@@ -435,39 +452,6 @@ Item {
                                     iconSize: 17
                                     onClicked: root.store.toggleLove(root.store.currentTrack)
                                 }
-
-                                // Circular accent play/pause button
-                                Rectangle {
-                                    width: 40
-                                    height: 40
-                                    radius: 20
-                                    color: heroPlayPointer.containsMouse ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
-                                    scale: heroPlayPointer.pressed ? 0.92 : (heroPlayPointer.containsMouse ? 1.06 : 1)
-                                    Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
-
-                                    PlayGlyph {
-                                        anchors.centerIn: parent
-                                        size: 17
-                                        playing: root.store.currentTrack !== null && root.store.playing
-                                        color: Theme.accentText
-                                    }
-
-                                    MouseArea {
-                                        id: heroPlayPointer
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            if (root.store.currentTrack) {
-                                                root.store.togglePlay();
-                                            } else if (root.store.sortedAlbums.length > 0) {
-                                                root.store.playAlbum(root.store.sortedAlbums[0]);
-                                            } else {
-                                                root.store.shuffleAll();
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
 
@@ -478,10 +462,28 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 32
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 186
-                            height: 186
+                            width: Math.min(224, Math.max(156, hero.width * 0.32))
+                            height: width
 
-                            // Subtle stacked card behind the cover
+                            function openContext() {
+                                if (root.store.currentTrack) {
+                                    root.store.openNowPlaying();
+                                } else if (root.store.sortedAlbums.length > 0) {
+                                    root.store.openAlbum(root.store.sortedAlbums[0].albumKey);
+                                }
+                            }
+                            activeFocusOnTab: visible
+                            Accessible.role: Accessible.Button
+                            Accessible.name: root.store.currentTrack ? qsTr("Abrir En reproducción") : qsTr("Ver álbum")
+                            Accessible.onPressAction: openContext()
+                            Keys.onPressed: function (event) {
+                                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                    openContext();
+                                    event.accepted = true;
+                                }
+                            }
+
+                            // Offset sleeve behind the cover, isolated from the controls.
                             Rectangle {
                                 anchors.fill: parent
                                 anchors.leftMargin: 8
@@ -497,10 +499,21 @@ Item {
                                 border.color: Theme.glassBorder
                             }
 
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                radius: Theme.radiusLg + 4
+                                color: "transparent"
+                                border.width: 2
+                                border.color: Theme.text
+                                visible: heroCoverWrap.activeFocus
+                            }
+
                             CoverArt {
                                 anchors.fill: parent
                                 radius: Theme.radiusLg
                                 masked: true
+                                animateReveal: true
                                 title: root.store.currentTrack
                                        ? root.store.currentTrack.albumTitle
                                        : (root.store.sortedAlbums.length > 0 ? root.store.sortedAlbums[0].title : "")
@@ -522,11 +535,8 @@ Item {
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
-                                        if (root.store.currentTrack) {
-                                            root.store.openNowPlaying();
-                                        } else {
-                                            root.store.go("library");
-                                        }
+                                        heroCoverWrap.forceActiveFocus();
+                                        heroCoverWrap.openContext();
                                     }
                                 }
                             }
@@ -539,7 +549,6 @@ Item {
                         spacing: 14
 
                         ShelfHeading {
-                            number: "01"
                             title: root.store.recentTracks.length > 0 ? qsTr("Escuchado recientemente")
                                                                       : qsTr("Añadido recientemente")
                             link: qsTr("Ver biblioteca")
@@ -575,7 +584,6 @@ Item {
                         visible: root.store.homeAlbums.length > 0
 
                         ShelfHeading {
-                            number: "02"
                             title: qsTr("Álbumes")
                             link: qsTr("Ver todos")
                             onActivated: {
@@ -605,45 +613,21 @@ Item {
                 // ----- Right column: TOP ARTISTAS + Live Lyrics glass card -----
                 Column {
                     id: rightColumn
-                    visible: body.width >= 980 && root.store.homeArtists.length > 0
-                    width: Math.min(288, Math.round(body.width * 0.245))
+                    visible: root.store.homeArtists.length > 0 || !!root.store.currentTrack
+                    x: body.alongside ? shelves.width + 28 : 0
+                    y: body.alongside ? 0 : shelves.height + 28
+                    width: body.alongside ? Math.min(288, Math.round(body.width * 0.245)) : body.width
                     spacing: 18
 
                     Column {
+                        visible: root.store.homeArtists.length > 0
                         width: parent.width
                         spacing: 10
 
-                        Item {
-                            width: parent.width
-                            height: 20
-
-                            Text {
-                                anchors.left: parent.left
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: qsTr("TOP ARTISTAS")
-                                color: Theme.muted
-                                font.family: Theme.font
-                                font.pixelSize: 10
-                                font.weight: 700
-                                font.letterSpacing: 1.2
-                            }
-
-                            Text {
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: qsTr("Ver todos")
-                                color: allArtistsHover.containsMouse ? Theme.text : Theme.muted
-                                font.family: Theme.font
-                                font.pixelSize: 11
-
-                                MouseArea {
-                                    id: allArtistsHover
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.store.go("artists")
-                                }
-                            }
+                        ShelfHeading {
+                            title: qsTr("Artistas destacados")
+                            link: qsTr("Ver todos")
+                            onActivated: root.store.go("artists")
                         }
 
                         Column {

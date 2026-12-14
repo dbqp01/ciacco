@@ -19,6 +19,29 @@ Window {
     property alias store: app
     property int smokeIndex: -1
     property bool smokeDone: false
+    property Item focusBeforeSearch: null
+
+    function focusSearch() {
+        if (!app.searchOpen && !sidebar.searchFocused) {
+            focusBeforeSearch = activeFocusItem;
+        }
+        app.openSearch();
+        sidebar.focusSearch(true);
+    }
+
+    function closeSearchAndRestoreFocus() {
+        const previous = focusBeforeSearch;
+        focusBeforeSearch = null;
+        app.closeSearch();
+        Qt.callLater(function () {
+            if (app.searchOpen) return;
+            if (previous && previous.visible && previous.enabled) {
+                previous.forceActiveFocus();
+            } else if (viewLoader.item) {
+                viewLoader.item.forceActiveFocus();
+            }
+        });
+    }
 
     readonly property bool maximized: visibility === Window.Maximized
     readonly property string sectionLabel: {
@@ -46,6 +69,113 @@ Window {
         }
         shell.captureWindow(win, captureDir + "/" + pad2(smokeIndex + 1) + "-" + name + ".png");
     }
+
+    readonly property bool journeySmoke: smokeMode && Qt.application.arguments.includes("--smoke-journey")
+    property var journeyView: null
+    property var journeyRow: null
+    property int journeyTrackId: -1
+    property real journeyTargetMs: -1
+    property string journeyQuery: ""
+    property int smokeWaits: 0
+
+    function failSmoke(message) {
+        smokeDone = true;
+        console.error("Ciacco smoke:", message);
+        Qt.exit(5);
+        return false;
+    }
+
+    // This path uses the same route, focus and row actions as the interactive UI.
+    // The optional fixture must provide searchable tracks with synced .lrc files.
+    readonly property var journeySteps: [
+        {
+            name: "journey-search",
+            run: function () {
+                const track = app.tracks.find(function (value) {
+                    return value.title && value.durationMs > 2000;
+                });
+                if (!track) return win.failSmoke("journey needs a local synced-lyrics fixture");
+                app.closeOverlays();
+                app.go("home");
+                win.focusSearch();
+                win.journeyQuery = track.title;
+                app.searchQuery = win.journeyQuery;
+                return true;
+            },
+            verify: function () {
+                return app.searchOpen && app.searchTrackResults.length > 0 && viewLoader.item;
+            }
+        },
+        {
+            name: "journey-play-result",
+            run: function () {
+                win.journeyView = viewLoader.item;
+                win.journeyView.focusFirstResult();
+                const row = win.activeFocusItem;
+                if (!row || typeof row.play !== "function" || !row.track) {
+                    return win.failSmoke("search did not focus a playable track row");
+                }
+                win.journeyRow = row;
+                win.journeyTrackId = row.track.id;
+                row.play();
+                return true;
+            },
+            verify: function () {
+                return app.currentId === win.journeyTrackId
+                    && app.queue.length === app.searchTrackResults.length;
+            }
+        },
+        {
+            name: "journey-lyrics",
+            run: function () {
+                app.openNowPlaying();
+                return true;
+            },
+            pending: function () { return app.lyricsLoading; },
+            verify: function () {
+                return app.nowPlayingOpen && app.lyricsTrackId === win.journeyTrackId
+                    && app.hasSyncedLyrics && app.lyricLines.length > 1;
+            }
+        },
+        {
+            name: "journey-seek",
+            run: function () {
+                const line = app.lyricLines.find(function (value) {
+                    return value.timeMs > 0 && value.timeMs < app.durationMs;
+                });
+                if (!line) return win.failSmoke("fixture has no seekable lyric line");
+                win.journeyTargetMs = line.timeMs;
+                app.seekTo(win.journeyTargetMs);
+                return true;
+            },
+            verify: function () {
+                return Math.abs(app.positionMs - win.journeyTargetMs) < 1200;
+            }
+        },
+        {
+            name: "journey-return",
+            run: function () {
+                app.closeOverlays();
+                return true;
+            },
+            verify: function () {
+                return !app.nowPlayingOpen && app.searchOpen && app.searchQuery === win.journeyQuery
+                    && viewLoader.item === win.journeyView && win.activeFocusItem === win.journeyRow;
+            }
+        },
+        {
+            name: "journey-light-reduced",
+            run: function () {
+                win.closeSearchAndRestoreFocus();
+                app.setSetting("theme", "light");
+                app.setSetting("reducedMotion", true);
+                return true;
+            },
+            verify: function () {
+                return app.section === "home" && !app.searchOpen && Theme.light && !Theme.motion;
+            }
+        }
+    ];
 
     readonly property var smokeSteps: [
         {
@@ -225,7 +355,7 @@ Window {
                 return true;
             }
         }
-    ]
+    ].concat(journeySmoke ? journeySteps : [])
 
     function runSmokeStep() {
         smokeIndex += 1;
@@ -236,6 +366,7 @@ Window {
         }
         const step = smokeSteps[smokeIndex];
         const accepted = step.run();
+        if (smokeDone) return;
         if (accepted === false) {
             runSmokeStep();
             return;
@@ -263,6 +394,22 @@ Window {
         onTriggered: {
             const step = win.smokeIndex >= 0 && win.smokeIndex < win.smokeSteps.length
                          ? win.smokeSteps[win.smokeIndex] : null;
+            if (step && typeof step.pending === "function" && step.pending()) {
+                if (++win.smokeWaits >= 30) {
+                    win.failSmoke(step.name + " did not finish in time");
+                    return;
+                }
+                smokeCapture.restart();
+                return;
+            }
+            win.smokeWaits = 0;
+            if (step && typeof step.verify === "function") {
+                if (!step.verify()) {
+                    win.failSmoke(step.name + " failed");
+                    return;
+                }
+                console.info("Ciacco smoke:", step.name, "ok");
+            }
             if (step && step.name === "search-radio") {
                 if (app.pluginSearching) {
                     smokeCapture.restart();
@@ -498,6 +645,12 @@ Window {
         store: app
         backdropSource: stageBackdrop
         z: 2
+        onCloseSearchRequested: win.closeSearchAndRestoreFocus()
+        onSearchResultsRequested: {
+            if (viewLoader.item && typeof viewLoader.item.focusFirstResult === "function") {
+                viewLoader.item.focusFirstResult();
+            }
+        }
     }
 
     // ----- Main views -----
@@ -517,7 +670,7 @@ Window {
         x: sidebar.width + Math.max(0, (win.width - sidebar.width - 1600) / 2)
         y: Theme.titlebarHeight
         width: Math.min(1600, win.width - sidebar.width)
-        height: win.height - Theme.titlebarHeight
+        height: Math.max(0, win.height - y - footer.height)
         z: 1
         asynchronous: false
 
@@ -560,9 +713,6 @@ Window {
         Connections {
             target: app
             function onSectionChanged() { viewIntro.restart(); }
-            function onLibraryTabChanged() { if (app.section === "library") viewIntro.restart(); }
-            function onSelectedArtistChanged() { if (app.section === "artists") viewIntro.restart(); }
-            function onSelectedGenreChanged() { if (app.section === "genres") viewIntro.restart(); }
             function onSearchOpenChanged() { viewIntro.restart(); }
         }
     }
@@ -908,47 +1058,50 @@ Window {
     // ----- Shortcuts -----
     Shortcut {
         sequence: "Space"
-        enabled: !app.typing && !app.onboardingOpen
+        enabled: !app.typing && !sidebar.searchFocused && !app.onboardingOpen
         onActivated: app.togglePlay()
     }
 
     Shortcut {
         sequence: "Escape"
         enabled: !app.onboardingOpen
-        onActivated: app.closeOverlays()
+        onActivated: {
+            if (app.searchOpen && !app.studioOpen && !app.eqOpen && !app.queueOpen
+                    && !app.nowPlayingOpen && !app.similarOpen) {
+                win.closeSearchAndRestoreFocus();
+            } else {
+                app.closeOverlays();
+            }
+        }
     }
 
     Shortcut {
-        sequence: "Ctrl+K"
-        onActivated: app.searchOpen ? app.closeSearch() : app.openSearch()
-    }
-
-    Shortcut {
-        sequence: "Ctrl+F"
-        onActivated: app.openSearch()
+        sequences: ["Ctrl+K", "Ctrl+F"]
+        enabled: !app.onboardingOpen
+        onActivated: win.focusSearch()
     }
 
     Shortcut {
         sequence: "Ctrl+Right"
-        enabled: !app.typing
+        enabled: !app.typing && !sidebar.searchFocused
         onActivated: app.next()
     }
 
     Shortcut {
         sequence: "Ctrl+Left"
-        enabled: !app.typing
+        enabled: !app.typing && !sidebar.searchFocused
         onActivated: app.previous()
     }
 
     Shortcut {
         sequence: "Ctrl+Up"
-        enabled: !app.typing
+        enabled: !app.typing && !sidebar.searchFocused
         onActivated: app.setVolume(Math.min(1, app.player.volume + 0.05))
     }
 
     Shortcut {
         sequence: "Ctrl+Down"
-        enabled: !app.typing
+        enabled: !app.typing && !sidebar.searchFocused
         onActivated: app.setVolume(Math.max(0, app.player.volume - 0.05))
     }
 }

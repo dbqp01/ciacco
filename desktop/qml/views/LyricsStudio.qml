@@ -122,6 +122,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
+        anchors.topMargin: Theme.titlebarHeight
         height: 56
 
         Text {

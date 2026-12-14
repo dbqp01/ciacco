@@ -7,6 +7,20 @@ Item {
 
     required property var store
 
+    function focusFirstResult() {
+        if (store.commandQuery && commandResults.count > 0) {
+            commandResults.itemAt(0).forceActiveFocus();
+        } else if (trackResults.count > 0) {
+            trackResults.itemAt(0).focusTrack();
+        } else if (albumResults.count > 0) {
+            albumResults.itemAt(0).forceActiveFocus();
+        } else if (artistResults.count > 0) {
+            artistResults.itemAt(0).forceActiveFocus();
+        } else if (clearQuery.visible) {
+            clearQuery.forceActiveFocus();
+        }
+    }
+
     readonly property bool hasResults: store.searchTrackResults.length > 0
                                        || store.searchAlbumResults.length > 0
                                        || store.searchArtistResults.length > 0
@@ -49,6 +63,7 @@ Item {
         }
 
         ActionButton {
+            id: clearQuery
             anchors.right: parent.right
             anchors.rightMargin: Theme.pagePadding
             anchors.top: parent.top
@@ -90,7 +105,7 @@ Item {
             id: results
             x: Theme.pagePadding
             y: 16
-            width: parent.width - Theme.pagePadding * 2
+            width: Math.min(1080, parent.width - Theme.pagePadding * 2)
             spacing: 24
 
             Column {
@@ -229,6 +244,7 @@ Item {
                     spacing: 2
 
                     Repeater {
+                        id: commandResults
                         model: root.store.searchCommandResults
 
                         Rectangle {
@@ -237,7 +253,24 @@ Item {
                             width: results.width
                             height: 46
                             radius: Theme.radiusSm
-                            color: commandPointer.containsMouse ? Theme.hover : "transparent"
+                            color: commandPointer.containsMouse || activeFocus ? Theme.hover : "transparent"
+                            border.width: activeFocus ? 2 : 0
+                            border.color: Theme.focusRing
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.title
+                            Accessible.onPressAction: run()
+                            Keys.onPressed: function (event) {
+                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                    run();
+                                    event.accepted = true;
+                                }
+                            }
+                            function run() {
+                                root.store.runCommand(modelData.id);
+                                if (modelData.id === "library" || modelData.id === "settings")
+                                    root.store.clearSourceResults();
+                            }
 
                             Rectangle {
                                 x: 8
@@ -288,10 +321,8 @@ Item {
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
-                                    root.store.runCommand(commandRow.modelData.id);
-                                    if (commandRow.modelData.id === "library" || commandRow.modelData.id === "settings") {
-                                        root.store.clearSourceResults();
-                                    }
+                                    commandRow.forceActiveFocus();
+                                    commandRow.run();
                                 }
                             }
 
@@ -303,6 +334,42 @@ Item {
                                 color: Theme.border
                             }
                         }
+                    }
+                }
+            }
+
+            // The sidebar owns the input; this page explains the searchable catalog.
+            Rectangle {
+                width: parent.width
+                height: searchPrimer.implicitHeight + 36
+                radius: Theme.radiusLg
+                color: Theme.glassPanel
+                border.width: 1
+                border.color: Theme.glassBorder
+                visible: !sources.source && !root.store.commandQuery && root.store.trimmedQuery.length === 0
+
+                Column {
+                    id: searchPrimer
+                    x: 18
+                    y: 17
+                    width: parent.width - 36
+                    spacing: 8
+                    Text {
+                        width: parent.width
+                        text: qsTr("Encuentra una canción, un artista o un disco")
+                        color: Theme.text
+                        font.family: Theme.display
+                        font.pixelSize: 22
+                        font.weight: 650
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        width: parent.width
+                        text: qsTr("Escribe en la búsqueda lateral. Usa artist:, album: o genre: para acotar los resultados.")
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 13
+                        wrapMode: Text.WordWrap
                     }
                 }
             }
@@ -415,11 +482,16 @@ Item {
                 spacing: 10
                 visible: !root.store.commandQuery && root.store.searchTrackResults.length > 0
 
-                Row {
+                Item {
                     width: parent.width
+                    height: 30
 
                     Text {
-                        text: qsTr("Canciones")
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: trackResults.count < root.store.searchTrackResults.length
+                              ? qsTr("Canciones · %1 de %2").arg(trackResults.count).arg(root.store.searchTrackResults.length)
+                              : qsTr("Canciones · %1").arg(trackResults.count)
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 10
@@ -427,10 +499,12 @@ Item {
                         font.letterSpacing: 0
                     }
 
-                    Item { width: parent.width - 260; height: 1 }
-
                     ActionButton {
-                        text: qsTr("Reproducir resultados")
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.store.searchTrackResults.length === 1
+                              ? qsTr("Reproducir 1 resultado")
+                              : qsTr("Reproducir %1 resultados").arg(root.store.searchTrackResults.length)
                         icon: "play"
                         small: true
                         onClicked: root.store.playTracksList(root.store.searchTrackResults, 0)
@@ -442,19 +516,25 @@ Item {
                     spacing: 0
 
                     Repeater {
+                        id: trackResults
                         model: root.store.searchTrackResults.slice(0, 12)
 
                         Item {
+                            id: trackResult
                             required property var modelData
                             required property int index
                             width: results.width
                             height: 54
+                            function focusTrack() { trackResultRow.forceActiveFocus(); }
 
                             TrackRow {
+                                id: trackResultRow
                                 width: parent.width
                                 store: root.store
-                                track: parent.modelData
-                                index: parent.index
+                                track: trackResult.modelData
+                                index: trackResult.index
+                                externalPlayback: true
+                                onPlayRequested: root.store.playTracksList(root.store.searchTrackResults, trackResult.index)
                                 showAlbum: true
                             }
                         }
@@ -477,11 +557,12 @@ Item {
                     font.letterSpacing: 0
                 }
 
-                Row {
+                Flow {
                     width: parent.width
                     spacing: 16
 
                     Repeater {
+                        id: albumResults
                         model: root.store.searchAlbumResults
 
                         AlbumCard {
@@ -511,11 +592,12 @@ Item {
                     font.letterSpacing: 0
                 }
 
-                Row {
+                Flow {
                     width: parent.width
                     spacing: 12
 
                     Repeater {
+                        id: artistResults
                         model: root.store.searchArtistResults
 
                         Rectangle {
@@ -526,7 +608,17 @@ Item {
                             radius: Theme.radiusSm
                             color: searchArtistPointer.containsMouse ? Theme.hover : "transparent"
                             border.width: 1
-                            border.color: Theme.border
+                            border.color: activeFocus ? Theme.focusRing : Theme.border
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.name
+                            Accessible.onPressAction: root.store.openArtist(modelData.name)
+                            Keys.onPressed: function (event) {
+                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                    root.store.openArtist(modelData.name);
+                                    event.accepted = true;
+                                }
+                            }
 
                             CoverArt {
                                 x: 8

@@ -67,24 +67,27 @@ Item {
                 return tracks[i];
             }
         }
-        for (let j = 0; j < queue.length; ++j) {
-            if (queue[j].trackId === currentId) {
-                return {
-                    id: queue[j].trackId,
-                    path: queue[j].path,
-                    title: queue[j].title,
-                    artists: queue[j].artist ? queue[j].artist.split(", ") : [],
-                    albumTitle: queue[j].album || "",
-                    albumKey: "",
-                    durationMs: queue[j].durationMs || 0,
-                    artworkId: queue[j].artworkId || null,
-                    love: 0,
-                    rating: 0
-                };
-            }
-        }
-        return null;
+        const indexed = currentQueueIndex >= 0 ? queue[currentQueueIndex] : null;
+        // Remote entries may share trackId 0. Only the active slot identifies them.
+        const entry = indexed && indexed.trackId === currentId
+                    ? indexed : (currentId === 0 ? null : queue.find(item => item.trackId === currentId));
+        if (!entry) return null;
+        return {
+            id: entry.trackId,
+            path: entry.path,
+            title: entry.title,
+            artists: entry.artist ? entry.artist.split(", ") : [],
+            albumTitle: entry.album || "",
+            albumKey: "",
+            durationMs: entry.durationMs || 0,
+            artworkId: entry.artworkId || null,
+            love: 0,
+            rating: 0
+        };
     }
+    readonly property string playbackInteractionKey: currentId === 0
+                                                        ? "0:" + (currentTrack ? currentTrack.path || currentTrack.title : "")
+                                                        : String(currentId)
     readonly property real durationMs: currentTrack && currentTrack.durationMs > 0
                                         ? currentTrack.durationMs
                                         : (player.durationMs || 0)
@@ -109,7 +112,9 @@ Item {
     readonly property bool shuffle: player.shuffle === true
     readonly property var sleepMode: player.sleepTimerMode || ({ kind: "off" })
     readonly property int sleepRemainingSec: player.sleepTimerRemainingSec || 0
-    readonly property int currentQueueIndex: player.queueIndex !== undefined ? player.queueIndex : -1
+    readonly property int currentQueueIndex: Number.isInteger(player.queueIndex)
+                                                   && player.queueIndex >= 0
+                                                   && player.queueIndex < queue.length ? player.queueIndex : -1
 
     // ----- Lyrics -----
     property var lyricsData: ({})
@@ -808,7 +813,12 @@ Item {
     }
 
     function shuffleAll() {
-        const list = tracks.slice();
+        shuffleTracksList(tracks);
+    }
+
+    function shuffleTracksList(context) {
+        if (!context || context.length === 0) return;
+        const list = context.slice();
         for (let i = list.length - 1; i > 0; --i) {
             const j = Math.floor(Math.random() * (i + 1));
             const temp = list[i];
@@ -876,8 +886,7 @@ Item {
         if (index < 0 || index >= queue.length) {
             return;
         }
-        const ids = queue.map(function (item) { return item.trackId; });
-        core.playTracks(ids, index);
+        core.playQueueIndex(index);
     }
 
     function queueMove(from, to) {
@@ -1395,7 +1404,7 @@ Item {
             accent = config.fallbackAccentColor || String(Theme.defaultAccent);
         }
         Theme.accentColor = accent;
-        Theme.accentTextColor = colorLuminance(accent) > 0.52 ? "#0b0b0d" : "#ffffff";
+        Theme.accentTextColor = Theme.readableInk(Theme.accent);
         Theme.ambientColor = ambient;
         Theme.hasAmbientColor = hasAmbient;
 

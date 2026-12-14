@@ -246,7 +246,7 @@ Item {
 
         Column {
             id: panels
-            width: content.width
+            width: Math.min(860, content.width)
             spacing: 14
 
             // ===== 0. Biblioteca =====

@@ -27,16 +27,25 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 56
+        height: 64
 
         Text {
             x: 17
-            y: 15
-            text: qsTr("A continuación")
+            y: 11
+            text: qsTr("Cola de reproducción")
             color: Theme.text
             font.family: Theme.display
             font.pixelSize: 20
             font.weight: 600
+        }
+
+        Text {
+            x: 17
+            y: 40
+            text: qsTr("%n pista(s)", "", root.store.queue.length)
+            color: Theme.textSecondary
+            font.family: Theme.font
+            font.pixelSize: 11
         }
 
         Row {
@@ -90,8 +99,21 @@ Item {
             readonly property bool current: root.store.currentQueueIndex === index
             width: ListView.view.width
             height: 58
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Reproducir %1").arg(modelData.title || "")
+            Accessible.description: modelData.artist || ""
+            Accessible.onPressAction: root.store.playQueueIndex(index)
+            Keys.onPressed: function (event) {
+                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    root.store.playQueueIndex(index);
+                    event.accepted = true;
+                }
+            }
             Behavior on color { ColorAnimation { duration: Theme.durFast } }
-            color: queuePointer.containsMouse ? Theme.hover : (current ? Theme.accentSoft : "transparent")
+            color: current ? Theme.accentSoft : ((queuePointer.containsMouse || activeFocus) ? Theme.hover : "transparent")
+            border.width: activeFocus ? 2 : 0
+            border.color: Theme.focusRing
 
             Rectangle {
                 anchors.left: parent.left
@@ -108,7 +130,10 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.store.playQueueIndex(queueRow.index)
+                onClicked: {
+                    queueRow.forceActiveFocus();
+                    root.store.playQueueIndex(queueRow.index);
+                }
             }
 
             Item {
@@ -208,7 +233,7 @@ Item {
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 0
-                opacity: queuePointer.containsMouse ? 1 : 0.4
+                opacity: queuePointer.containsMouse || queueRow.activeFocus || activeFocus ? 1 : 0.72
 
                 IconButton {
                     icon: "chevron-down"
