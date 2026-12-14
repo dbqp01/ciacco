@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
@@ -5,7 +6,8 @@ import Ciacco.Desktop
 Item {
     id: root
 
-    property var store
+    required property var store
+    objectName: "collectionRail"
     property Item backdropSource: null
     readonly property bool searchFocused: searchField.activeFocus
     signal closeSearchRequested()
@@ -16,7 +18,30 @@ Item {
         if (selectExisting) searchField.selectAll();
     }
 
-    readonly property bool compact: height < 608
+    readonly property bool compact: width <= 64
+    readonly property real searchInset: compact && store.searchOpen ? 65 : 0
+    readonly property real navWidth: compact ? 44 : width - 25
+    readonly property real navInset: compact ? (width - navWidth - 1) / 2 : 12
+    readonly property color secondary: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
+    property NavItem activeEntry: null
+    readonly property string currentRoute: {
+        if (store.searchOpen) return "";
+        if (store.section !== "library") return store.section;
+        if (store.libraryTab === "songs" && store.selectedFolderPath) return "folders";
+        if (!compact && store.libraryTab === "playlists" && store.selectedPlaylistPath
+                && sidebarPlaylists.some(item => item.path === store.selectedPlaylistPath))
+            return "playlist-" + store.selectedPlaylistPath;
+        return store.libraryTab;
+    }
+
+    function reveal(entry) {
+        if (!entry || !entry.visible) return;
+        const y = entry.mapToItem(viewport.contentItem, 0, 0).y;
+        if (y < viewport.contentY) viewport.contentY = y;
+        else if (y + entry.height > viewport.contentY + viewport.height)
+            viewport.contentY = y + entry.height - viewport.height;
+    }
+
     readonly property var sidebarPlaylists: {
         const list = [];
         const custom = store ? (store.customPlaylists || []) : [];
@@ -29,7 +54,7 @@ Item {
         }
         return list;
     }
-    width: Theme.sidebarWidth
+    implicitWidth: 216
 
     GlassSurface {
         anchors.fill: parent
@@ -41,7 +66,7 @@ Item {
                         Theme.ambientColor.g * 0.28 + (Theme.dark ? 0.02 : 0.72),
                         Theme.ambientColor.b * 0.28 + (Theme.dark ? 0.02 : 0.72),
                         Theme.dark ? 0.88 : 0.90)
-              : Theme.glassRailTop
+              : Theme.dark ? Qt.rgba(0.09, 0.09, 0.09, 0.9) : Theme.glassRailTop
         tintEnd: Theme.hasAmbientColor
                  ? Qt.rgba(Theme.ambientColor.r * 0.10 + (Theme.dark ? 0.015 : 0.86),
                            Theme.ambientColor.g * 0.10 + (Theme.dark ? 0.015 : 0.86),
@@ -53,114 +78,152 @@ Item {
         topHighlight: true
     }
 
-    Row {
+    Item {
         id: brand
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.topMargin: 12
-        anchors.leftMargin: 18
-        anchors.rightMargin: 12
-        height: 56
-        spacing: 1
+        width: parent.width
+        height: 62
 
         BrandMark {
-            anchors.verticalCenter: parent.verticalCenter
-            size: 28
-            live: store ? store.playing : false
-            level: store ? store.meters.level : 0
-            scale: brandHover.hovered ? 1.07 : 1
-
-            Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
+            x: root.compact ? (parent.width - width - 1) / 2 : 24
+            y: root.compact ? 16 : 18
+            size: 30
+            live: root.store.playing
+            level: root.store.meters.level
+            scale: Theme.motion && brandHover.hovered ? 1.08 : 1
+            rotation: Theme.motion && brandHover.hovered ? -8 : 0
+            Behavior on scale { NumberAnimation { duration: Theme.motion ? 260 : 0; easing.type: Easing.OutBack } }
+            Behavior on rotation { NumberAnimation { duration: Theme.motion ? 260 : 0; easing.type: Easing.OutBack } }
         }
-
         HoverHandler { id: brandHover }
 
         Text {
-            anchors.verticalCenter: parent.verticalCenter
+            x: 52
+            y: 33 - height / 2
+            visible: !root.compact
             text: "iacco"
             color: Theme.text
-            font.family: Theme.display
-            font.pixelSize: 23
+            font.family: "Segoe UI"
+            font.pixelSize: 21
             font.weight: 800
-            font.letterSpacing: -0.6
+            font.letterSpacing: -0.63
         }
-
     }
 
+    Button {
+        id: searchLauncher
+        objectName: "railSearchButton"
+        x: root.navInset
+        y: brand.height + 4
+        width: 44
+        height: 40
+        padding: 0
+        visible: root.compact
+        Accessible.name: qsTr("Buscar en la biblioteca")
+        ToolTip.visible: hovered || visualFocus
+        ToolTip.text: qsTr("Buscar (Ctrl+K)")
+        ToolTip.delay: 420
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Keys.onShortcutOverride: function(event) {
+            if (event.key === Qt.Key_Space) event.accepted = true;
+        }
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        onClicked: {
+            root.store.openSearch();
+            root.focusSearch(true);
+        }
+        background: Rectangle {
+            radius: 4
+            color: searchLauncher.hovered ? Theme.hover : "transparent"
+            border.color: searchLauncher.visualFocus ? Theme.focusRing : "transparent"
+        }
+        contentItem: Item {
+            AppIcon {
+                anchors.centerIn: parent
+                name: "search"
+                width: 18
+                height: 18
+                color: searchLauncher.hovered ? Theme.text : Theme.textSecondary
+            }
+        }
+    }
+
+    // Keep the same editor and selection on both sides of the 1000 px breakpoint.
     Rectangle {
         id: searchBox
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: brand.bottom
-        anchors.leftMargin: 12
-        anchors.rightMargin: 12
-        height: 36
-        radius: 18
-        color: searchField.activeFocus ? Theme.glassCardHover : Theme.glassInput
-        border.width: 1
+        objectName: "railSearchBox"
+        x: root.compact ? root.width + 12 : 12
+        y: root.compact ? Theme.titlebarHeight + 10 : brand.height + 4
+        width: root.compact ? Math.max(0, (root.parent ? root.parent.width : 0) - root.width - cancel.width - 32) : root.navWidth
+        height: root.compact ? 44 : 36
+        visible: !root.compact || root.searchInset > 0
+        radius: height / 2
+        color: searchField.activeFocus || searchHover.hovered ? Theme.glassCardHover : Theme.glassInput
         border.color: searchField.activeFocus ? Theme.accentRing : Theme.glassBorder
-
         Behavior on color { ColorAnimation { duration: Theme.durFast } }
         Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
 
+        HoverHandler { id: searchHover }
         AppIcon {
-            x: 13
+            x: root.compact ? 15 : 13
             anchors.verticalCenter: parent.verticalCenter
-            width: 14
-            height: 14
+            width: root.compact ? 17 : 14
+            height: width
             name: "search"
-            color: Theme.muted
+            color: root.secondary
         }
-
         Rectangle {
+            id: keycap
             anchors.right: parent.right
-            anchors.rightMargin: 8
+            anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
-            visible: !searchField.activeFocus && !searchField.text.length
-            width: ctrlKText.implicitWidth + 10
+            visible: !root.compact && !searchField.text.length
+            width: ctrlKText.implicitWidth + 14
             height: 20
-            radius: 6
+            radius: 5
             color: Theme.hover
-            border.width: 1
             border.color: Theme.border
 
             Text {
                 id: ctrlKText
                 anchors.centerIn: parent
                 text: "Ctrl K"
-                color: Theme.muted
-                font.family: Theme.font
-                font.pixelSize: 10
+                color: root.secondary
+                font.family: "Segoe UI"
+                font.pixelSize: 11
                 font.weight: 500
             }
         }
 
         TextField {
             id: searchField
+            objectName: "railSearchField"
             anchors.left: parent.left
-            anchors.leftMargin: 34
-            anchors.right: clearButton.left
+            anchors.leftMargin: root.compact ? 41 : 35
+            anchors.right: parent.right
+            anchors.rightMargin: keycap.visible ? 53 : clearButton.visible ? clearButton.width + 6 : 8
             anchors.verticalCenter: parent.verticalCenter
             height: parent.height
-            placeholderText: qsTr("Buscar")
+            placeholderText: root.compact ? qsTr("Buscar canciones, álbumes, artistas…") : qsTr("Buscar")
+            Accessible.name: qsTr("Buscar en la biblioteca")
             color: Theme.text
-            placeholderTextColor: Theme.muted
+            placeholderTextColor: root.secondary
             selectionColor: Theme.accent
             selectedTextColor: Theme.accentText
-            font.family: Theme.font
-            font.pixelSize: 13
+            font.family: "Segoe UI"
+            font.pixelSize: root.compact ? 15 : 14
             background: null
             leftPadding: 0
             rightPadding: 4
 
             onTextEdited: {
-                store.searchQuery = text;
-                if (!store.searchOpen) store.openSearch();
+                root.store.searchQuery = text;
+                if (!root.store.searchOpen) root.store.openSearch();
             }
             onAccepted: root.searchResultsRequested()
-            Keys.onEscapePressed: function (event) {
-                if (store.searchOpen) {
+            Keys.onEscapePressed: function(event) {
+                if (root.store.searchOpen) {
                     root.closeSearchRequested();
                     event.accepted = true;
                 }
@@ -168,359 +231,279 @@ Item {
         }
 
         Connections {
-            target: store
+            target: root.store
             function onSearchQueryChanged() {
-                if (searchField.text !== store.searchQuery) {
-                    searchField.text = store.searchQuery;
-                }
+                if (searchField.text !== root.store.searchQuery)
+                    searchField.text = root.store.searchQuery;
             }
         }
 
-        Item {
+        Button {
             id: clearButton
+            objectName: "railClearSearch"
             anchors.right: parent.right
-            anchors.rightMargin: 4
+            anchors.rightMargin: root.compact ? 0 : 6
             anchors.verticalCenter: parent.verticalCenter
-            width: visible ? 22 : 0
-            height: 22
+            width: root.compact ? 44 : 24
+            height: width
+            padding: 0
             visible: searchField.text.length > 0
-
-            AppIcon {
-                anchors.centerIn: parent
-                width: 11
-                height: 11
-                name: "close"
-                color: Theme.muted
+            Accessible.name: qsTr("Borrar búsqueda")
+            onClicked: {
+                root.store.searchQuery = "";
+                root.focusSearch(false);
             }
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    searchField.text = "";
-                    store.searchQuery = "";
-                    if (!store.searchOpen) store.openSearch();
-                    root.focusSearch(false);
+            background: Rectangle {
+                radius: width / 2
+                color: clearButton.hovered ? Theme.hover : "transparent"
+                border.color: clearButton.visualFocus ? Theme.focusRing : "transparent"
+            }
+            contentItem: Item {
+                AppIcon {
+                    anchors.centerIn: parent
+                    width: root.compact ? 16 : 12
+                    height: width
+                    name: "close"
+                    color: Theme.textSecondary
                 }
             }
         }
+    }
 
+    Button {
+        id: cancel
+        objectName: "railCancelSearch"
+        visible: root.searchInset > 0
+        x: searchBox.x + searchBox.width + 8
+        y: searchBox.y
+        height: 44
+        padding: 8
+        text: qsTr("Cancelar")
+        onClicked: root.closeSearchRequested()
+        background: Rectangle {
+            color: cancel.hovered ? Theme.hover : "transparent"
+            border.color: cancel.visualFocus ? Theme.focusRing : "transparent"
+            radius: 8
+        }
+        contentItem: Text {
+            text: cancel.text
+            color: Theme.text
+            font.family: "Segoe UI"
+            font.pixelSize: 14
+            font.weight: 600
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
 
+    component Heading: Text {
+        property bool first: false
+        visible: !root.compact || !first
+        topPadding: first ? 0 : root.compact ? 6 : Math.max(6, Math.min(14, root.height - 525))
+        height: topPadding + (root.compact ? 0 : 21.4)
+        width: root.navWidth
+        leftPadding: 12
+        font.family: "Segoe UI"
+        font.pixelSize: 12
+        font.weight: 600
+        color: root.compact ? "transparent" : root.secondary
+    }
+
+    component Destination: NavItem {
+        id: entry
+        property string route: ""
+        objectName: "rail-" + route
+        width: root.navWidth
+        compact: root.compact
+        // Qt's software Shape path can paint outside a Flickable at 100% DPI.
+        // Cull the glyph only, so Tab still reaches an offscreen destination.
+        readonly property real glyphY: (entry === settingsNav ? 0 : navigation.y)
+                                       + y + (height - 18) / 2 - viewport.contentY
+        glyphVisible: glyphY >= 0 && glyphY + 18 <= viewport.height
+        active: route !== "" && route === root.currentRoute
+        onActiveChanged: if (active) root.activeEntry = entry
+        Component.onCompleted: if (active) root.activeEntry = entry
+        onActiveFocusChanged: if (activeFocus) root.reveal(entry)
     }
 
     Flickable {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: searchBox.bottom
-        anchors.topMargin: 16
-        anchors.bottom: syncStatus.top
+        id: viewport
+        objectName: "railScroll"
+        x: 0
+        y: root.compact ? searchLauncher.y + searchLauncher.height + 4 : searchBox.y + searchBox.height + 16
+        width: parent.width
+        height: Math.max(0, parent.height - y)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        contentHeight: navigation.height + 12
+        contentWidth: width
+        contentHeight: settingsNav.y + settingsNav.height + 10
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-        Column {
-        id: navigation
-        width: parent.width
-        spacing: root.compact ? 8 : 18
 
-        Column {
-            width: parent.width
-            spacing: 2
-
-            SectionLabel {
-                visible: !root.compact
-                x: 20
-                color: Theme.muted
-                font.pixelSize: 11
-                font.letterSpacing: 1
-                font.capitalization: Font.AllUppercase
-                height: 22
-                caption: qsTr("Explorar")
-            }
-
-            NavItem {
-                height: root.compact ? 32 : 36
-                width: parent.width
-                label: qsTr("Inicio")
-                icon: "home"
-                active: store.section === "home" && !store.searchOpen
-                onActivated: store.go("home")
-            }
-
-            NavItem {
-                height: root.compact ? 32 : 36
-                width: parent.width
-                label: qsTr("Biblioteca")
-                icon: "library"
-                active: store.section === "library" && (store.libraryTab === "songs" || store.libraryTab === "albums")
-                onActivated: store.setLibraryTab("songs")
-            }
-
-            NavItem {
-                height: root.compact ? 32 : 36
-                width: parent.width
-                label: qsTr("Artistas")
-                icon: "artists"
-                active: store.section === "artists"
-                onActivated: {
-                    store.selectedArtist = "";
-                    store.go("artists");
-                }
-            }
-
-            NavItem {
-                height: root.compact ? 32 : 36
-                width: parent.width
-                label: qsTr("Géneros")
-                icon: "genres"
-                active: store.section === "genres"
-                onActivated: {
-                    store.selectedGenre = "";
-                    store.go("genres");
-                }
-            }
-        }
-
-        Column {
-            width: parent.width
-            spacing: 2
-
-            SectionLabel {
-                visible: !root.compact
-                x: 20
-                color: Theme.muted
-                font.pixelSize: 11
-                font.letterSpacing: 1
-                font.capitalization: Font.AllUppercase
-                height: 22
-                caption: qsTr("Tu música")
-            }
-
-            NavItem {
-                height: root.compact ? 32 : 36
-                width: parent.width
-                label: qsTr("Favoritas")
-                icon: "heart"
-                active: store.section === "library" && store.libraryTab === "favorites"
-                onActivated: {
-                    store.libraryTab = "favorites";
-                    store.selectedAlbumKey = "";
-                    store.go("library");
-                }
-            }
-
-            Item {
-                width: parent.width
-                height: root.compact ? 32 : 36
-
-                NavItem {
-                    anchors.fill: parent
-                    label: qsTr("Listas")
-                    icon: "list"
-                    active: store.section === "library" && store.libraryTab === "playlists" && !store.selectedPlaylistPath
-                    onActivated: {
-                        store.libraryTab = "playlists";
-                        store.selectedPlaylistPath = "";
-                        store.go("library");
-                    }
-                }
-
-                IconButton {
-                    anchors.right: parent.right
-                    anchors.rightMargin: 16
-                    anchors.verticalCenter: parent.verticalCenter
-                    icon: "plus"
-                    tooltip: qsTr("Nueva lista")
-                    buttonSize: 22
-                    iconSize: 12
-                    onClicked: {
-                        store.libraryTab = "playlists";
-                        store.selectedPlaylistPath = "";
-                        store.go("library");
-                    }
-                }
-            }
-
-            NavItem {
-                height: root.compact ? 32 : 36
-                width: parent.width
-                label: qsTr("Carpetas")
-                icon: "folder"
-                active: store.section === "library" && store.libraryTab === "folders"
-                onActivated: {
-                    store.libraryTab = "folders";
-                    store.go("library");
-                }
-            }
-
-            NavItem {
-                height: root.compact ? 32 : 36
-                width: parent.width
-                label: qsTr("Letras e IA")
-                icon: "lyrics"
-                badge: "IA"
-                showDot: store ? (store.lyricsAligning || store.analyzing || store.installingMood) : false
-                active: store.section === "lyrics" && !store.searchOpen
-                onActivated: store.go("lyrics")
-            }
-        }
-
-        // Dynamic Streaming / Plugins section (appears automatically when streaming plugins are connected)
-        Column {
-            width: parent.width
-            spacing: 2
-            visible: store && store.streamingSources && store.streamingSources.length > 0
-
-            SectionLabel {
-                visible: !root.compact
-                x: 20
-                color: Theme.muted
-                font.pixelSize: 11
-                font.letterSpacing: 1
-                font.capitalization: Font.AllUppercase
-                height: 22
-                caption: qsTr("Streaming")
-            }
-
-            Repeater {
-                model: store ? store.streamingSources : []
-
-                NavItem {
-                    required property var modelData
-                    height: root.compact ? 32 : 36
-                    width: parent.width
-                    label: modelData.name || modelData.id
-                    icon: "radio"
-                    showDot: true
-                    active: store.searchOpen && store.pluginSearchPluginId === modelData.id
-                    onActivated: store.openPluginSource(modelData.id)
-                }
-            }
-
-            Repeater {
-                model: store ? store.likesImportSources : []
-
-                NavItem {
-                    required property var modelData
-                    height: root.compact ? 30 : 34
-                    width: parent.width
-                    label: qsTr("Importar de %1").arg(modelData.name || modelData.id)
-                    icon: "download"
-                    active: false
-                    onActivated: store.importPluginLikes(modelData.id)
-                }
-            }
-        }
-
+        // Only one highlight moves; scrolling carries it with the selected row.
         Rectangle {
-            width: parent.width - 32
-            x: 16
-            height: 1
-            color: Theme.border
+            id: pill
+            objectName: "railIndicator"
+            readonly property bool selected: !!root.activeEntry && root.activeEntry.active
+            x: root.navInset
+            y: root.activeEntry ? root.activeEntry.y + (root.activeEntry === settingsNav ? 0 : navigation.y) : 0
+            width: root.navWidth
+            height: root.compact ? 44 : 38
+            radius: 8
+            opacity: selected ? 1 : 0
+            color: Theme.dark ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16) : "#fdfdfe"
+            border.color: Theme.dark ? Theme.navActiveBorder : Theme.glassBorderStrong
+
+            Behavior on y {
+                enabled: Theme.motion && pill.selected
+                NumberAnimation { duration: 380; easing.type: Easing.OutQuart }
+            }
+            Behavior on opacity { NumberAnimation { duration: Theme.motion ? 160 : 0 } }
+
+            Rectangle {
+                x: 4
+                y: 9
+                width: 2.5
+                height: parent.height - 18
+                color: Theme.accent
+                radius: 1.25
+            }
         }
 
         Column {
-            width: parent.width
+            id: navigation
+            x: root.navInset
+            y: 2
+            width: root.navWidth
             spacing: 2
 
-            SectionLabel {
-                x: 20
-                color: Theme.muted
-                font.pixelSize: 11
-                font.letterSpacing: 1
-                font.capitalization: Font.AllUppercase
-                height: 22
-                caption: qsTr("Mis playlists")
+            Heading { first: true; text: qsTr("Explorar") }
+
+            Destination {
+                route: "home"
+                text: qsTr("Inicio")
+                glyph: "home"
+                onClicked: root.store.go("home")
             }
 
-            Repeater {
-                model: root.sidebarPlaylists
+            Destination {
+                route: "favorites"
+                text: qsTr("Favoritas")
+                glyph: "heart"
+                onClicked: root.store.setLibraryTab("favorites")
+            }
 
-                Rectangle {
-                    required property var modelData
-                    width: parent.width - 20
-                    x: 10
-                    height: 30
-                    radius: Theme.radiusSm
-                    color: (store.section === "library" && store.libraryTab === "playlists" && store.selectedPlaylistPath === modelData.path)
-                           ? Theme.navActive
-                           : (plHover.containsMouse ? Theme.hover : "transparent")
+            Heading { text: qsTr("Tu música") }
 
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 12
-                        anchors.right: parent.right
-                        anchors.rightMargin: 10
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: modelData.name
-                        color: (store.section === "library" && store.libraryTab === "playlists" && store.selectedPlaylistPath === modelData.path)
-                               ? Theme.text : Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 13
-                        font.weight: (store.section === "library" && store.libraryTab === "playlists" && store.selectedPlaylistPath === modelData.path) ? 600 : 400
-                        elide: Text.ElideRight
-                    }
+            Destination {
+                route: "albums"
+                text: qsTr("Álbumes")
+                glyph: "album"
+                onClicked: root.store.setLibraryTab("albums")
+            }
 
-                    MouseArea {
-                        id: plHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            store.libraryTab = "playlists";
-                            store.go("library");
-                            store.openPlaylist(modelData);
-                        }
-                    }
+            Destination {
+                route: "artists"
+                text: qsTr("Artistas")
+                glyph: "artists"
+                onClicked: {
+                    root.store.selectedArtist = "";
+                    root.store.go("artists");
                 }
             }
 
-            Text {
-                visible: root.sidebarPlaylists.length === 0
-                x: 20
-                width: parent.width - 40
-                text: qsTr("Tus listas aparecerán aquí")
-                color: Theme.muted
-                font.family: Theme.font
-                font.pixelSize: 12
-                elide: Text.ElideRight
+            Destination {
+                route: "songs"
+                text: qsTr("Canciones")
+                glyph: "music"
+                onClicked: root.store.setLibraryTab("songs")
+            }
+
+            Destination {
+                route: "genres"
+                text: qsTr("Géneros")
+                glyph: "genres"
+                onClicked: {
+                    root.store.selectedGenre = "";
+                    root.store.go("genres");
+                }
+            }
+
+            Destination {
+                route: "folders"
+                text: qsTr("Carpetas")
+                glyph: "folder"
+                onClicked: root.store.setLibraryTab("folders")
+            }
+
+            Destination {
+                route: "playlists"
+                text: qsTr("Listas")
+                glyph: "list"
+                onClicked: root.store.setLibraryTab("playlists")
+            }
+
+            Destination {
+                route: "lyrics"
+                text: qsTr("Letras")
+                glyph: "lyrics"
+                badge: "IA"
+                showDot: root.store.lyricsAligning || root.store.analyzing || root.store.installingMood
+                onClicked: root.store.go("lyrics")
+            }
+
+            Heading {
+                visible: root.store.streamingSources.length > 0 || root.store.likesImportSources.length > 0
+                text: qsTr("Streaming")
+            }
+            Repeater {
+                model: root.store.streamingSources
+                Destination {
+                    required property var modelData
+                    route: "stream-" + modelData.id
+                    text: modelData.name || modelData.id
+                    glyph: "radio"
+                    showDot: true
+                    active: root.store.searchOpen && root.store.pluginSearchPluginId === modelData.id
+                    onClicked: root.store.openPluginSource(modelData.id)
+                }
+            }
+
+            Repeater {
+                model: root.store.likesImportSources
+                Destination {
+                    required property var modelData
+                    route: "import-" + modelData.id
+                    text: qsTr("Importar de %1").arg(modelData.name || modelData.id)
+                    glyph: "download"
+                    onClicked: root.store.importPluginLikes(modelData.id)
+                }
+            }
+
+            // In compact mode the Listas destination still exposes the full collection.
+            Heading {
+                text: qsTr("Mis listas")
+                visible: !root.compact && root.sidebarPlaylists.length > 0
+            }
+            Repeater {
+                model: root.compact ? [] : root.sidebarPlaylists
+                Destination {
+                    required property var modelData
+                    route: "playlist-" + modelData.path
+                    text: modelData.name
+                    glyph: "list"
+                    onClicked: root.store.openPlaylist(modelData)
+                }
             }
         }
-    }
-    }
-    Item {
-        id: syncStatus
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: settingsNav.top
-        height: visible ? 32 : 0
-        visible: !root.compact && !!store.syncInfo.running
 
-        Row {
-            anchors.left: parent.left
-            anchors.leftMargin: 18
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 7
-
-
-            Text {
-                text: store.syncInfo.running ? qsTr("Sincronización activa") : qsTr("Sincronización inactiva")
-                color: Theme.muted
-                font.family: Theme.font
-                font.pixelSize: 11
-            }
+        Destination {
+            id: settingsNav
+            x: root.navInset
+            y: Math.max(navigation.y + navigation.height + 10, viewport.height - height - 10)
+            route: "settings"
+            text: qsTr("Ajustes")
+            glyph: "settings"
+            showDot: !!root.store.syncInfo.running
+            onClicked: root.store.openSettings(0)
         }
-    }
-
-    NavItem {
-        id: settingsNav
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 10
-        label: qsTr("Ajustes")
-        icon: "settings"
-        active: store.section === "settings"
-        onActivated: store.openSettings(0)
     }
 }

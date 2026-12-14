@@ -8,7 +8,7 @@ Item {
 
     required property var store
 
-    readonly property real windowWidth: width + Theme.sidebarWidth
+    property real windowWidth: width + Theme.sidebarWidth
     readonly property color detail: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
     readonly property color hairline: Theme.dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(0, 0, 0, 0.08)
     readonly property var recent: store.recentTracks.length ? store.recentTracks : store.recentlyAdded

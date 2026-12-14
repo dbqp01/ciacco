@@ -514,7 +514,7 @@ Window {
         }
 
         Text {
-            x: Theme.sidebarWidth + Theme.pagePadding
+            x: sidebar.width + Theme.pagePadding
             anchors.verticalCenter: parent.verticalCenter
             visible: !app.nowPlayingOpen && !app.studioOpen && !app.onboardingOpen
             text: win.sectionLabel
@@ -642,7 +642,7 @@ Window {
         id: sidebar
         x: 0
         y: 0
-        width: Theme.sidebarWidth
+        width: win.width <= 1000 ? 64 : implicitWidth
         height: win.height - Theme.footerHeight
         store: app
         backdropSource: stageBackdrop
@@ -658,7 +658,7 @@ Window {
     // ----- Main views -----
     // Inline components pass the required `store` before instantiation;
     // Loader.onLoaded would assign it too late for required properties.
-    Component { id: homeViewComponent; HomeView { store: app } }
+    Component { id: homeViewComponent; HomeView { store: app; windowWidth: win.width } }
     Component { id: searchViewComponent; SearchView { store: app } }
     Component { id: libraryViewComponent; LibraryView { store: app } }
     Component { id: artistsViewComponent; ArtistsView { store: app } }
@@ -670,7 +670,7 @@ Window {
         id: viewLoader
         parent: glassScene
         x: sidebar.width + Math.max(0, (win.width - sidebar.width - 1600) / 2)
-        y: Theme.titlebarHeight
+        y: Theme.titlebarHeight + sidebar.searchInset
         width: Math.min(1600, win.width - sidebar.width)
         height: Math.max(0, win.height - y - footer.height)
         z: 1
