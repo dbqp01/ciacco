@@ -18,6 +18,12 @@ SOURCE = ROOT / "plugins" / "audius"
 CLI = Path(os.environ.get("CIACCO_CLI", ROOT / "target" / "debug" /
                           ("ciacco.exe" if os.name == "nt" else "ciacco"))).resolve()
 
+RATE_LIMITED = "La fuente recibió demasiadas solicitudes. Espera un momento antes de volver a intentar."
+TEMPORARILY_UNAVAILABLE = "La fuente no está disponible temporalmente. Inténtalo más tarde."
+NOT_AVAILABLE = "El contenido no está disponible en esta fuente."
+RESTRICTED = "La fuente restringe el acceso a este contenido."
+GENERIC = "No se pudo completar la operación en esta fuente."
+
 FIXTURE = r"""
 function fixtureFetch(url, options) {
   const prefix = "https://api.audius.co/v1/tracks/";
@@ -72,7 +78,9 @@ function fixtureFetch(url, options) {
 
 def fixture_source():
     source = (SOURCE / "index.js").read_text(encoding="utf-8")
-    return FIXTURE + "\n(function(ciacco) {\n" + source + "\n})({sessionOnly:true,http:{fetch:fixtureFetch}});\n"
+    # Substitute HTTP only. In particular, never fabricate the host's policy.
+    return (FIXTURE + "\n(function(ciacco) {\n" + source
+            + "\n})({sessionOnly:ciacco.sessionOnly,http:{fetch:fixtureFetch}});\n")
 
 
 class AudiusTest(unittest.TestCase):
@@ -126,6 +134,7 @@ class AudiusTest(unittest.TestCase):
         [info] = self.run_cli("list")
         self.assertTrue(info["enabled"])
         self.assertEqual(info["manifest"]["allowedDomains"], [])
+        self.assertIs(info["manifest"].get("sessionOnly"), True)
         self.assertEqual(info["config"], {})
 
     def test_refuse_legacy_or_non_session_host_before_network(self):
@@ -161,18 +170,19 @@ class AudiusTest(unittest.TestCase):
         self.assertEqual(self.search("anything", kind="album"), {"items": [], "nextPage": None})
 
     def test_unsupported_inputs(self):
-        self.search("x" * 257, error="256 caracteres")
-        self.search("x", 10001, error="fuera de rango")
-        self.search("bad", error="formato de búsqueda")
+        self.search("x" * 257, error=GENERIC)
+        self.search("x", 10001, error=GENERIC)
+        self.search("bad", error=GENERIC)
         for remote_id in ("../Ab2", "Ab2?raw=1", "x" * 65, "Ab2#"):
             with self.subTest(remote_id=remote_id):
-                self.run_cli("resolve", "audius", remote_id, error="identificador de pista")
+                self.run_cli("resolve", "audius", remote_id, error=GENERIC)
 
     def test_visibility_and_revalidation(self):
         self.assertEqual(self.search("excluded")["items"], [])
         for remote_id in ("locked", "wrongId", "private", "removed"):
             with self.subTest(remote_id=remote_id):
-                self.run_cli("resolve", "audius", remote_id, error="no admite reproducción pública")
+                expected = RESTRICTED if remote_id == "locked" else NOT_AVAILABLE
+                self.run_cli("resolve", "audius", remote_id, error=expected)
         for remote_id in ("Ab2", "ab2"):
             stream = self.run_cli("resolve", "audius", remote_id)
             self.assertEqual(stream["url"], f"https://api.audius.co/v1/tracks/{remote_id}/stream")
@@ -181,12 +191,36 @@ class AudiusTest(unittest.TestCase):
 
     def test_provider_errors_are_actionable_not_raw(self):
         for value, error in {
-            "e401": "no autorizado", "e403": "no autorizado", "e404": "ya no está",
-            "e410": "ya no está", "e429": "demasiadas consultas", "e503": "servicio no está",
-            "offline": "conectar", "malformed": "respuesta no válida", "missing": "faltan datos",
+            "e401": RESTRICTED, "e403": RESTRICTED, "e404": NOT_AVAILABLE,
+            "e410": NOT_AVAILABLE, "e429": RATE_LIMITED, "e503": TEMPORARILY_UNAVAILABLE,
+            "e408": TEMPORARILY_UNAVAILABLE, "offline": TEMPORARILY_UNAVAILABLE,
+            "e400": GENERIC, "malformed": GENERIC, "missing": GENERIC,
         }.items():
             with self.subTest(value=value):
                 self.run_cli("resolve", "audius", value, error=error)
+
+    def test_session_host_masks_unrecognized_errors_and_non_errors(self):
+        root = Path(self.tmp.name)
+        sample, profile = root / "redaction", root / "profile-redaction"
+        sample.mkdir()
+        profile.mkdir()
+        manifest = dict(self.manifest, allowedDomains=[])
+        (sample / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (sample / "index.js").write_text("""
+globalThis.plugin = {
+  search(query) {
+    if (query === "string") throw "rate_limited";
+    if (query === "object") throw {message:"restricted", details:"DO_NOT_ECHO"};
+    if (query === "suffix") throw new Error("not_available DO_NOT_ECHO");
+    if (query === "space") throw new Error(" temporarily_unavailable");
+    throw new Error("DO_NOT_ECHO");
+  }
+};
+""", encoding="utf-8")
+        self.run_cli("install", str(sample), profile=profile)
+        for query in ("string", "object", "suffix", "space", "other"):
+            with self.subTest(query=query):
+                self.run_cli("search", "audius", query, "--page", "0", error=GENERIC, profile=profile)
 
 
 if __name__ == "__main__":

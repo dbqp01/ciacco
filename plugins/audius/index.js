@@ -5,6 +5,8 @@
 const TRACKS = "https://api.audius.co/v1/tracks/";
 const PAGE_SIZE = 20;
 
+// A session-only host maps exactly four native Error messages to fixed,
+// localized copy. Free-form text and malformed responses stay generic.
 function readData(path) {
   // Older API v1 hosts silently ignore unknown manifest fields. Require the
   // host's explicit session-storage guarantee before any provider request.
@@ -19,23 +21,22 @@ function readData(path) {
     });
   } catch (_) {
     // The underlying HTTP error may contain the search query or a signed URL.
-    throw new Error("Audius: no se pudo conectar. Revisa tu conexión.");
+    throw new Error("temporarily_unavailable");
   }
   const status = response && response.status;
-  if (status === 429) throw new Error("Audius: demasiadas consultas. Vuelve a intentarlo más tarde.");
-  if (status === 401 || status === 403) throw new Error("Audius: acceso público no autorizado.");
-  if (status === 404 || status === 410) throw new Error("Audius: la pista ya no está disponible.");
-  if (!response || !response.ok || status !== 200) {
-    throw new Error("Audius: el servicio no está disponible ahora.");
-  }
+  if (status === 429) throw new Error("rate_limited");
+  if (status === 401 || status === 403) throw new Error("restricted");
+  if (status === 404 || status === 410) throw new Error("not_available");
+  if (status === 408 || (status >= 500 && status <= 599)) throw new Error("temporarily_unavailable");
+  if (!response || !response.ok || status !== 200) throw new Error();
   let payload;
   try {
     payload = JSON.parse(response.body);
   } catch (_) {
-    throw new Error("Audius: respuesta no válida.");
+    throw new Error();
   }
   if (!payload || typeof payload.data !== "object" || payload.data === null) {
-    throw new Error("Audius: faltan datos en la respuesta.");
+    throw new Error();
   }
   return payload.data;
 }
@@ -88,13 +89,13 @@ globalThis.plugin = {
     if (kind && kind !== "track" && kind !== "all") return { items: [], nextPage: null };
     if (page == null) page = 0;
     if (!Number.isInteger(page) || page < 0 || page > 10000) {
-      throw new Error("Audius: página fuera de rango.");
+      throw new Error();
     }
     const term = String(query || "").trim();
-    if (term.length > 256) throw new Error("Audius: acorta la búsqueda a 256 caracteres.");
+    if (term.length > 256) throw new Error();
     const path = term ? "search?query=" + encodeURIComponent(term) : "trending?time=week";
     const rows = readData(path + "&limit=" + PAGE_SIZE + "&offset=" + (page * PAGE_SIZE));
-    if (!Array.isArray(rows)) throw new Error("Audius: formato de búsqueda no válido.");
+    if (!Array.isArray(rows)) throw new Error();
 
     const items = [];
     const seen = new Set();
@@ -108,12 +109,13 @@ globalThis.plugin = {
   },
 
   resolveStream(remoteId) {
-    if (!isId(remoteId)) throw new Error("Audius: identificador de pista no válido.");
+    if (!isId(remoteId)) throw new Error();
     // A queue can outlive a search or a permission change. Recheck at play time.
     const track = readData(remoteId);
-    if (!toItem(track) || track.id !== remoteId) {
-      throw new Error("Audius: esta pista no admite reproducción pública.");
-    }
+    if (track.id !== remoteId || track.is_delete || track.is_unlisted || track.is_private
+        || track.is_hidden || track.is_scheduled_release) throw new Error("not_available");
+    if (track.is_stream_gated === true || track.access?.stream === false) throw new Error("restricted");
+    if (!toItem(track)) throw new Error("not_available");
     // Always use the official MP3 route. Never store or trust the signed
     // stream, preview or download URLs in the metadata response.
     return { url: TRACKS + remoteId + "/stream", headers: {}, mime: "audio/mpeg" };
