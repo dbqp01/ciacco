@@ -12,7 +12,7 @@ FolderCase {
     function test_open_and_cancel_data() {
         return [
             { tag: "songs", tab: "songs", label: "Añadir carpeta" },
-            { tag: "albums", tab: "albums", label: "Añadir carpeta" },
+            { tag: "albums", tab: "albums", name: "albumAddFolder" },
             { tag: "folders", tab: "folders", name: "libraryAddFolder" },
             { tag: "settings", name: "settingsAddFolder" },
             { tag: "search", label: "Añadir carpeta" },
