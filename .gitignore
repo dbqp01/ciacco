@@ -1,0 +1,58 @@
+# Dependencies
+node_modules/
+
+# Frontend build output
+dist/
+.svelte-kit/
+
+# Rust / Tauri / v5 workspace build artifacts
+target/
+src-tauri/target/
+src-tauri/gen/
+cli/target/
+cli/npm/bin/ciacco.exe
+cli/npm/*.tgz
+
+# Desktop & Android v5 build outputs
+desktop/build*/
+devices/.gradle/
+devices/**/build/
+devices/.cxx/
+devices/local.properties
+
+# Bench runtime & caches (keep QML/C++/shader sources tracked)
+bench/.venv/
+bench/**/build*/
+bench/qt_archives/
+bench/*.xml
+bench/**/out/
+bench/mobile/*.keystore
+
+# Hallmark & browser QA artifacts
+.hallmark/
+.taste-skill/
+.playwright-mcp/
+
+# Lyrics pipeline scratch
+.venv-lyrics/
+.lyrics-pilot/
+scripts/lyrics/__pycache__/
+scripts/lyrics/align-proto/target/
+scripts/lyrics/bench/data/
+scripts/lyrics/bench/models/
+
+# Promo media (large binaries)
+promo/
+
+# Design comps and screenshot scratch
+.claude/shots/
+.claude/karaoke-references.html
+.claude/onboarding-comps.html
+.claude/onboarding-og.png
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+.vscode/*
+!.vscode/extensions.json

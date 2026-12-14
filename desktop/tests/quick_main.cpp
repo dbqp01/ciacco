@@ -1,0 +1,295 @@
+#include "core_bridge.h"
+#include "shell_controller.h"
+
+#include <QDataStream>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQuickStyle>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QtQuickTest/quicktest.h>
+
+// This runner never claims the desktop instance or opens a user profile. The
+// production QML and bridge run together against a short silent PCM fixture.
+class UiSetup final : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QUrl openedFolder READ openedFolder NOTIFY openedFolderChanged)
+
+public:
+    QUrl openedFolder() const { return m_openedFolder; }
+
+    // Tests can inspect bytes only for this engine's own silent fixture.
+    Q_INVOKABLE QString studioFixtureSidecarHex(bool backup) const
+    {
+        QFile fixture(m_studioSidecar + (backup ? QStringLiteral(".bak") : QString()));
+        return fixture.open(QIODevice::ReadOnly) ? QString::fromLatin1(fixture.readAll().toHex())
+                                                : QString();
+    }
+
+    Q_INVOKABLE QUrl createHighlightsFixture() const { return createAlbumFixture(false); }
+    Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
+
+    // Engine-local text files only. No file name, content or directory comes
+    // from QML, and the production reader is exercised even for invalid bytes.
+    Q_INVOKABLE QVariantMap createAutoEqFixtures() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run) + QStringLiteral("/AutoEQPreview")));
+        if (!root.mkpath(QStringLiteral("Directorio.txt"))
+            || !root.mkpath(QStringLiteral("Música #1 100% +")))
+            return {};
+        QVariantMap urls;
+        const auto location = [&](const QString &name) {
+            return QUrl::fromLocalFile(root.filePath(name));
+        };
+        const auto write = [&](const QString &key, const QString &name, const QByteArray &bytes) {
+            QFile file(root.filePath(name));
+            if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+                || file.write(bytes) != bytes.size() || !file.flush())
+                return false;
+            urls.insert(key, location(name));
+            return true;
+        };
+        const QByteArray valid =
+            "\xef\xbb\xbf" "Preamp: -6.25 dB\r\n"
+            "Filter 1: ON LSC Fc 105 Hz Gain 6.5 dB Q 0.75\r\n"
+            "Filter 2: ON PK Fc 8800 Hz Gain 5.25 dB Q 1.5\r\n"
+            "Filter 3: OFF PK Fc 900 Hz Gain 19 dB Q 1.0\r\n";
+        const QByteArray graphic = "GraphicEQ: 20 6; 100 3; 1000 -2; 10000 0; 20000 -6;\r\n";
+        const QByteArray limit = valid.leftJustified(64 * 1024, ' ');
+        if (!write(QStringLiteral("valid"), QStringLiteral("Café #7 100% + ParametricEQ.txt"), valid)
+            || !write(QStringLiteral("nested"), QStringLiteral("Música #1 100% +/Límite.txt"), valid)
+            || !write(QStringLiteral("graphic"), QStringLiteral("Curva GraphicEQ.TXT"), graphic)
+            || !write(QStringLiteral("limit"), QStringLiteral("Límite.txt"), limit)
+            || !write(QStringLiteral("over"), QStringLiteral("Exceso.txt"), limit + " ")
+            || !write(QStringLiteral("badUtf8"), QStringLiteral("Bytes.txt"), valid + "\xc3")
+            || !write(QStringLiteral("empty"), QStringLiteral("Vacío.txt"), {})
+            || !write(QStringLiteral("bad"), QStringLiteral("Texto.txt"), "<b>Texto</b>")
+            || !write(QStringLiteral("wrong"), QStringLiteral("Extensión.csv"), valid))
+            return {};
+        urls.insert(QStringLiteral("folder"), QUrl::fromLocalFile(root.absolutePath()));
+        urls.insert(QStringLiteral("directory"), location(QStringLiteral("Directorio.txt")));
+        urls.insert(QStringLiteral("missing"), location(QStringLiteral("Ausente.txt")));
+        return urls;
+    }
+
+    // Read-only source, outside the app-managed subfolder. These hooks are
+    // confined to this engine's temporary files and accept no paths from QML.
+    Q_INVOKABLE bool createExternalPlaylistFixture() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return false;
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        if (!root.mkpath(QStringLiteral("Playlists/Rutas")))
+            return false;
+        QFile file(root.filePath(QStringLiteral("Playlists/Rutas/Viaje #7.m3u8")));
+        const QByteArray content =
+            "\xef\xbb\xbf#EXTM3U\r\n"
+            "#EXTINF:4,Sur\r\n../../Estudio #2 100% +/A solas/Sur.wav\r\n"
+            "../../ESTUDIO #2 100% +/LUZ.wav\r\n"
+            "../../Estudio #2 100% +/Ausente.wav\r\n"
+            "../../Estudio #2 100% +/A solas/Sur.wav\r\n"
+            "../../Estudio #2 100% +/A solas 2/Mar.wav\r\n";
+        return file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+            && file.write(content) == content.size() && file.flush();
+    }
+
+    Q_INVOKABLE QString externalPlaylistHex() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        QFile file(root.filePath(QStringLiteral("Playlists/Rutas/Viaje #7.m3u8")));
+        return file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.readAll().toHex()) : QString();
+    }
+
+    // Opt in to an editable playlist with two copies of each of two tracks.
+    // Return the exact bytes expected after removing only Sur, not a re-encoding.
+    Q_INVOKABLE QString createEditablePlaylistFixture() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        if (!root.mkpath(QStringLiteral("Playlists/Ciacco")))
+            return {};
+        QFile file(root.filePath(QStringLiteral("Playlists/Ciacco/Prueba de mezcla.m3u8")));
+        const QByteArray header = "\xef\xbb\xbf#EXTM3U\r\n#CIACCO-CREATED:1700000000\r\n";
+        const QByteArray first = "#EXTINF:4,Sur\r\n../../Estudio #2 100% +/A solas/Sur.wav\r\n";
+        const QByteArray middle =
+            "#EXTINF:4,Luz\n../../Estudio #2 100% +/Luz.wav\n"
+            "# Sin resolver\r\n../../Estudio #2 100% +/Ausente.wav\r\n";
+        const QByteArray again = "#EXTINF:4,Repetida\r\n../../Estudio #2 100% +/A solas/./Sur.wav\r\n";
+        const QByteArray tail = "# Otro disco\r\n../../Estudio #2 100% +/A solas 2/Mar.wav\r\n"
+                                "../../Estudio #2 100% +/Luz.wav";
+        const QByteArray content = header + first + middle + again + tail;
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+            || file.write(content) != content.size() || !file.flush())
+            return {};
+        return QString::fromLatin1((header + middle + tail).toHex());
+    }
+
+    Q_INVOKABLE QString editablePlaylistHex() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        QFile file(root.filePath(QStringLiteral("Playlists/Ciacco/Prueba de mezcla.m3u8")));
+        return file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.readAll().toHex()) : QString();
+    }
+
+    // A watched root with a loose file, grandchildren and similar prefixes.
+    // Nothing is written next to the source WAV used by the picker journeys.
+    Q_INVOKABLE QUrl createFolderTreeFixture() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run) + QStringLiteral("/Estudio #2 100% +")));
+        if (!root.mkpath(QStringLiteral("A solas/En vivo")) || !root.mkpath(QStringLiteral("A solas 2")))
+            return {};
+        for (const QString &name : {QStringLiteral("Luz.wav"), QStringLiteral("A solas/Sur.wav"),
+                                    QStringLiteral("A solas/En vivo/Norte.wav"), QStringLiteral("A solas 2/Mar.wav")}) {
+            if (!QFile::copy(m_silentWav, root.filePath(name)))
+                return {};
+        }
+        return QUrl::fromLocalFile(root.absolutePath());
+    }
+
+private:
+    // Opt into mixed tags in a separate directory, never on the shared WAV.
+    QUrl createAlbumFixture(bool withGenres) const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        const QDir album(root.filePath(withGenres ? QStringLiteral("Genero") : QStringLiteral("Par de estudio")));
+        QFile source(m_silentWav);
+        if (!source.open(QIODevice::ReadOnly) || !root.mkpath(album.absolutePath()))
+            return {};
+        const QByteArray pcm = source.readAll();
+        if (!pcm.startsWith("RIFF") || pcm.size() < 44)
+            return {};
+
+        for (int track : {1, 2}) {
+            QByteArray info;
+            QDataStream tags(&info, QIODevice::WriteOnly);
+            tags.setByteOrder(QDataStream::LittleEndian);
+            tags.writeRawData("INFO", 4);
+            const auto field = [&](const char *id, QByteArray value) {
+                value.append('\0');
+                tags.writeRawData(id, 4);
+                tags << quint32(value.size());
+                if (value.size() % 2)
+                    value.append('\0'); // RIFF padding is not part of the declared size.
+                tags.writeRawData(value.constData(), value.size());
+            };
+            field("IART", "Darsena");
+            field("IPRD", "Par de estudio");
+            field("INAM", track == 1 ? "Umbral" : "Amanecer");
+            field("IPRT", QByteArray::number(track));
+            if (withGenres)
+                field("IGNR", track == 1 ? "Ambient;Jazz;jAzZ" : "Ambient;Soul");
+
+            // Deliberately invert filename order, so index order can't replace track order.
+            QFile file(album.filePath(track == 1 ? QStringLiteral("B.wav") : QStringLiteral("A.wav")));
+            if (!file.open(QIODevice::WriteOnly) || tags.status() != QDataStream::Ok)
+                return {};
+            QDataStream out(&file);
+            out.setByteOrder(QDataStream::LittleEndian);
+            out.writeRawData("RIFF", 4);
+            out << quint32(pcm.size() + info.size()); // LIST header offsets the 8-byte RIFF header.
+            out.writeRawData(pcm.constData() + 8, pcm.size() - 8);
+            out.writeRawData("LIST", 4);
+            out << quint32(info.size());
+            out.writeRawData(info.constData(), info.size());
+            if (out.status() != QDataStream::Ok || !file.flush())
+                return {};
+        }
+        return QUrl::fromLocalFile(album.absolutePath());
+    }
+
+signals:
+    void openedFolderChanged();
+
+public slots:
+    void applicationAvailable()
+    {
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+        QStandardPaths::setTestModeEnabled(true);
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        QDesktopServices::setUrlHandler(QStringLiteral("file"), this, "captureOpen");
+    }
+
+    void captureOpen(const QUrl &url)
+    {
+        m_openedFolder = url;
+        emit openedFolderChanged();
+    }
+
+    void qmlEngineAvailable(QQmlEngine *engine)
+    {
+        if (!m_profiles.isValid())
+            qFatal("Cannot create temporary profile");
+        const QDir root(m_profiles.filePath(QString::number(++m_run)));
+        const auto music = root.filePath(QStringLiteral("Música #1 100% +"));
+        const auto empty = root.filePath(QStringLiteral("Vacía"));
+        if (!root.mkpath(QStringLiteral("Playlists")) || !root.mkpath(empty)
+            || !root.mkpath(music))
+            qFatal("Cannot create music fixture");
+
+        m_studioSidecar = QDir(music).filePath(QStringLiteral("Primer acorde.lrc"));
+        QFile audio(QDir(music).filePath(QStringLiteral("Primer acorde.wav")));
+        if (!audio.open(QIODevice::WriteOnly))
+            qFatal("Cannot create WAV fixture");
+        QDataStream wav(&audio);
+        wav.setByteOrder(QDataStream::LittleEndian);
+        constexpr quint32 samples = 44100 * 4;
+        constexpr quint32 size = samples * 2;
+        wav.writeRawData("RIFF", 4);
+        wav << quint32(size + 36);
+        wav.writeRawData("WAVEfmt ", 8);
+        wav << quint32(16) << quint16(1) << quint16(1) << quint32(44100)
+            << quint32(88200) << quint16(2) << quint16(16);
+        wav.writeRawData("data", 4);
+        wav << size;
+        if (audio.write(QByteArray(size, 0)) != size || wav.status() != QDataStream::Ok)
+            qFatal("Cannot write WAV fixture");
+        audio.close();
+        m_silentWav = audio.fileName();
+
+        auto *bridge = new CoreBridge(root.path(), root.filePath(QStringLiteral("Playlists")),
+                                      false, false, false, true, engine);
+        auto *shell = new ShellController(root.path(), false, engine);
+        shell->setCoreBridge(bridge);
+        auto *context = engine->rootContext();
+        context->setContextProperty(QStringLiteral("core"), bridge);
+        context->setContextProperty(QStringLiteral("shell"), shell);
+        context->setContextProperty(QStringLiteral("smokeMode"), false);
+        context->setContextProperty(QStringLiteral("captureDir"), qEnvironmentVariable("CIACCO_TEST_CAPTURES"));
+        context->setContextProperty(QStringLiteral("fixture"), this);
+        context->setContextProperty(QStringLiteral("musicFolder"), QUrl::fromLocalFile(music));
+        context->setContextProperty(QStringLiteral("emptyFolder"), QUrl::fromLocalFile(empty));
+        context->setContextProperty(QStringLiteral("missingFolder"),
+                                    QUrl::fromLocalFile(root.filePath(QStringLiteral("Ausente"))));
+    }
+
+    void cleanupTestCase()
+    {
+        QDesktopServices::unsetUrlHandler(QStringLiteral("file"));
+    }
+
+private:
+    QTemporaryDir m_profiles;
+    int m_run = 0;
+    QUrl m_openedFolder;
+    QString m_studioSidecar;
+    QString m_silentWav;
+};
+
+QUICK_TEST_MAIN_WITH_SETUP(ciacco_ui, UiSetup)
+
+#include "quick_main.moc"

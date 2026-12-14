@@ -1,0 +1,23 @@
+{
+  "id": "internet-radio",
+  "name": "Internet Radio",
+  "version": "0.1.0",
+  "description": "Emisoras de radio por internet y presets personalizados. Busca por nombre y escucha en streaming sin descargar nada.",
+  "author": "Ciacco",
+  "license": "MIT",
+  "apiVersion": 1,
+  "runtime": "js",
+  "entry": "index.js",
+  "capabilities": ["search", "stream"],
+  "allowedDomains": ["de1.api.radio-browser.info"],
+  "allowLocalhost": false,
+  "configSchema": [
+    {
+      "key": "stations",
+      "label": "Emisoras personalizadas (JSON)",
+      "type": "json",
+      "required": false,
+      "secret": false
+    }
+  ]
+}

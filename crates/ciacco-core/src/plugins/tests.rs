@@ -1,0 +1,1667 @@
+use std::f32::consts::PI;
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
+
+use crate::audio::decoder::SymphoniaDecoder;
+use crate::audio::HttpStreamOptions;
+use crate::contracts::{AppPaths, CoreError, NullEventSink, SettingsPatch};
+use crate::db::Database;
+use crate::settings::SettingsStore;
+
+use super::manifest::{is_url_allowed, PluginConfigField, PluginManifest, PluginRuntimeKind};
+use super::registry::sha256_hex;
+use super::runtime_js::JsPluginProvider;
+use super::{plugin_runtime, PluginCapability, PluginManager, PluginProvider, PluginSearchItem};
+
+static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TestEnv {
+    root: PathBuf,
+    paths: AppPaths,
+    db: Arc<Database>,
+    settings: Arc<SettingsStore>,
+    plugins: PluginManager,
+}
+
+impl TestEnv {
+    fn new(label: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ciacco_plugin_test_{label}_{}_{seq}_{nanos}",
+            std::process::id()
+        ));
+        let paths = AppPaths::from_root(root.join("app_data"), root.join("playlists"));
+        paths.ensure_dirs().expect("ensure dirs");
+        let sink = Arc::new(NullEventSink);
+        let db = Arc::new(Database::open_with_paths(&paths).expect("open db"));
+        let settings = Arc::new(SettingsStore::load_or_default(&paths, sink));
+        let plugins = PluginManager::new(
+            paths.plugins_dir(),
+            paths.plugin_registry_cache_dir(),
+            Arc::clone(&db),
+            Arc::clone(&settings),
+        );
+        Self {
+            root,
+            paths,
+            db,
+            settings,
+            plugins,
+        }
+    }
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn write_test_plugin(dir: &Path, manifest: &PluginManifest, script: &str) {
+    fs::create_dir_all(dir).expect("create plugin dir");
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec_pretty(manifest).expect("serialize manifest"),
+    )
+    .expect("write manifest");
+    if !manifest.entry.is_empty() {
+        fs::write(dir.join(&manifest.entry), script).expect("write js entry");
+    }
+}
+
+fn sample_js_manifest(
+    id: &str,
+    allowed_domains: Vec<String>,
+    allow_localhost: bool,
+) -> PluginManifest {
+    PluginManifest {
+        id: id.to_string(),
+        name: "Test Plugin".to_string(),
+        version: "0.1.0".to_string(),
+        api_version: 1,
+        runtime: PluginRuntimeKind::Js,
+        entry: "index.js".to_string(),
+        endpoint: None,
+        capabilities: Vec::new(),
+        session_only: false,
+        allowed_domains,
+        allow_localhost,
+        config_schema: vec![
+            PluginConfigField {
+                key: "baseUrl".into(),
+                label: "Base URL".into(),
+                field_type: "url".into(),
+                required: false,
+                secret: false,
+            },
+            PluginConfigField {
+                key: "apiToken".into(),
+                label: "API Token".into(),
+                field_type: "string".into(),
+                required: false,
+                secret: true,
+            },
+        ],
+        description: String::new(),
+        author: None,
+        license: None,
+        homepage: None,
+    }
+}
+
+fn build_wav_bytes(sample_rate: u32, channels: u16, duration_secs: f32) -> Vec<u8> {
+    let num_frames = (sample_rate as f32 * duration_secs) as u32;
+    let bits_per_sample: u16 = 16;
+    let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
+    let block_align = channels * (bits_per_sample / 8);
+    let data_size = num_frames * block_align as u32;
+    let riff_size = 36 + data_size;
+
+    let mut out = Vec::with_capacity((44 + data_size) as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits_per_sample.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_size.to_le_bytes());
+
+    for i in 0..num_frames {
+        let s = (2.0 * PI * 440.0 * i as f32 / sample_rate as f32).sin();
+        let sample_i16 = (s * 20_000.0) as i16;
+        for _ in 0..channels {
+            out.extend_from_slice(&sample_i16.to_le_bytes());
+        }
+    }
+    out
+}
+
+fn build_plugin_zip(manifest: &PluginManifest, script: &str) -> Vec<u8> {
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zip.start_file("manifest.json", opts).unwrap();
+        zip.write_all(&serde_json::to_vec(manifest).unwrap())
+            .unwrap();
+        zip.start_file(&manifest.entry, opts).unwrap();
+        zip.write_all(script.as_bytes()).unwrap();
+        zip.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+struct MockServer {
+    base_url: String,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+fn spawn_test_server<F>(handler: F) -> MockServer
+where
+    F: Fn(
+            String,
+            std::collections::HashMap<String, String>,
+            Vec<u8>,
+        ) -> (u16, Vec<(String, String)>, Vec<u8>)
+        + Send
+        + Sync
+        + 'static,
+{
+    let handler = Arc::new(handler);
+    let rt = plugin_runtime().expect("plugin runtime");
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = rt.handle().spawn(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let _ = tx.send(base_url);
+
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let h = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = BufReader::new(read_half);
+
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let target = req_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_string();
+
+                let mut headers = std::collections::HashMap::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                    }
+                }
+
+                let content_len = headers
+                    .get("content-length")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body).await;
+                }
+
+                let (status, resp_headers, resp_body) = h(target, headers, body);
+                let mut head = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    resp_body.len()
+                );
+                for (k, v) in resp_headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                let _ = write_half.write_all(head.as_bytes()).await;
+                let _ = write_half.write_all(&resp_body).await;
+            });
+        }
+    });
+
+    MockServer {
+        base_url: rx.recv().expect("server addr"),
+        handle,
+    }
+}
+
+#[test]
+fn manifest_validation_and_url_allowlist() {
+    let mut bad = sample_js_manifest("Invalid Slug!", vec!["example.com".into()], false);
+    assert!(bad.validate().is_err());
+
+    bad.id = "valid-plugin".into();
+    bad.entry = "../escape.js".into();
+    assert!(bad.validate().is_err());
+
+    bad.entry = "index.js".into();
+    bad.api_version = 99;
+    assert!(bad.validate().is_err());
+
+    bad.api_version = 1;
+    bad.allowed_domains = vec!["*".into()];
+    assert!(bad.validate().is_err());
+
+    assert!(is_url_allowed(
+        "https://api.radio-browser.info/json/stations",
+        &["*.radio-browser.info".into()],
+        false
+    ));
+    assert!(!is_url_allowed(
+        "https://evilradio-browser.info/json",
+        &["*.radio-browser.info".into()],
+        false
+    ));
+    assert!(!is_url_allowed(
+        "http://127.0.0.1:8080/api",
+        &["127.0.0.1".into()],
+        false
+    ));
+    assert!(is_url_allowed("http://127.0.0.1:8080/api", &[], true));
+    assert!(!is_url_allowed(
+        "file:///etc/passwd",
+        &["*.radio-browser.info".into()],
+        true
+    ));
+}
+
+#[test]
+fn js_sandbox_blocks_unlisted_domain_terminates_infinite_loop_and_masks_secrets() {
+    let env = TestEnv::new("sandbox");
+    let src = env.root.join("src_sandbox");
+    let mut manifest = sample_js_manifest("sandbox-test", vec!["allowed.example".into()], false);
+    manifest.capabilities = vec![PluginCapability::Search];
+    let script = r#"
+        globalThis.plugin = {
+            search(q) {
+                if (q === "fetch-evil") {
+                    ciacco.http.fetch("https://evil.invalid/leak");
+                }
+                if (q === "loop") {
+                    while (true) {}
+                }
+                return { items: [] };
+            }
+        };
+    "#;
+    write_test_plugin(&src, &manifest, script);
+
+    env.plugins.install_from_dir(&src).expect("install plugin");
+    let info = env
+        .plugins
+        .set_config(
+            "sandbox-test",
+            json!({
+                "baseUrl": "https://allowed.example",
+                "apiToken": "my-secret-value"
+            }),
+            None,
+        )
+        .expect("set config");
+
+    assert_eq!(info.config["baseUrl"], json!("https://allowed.example"));
+    assert_eq!(info.config["apiToken"], json!("********"));
+
+    let blocked = env.plugins.search("sandbox-test", "fetch-evil", "track", 1);
+    assert!(
+        blocked.is_err(),
+        "expected unauthorized domain fetch to fail"
+    );
+
+    let plugin_dir = env.paths.plugins_dir().join("sandbox-test");
+    let state = env.db.get_plugin_state("sandbox-test").unwrap().unwrap();
+    let cfg_map = serde_json::from_str(&state.config_json).unwrap();
+    let js = JsPluginProvider::new(plugin_dir, manifest, cfg_map)
+        .unwrap()
+        .with_loop_limit(5_000);
+    let loop_res = js.search("loop", "track", 1);
+    assert!(loop_res.is_err(), "expected infinite loop to be terminated");
+}
+
+#[test]
+fn js_plugin_end_to_end_audio_stream_decodes_real_wav() {
+    let wav = Arc::new(build_wav_bytes(44_100, 2, 1.0));
+    let wav_srv = Arc::clone(&wav);
+    let server = spawn_test_server(move |target, headers, _body| {
+        if target.starts_with("/catalog") {
+            let body = serde_json::to_vec(&json!({
+                "tracks": [{
+                    "id": "track-7",
+                    "title": "Synthetic Sine",
+                    "artists": ["Ciacco"],
+                    "album": "Plugin WAV"
+                }]
+            }))
+            .unwrap();
+            return (
+                200,
+                vec![("Content-Type".into(), "application/json".into())],
+                body,
+            );
+        }
+        if target.starts_with("/stream/track-7") {
+            if headers.get("x-plugin-auth").map(String::as_str) != Some("wav-secret") {
+                return (401, vec![], b"unauthorized".to_vec());
+            }
+            if let Some(range) = headers.get("range") {
+                if let Some((s, e)) = range
+                    .strip_prefix("bytes=")
+                    .and_then(|r| r.split_once('-'))
+                    .and_then(|(s, e)| {
+                        let start = s.parse::<usize>().ok()?;
+                        let end = e.parse::<usize>().ok()?.min(wav_srv.len() - 1);
+                        (start <= end).then_some((start, end))
+                    })
+                {
+                    let slice = wav_srv[s..=e].to_vec();
+                    return (
+                        206,
+                        vec![
+                            ("Content-Type".into(), "audio/wav".into()),
+                            (
+                                "Content-Range".into(),
+                                format!("bytes {s}-{e}/{}", wav_srv.len()),
+                            ),
+                        ],
+                        slice,
+                    );
+                }
+            }
+            return (
+                200,
+                vec![("Content-Type".into(), "audio/wav".into())],
+                (*wav_srv).clone(),
+            );
+        }
+        (404, vec![], b"not found".to_vec())
+    });
+
+    let env = TestEnv::new("e2e_wav");
+    let src = env.root.join("src_e2e");
+    let mut manifest = sample_js_manifest("mock-stream", vec![], true);
+    manifest.capabilities = vec![PluginCapability::Search, PluginCapability::Stream];
+    let script = r#"
+        globalThis.plugin = {
+            search(query) {
+                const base = ciacco.config.get("baseUrl");
+                const resp = ciacco.http.fetch(base + "/catalog?q=" + encodeURIComponent(query));
+                const data = JSON.parse(resp.body);
+                return {
+                    items: data.tracks.map((t) => ({
+                        kind: "track",
+                        remoteId: t.id,
+                        title: t.title,
+                        artists: t.artists,
+                        album: t.album,
+                        durationMs: 1000
+                    })),
+                    nextPage: null
+                };
+            },
+            resolveStream(remoteId) {
+                const base = ciacco.config.get("baseUrl");
+                const tok = ciacco.config.get("apiToken");
+                return {
+                    url: base + "/stream/" + remoteId,
+                    headers: { "X-Plugin-Auth": tok },
+                    mime: "audio/wav",
+                    bitrate: 1411
+                };
+            }
+        };
+    "#;
+    write_test_plugin(&src, &manifest, script);
+    env.plugins.install_from_dir(&src).unwrap();
+    env.plugins
+        .set_config(
+            "mock-stream",
+            json!({ "baseUrl": server.base_url, "apiToken": "wav-secret" }),
+            Some(true),
+        )
+        .unwrap();
+
+    let found = env
+        .plugins
+        .search("mock-stream", "sine", "track", 1)
+        .unwrap();
+    let Some(PluginSearchItem::Track(track)) = found.items.first() else {
+        panic!("expected track result");
+    };
+    let uri = format!("plugin://mock-stream/{}", track.remote_id);
+    let stream = env.plugins.resolve_uri(&uri, None).unwrap();
+
+    let mut dec = SymphoniaDecoder::open_url(
+        &stream.url,
+        HttpStreamOptions {
+            headers: stream.headers.into_iter().collect(),
+            mime_hint: stream.mime,
+            extension_hint: None,
+        },
+    )
+    .expect("decode resolved plugin stream");
+    assert_eq!(dec.sample_rate(), 44_100);
+    assert_eq!(dec.channels(), 2);
+
+    let mut pcm = Vec::new();
+    assert!(dec.decode_next(&mut pcm).unwrap());
+    assert!(!pcm.is_empty());
+    let seek_ms = dec.seek(500).expect("seek plugin stream");
+    assert!((400..=600).contains(&seek_ms));
+}
+
+#[test]
+fn legacy_manifest_without_capabilities_remains_configurable_but_cannot_call_a_provider() {
+    let env = TestEnv::new("legacy_permissions");
+    let src = env.root.join("src_legacy");
+    let manifest = sample_js_manifest("empty-permissions", vec![], false);
+    write_test_plugin(&src, &manifest, "globalThis.plugin = {};");
+    let manifest_path = src.join("manifest.json");
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    raw.as_object_mut().unwrap().remove("capabilities");
+    fs::write(&manifest_path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    assert!(env.plugins.install_from_dir(&src).unwrap().enabled);
+    assert!(env
+        .plugins
+        .set_config("empty-permissions", json!({}), Some(true))
+        .unwrap()
+        .manifest
+        .capabilities
+        .is_empty());
+    for cap in [
+        PluginCapability::Search,
+        PluginCapability::Stream,
+        PluginCapability::Download,
+        PluginCapability::ImportPlaylists,
+        PluginCapability::ImportLikes,
+    ] {
+        assert!(matches!(
+            env.plugins.check_capability("empty-permissions", cap),
+            Err(CoreError::Conflict(message)) if message.contains(cap.as_str())
+        ));
+    }
+    assert!(matches!(
+        env.plugins.search("empty-permissions", "fixture", "track", 1),
+        Err(CoreError::Conflict(message)) if message.contains("'search'")
+    ));
+}
+
+#[test]
+fn http_plugin_adapter_against_mock_json_server() {
+    let count = Arc::new(AtomicU64::new(0));
+    let observed = Arc::clone(&count);
+    let server = spawn_test_server(move |target, headers, body| {
+        observed.fetch_add(1, Ordering::Relaxed);
+        if headers.get("authorization").map(String::as_str) != Some("Bearer external-token") {
+            return (401, vec![], b"unauthorized".to_vec());
+        }
+        if target.starts_with("/v1/search") {
+            let payload = serde_json::to_vec(&json!({
+                "items": [{
+                    "kind": "track",
+                    "remoteId": "ext-99",
+                    "title": "External Daemon Track",
+                    "artists": ["Sidecar"],
+                    "album": "HTTP Adapter",
+                    "durationMs": 2000
+                }]
+            }))
+            .unwrap();
+            return (200, vec![], payload);
+        }
+        if target == "/v1/streams/resolve" {
+            let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let id = req["remoteId"].as_str().unwrap_or("");
+            let payload = serde_json::to_vec(&json!({
+                "url": format!("https://cdn.example.com/audio/{id}.flac"),
+                "headers": {},
+                "mime": "audio/flac",
+                "bitrate": 900
+            }))
+            .unwrap();
+            return (200, vec![], payload);
+        }
+        (404, vec![], b"missing".to_vec())
+    });
+
+    let env = TestEnv::new("http_adapter");
+    let src = env.root.join("src_http");
+    let manifest = PluginManifest {
+        id: "external-daemon".into(),
+        name: "External HTTP Daemon".into(),
+        version: "0.1.0".into(),
+        api_version: 1,
+        runtime: PluginRuntimeKind::Http,
+        entry: String::new(),
+        endpoint: None,
+        capabilities: vec![PluginCapability::Search, PluginCapability::Stream],
+        session_only: false,
+        allowed_domains: Vec::new(),
+        allow_localhost: true,
+        config_schema: vec![PluginConfigField {
+            key: "token".into(),
+            label: "Bearer Token".into(),
+            field_type: "string".into(),
+            required: false,
+            secret: true,
+        }],
+        description: String::new(),
+        author: None,
+        license: None,
+        homepage: None,
+    };
+    write_test_plugin(&src, &manifest, "");
+    env.plugins.install_from_dir(&src).unwrap();
+    env.plugins
+        .set_config(
+            "external-daemon",
+            json!({ "baseUrl": server.base_url, "token": "external-token" }),
+            Some(true),
+        )
+        .unwrap();
+
+    let track = super::PluginTrack {
+        remote_id: "ext-99".into(),
+        title: "Fixture".into(),
+        artists: vec![],
+        album: String::new(),
+        duration_ms: 1_000,
+        artwork_url: None,
+    };
+    let jobs = crate::jobs::JobManager::new();
+    let indexer = crate::db::Indexer::new();
+    assert!(matches!(
+        super::downloader::download_plugin_track(
+            &env.plugins, &env.db, &indexer, &jobs, &env.paths.downloads_dir(),
+            "external-daemon", &track, None,
+        ),
+        Err(CoreError::Conflict(message)) if message.contains("'download'")
+    ));
+    assert!(matches!(
+        super::importer::import_playlist(&env.plugins, &env.db, "external-daemon", "sample", None),
+        Err(CoreError::Conflict(message)) if message.contains("'import_playlists'")
+    ));
+    assert!(matches!(
+        super::importer::import_likes(&env.plugins, &env.db, "external-daemon", 0),
+        Err(CoreError::Conflict(message)) if message.contains("'import_likes'")
+    ));
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    assert!(jobs.list().is_empty());
+    assert!(env.db.get_tracks(None).unwrap().is_empty());
+    assert!(env.db.get_custom_playlists().unwrap().is_empty());
+
+    let search = env
+        .plugins
+        .search("external-daemon", "daemon", "track", 1)
+        .expect("HTTP search");
+    assert_eq!(search.items.len(), 1);
+
+    let resolved = env
+        .plugins
+        .resolve_stream("external-daemon", "ext-99", Some("lossless"))
+        .expect("HTTP resolve");
+    assert_eq!(resolved.url, "https://cdn.example.com/audio/ext-99.flac");
+    assert_eq!(resolved.mime.as_deref(), Some("audio/flac"));
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    env.plugins
+        .set_config("external-daemon", json!({}), Some(false))
+        .unwrap();
+    assert!(matches!(
+        env.plugins.search("external-daemon", "fixture", "track", 1),
+        Err(CoreError::Conflict(message)) if message.contains("disabled")
+    ));
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn marketplace_registry_etag_cache_and_sha256_verification() {
+    let manifest = sample_js_manifest("zip-plugin", vec![], false);
+    let zip_bytes = Arc::new(build_plugin_zip(
+        &manifest,
+        r#"globalThis.plugin = { search() { return { items: [] }; } };"#,
+    ));
+    let expected_sha = sha256_hex(&zip_bytes);
+
+    let zip_srv = Arc::clone(&zip_bytes);
+    let sha_for_reg = expected_sha.clone();
+    let etag_hits = Arc::new(AtomicU64::new(0));
+    let etag_hits_srv = Arc::clone(&etag_hits);
+    let addr_holder: Arc<std::sync::Mutex<String>> = Arc::new(std::sync::Mutex::new(String::new()));
+    let addr_srv = Arc::clone(&addr_holder);
+
+    let server = spawn_test_server(move |target, headers, _body| {
+        if target == "/registry.json" {
+            if headers.get("if-none-match").map(String::as_str) == Some("\"v1-etag\"") {
+                etag_hits_srv.fetch_add(1, Ordering::Relaxed);
+                return (304, vec![], Vec::new());
+            }
+            let base = addr_srv.lock().unwrap().clone();
+            let reg = serde_json::to_vec(&json!({
+                "plugins": [{
+                    "id": "zip-plugin",
+                    "name": "Zip Plugin",
+                    "description": "Test zip package",
+                    "version": "0.1.0",
+                    "runtime": "js",
+                    "capabilities": ["search"],
+                    "allowedDomains": [],
+                    "allowLocalhost": false,
+                    "downloadUrl": format!("{base}/plugin.zip"),
+                    "sha256": sha_for_reg
+                }]
+            }))
+            .unwrap();
+            return (200, vec![("ETag".into(), "\"v1-etag\"".into())], reg);
+        }
+        if target == "/plugin.zip" {
+            return (200, vec![], (*zip_srv).clone());
+        }
+        (404, vec![], b"missing".to_vec())
+    });
+    *addr_holder.lock().unwrap() = server.base_url.clone();
+
+    let env = TestEnv::new("marketplace");
+    env.settings
+        .patch(SettingsPatch {
+            plugin_registries: Some(vec![format!("{}/registry.json", server.base_url)]),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let first = env.plugins.fetch_marketplace().expect("fetch registry 1");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id, "zip-plugin");
+
+    let second = env.plugins.fetch_marketplace().expect("fetch registry 2");
+    assert_eq!(second.len(), 1);
+    assert_eq!(etag_hits.load(Ordering::Relaxed), 1);
+
+    let wrong_sha = env
+        .plugins
+        .install_from_url(&first[0].download_url, Some(&"0".repeat(64)));
+    assert!(wrong_sha.is_err(), "expected sha256 mismatch to reject");
+
+    let installed = env
+        .plugins
+        .install_from_url(&first[0].download_url, Some(&first[0].sha256))
+        .expect("install verified zip");
+    assert_eq!(installed.manifest.id, "zip-plugin");
+    assert_eq!(env.plugins.list_plugins().unwrap().len(), 1);
+
+    // A crash leftover (or live install staging dir) carries a full manifest but
+    // must not appear as a duplicate plugin.
+    let ghost = env.plugins.plugins_dir().join(".zip-backup-leftover");
+    let installed_dir = env.plugins.plugins_dir().join("zip-plugin");
+    fs::create_dir_all(&ghost).unwrap();
+    for file in ["manifest.json", "index.js"] {
+        if installed_dir.join(file).is_file() {
+            fs::copy(installed_dir.join(file), ghost.join(file)).unwrap();
+        }
+    }
+    assert_eq!(env.plugins.list_plugins().unwrap().len(), 1);
+}
+
+#[test]
+fn reference_internet_radio_plugin_installs_and_works_offline() {
+    let env = TestEnv::new("internet_radio");
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let radio_dir = repo_root.join("plugins").join("internet-radio");
+    assert!(radio_dir.join("manifest.json").is_file());
+
+    let info = env
+        .plugins
+        .install_from_dir(&radio_dir)
+        .expect("install internet-radio plugin");
+    assert_eq!(info.manifest.id, "internet-radio");
+
+    let search = env
+        .plugins
+        .search("internet-radio", "somafm", "track", 1)
+        .expect("search preset radio");
+    let Some(PluginSearchItem::Track(station)) = search.items.first() else {
+        panic!("expected preset track");
+    };
+    assert_eq!(station.remote_id, "somafm-groovesalad");
+
+    let stream = env
+        .plugins
+        .resolve_stream("internet-radio", &station.remote_id, None)
+        .expect("resolve radio stream");
+    assert!(stream.url.starts_with("https://"));
+}
+
+#[test]
+fn downloader_streams_tags_indexes_and_reuses_existing_track() {
+    use crate::db::Indexer;
+    use crate::jobs::{JobManager, JobState};
+
+    let wav = Arc::new(build_wav_bytes(44_100, 2, 0.5));
+    let wav_srv = Arc::clone(&wav);
+    let server = spawn_test_server(move |target, headers, _body| {
+        if target == "/dl/song.wav" {
+            if headers.get("x-dl-token").map(String::as_str) != Some("dl-secret") {
+                return (401, vec![], b"unauthorized".to_vec());
+            }
+            return (
+                200,
+                vec![("Content-Type".into(), "audio/wav".into())],
+                (*wav_srv).clone(),
+            );
+        }
+        (404, vec![], b"missing".to_vec())
+    });
+
+    let env = TestEnv::new("downloader");
+    let src = env.root.join("src_dl");
+    let mut manifest = sample_js_manifest("dl-plugin", vec![], true);
+    manifest.capabilities = vec![PluginCapability::Download];
+    let script = r#"
+        globalThis.plugin = {
+            resolveStream() {
+                return {
+                    url: ciacco.config.get("baseUrl") + "/dl/song.wav",
+                    headers: { "X-DL-Token": ciacco.config.get("apiToken") },
+                    mime: "audio/wav"
+                };
+            }
+        };
+    "#;
+    write_test_plugin(&src, &manifest, script);
+    env.plugins.install_from_dir(&src).unwrap();
+    env.plugins
+        .set_config(
+            "dl-plugin",
+            json!({ "baseUrl": server.base_url, "apiToken": "dl-secret" }),
+            Some(true),
+        )
+        .unwrap();
+
+    let jobs = JobManager::new();
+    let indexer = Indexer::new();
+    let track = super::PluginTrack {
+        remote_id: "track-42".into(),
+        title: "Midnight Download".into(),
+        artists: vec!["Ciacco Band".into()],
+        album: "Offline Nights".into(),
+        duration_ms: 500,
+        artwork_url: None,
+    };
+
+    let first = super::downloader::download_plugin_track(
+        &env.plugins,
+        &env.db,
+        &indexer,
+        &jobs,
+        &env.paths.downloads_dir(),
+        "dl-plugin",
+        &track,
+        None,
+    )
+    .expect("download track");
+
+    assert!(!first.reused_existing);
+    assert_eq!(first.bytes_written as usize, wav.len());
+    assert!(Path::new(&first.local_path).is_file());
+    assert!(first.local_track_id.is_some());
+    let job_id = first.job_id.expect("download job id");
+    assert_eq!(jobs.get(&job_id).unwrap().state, JobState::Done);
+
+    let mapped = env
+        .db
+        .get_plugin_track_map("plugin://dl-plugin/track-42")
+        .unwrap()
+        .expect("PluginTrackMap row created");
+    assert_eq!(mapped.local_track_id, first.local_track_id);
+
+    let indexed = env
+        .db
+        .get_track_by_id(first.local_track_id.unwrap())
+        .unwrap()
+        .expect("indexed local track");
+    assert_eq!(Path::new(&indexed.path), Path::new(&first.local_path));
+
+    let second = super::downloader::download_plugin_track(
+        &env.plugins,
+        &env.db,
+        &indexer,
+        &jobs,
+        &env.paths.downloads_dir(),
+        "dl-plugin",
+        &track,
+        None,
+    )
+    .expect("reuse downloaded track");
+    assert!(second.reused_existing);
+    assert_eq!(second.local_track_id, first.local_track_id);
+    assert!(second.job_id.is_none());
+}
+
+#[test]
+fn importer_deduplicates_local_tracks_preserves_plugin_uris_and_marks_likes() {
+    use crate::db::{playlists, Indexer};
+
+    let env = TestEnv::new("importer");
+    let local_dir = env.root.join("local_music");
+    fs::create_dir_all(&local_dir).unwrap();
+    let local_wav = local_dir.join("Existing Song.wav");
+    fs::write(&local_wav, build_wav_bytes(44_100, 2, 1.0)).unwrap();
+
+    // Tag the WAV cleanly via lofty if supported OR ensure Track title/artist match in DB.
+    env.db.add_folder(&local_dir.to_string_lossy()).unwrap();
+    Indexer::new().index_all_sync(&env.db).unwrap();
+    let local_tracks = env.db.get_tracks(None).unwrap();
+    assert_eq!(local_tracks.len(), 1);
+    let local_track = &local_tracks[0];
+    // Force known title + artist in SQLite so matching doesn't depend on RIFF tag write support.
+    {
+        let conn = env.db.lock_conn().unwrap();
+        conn.execute(
+            "UPDATE Track SET TrackTitle = ?1, Artists = ?2, Duration = 1000 WHERE TrackID = ?3",
+            rusqlite::params!["Existing Song", ";Local Artist;", local_track.id],
+        )
+        .unwrap();
+    }
+
+    let src = env.root.join("src_import");
+    let mut manifest = sample_js_manifest("import-plugin", vec![], false);
+    manifest.capabilities = vec![
+        PluginCapability::ImportPlaylists,
+        PluginCapability::ImportLikes,
+    ];
+    let script = r#"
+        globalThis.plugin = {
+            getPlaylist(id) {
+                return {
+                    playlist: { remoteId: id, title: "My Imported Mix", trackCount: 2 },
+                    tracks: [
+                        {
+                            remoteId: "r-local",
+                            title: "existing song",
+                            artists: ["Local Artist"],
+                            album: "Album A",
+                            durationMs: 1200
+                        },
+                        {
+                            remoteId: "r-remote",
+                            title: "Cloud Only Track",
+                            artists: ["Remote Band"],
+                            album: "Cloud EP",
+                            durationMs: 180000
+                        }
+                    ]
+                };
+            },
+            getLikes(page) {
+                return {
+                    tracks: [
+                        {
+                            remoteId: "r-local",
+                            title: "Existing Song",
+                            artists: ["Local Artist"],
+                            album: "Album A",
+                            durationMs: 1000
+                        },
+                        {
+                            remoteId: "r-cloud-like",
+                            title: "Favorite Cloud Song",
+                            artists: ["Sky Artist"],
+                            album: "Sky",
+                            durationMs: 210000
+                        }
+                    ],
+                    nextPage: page === 1 ? 2 : null
+                };
+            }
+        };
+    "#;
+    write_test_plugin(&src, &manifest, script);
+    env.plugins.install_from_dir(&src).unwrap();
+
+    let pl_report =
+        super::importer::import_playlist(&env.plugins, &env.db, "import-plugin", "pl-1", None)
+            .expect("import playlist");
+    assert_eq!(pl_report.playlist_name, "My Imported Mix");
+    assert_eq!(pl_report.total_tracks, 2);
+    assert_eq!(pl_report.matched_local, 1);
+    assert_eq!(pl_report.remote_only, 1);
+    assert_eq!(
+        pl_report.missing_uris,
+        vec!["plugin://import-plugin/r-remote".to_string()]
+    );
+
+    let m3u_entries = playlists::read_playlist_entries(Path::new(&pl_report.playlist_path))
+        .expect("read imported m3u8");
+    assert_eq!(m3u_entries.len(), 2);
+    assert_eq!(Path::new(&m3u_entries[0]), local_wav.as_path());
+    assert_eq!(m3u_entries[1], "plugin://import-plugin/r-remote");
+
+    let likes_report = super::importer::import_likes(&env.plugins, &env.db, "import-plugin", 1)
+        .expect("import likes");
+    assert_eq!(likes_report.total_tracks, 2);
+    assert_eq!(likes_report.loved_local, 1);
+    assert_eq!(likes_report.remote_only, 1);
+    assert_eq!(likes_report.next_page, Some(2));
+
+    let refreshed_local = env.db.get_track_by_id(local_track.id).unwrap().unwrap();
+    assert_eq!(refreshed_local.love, 1);
+
+    let cached_cloud = env
+        .db
+        .get_plugin_track_map("plugin://import-plugin/r-cloud-like")
+        .unwrap()
+        .expect("remote like cached");
+    assert!(cached_cloud.local_track_id.is_none());
+    assert_eq!(cached_cloud.title, "Favorite Cloud Song");
+}
+
+#[test]
+fn player_prefers_local_download_for_plugin_uri_and_resolves_remote() {
+    use crate::audio::AudioEngine;
+    use crate::db::{Indexer, PluginTrackMapRow};
+    use crate::models::Track;
+    use crate::player::Player;
+
+    let env = TestEnv::new("player_plugin");
+    let src = env.root.join("src_player");
+    let mut manifest = sample_js_manifest("player-plugin", vec![], true);
+    manifest.capabilities = vec![PluginCapability::Stream];
+    let script = r#"
+        globalThis.plugin = {
+            resolveStream(remoteId) {
+                if (remoteId !== "song-1") {
+                    throw new Error("unexpected id");
+                }
+                return {
+                    url: "http://127.0.0.1:9/stream.wav",
+                    headers: { "X-Test": "1" },
+                    mime: "audio/wav"
+                };
+            }
+        };
+    "#;
+    write_test_plugin(&src, &manifest, script);
+    let plugins = Arc::new(PluginManager::new(
+        env.paths.plugins_dir(),
+        env.paths.plugin_registry_cache_dir(),
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+    ));
+    plugins.install_from_dir(&src).unwrap();
+
+    let sink: Arc<dyn crate::contracts::EventSink> = Arc::new(NullEventSink);
+    let audio = Arc::new(AudioEngine::new_with_options(Arc::clone(&sink), false));
+    let player = Player::new(
+        audio,
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+        sink,
+        env.paths.clone(),
+    );
+    player.set_plugins(Arc::clone(&plugins));
+
+    let remote_track = Track {
+        id: 0,
+        path: "plugin://player-plugin/song-1".into(),
+        title: "Remote Song".into(),
+        artists: vec!["Plugin".into()],
+        duration_ms: 2000,
+        ..Track::default()
+    };
+    let snap = player
+        .play_queue(vec![remote_track.clone()], 0)
+        .expect("headless player resolves plugin:// URI");
+    assert!(snap.playing);
+
+    // Unknown URI rejects cleanly via PluginProvider error instead of passing raw plugin:// to Symphonia.
+    let bad_track = Track {
+        path: "plugin://player-plugin/missing".into(),
+        ..remote_track.clone()
+    };
+    assert!(player.play_queue(vec![bad_track], 0).is_err());
+
+    // Map plugin URI to an actual indexed local WAV, disable the plugin, and verify local fallback still plays.
+    let local_dir = env.root.join("offline");
+    fs::create_dir_all(&local_dir).unwrap();
+    let local_wav = local_dir.join("song-1.wav");
+    fs::write(&local_wav, build_wav_bytes(44_100, 2, 0.5)).unwrap();
+    env.db.add_folder(&local_dir.to_string_lossy()).unwrap();
+    Indexer::new().index_all_sync(&env.db).unwrap();
+    let local_row = env.db.get_tracks(None).unwrap().pop().unwrap();
+    env.db
+        .upsert_plugin_track_map(&PluginTrackMapRow {
+            plugin_uri: "plugin://player-plugin/song-1".into(),
+            local_track_id: Some(local_row.id),
+            title: local_row.title.clone(),
+            artist: local_row.artists.join(", "),
+            album: local_row.album_title.clone(),
+            duration_ms: local_row.duration_ms,
+            artwork_url: None,
+            updated_at: 0,
+        })
+        .unwrap();
+    plugins.set_enabled("player-plugin", false).unwrap();
+
+    let local_snap = player
+        .play_queue(vec![remote_track], 0)
+        .expect("disabled plugin falls back to local downloaded copy");
+    assert!(local_snap.playing);
+}
+
+#[test]
+fn transactional_plugin_play_prepares_media_once_and_preserves_the_local_session() {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use crate::audio::AudioEngine;
+    use crate::contracts::{CoreError, PlayerCommand};
+    use crate::db::Indexer;
+    use crate::models::Track;
+    use crate::player::Player;
+    use crate::plugins::PluginCapability;
+
+    let env = TestEnv::new("transactional_play");
+    let paths = env.paths.clone();
+    let plugins = Arc::new(PluginManager::new(
+        paths.plugins_dir(),
+        paths.plugin_registry_cache_dir(),
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+    ));
+    let sink: Arc<dyn crate::contracts::EventSink> = Arc::new(NullEventSink);
+    let audio = Arc::new(AudioEngine::new_with_options(Arc::clone(&sink), false));
+    let player = Player::new(
+        Arc::clone(&audio),
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+        sink,
+        paths.clone(),
+    );
+    player.set_plugins(Arc::clone(&plugins));
+    let local_dir = env.root.join("local");
+    fs::create_dir_all(&local_dir).unwrap();
+    fs::write(local_dir.join("one.wav"), build_wav_bytes(8_000, 1, 3.0)).unwrap();
+    fs::write(local_dir.join("two.wav"), build_wav_bytes(8_000, 1, 4.0)).unwrap();
+    env.db.add_folder(&local_dir.to_string_lossy()).unwrap();
+    Indexer::new().index_all_sync(&env.db).unwrap();
+    let tracks = env.db.get_tracks(None).unwrap();
+    assert_eq!(tracks.len(), 2);
+    player
+        .play_queue(
+            vec![tracks[0].clone(), tracks[1].clone(), tracks[0].clone()],
+            2,
+        )
+        .unwrap();
+    player.dispatch(PlayerCommand::Pause).unwrap();
+    player
+        .dispatch(PlayerCommand::Seek { position_ms: 1234 })
+        .unwrap();
+    let old_queue = player.queue();
+    let old_session = fs::read(paths.session_path()).unwrap();
+    let old_epoch = audio.transport_epoch();
+    let remote = |provider, id| Track {
+        path: super::format_plugin_uri(provider, id),
+        title: "Fixture provider".into(),
+        ..Track::default()
+    };
+    assert!(player
+        .begin_plugin_play(remote("missing-provider", "test"))
+        .unwrap()
+        .finish()
+        .is_err());
+    assert_eq!(player.queue(), old_queue);
+    assert_eq!(audio.transport_epoch(), old_epoch);
+    assert_eq!(fs::read(paths.session_path()).unwrap(), old_session);
+
+    let resolve_count = Arc::new(AtomicU64::new(0));
+    let server_resolves = Arc::clone(&resolve_count);
+    let open_count = Arc::new(AtomicU64::new(0));
+    let server_open = Arc::clone(&open_count);
+    let (wait_entered, at_media) = mpsc::sync_channel(1);
+    let (release, wait_release) = mpsc::sync_channel(1);
+    let wait_release = Mutex::new(wait_release);
+    let wav = build_wav_bytes(8_000, 1, 2.0);
+    let server = spawn_test_server(move |target, headers, body| {
+        if target == "/v1/streams/resolve" {
+            server_resolves.fetch_add(1, Ordering::Relaxed);
+            let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let file = match req["remoteId"].as_str() {
+                Some("invalid") => "invalid.wav",
+                Some("slow") => "slow.wav",
+                _ => "good.wav",
+            };
+            let response = json!({ "url": format!("http://{}/{}", headers["host"], file), "mime": "audio/wav" });
+            return (200, vec![], serde_json::to_vec(&response).unwrap());
+        }
+        server_open.fetch_add(1, Ordering::Relaxed);
+        if target == "/invalid.wav" {
+            return (200, vec![], b"no audio in this fixture".to_vec());
+        }
+        if target == "/slow.wav" {
+            wait_entered.send(()).unwrap();
+            wait_release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(4))
+                .unwrap();
+        }
+        (
+            200,
+            vec![("Content-Type".into(), "audio/wav".into())],
+            wav.clone(),
+        )
+    });
+    let src = env.root.join("http_fixture");
+    let mut manifest = sample_js_manifest("transactional-fixture", vec![], true);
+    manifest.runtime = PluginRuntimeKind::Http;
+    manifest.entry.clear();
+    manifest.endpoint = Some(server.base_url.clone());
+    manifest.capabilities = vec![PluginCapability::Stream];
+    write_test_plugin(&src, &manifest, "");
+    plugins.install_from_dir(&src).unwrap();
+    let abandoned = player
+        .begin_plugin_play(remote("transactional-fixture", "good"))
+        .unwrap();
+    assert!(abandoned.cancellation().cancel());
+    assert!(
+        matches!(abandoned.finish(), Err(CoreError::Conflict(message)) if message.contains("canceló"))
+    );
+    assert_eq!(resolve_count.load(Ordering::Relaxed), 0);
+    assert!(player
+        .begin_plugin_play(remote("transactional-fixture", "invalid"))
+        .unwrap()
+        .finish()
+        .is_err());
+    let still_local = player.snapshot();
+    assert!(still_local.paused && !still_local.playing);
+    assert_eq!(still_local.position_ms, 1234);
+    assert_eq!(still_local.queue_index, 2);
+    assert_eq!(player.queue(), old_queue);
+    assert_eq!(audio.transport_epoch(), old_epoch);
+    assert_eq!(fs::read(paths.session_path()).unwrap(), old_session);
+
+    let slow = player
+        .begin_plugin_play(remote("transactional-fixture", "slow"))
+        .unwrap();
+    let waiting = std::thread::spawn(move || slow.finish());
+    at_media.recv_timeout(Duration::from_secs(4)).unwrap();
+    player
+        .dispatch(PlayerCommand::Seek { position_ms: 2345 })
+        .unwrap();
+    let latest_session = fs::read(paths.session_path()).unwrap();
+    let newest = player
+        .begin_plugin_play(remote("transactional-fixture", "good"))
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        waiting.join().unwrap(),
+        Err(CoreError::Conflict(_))
+    ));
+    assert_eq!(player.queue(), old_queue);
+    assert_eq!(player.snapshot().position_ms, 2345);
+    assert_eq!(fs::read(paths.session_path()).unwrap(), latest_session);
+
+    let late_cancel = newest.cancellation();
+    let success = newest.finish().unwrap();
+    assert!(!late_cancel.cancel());
+    assert!(success.playing && !success.paused);
+    assert_eq!(success.queue_len, 1);
+    assert_eq!(
+        player.queue()[0].path,
+        "plugin://transactional-fixture/good"
+    );
+    assert_eq!(resolve_count.load(Ordering::Relaxed), 3);
+    assert_eq!(open_count.load(Ordering::Relaxed), 3);
+    let persisted = fs::read_to_string(paths.session_path()).unwrap();
+    assert!(persisted.contains("plugin://transactional-fixture/good"));
+    assert!(!persisted.contains(&server.base_url));
+
+    let active_remote = player.queue();
+    let pending = player
+        .begin_plugin_play(remote("transactional-fixture", "slow"))
+        .unwrap();
+    let cancellation = pending.cancellation();
+    let waiting = std::thread::spawn(move || pending.finish());
+    at_media.recv_timeout(Duration::from_secs(4)).unwrap();
+    assert!(cancellation.cancel());
+    release.send(()).unwrap();
+    assert!(
+        matches!(waiting.join().unwrap(), Err(CoreError::Conflict(message)) if message.contains("canceló"))
+    );
+    assert_eq!(player.queue(), active_remote);
+    assert_eq!(fs::read_to_string(paths.session_path()).unwrap(), persisted);
+
+    // Losing a provider inside a mixed queue may stop the selected entry, but
+    // must retain the other occurrences and allow continuing with local audio.
+    plugins.set_enabled("transactional-fixture", false).unwrap();
+    player
+        .play_queue(
+            vec![
+                tracks[0].clone(),
+                remote("transactional-fixture", "good"),
+                tracks[1].clone(),
+            ],
+            0,
+        )
+        .unwrap();
+    let mixed_queue = player.queue();
+    assert!(player.dispatch(PlayerCommand::Next).is_err());
+    assert_eq!(player.queue(), mixed_queue);
+    let local = player.dispatch(PlayerCommand::Next).unwrap();
+    assert!(local.playing);
+    assert_eq!(local.track_id, Some(tracks[1].id));
+    assert_eq!(resolve_count.load(Ordering::Relaxed), 4);
+}
+
+#[test]
+fn session_only_provider_keeps_local_and_durable_rows_but_never_saves_remote_content() {
+    use crate::audio::AudioEngine;
+    use crate::contracts::{EventSink, PlayerCommand};
+    use crate::models::Track;
+    use crate::player::Player;
+
+    let env = TestEnv::new("session_only");
+    let src = env.root.join("volatile_provider");
+    let mut manifest = sample_js_manifest("temporary-fixture", vec![], true);
+    manifest.session_only = true;
+    manifest.capabilities = vec![
+        PluginCapability::Search,
+        PluginCapability::Stream,
+        PluginCapability::Download,
+        PluginCapability::ImportPlaylists,
+        PluginCapability::ImportLikes,
+    ];
+    write_test_plugin(
+        &src,
+        &manifest,
+        r#"
+        globalThis.plugin = {
+            search() {
+                if (ciacco.sessionOnly !== true || typeof ciacco.storage !== "undefined") {
+                    throw new Error("Unexpected fixture policy");
+                }
+                return { items: [] };
+            },
+            resolveStream() { return { url: "http://127.0.0.1:9/synthetic.wav" }; }
+        };
+    "#,
+    );
+    let plugins = Arc::new(PluginManager::new(
+        env.paths.plugins_dir(),
+        env.paths.plugin_registry_cache_dir(),
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+    ));
+    plugins.install_from_dir(&src).unwrap();
+    assert!(plugins
+        .search("temporary-fixture", "fixture", "track", 1)
+        .unwrap()
+        .items
+        .is_empty());
+    assert!(!env
+        .paths
+        .plugins_dir()
+        .join("temporary-fixture/.storage.json")
+        .exists());
+    for denied in [
+        PluginCapability::Download,
+        PluginCapability::ImportPlaylists,
+        PluginCapability::ImportLikes,
+    ] {
+        assert!(
+            matches!(plugins.check_capability("temporary-fixture", denied),
+            Err(CoreError::Conflict(message)) if message.contains("sesión"))
+        );
+    }
+    let local_path = env.root.join("fixture-local.wav");
+    fs::write(&local_path, build_wav_bytes(8_000, 1, 4.0)).unwrap();
+    let local = Track {
+        path: local_path.to_string_lossy().into_owned(),
+        title: "Local".into(),
+        duration_ms: 4_000,
+        ..Track::default()
+    };
+    let volatile = Track {
+        path: "plugin://temporary-fixture/transient-item".into(),
+        title: "Volatile fixture title".into(),
+        duration_ms: 4_000,
+        ..Track::default()
+    };
+    let radio = Track {
+        path: "plugin://internet-radio/fixture-station".into(),
+        title: "Durable radio".into(),
+        ..Track::default()
+    };
+    let sink: Arc<dyn EventSink> = Arc::new(NullEventSink);
+    let audio = Arc::new(AudioEngine::new_with_options(Arc::clone(&sink), false));
+    let player = Player::new(
+        audio,
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+        sink,
+        env.paths.clone(),
+    );
+    player.set_plugins(Arc::clone(&plugins));
+    player
+        .play_queue(
+            vec![
+                local.clone(),
+                volatile.clone(),
+                local.clone(),
+                radio.clone(),
+            ],
+            1,
+        )
+        .unwrap();
+    let active = player.queue();
+    player
+        .dispatch(PlayerCommand::Seek { position_ms: 888 })
+        .unwrap();
+    let saved = fs::read_to_string(env.paths.session_path()).unwrap();
+    assert!(!saved.contains("temporary-fixture"));
+    assert!(!saved.contains("Volatile fixture title"));
+    let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(json["queue"].as_array().unwrap().len(), 3);
+    assert_eq!(json["queue"][0]["entryId"], active[0].entry_id);
+    assert_eq!(json["queue"][1]["entryId"], active[2].entry_id);
+    assert_eq!(json["queue"][2]["path"], radio.path);
+    assert_eq!(json["queueIndex"], 1);
+    assert_eq!(json["positionMs"], 0);
+    assert!(env
+        .db
+        .get_plugin_track_map(&volatile.path)
+        .unwrap()
+        .is_none());
+
+    // Live-only playback must not overwrite the previous durable session.
+    player.play_queue(vec![volatile.clone()], 0).unwrap();
+    assert_eq!(fs::read_to_string(env.paths.session_path()).unwrap(), saved);
+    player.clear_queue_except_current().unwrap();
+    player.save_session();
+    assert_eq!(player.queue()[0].path, volatile.path);
+    assert!(!env.paths.session_path().exists());
+
+    // Restore an intentionally constructed old mixed session. Selection moves
+    // to the following local occurrence with a zero position, not a stale seek.
+    let legacy = json!({
+        "queue": active,
+        "originalQueue": active,
+        "queueIndex": 1,
+        "currentPath": volatile.path,
+        "shuffle": true,
+        "loopMode": "off",
+        "positionMs": 888,
+    });
+    fs::write(
+        env.paths.session_path(),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let restored = player.restore_session().unwrap();
+    assert!(restored.paused);
+    assert_eq!(restored.queue_len, 3);
+    assert_eq!(restored.queue_index, 1);
+    assert_eq!(restored.position_ms, 0);
+    let local_rows = player.queue();
+    assert!(local_rows
+        .iter()
+        .all(|row| !row.path.contains("temporary-fixture")));
+    assert_eq!(local_rows[1].entry_id, active[2].entry_id);
+    player.save_session();
+    assert!(!fs::read_to_string(env.paths.session_path())
+        .unwrap()
+        .contains("temporary-fixture"));
+
+    // The policy sticks while rows remain in memory, even if the provider
+    // itself has gone away. Explicit deletion of the final local row removes
+    // the previous durable session.
+    player.play_queue(vec![local, volatile.clone()], 1).unwrap();
+    plugins.uninstall("temporary-fixture").unwrap();
+    assert!(plugins.session_only_sources().contains("temporary-fixture"));
+    let selection = player.snapshot();
+    let rows = player.queue();
+    assert!(selection.shuffle);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[selection.queue_index].path, volatile.path);
+    let volatile_entry = rows[selection.queue_index].entry_id.clone();
+    let local_index = rows
+        .iter()
+        .position(|row| row.path == local_path.to_str().unwrap())
+        .expect("the local row survives shuffle");
+    player.remove_from_queue(local_index).unwrap();
+    player.save_session();
+    assert!(!env.paths.session_path().exists());
+    assert_eq!(player.queue()[0].path, volatile.path);
+    assert_eq!(player.queue()[0].entry_id, volatile_entry);
+}
+
+#[test]
+fn session_only_js_errors_use_exact_host_notices_without_formatting_exceptions() {
+    let env = TestEnv::new("closed_session_errors");
+    let src = env.root.join("closed_session_fixture");
+    let mut manifest = sample_js_manifest("closed-session-errors", vec![], false);
+    manifest.capabilities = vec![PluginCapability::Search, PluginCapability::Stream];
+    manifest.session_only = true;
+    write_test_plugin(
+        &src,
+        &manifest,
+        r#"
+        globalThis.plugin = {
+            search(query) {
+                switch (query) {
+                case "rate": throw new Error("rate_limited");
+                case "outage": throw new Error("temporarily_unavailable");
+                case "missing": throw new Error("not_available");
+                case "restricted":
+                    throw new Error("restricted", { cause: "fixture-private-cause" });
+                case "suffix": throw new Error("restricted fixture-private-suffix");
+                case "prefix": throw new Error("fixture-private-prefix restricted");
+                case "case": throw new Error("RATE_LIMITED");
+                case "space": throw new Error("rate_limited ");
+                case "control": throw new Error("restricted\n");
+                case "plain": throw "not_available";
+                case "object": throw { message: "not_available" };
+                case "getter":
+                    throw Object.defineProperty(new Error(), "message", {
+                        get() { return "restricted"; }
+                    });
+                case "inherited":
+                    Error.prototype.message = "not_available";
+                    throw new Error();
+                case "typed":
+                    throw Object.defineProperty(new Error(), "message", {
+                        value: { toString() { return "restricted"; } }
+                    });
+                case "empty": throw new Error();
+                case "malformed": return {items: "fixture-private-payload"};
+                default: throw new Error("fixture-private-unknown");
+                }
+            },
+            resolveStream(id) {
+                if (id === "bad-url") return { url: "fixture-private-not-a-url" };
+                throw new Error("restricted");
+            }
+        };
+        "#,
+    );
+    env.plugins.install_from_dir(&src).unwrap();
+    for (query, expected) in [
+        ("rate", "La fuente recibió demasiadas solicitudes. Espera un momento antes de volver a intentar."),
+        ("outage", "La fuente no está disponible temporalmente. Inténtalo más tarde."),
+        ("missing", "El contenido no está disponible en esta fuente."),
+        ("restricted", "La fuente restringe el acceso a este contenido."),
+    ] {
+        assert!(matches!(
+            env.plugins.search(&manifest.id, query, "track", 1),
+            Err(CoreError::Internal(message)) if message == expected
+        ), "{query}");
+    }
+    assert!(matches!(
+        env.plugins.resolve_stream(&manifest.id, "fixture", None),
+        Err(CoreError::Internal(message)) if message == "La fuente restringe el acceso a este contenido."
+    ));
+    assert!(matches!(
+        env.plugins.resolve_stream(&manifest.id, "bad-url", None),
+        Err(CoreError::Internal(message)) if message == "No se pudo completar la operación en esta fuente."
+    ));
+    for query in [
+        "suffix",
+        "prefix",
+        "case",
+        "space",
+        "control",
+        "plain",
+        "object",
+        "getter",
+        "inherited",
+        "typed",
+        "malformed",
+        "empty",
+        "unknown",
+    ] {
+        assert!(
+            matches!(
+                env.plugins.search(&manifest.id, query, "track", 1),
+                Err(CoreError::Internal(message)) if message == "No se pudo completar la operación en esta fuente."
+            ),
+            "{query}"
+        );
+    }
+
+    // Only a provider method may report a public status. Errors initializing
+    // the script remain generic, even if the message matches a reserved code.
+    let loader = env.root.join("loader_fixture");
+    manifest.id = "closed-session-loader".into();
+    write_test_plugin(&loader, &manifest, r#"throw new Error("not_available");"#);
+    env.plugins.install_from_dir(&loader).unwrap();
+    assert!(matches!(
+        env.plugins.search(&manifest.id, "fixture", "track", 1),
+        Err(CoreError::Internal(message)) if message == "No se pudo completar la operación en esta fuente."
+    ));
+}
+
+#[test]
+fn normal_js_plugin_errors_keep_the_existing_diagnostics() {
+    let env = TestEnv::new("legacy_plugin_errors");
+    let src = env.root.join("legacy_fixture");
+    let mut manifest = sample_js_manifest("legacy-error-fixture", vec![], false);
+    manifest.capabilities = vec![PluginCapability::Search];
+    write_test_plugin(
+        &src,
+        &manifest,
+        r#"
+        globalThis.plugin = { search() { throw new Error("fixture normal diagnostic"); } };
+    "#,
+    );
+    env.plugins.install_from_dir(&src).unwrap();
+    let error = env
+        .plugins
+        .search(&manifest.id, "fixture", "track", 1)
+        .unwrap_err();
+    assert!(matches!(error, CoreError::Internal(message)
+        if message.contains("legacy-error-fixture") && message.contains("fixture normal diagnostic")));
+}
+
+#[test]
+fn bundled_plugins_install_without_network_and_keep_state() {
+    let env = TestEnv::new("bundled");
+    let catalog = env.plugins.bundled_catalog().expect("catalog");
+    assert_eq!(catalog.len(), 2);
+    assert!(catalog.iter().any(|m| m.id == "internet-radio"
+        && !m.description.is_empty()
+        && m.license.as_deref() == Some("MIT")));
+    assert!(catalog.iter().any(|m| m.id == "audius" && m.session_only));
+
+    let radio = env
+        .plugins
+        .install_bundled("internet-radio")
+        .expect("install radio");
+    assert_eq!(radio.manifest.id, "internet-radio");
+    assert!(
+        env.plugins
+            .install_bundled("audius")
+            .expect("install audius")
+            .manifest
+            .session_only
+    );
+    assert!(env.plugins.session_only_sources().contains("audius"));
+    assert!(env.plugins.install_bundled("missing").is_err());
+
+    env.plugins
+        .set_enabled("internet-radio", false)
+        .expect("disable");
+    let reinstall = env
+        .plugins
+        .install_bundled("internet-radio")
+        .expect("reinstall");
+    assert!(!reinstall.enabled);
+    let leftovers = fs::read_dir(env.paths.plugins_dir())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
+        .count();
+    assert_eq!(leftovers, 0);
+    assert_eq!(env.plugins.list_plugins().expect("list").len(), 2);
+
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut cursor);
+        let options = SimpleFileOptions::default();
+        let manifest = sample_js_manifest("local-zip", Vec::new(), false);
+        zip.start_file("plugin/manifest.json", options).unwrap();
+        zip.write_all(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        zip.start_file("plugin/index.js", options).unwrap();
+        zip.write_all(b"globalThis.plugin = {};").unwrap();
+        zip.finish().unwrap();
+    }
+    let zip_path = env.root.join("local-zip.zip");
+    fs::write(&zip_path, cursor.into_inner()).unwrap();
+    let local = env.plugins.install_from_path(&zip_path).expect("local zip");
+    assert_eq!(local.manifest.id, "local-zip");
+    env.plugins.uninstall("internet-radio").expect("uninstall");
+    assert!(env.plugins.get_plugin("internet-radio").is_err());
+}

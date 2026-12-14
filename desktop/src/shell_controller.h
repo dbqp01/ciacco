@@ -1,0 +1,84 @@
+#pragma once
+
+#include <QObject>
+#include <QPointer>
+#include <QUrl>
+#include <QVariantMap>
+
+#include <memory>
+
+class QAction;
+class QLocalServer;
+class QLockFile;
+class QMenu;
+class QQuickWindow;
+class QSettings;
+class QSystemTrayIcon;
+class CoreBridge;
+
+/// Native Windows shell concerns that QML cannot own: tray icon, single-instance
+/// forwarding, persisted window bounds, native dialogs and screenshot capture.
+class ShellController final : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool windowVisible READ windowVisible NOTIFY windowVisibleChanged)
+    Q_PROPERTY(bool quitting READ quitting NOTIFY quittingChanged)
+    Q_PROPERTY(bool startInTray READ startInTray CONSTANT)
+    Q_PROPERTY(QString appDataDir READ appDataDir CONSTANT)
+
+public:
+    ShellController(const QString &appDataDir, bool startInTray, QObject *parent = nullptr);
+    ~ShellController() override;
+
+    bool windowVisible() const { return m_windowVisible; }
+    bool quitting() const { return m_quitting; }
+    bool startInTray() const { return m_startInTray; }
+    QString appDataDir() const { return m_appDataDir; }
+
+    enum class InstanceResult { Primary, Forwarded, Busy, Unavailable };
+    InstanceResult claimSingleInstance(const QStringList &forwardArguments);
+    void setCoreBridge(CoreBridge *bridge);
+
+    Q_INVOKABLE void attachWindow(QObject *window);
+    Q_INVOKABLE void showWindow();
+    Q_INVOKABLE void hideToTray();
+    Q_INVOKABLE void minimize();
+    Q_INVOKABLE void toggleMaximize();
+    Q_INVOKABLE void quit();
+    Q_INVOKABLE bool captureWindow(QObject *window, const QString &path);
+    Q_INVOKABLE void openExternal(const QString &pathOrUrl);
+    Q_INVOKABLE QString localFolderPath(const QUrl &url) const;
+    Q_INVOKABLE QUrl localFolderUrl(const QString &input) const;
+    Q_INVOKABLE bool revealPath(const QString &path);
+    Q_INVOKABLE void notify(const QString &title, const QString &message);
+    Q_INVOKABLE QVariantMap loadBounds(const QString &key) const;
+    Q_INVOKABLE void saveBounds(const QString &key, int x, int y, int width, int height);
+
+signals:
+    void windowVisibleChanged();
+    void quittingChanged();
+    void openPathsRequested(const QStringList &paths);
+
+private:
+    void createTray();
+    void updateTrayState();
+    void saveWindowBounds();
+    void restoreWindowBounds();
+    void handleServerConnection();
+    void updateVisibleState(bool visible);
+
+    QString m_appDataDir;
+    bool m_startInTray = false;
+    bool m_windowVisible = true;
+    bool m_quitting = false;
+    QPointer<QQuickWindow> m_window;
+    CoreBridge *m_bridge = nullptr;
+    QSystemTrayIcon *m_tray = nullptr;
+    QMenu *m_trayMenu = nullptr;
+    QAction *m_playAction = nullptr;
+    std::unique_ptr<QLockFile> m_instanceLock;
+    QLocalServer *m_server = nullptr;
+    QStringList m_pendingPaths;
+    bool m_pendingActivation = false;
+    QSettings *m_settings = nullptr;
+};

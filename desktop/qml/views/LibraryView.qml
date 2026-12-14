@@ -1,0 +1,410 @@
+import QtQuick
+import QtQuick.Controls
+import Ciacco.Desktop
+
+Item {
+    id: root
+
+    required property var store
+
+    readonly property var favoriteContext: store.libraryTab === "favorites" ? store.favoriteTracks : []
+
+    readonly property var tabModel: [
+        { id: "songs", label: qsTr("Canciones") },
+        { id: "albums", label: qsTr("Álbumes") },
+        { id: "favorites", label: qsTr("Favoritas") },
+        { id: "playlists", label: qsTr("Listas") },
+        { id: "folders", label: qsTr("Carpetas") }
+    ]
+
+    Item {
+        id: header
+        visible: root.store.libraryTab !== "albums" && root.store.libraryTab !== "songs"
+                 && root.store.libraryTab !== "folders" && root.store.libraryTab !== "playlists"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 128
+
+        Text {
+            x: Theme.pagePadding - 1
+            y: 15
+            text: qsTr("Biblioteca")
+            color: Theme.text
+            font.family: Theme.display
+            font.pixelSize: 30
+            font.weight: 700
+            font.letterSpacing: -0.7
+        }
+
+        Text {
+            anchors.left: parent.left
+            anchors.leftMargin: Theme.pagePadding
+            anchors.top: parent.top
+            anchors.topMargin: 56
+            width: parent.width - Theme.pagePadding * 2 - 300
+            text: store.librarySummary + (store.busy ? qsTr("   /   Trabajando") : "")
+            textFormat: Text.PlainText
+            elide: Text.ElideMiddle
+            color: Theme.muted
+            font.family: Theme.font
+            font.pixelSize: 12
+        }
+
+        Row {
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.pagePadding
+            anchors.top: parent.top
+            anchors.topMargin: 30
+            spacing: 8
+
+            ActionButton {
+                visible: trackList.count > 0 && store.libraryTab === "favorites"
+                text: qsTr("Reproducir")
+                icon: "play"
+                primary: true
+                onClicked: store.playTracksList(root.favoriteContext, 0)
+            }
+
+            ActionButton {
+                visible: trackList.count > 0 && store.libraryTab === "favorites"
+                text: qsTr("Aleatorio")
+                icon: "shuffle"
+                onClicked: store.shuffleTracksList(root.favoriteContext)
+            }
+        }
+
+        Row {
+            id: tabs
+            anchors.left: parent.left
+            anchors.leftMargin: Theme.pagePadding
+            anchors.bottom: parent.bottom
+            spacing: 2
+
+            Repeater {
+                model: root.tabModel
+
+                Item {
+                    id: tabButton
+                    required property var modelData
+                    width: tabLabel.implicitWidth + 24
+                    height: 34
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: modelData.label
+                    Accessible.selected: root.store.libraryTab === modelData.id
+                    Accessible.onPressAction: root.store.setLibraryTab(modelData.id)
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Theme.radiusSm
+                        color: root.store.libraryTab === modelData.id
+                               ? Theme.hover
+                               : (tabMouse.containsMouse ? Theme.hover : "transparent")
+                    }
+
+                    Text {
+                        id: tabLabel
+                        anchors.centerIn: parent
+                        text: modelData.label
+                        color: root.store.libraryTab === modelData.id ? Theme.text : Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 13
+                        font.weight: root.store.libraryTab === modelData.id ? 600 : 500
+                    }
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 4
+                        height: 2
+                        color: Theme.accent
+                        scale: root.store.libraryTab === modelData.id ? 1 : 0
+                        Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Theme.radiusSm
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Theme.accentRing
+                        visible: tabButton.activeFocus
+                    }
+
+                    MouseArea {
+                        id: tabMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            tabButton.forceActiveFocus();
+                            root.store.setLibraryTab(modelData.id);
+                        }
+                    }
+
+                    Keys.onPressed: function (event) {
+                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            root.store.setLibraryTab(modelData.id);
+                            event.accepted = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 20
+            anchors.rightMargin: 20
+            anchors.bottom: parent.bottom
+            height: 1
+            color: Theme.border
+        }
+    }
+
+    Item {
+        id: content
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: header.visible ? header.bottom : parent.top
+        anchors.bottom: parent.bottom
+
+        Loader {
+            anchors.fill: parent
+            active: root.store.libraryTab === "songs"
+            sourceComponent: TracksView { store: root.store }
+        }
+
+        // ----- Favorites -----
+        Item {
+            anchors.fill: parent
+            visible: root.store.libraryTab === "favorites"
+
+            Row {
+                id: songToolbar
+                visible: trackList.count > 0
+                x: Theme.pagePadding + 8
+                y: 12
+                spacing: 8
+
+                ActionButton {
+                    id: sortButton
+                    text: {
+                        switch (root.store.trackSort) {
+                        case "artist": return qsTr("Artista");
+                        case "album": return qsTr("Álbum");
+                        case "added": return qsTr("Añadido");
+                        case "duration": return qsTr("Duración");
+                        case "plays": return qsTr("Reproducciones");
+                        default: return qsTr("Título");
+                        }
+                    }
+                    icon: "chevron-down"
+                    small: true
+                    onClicked: sortMenu.popup(sortButton, 0, sortButton.height + 4)
+                }
+
+                IconButton {
+                    icon: "chevron-right"
+                    tooltip: root.store.sortAscending ? qsTr("Orden ascendente") : qsTr("Orden descendente")
+                    buttonSize: 26
+                    iconSize: 13
+                    rotation: root.store.sortAscending ? -90 : 90
+                    onClicked: root.store.sortAscending = !root.store.sortAscending
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.favoriteContext.length + qsTr(" favoritas")
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                }
+            }
+
+            Menu {
+                id: sortMenu
+                width: 180
+
+                MenuItem {
+                    text: qsTr("Título")
+                    checkable: true
+                    checked: root.store.trackSort === "title"
+                    onTriggered: root.store.trackSort = "title"
+                }
+                MenuItem {
+                    text: qsTr("Artista")
+                    checkable: true
+                    checked: root.store.trackSort === "artist"
+                    onTriggered: root.store.trackSort = "artist"
+                }
+                MenuItem {
+                    text: qsTr("Álbum")
+                    checkable: true
+                    checked: root.store.trackSort === "album"
+                    onTriggered: root.store.trackSort = "album"
+                }
+                MenuItem {
+                    text: qsTr("Añadido")
+                    checkable: true
+                    checked: root.store.trackSort === "added"
+                    onTriggered: root.store.trackSort = "added"
+                }
+                MenuItem {
+                    text: qsTr("Duración")
+                    checkable: true
+                    checked: root.store.trackSort === "duration"
+                    onTriggered: root.store.trackSort = "duration"
+                }
+                MenuItem {
+                    text: qsTr("Reproducciones")
+                    checkable: true
+                    checked: root.store.trackSort === "plays"
+                    onTriggered: root.store.trackSort = "plays"
+                }
+            }
+
+            Item {
+                id: trackHeader
+                visible: trackList.count > 0
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: songToolbar.bottom
+                anchors.topMargin: 6
+                anchors.leftMargin: Theme.pagePadding
+                anchors.rightMargin: Theme.pagePadding
+                height: 24
+
+                Text {
+                    x: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "#"
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: 600
+                    font.letterSpacing: 0
+                }
+
+                Text {
+                    x: 86
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Título")
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: 600
+                    font.letterSpacing: 0
+                }
+
+                Text {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 250
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Álbum")
+                    visible: trackHeader.width > 760
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: 600
+                    font.letterSpacing: 0
+                }
+
+                Text {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 140
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Duración")
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: 600
+                    font.letterSpacing: 0
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: Theme.border
+                }
+            }
+
+            ListView {
+                id: trackList
+                populate: Transition {
+                    NumberAnimation { properties: "opacity"; from: 0; to: 1; duration: Theme.durMed; easing.type: Easing.OutCubic }
+                }
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: trackHeader.bottom
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: Theme.pagePadding
+                anchors.rightMargin: Theme.pagePadding
+                clip: true
+                model: root.favoriteContext
+                cacheBuffer: 600
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {
+                    policy: trackList.contentHeight > trackList.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                }
+
+                delegate: Item {
+                    id: trackDelegate
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width
+                    height: 54
+
+                    TrackRow {
+                        objectName: "libraryTrack-" + trackDelegate.index
+                        width: parent.width
+                        store: root.store
+                        track: trackDelegate.modelData
+                        index: trackDelegate.index
+                        externalPlayback: true
+                        onPlayRequested: root.store.playTracksList(root.favoriteContext, trackDelegate.index)
+                        showAlbum: true
+                    }
+                }
+
+                footer: Item { width: 1; height: 18 }
+            }
+
+            EmptyState {
+                visible: trackList.count === 0
+                width: parent.width - Theme.pagePadding * 2
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "heart"
+                title: qsTr("Todavía no hay favoritas")
+                body: qsTr("Marca una canción con el corazón y aparecerá aquí.")
+                actionText: qsTr("Ver canciones")
+                onAction: root.store.setLibraryTab("songs")
+            }
+        }
+
+        Loader {
+            anchors.fill: parent
+            active: root.store.libraryTab === "albums"
+            sourceComponent: AlbumsView { store: root.store }
+        }
+
+        Loader {
+            anchors.fill: parent
+            active: root.store.libraryTab === "playlists"
+            sourceComponent: PlaylistsView { store: root.store }
+        }
+
+        // ----- Folders -----
+        Loader {
+            anchors.fill: parent
+            active: root.store.libraryTab === "folders"
+            sourceComponent: FoldersView { store: root.store }
+        }
+    }
+}

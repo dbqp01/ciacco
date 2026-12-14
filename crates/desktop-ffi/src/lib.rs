@@ -1,0 +1,3600 @@
+//! Windows desktop FFI crate (`cxx` bridge + `souvlaki`/Discord/updater host).
+//!
+//! The Qt shell talks to the real `ciacco-core` through JSON envelopes so the
+//! C++ side never re-implements library, playback, settings or sync logic.
+
+pub mod discord;
+pub mod media_controls;
+pub mod studio_sidecar;
+mod updater;
+
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use ciacco_core::contracts::QueueItem;
+use ciacco_core::models::{AppSettings, EqSettings, Track};
+use ciacco_core::player::PluginPlayCancellation;
+use ciacco_core::plugins::PluginCapability;
+use ciacco_core::{
+    AppPaths, CiaccoCore, CoreBootConfig, CoreEvent, EventSink, PlayerCommand, PlayerSnapshot,
+    SettingsPatch,
+};
+use discord::DiscordPresence;
+use media_controls::OsMediaControls;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+const MAX_BUFFERED_EVENTS: usize = 1024;
+const MAX_LRC_BYTES: usize = 2 * 1024 * 1024;
+const MAX_AUTOEQ_IMPORT_BYTES: usize = 64 * 1024;
+const MAX_AUTOEQ_IMPORT_NAME_BYTES: usize = 255;
+
+#[derive(Default)]
+struct BufferedEventSink {
+    events: Mutex<VecDeque<CoreEvent>>,
+}
+
+impl EventSink for BufferedEventSink {
+    fn emit(&self, event: CoreEvent) {
+        let mut guard = self.events.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= MAX_BUFFERED_EVENTS {
+            guard.pop_front();
+        }
+        guard.push_back(event);
+    }
+}
+
+impl BufferedEventSink {
+    fn drain(&self) -> Vec<CoreEvent> {
+        let mut guard = self.events.lock().unwrap_or_else(|p| p.into_inner());
+        guard.drain(..).collect()
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AsyncResponse {
+    id: u64,
+    kind: String,
+    data: Option<serde_json::Value>,
+    error: Option<String>,
+}
+
+/// Opaque desktop FFI handle owning `ciacco-core` plus Windows shell integrations.
+pub struct DesktopCore {
+    inner: Arc<CiaccoCore>,
+    events: Arc<BufferedEventSink>,
+    responses: Arc<Mutex<VecDeque<AsyncResponse>>>,
+    requests: AtomicU64,
+    plugin_play_cancel: Mutex<Option<(u64, PluginPlayCancellation)>>,
+    http: reqwest::Client,
+    media_controls: Mutex<Option<OsMediaControls>>,
+    discord: Arc<DiscordPresence>,
+}
+
+impl Drop for DesktopCore {
+    fn drop(&mut self) {
+        shutdown_core(self);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cxx::bridge]
+mod ffi {
+    /// Live audio envelope for the synesthesia layer, read without building JSON.
+    struct VisualMeters {
+        playing: bool,
+        track_id: i64,
+        low: f32,
+        mid: f32,
+        high: f32,
+        kick: f32,
+        pan: f32,
+    }
+
+    extern "Rust" {
+        type DesktopCore;
+
+        fn core_version() -> String;
+        fn default_app_data_dir() -> String;
+        fn default_playlists_dir(app_data: &str) -> String;
+        fn boot_core(
+            app_data: &str,
+            playlists: &str,
+            enable_audio: bool,
+            enable_agent_api: bool,
+            enable_sync: bool,
+        ) -> Result<Box<DesktopCore>>;
+        fn shutdown_core(core: &mut DesktopCore);
+        fn agent_api_running(core: &DesktopCore) -> bool;
+        fn dispatch_command_json(core: &DesktopCore, cmd_json: &str) -> String;
+        fn player_snapshot_json(core: &DesktopCore) -> String;
+        fn player_queue_json(core: &DesktopCore) -> String;
+        fn playback_progress_json(core: &DesktopCore) -> String;
+        fn visual_meters(core: &DesktopCore) -> VisualMeters;
+        fn patch_settings_json(core: &DesktopCore, patch_json: &str) -> String;
+        fn replace_settings_json(core: &DesktopCore, settings_json: &str) -> String;
+        fn settings_json(core: &DesktopCore) -> String;
+        fn library_snapshot_json(core: &DesktopCore) -> String;
+        fn library_add_folder_json(core: &DesktopCore, path: &str) -> String;
+        fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String;
+        fn start_library_scan(core: &DesktopCore, full: bool) -> String;
+        fn analyze_library_json(core: &DesktopCore, force: bool) -> String;
+        fn start_mood_install(core: &DesktopCore) -> String;
+        fn set_track_rating_json(core: &DesktopCore, track_id: i64, rating: i32) -> String;
+        fn set_track_love_json(core: &DesktopCore, track_id: i64, love: i32) -> String;
+        fn track_eq_override_json(core: &DesktopCore, track_id: i64) -> String;
+        fn save_track_eq_override_json(core: &DesktopCore, track_id: i64, eq_json: &str) -> String;
+        fn delete_track_eq_override_json(core: &DesktopCore, track_id: i64) -> String;
+        fn play_tracks_json(core: &DesktopCore, ids_json: &str, start_index: usize) -> String;
+        fn enqueue_tracks_json(core: &DesktopCore, ids_json: &str) -> String;
+        fn queue_play_index_json(core: &DesktopCore, index: usize) -> String;
+        fn queue_remove_json(core: &DesktopCore, index: usize) -> String;
+        fn queue_move_json(core: &DesktopCore, from: usize, to: usize) -> String;
+        fn queue_clear_json(core: &DesktopCore) -> String;
+        fn queue_clear_except_current_json(core: &DesktopCore) -> String;
+        fn play_path_json(core: &DesktopCore, path: &str) -> String;
+        fn open_paths_json(core: &DesktopCore, paths_json: &str) -> String;
+        fn poll_events_json(core: &DesktopCore) -> String;
+        fn poll_responses_json(core: &DesktopCore) -> String;
+        fn jobs_json(core: &DesktopCore) -> String;
+        fn cancel_job_json(core: &DesktopCore, job_id: &str) -> String;
+        fn local_align_status_json(core: &DesktopCore, plan: &str) -> String;
+        fn local_align_prepare_request(core: &DesktopCore, plan: &str) -> String;
+        fn local_align_cancel_download(core: &DesktopCore) -> bool;
+        fn local_align_remove_request(core: &DesktopCore) -> String;
+        fn start_local_align_library_json(core: &DesktopCore) -> String;
+        fn output_devices_json() -> String;
+        fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String;
+        fn similar_tracks_json(core: &DesktopCore, track_id: i64, limit: usize) -> String;
+        fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String;
+        fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &str) -> String;
+        fn save_lyrics_json(
+            core: &DesktopCore,
+            track_id: i64,
+            lrc: &str,
+            save_sidecar: bool,
+        ) -> String;
+        fn artist_info_request(core: &DesktopCore, artist: &str, refresh_days: i32) -> String;
+        fn autoeq_search_request(core: &DesktopCore, query: &str) -> String;
+        fn autoeq_profile_request(core: &DesktopCore, model_path: &str) -> String;
+        fn autoeq_import_profile_text_json(name: &str, text: &str) -> String;
+        fn start_sync_server_json(core: &DesktopCore) -> String;
+        fn stop_sync_server_json(core: &DesktopCore) -> String;
+        fn sync_status_json(core: &DesktopCore) -> String;
+        fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> String;
+        fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String;
+        fn add_playlist_track_json(
+            core: &DesktopCore,
+            playlist_path: &str,
+            track_id: i64,
+        ) -> String;
+        fn remove_playlist_track_json(
+            core: &DesktopCore,
+            playlist_path: &str,
+            track_id: i64,
+            expected_track_path: &str,
+        ) -> String;
+        fn set_playlist_tracks_json(
+            core: &DesktopCore,
+            playlist_path: &str,
+            ids_json: &str,
+        ) -> String;
+        fn rename_playlist_json(core: &DesktopCore, playlist_path: &str, name: &str) -> String;
+        fn delete_playlist_json(core: &DesktopCore, playlist_path: &str) -> String;
+        fn playlist_entries_json(core: &DesktopCore, playlist_path: &str) -> String;
+        fn init_media_controls_json(core: &DesktopCore, hwnd: usize) -> String;
+        fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms: u64);
+        fn check_for_updates_shell_json(current_version: &str) -> String;
+        fn verify_update_signature_json(pubkey_b64: &str, message: &str, signature: &str)
+            -> String;
+        fn plugins_list_json(core: &DesktopCore) -> String;
+        fn plugins_bundled_catalog_json(core: &DesktopCore) -> String;
+        fn plugin_install_bundled_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_install_path_request(core: &DesktopCore, path: &str) -> String;
+        fn plugin_set_config_json(
+            core: &DesktopCore,
+            plugin_id: &str,
+            enabled: bool,
+            config_json: &str,
+        ) -> String;
+        fn plugin_uninstall_json(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_play_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+            title: &str,
+            artist: &str,
+            album: &str,
+            duration_ms: i64,
+            artwork_url: &str,
+        ) -> String;
+        fn cancel_plugin_play(core: &DesktopCore, request_id: u64) -> bool;
+        fn plugins_marketplace_request(core: &DesktopCore) -> String;
+        fn plugin_install_request(core: &DesktopCore, url: &str, sha256: &str) -> String;
+        fn plugin_search_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            query: &str,
+            kind: &str,
+            page: u32,
+        ) -> String;
+        fn plugin_download_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+            title: &str,
+            artist: &str,
+            album: &str,
+            duration_ms: i64,
+            artwork_url: &str,
+        ) -> String;
+        fn plugin_import_playlist_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+        ) -> String;
+        fn plugin_import_likes_request(core: &DesktopCore, plugin_id: &str) -> String;
+    }
+}
+
+fn ok_json<T: Serialize>(data: T) -> String {
+    serde_json::json!({ "ok": true, "data": data }).to_string()
+}
+
+fn err_json(error: impl std::fmt::Display) -> String {
+    serde_json::json!({ "ok": false, "error": error.to_string() }).to_string()
+}
+
+pub fn core_version() -> String {
+    ciacco_core::core_version().to_string()
+}
+
+/// Same default the CLI and `Database::open_at` use, so both shells share one profile.
+pub fn default_app_data_dir() -> String {
+    ciacco_core::db::default_app_data_dir()
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn default_playlists_dir(app_data: &str) -> String {
+    ciacco_core::db::playlists::default_playlists_dir(Path::new(app_data))
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn boot_core(
+    app_data: &str,
+    playlists: &str,
+    enable_audio: bool,
+    enable_agent_api: bool,
+    enable_sync: bool,
+) -> Result<Box<DesktopCore>, String> {
+    let app_data_trimmed = app_data.trim();
+    if app_data_trimmed.is_empty() {
+        return Err("app_data path must not be empty".to_string());
+    }
+    let app_data_path = PathBuf::from(app_data_trimmed);
+    let playlists_path = if playlists.trim().is_empty() {
+        app_data_path.join("Playlists")
+    } else {
+        PathBuf::from(playlists.trim())
+    };
+    let paths = AppPaths::from_root(app_data_path, playlists_path);
+    let config = CoreBootConfig {
+        enable_audio,
+        enable_agent_api,
+        enable_sync,
+    };
+    let events = Arc::new(BufferedEventSink::default());
+    let sink: Arc<dyn EventSink> = events.clone();
+    let inner = CiaccoCore::boot_desktop(paths, config, sink).map_err(|e| e.to_string())?;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    Ok(Box::new(DesktopCore {
+        inner,
+        events,
+        responses: Arc::new(Mutex::new(VecDeque::new())),
+        requests: AtomicU64::new(0),
+        plugin_play_cancel: Mutex::new(None),
+        http,
+        media_controls: Mutex::new(None),
+        discord: Arc::new(DiscordPresence::new()),
+    }))
+}
+
+pub fn agent_api_running(core: &DesktopCore) -> bool {
+    core.inner.agent_api_running()
+}
+
+pub fn shutdown_core(core: &mut DesktopCore) {
+    if let Some((_, cancellation)) = core
+        .plugin_play_cancel
+        .get_mut()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+    {
+        cancellation.cancel();
+    }
+    let _ = core.discord.clear();
+    *core
+        .media_controls
+        .get_mut()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    core.inner.shutdown();
+}
+
+pub fn dispatch_command_json(core: &DesktopCore, cmd_json: &str) -> String {
+    let cmd = match serde_json::from_str::<PlayerCommand>(cmd_json) {
+        Ok(cmd) => cmd,
+        Err(err) => return err_json(format!("Invalid player command JSON: {err}")),
+    };
+    match core.inner.dispatch(cmd) {
+        Ok(snapshot) => {
+            sync_media_controls(core, &snapshot);
+            ok_json(snapshot)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn player_snapshot_json(core: &DesktopCore) -> String {
+    let snapshot = core.inner.snapshot();
+    serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn player_queue_json(core: &DesktopCore) -> String {
+    let queue = core.inner.player.queue();
+    serde_json::to_string(&desktop_queue_rows(core, &queue)).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Desktop's live projection only. The source QueueItem is never edited, so
+/// the marker cannot be written by the session or playlist serializers.
+#[derive(Serialize)]
+struct DesktopQueueRow<'a> {
+    #[serde(flatten)]
+    item: &'a QueueItem,
+    #[serde(rename = "sessionOnly", skip_serializing_if = "Option::is_none")]
+    session_only: Option<bool>,
+}
+
+fn desktop_queue_rows<'a>(core: &DesktopCore, queue: &'a [QueueItem]) -> Vec<DesktopQueueRow<'a>> {
+    let sources = core.inner.plugins.session_only_sources();
+    queue
+        .iter()
+        .map(|item| DesktopQueueRow {
+            item,
+            session_only: ciacco_core::plugins::is_session_only_uri(&item.path, &sources)
+                .then_some(true),
+        })
+        .collect()
+}
+
+pub fn playback_progress_json(core: &DesktopCore) -> String {
+    match core.inner.audio.get_progress() {
+        Ok(progress) => serde_json::to_string(&progress).unwrap_or_else(|_| "{}".to_string()),
+        Err(err) => {
+            log::warn!("[DesktopFFI] Failed to read playback progress: {err}");
+            "{}".to_string()
+        }
+    }
+}
+
+pub fn visual_meters(core: &DesktopCore) -> ffi::VisualMeters {
+    match core.inner.audio.get_progress() {
+        Ok(progress) => ffi::VisualMeters {
+            playing: progress.is_playing && !progress.is_paused,
+            track_id: progress.track_id.unwrap_or(-1),
+            low: progress.level_low.max(0.0),
+            mid: progress.level_mid.max(0.0),
+            high: progress.level_high.max(0.0),
+            kick: progress.kick_impulse.max(0.0),
+            pan: progress.stereo_pan,
+        },
+        Err(err) => {
+            log::warn!("[DesktopFFI] Failed to read visual meters: {err}");
+            ffi::VisualMeters {
+                playing: false,
+                track_id: -1,
+                low: 0.0,
+                mid: 0.0,
+                high: 0.0,
+                kick: 0.0,
+                pan: 0.0,
+            }
+        }
+    }
+}
+
+pub fn patch_settings_json(core: &DesktopCore, patch_json: &str) -> String {
+    let patch: SettingsPatch = match serde_json::from_str(patch_json) {
+        Ok(patch) => patch,
+        Err(err) => return err_json(format!("Invalid settings patch JSON: {err}")),
+    };
+    match core.inner.patch_settings(patch) {
+        Ok(updated) => {
+            if !updated.enable_discord_rich_presence {
+                let _ = core.discord.clear();
+            }
+            ok_json(updated)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn replace_settings_json(core: &DesktopCore, settings_json: &str) -> String {
+    let next: AppSettings = match serde_json::from_str(settings_json) {
+        Ok(settings) => settings,
+        Err(err) => return err_json(format!("Invalid settings JSON: {err}")),
+    };
+    match core.inner.settings.replace(next) {
+        Ok(updated) => {
+            // `Player::sync_settings` applies the output device and its EQ fallback.
+            core.inner.player.sync_settings();
+            if !updated.enable_discord_rich_presence {
+                let _ = core.discord.clear();
+            }
+            ok_json(updated)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn settings_json(core: &DesktopCore) -> String {
+    let settings = core.inner.settings.get();
+    serde_json::to_string(&settings).unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn library_snapshot_json(core: &DesktopCore) -> String {
+    match core.inner.db.get_library_snapshot() {
+        Ok(snapshot) => serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string()),
+        Err(err) => {
+            log::warn!("[DesktopFFI] Failed to load library snapshot: {err}");
+            "{}".to_string()
+        }
+    }
+}
+
+pub fn library_add_folder_json(core: &DesktopCore, path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return err_json("La carpeta no puede estar vacía");
+    }
+    if !Path::new(trimmed).is_dir() {
+        return err_json(format!("La carpeta no existe: {trimmed}"));
+    }
+    match core.inner.db.add_folder(trimmed) {
+        Ok(folder) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(serde_json::json!({
+                "folder": folder,
+                "library": snapshot,
+            })),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String {
+    match core.inner.db.remove_folder(folder_id) {
+        Ok(()) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(snapshot),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn start_library_scan(core: &DesktopCore, full: bool) -> String {
+    let (job_id, token) = core.inner.jobs.create("library-scan", None, None);
+    let db = Arc::clone(&core.inner.db);
+    let indexer = Arc::clone(&core.inner.indexer);
+    let jobs = Arc::clone(&core.inner.jobs);
+    let sink = Arc::clone(&core.inner.sink);
+    let inner = Arc::clone(&core.inner);
+    let worker_job_id = job_id.clone();
+    let spawn = std::thread::Builder::new()
+        .name("ciacco-library-scan".to_string())
+        .spawn(move || {
+            if !jobs.start(&worker_job_id) {
+                return;
+            }
+            let result = indexer.scan_library_sync(&db, full, &token, |fraction, message| {
+                jobs.progress(&worker_job_id, fraction, message)
+            });
+            match result {
+                Ok(count) => {
+                    sink.emit(CoreEvent::LibraryUpdated);
+                    jobs.progress(
+                        &worker_job_id,
+                        0.95,
+                        &format!("{count} pistas indexadas o actualizadas"),
+                    );
+                    match inner.analyze_library(false) {
+                        Ok(analysis_job) => {
+                            log::info!("[DesktopFFI] Library analysis queued as {analysis_job}");
+                        }
+                        Err(err) => {
+                            log::warn!("[DesktopFFI] Failed to queue library analysis: {err}");
+                        }
+                    }
+                    jobs.complete(&worker_job_id);
+                }
+                Err(err) => {
+                    jobs.fail(&worker_job_id, &err.to_string());
+                }
+            }
+        });
+    match spawn {
+        Ok(_) => ok_json(serde_json::json!({ "jobId": job_id })),
+        Err(err) => {
+            core.inner.jobs.fail(&job_id, &err.to_string());
+            err_json(format!("No se pudo iniciar el escaneo: {err}"))
+        }
+    }
+}
+
+pub fn analyze_library_json(core: &DesktopCore, force: bool) -> String {
+    match core.inner.analyze_library(force) {
+        Ok(job_id) => ok_json(job_id),
+        Err(err) => err_json(err),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn install_mood_model(inner: &CiaccoCore) -> Result<(), String> {
+    inner.install_mood_model().map_err(|err| err.to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_mood_model(_inner: &CiaccoCore) -> Result<(), String> {
+    Err("Mood CLAP solo está disponible en Windows".to_string())
+}
+
+pub fn start_mood_install(core: &DesktopCore) -> String {
+    let request_id = core.requests.fetch_add(1, Ordering::Relaxed) + 1;
+    let inner = Arc::clone(&core.inner);
+    let responses = Arc::clone(&core.responses);
+    let (job_id, token) = core.inner.jobs.create("mood-install", None, None);
+    let worker_job_id = job_id.clone();
+    let worker_responses = Arc::clone(&responses);
+
+    let spawn = std::thread::Builder::new()
+        .name("ciacco-mood-install".to_string())
+        .spawn(move || {
+            let jobs = Arc::clone(&inner.jobs);
+            jobs.start(&worker_job_id);
+            jobs.progress(&worker_job_id, 0.03, "Descargando modelo Mood CLAP");
+            let outcome = (|| -> Result<String, String> {
+                install_mood_model(&inner)?;
+                if token.is_cancelled() {
+                    return Err("Instalación cancelada".to_string());
+                }
+                jobs.progress(&worker_job_id, 0.95, "Modelo listo; análisis en cola");
+                inner.analyze_library(true).map_err(|err| err.to_string())
+            })();
+
+            let response = match outcome {
+                Ok(analysis_job_id) => {
+                    jobs.complete(&worker_job_id);
+                    AsyncResponse {
+                        id: request_id,
+                        kind: "moodInstall".to_string(),
+                        data: Some(serde_json::json!({
+                            "analysisJobId": analysis_job_id,
+                        })),
+                        error: None,
+                    }
+                }
+                Err(error) => {
+                    if token.is_cancelled() {
+                        jobs.cancel(&worker_job_id);
+                    } else {
+                        jobs.fail(&worker_job_id, &error);
+                    }
+                    AsyncResponse {
+                        id: request_id,
+                        kind: "moodInstall".to_string(),
+                        data: None,
+                        error: Some(error),
+                    }
+                }
+            };
+            if let Ok(mut guard) = worker_responses.lock() {
+                guard.push_back(response);
+            }
+        });
+
+    match spawn {
+        Ok(_) => request_started(request_id, "moodInstall"),
+        Err(err) => {
+            core.inner.jobs.fail(&job_id, &err.to_string());
+            err_json(format!("No se pudo iniciar la instalación de Mood: {err}"))
+        }
+    }
+}
+
+pub fn set_track_rating_json(core: &DesktopCore, track_id: i64, rating: i32) -> String {
+    match core.inner.db.set_track_rating(track_id, rating) {
+        Ok(()) => track_json_after_update(core, track_id),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn set_track_love_json(core: &DesktopCore, track_id: i64, love: i32) -> String {
+    match core.inner.db.set_track_love(track_id, love) {
+        Ok(()) => track_json_after_update(core, track_id),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn track_eq_override_json(core: &DesktopCore, track_id: i64) -> String {
+    let hash = match core.inner.db.get_audio_hash(track_id) {
+        Ok(Some(hash)) => hash,
+        Ok(None) => {
+            return ok_json(serde_json::json!({ "audioHash": null, "eq": null }));
+        }
+        Err(err) => return err_json(err),
+    };
+    match core.inner.db.get_track_eq_override(&hash) {
+        Ok(eq) => ok_json(serde_json::json!({ "audioHash": hash, "eq": eq })),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn save_track_eq_override_json(core: &DesktopCore, track_id: i64, eq_json: &str) -> String {
+    let mut eq = match serde_json::from_str::<EqSettings>(eq_json) {
+        Ok(eq) => eq,
+        Err(err) => return err_json(format!("Invalid EQ settings: {err}")),
+    };
+    ciacco_core::audio::eq::normalize_eq_settings(&mut eq);
+    let hash = match core.inner.db.get_audio_hash(track_id) {
+        Ok(Some(hash)) => hash,
+        Ok(None) => return err_json("La pista no tiene hash de audio"),
+        Err(err) => return err_json(err),
+    };
+    match core.inner.db.save_track_eq_override(&hash, &eq) {
+        Ok(()) => {
+            core.inner.player.sync_settings();
+            ok_json(true)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn delete_track_eq_override_json(core: &DesktopCore, track_id: i64) -> String {
+    let hash = match core.inner.db.get_audio_hash(track_id) {
+        Ok(Some(hash)) => hash,
+        Ok(None) => return ok_json(true),
+        Err(err) => return err_json(err),
+    };
+    match core.inner.db.delete_track_eq_override(&hash) {
+        Ok(()) => {
+            core.inner.player.sync_settings();
+            ok_json(true)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+fn track_json_after_update(core: &DesktopCore, track_id: i64) -> String {
+    core.inner.sink.emit(CoreEvent::LibraryUpdated);
+    match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => ok_json(track),
+        Ok(None) => err_json("La pista ya no existe"),
+        Err(err) => err_json(err),
+    }
+}
+
+fn ids_from_json(ids_json: &str) -> Result<Vec<i64>, String> {
+    serde_json::from_str::<Vec<i64>>(ids_json)
+        .map_err(|err| format!("Invalid track id list: {err}"))
+}
+
+fn tracks_for_ids(core: &DesktopCore, ids: &[i64]) -> Vec<Track> {
+    ids.iter()
+        .filter_map(|id| core.inner.db.get_track_by_id(*id).ok().flatten())
+        .collect()
+}
+
+pub fn play_tracks_json(core: &DesktopCore, ids_json: &str, start_index: usize) -> String {
+    let ids = match ids_from_json(ids_json) {
+        Ok(ids) => ids,
+        Err(err) => return err_json(err),
+    };
+    if start_index >= ids.len() {
+        return err_json("La posición seleccionada no existe");
+    }
+    let mut tracks = Vec::with_capacity(ids.len());
+    let mut resolved_index = None;
+    for (index, id) in ids.into_iter().enumerate() {
+        match core.inner.db.get_track_by_id(id) {
+            Ok(Some(track)) => {
+                if index == start_index {
+                    resolved_index = Some(tracks.len());
+                }
+                tracks.push(track);
+            }
+            Ok(None) if index == start_index => {
+                return err_json("La pista seleccionada ya no existe")
+            }
+            Ok(None) => {}
+            Err(err) => return err_json(err),
+        }
+    }
+    let Some(resolved_index) = resolved_index else {
+        return err_json("La pista seleccionada ya no existe");
+    };
+    match core.inner.player.play_queue(tracks, resolved_index) {
+        Ok(snapshot) => ok_json(snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn enqueue_tracks_json(core: &DesktopCore, ids_json: &str) -> String {
+    let ids = match ids_from_json(ids_json) {
+        Ok(ids) => ids,
+        Err(err) => return err_json(err),
+    };
+    let tracks = tracks_for_ids(core, &ids);
+    if tracks.is_empty() {
+        return err_json("No hay pistas que añadir a la cola");
+    }
+    match core.inner.player.enqueue(tracks) {
+        Ok(snapshot) => ok_json(snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+fn queue_payload(core: &DesktopCore, snapshot: PlayerSnapshot) -> String {
+    let queue = core.inner.player.queue();
+    queue_payload_with_rows(core, snapshot, &queue)
+}
+
+fn queue_payload_with_rows(
+    core: &DesktopCore,
+    snapshot: PlayerSnapshot,
+    queue: &[QueueItem],
+) -> String {
+    ok_json(serde_json::json!({
+        "snapshot": snapshot,
+        "queue": desktop_queue_rows(core, queue),
+    }))
+}
+
+pub fn queue_play_index_json(core: &DesktopCore, index: usize) -> String {
+    match core.inner.player.play_queue_index(index) {
+        Ok(snapshot) => {
+            sync_media_controls(core, &snapshot);
+            queue_payload(core, snapshot)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn queue_remove_json(core: &DesktopCore, index: usize) -> String {
+    match core.inner.player.remove_from_queue(index) {
+        Ok(snapshot) => queue_payload(core, snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn queue_move_json(core: &DesktopCore, from: usize, to: usize) -> String {
+    match core.inner.player.move_in_queue(from, to) {
+        Ok(snapshot) => queue_payload(core, snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn queue_clear_json(core: &DesktopCore) -> String {
+    match core.inner.player.clear_queue() {
+        Ok(snapshot) => queue_payload(core, snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn queue_clear_except_current_json(core: &DesktopCore) -> String {
+    match core.inner.player.clear_queue_except_current() {
+        Ok((snapshot, queue)) => queue_payload_with_rows(core, snapshot, &queue),
+        Err(ciacco_core::CoreError::Conflict(message)) => err_json(message),
+        Err(err) => err_json(err),
+    }
+}
+
+fn track_for_path(core: &DesktopCore, path: &str) -> Result<Track, String> {
+    if path.trim().is_empty() {
+        return Err("Ruta de archivo vacía".to_string());
+    }
+    if let Ok(Some(track)) = core.inner.db.get_track_by_path(path) {
+        return Ok(track);
+    }
+    let file_path = Path::new(path);
+    if !file_path.is_file() {
+        return Err(format!("Archivo no encontrado: {path}"));
+    }
+    let file_name = file_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let title = file_path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&file_name)
+        .to_string();
+    Ok(Track {
+        path: path.to_string(),
+        file_name,
+        title,
+        ..Track::default()
+    })
+}
+
+pub fn play_path_json(core: &DesktopCore, path: &str) -> String {
+    core.inner.db.allow_opened_path(path);
+    let track = match track_for_path(core, path) {
+        Ok(track) => track,
+        Err(err) => return err_json(err),
+    };
+    match core.inner.player.play_queue(vec![track], 0) {
+        Ok(snapshot) => queue_payload(core, snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn open_paths_json(core: &DesktopCore, paths_json: &str) -> String {
+    let paths = match serde_json::from_str::<Vec<String>>(paths_json) {
+        Ok(paths) => paths,
+        Err(err) => return err_json(format!("Invalid path list: {err}")),
+    };
+    let mut tracks = Vec::new();
+    for path in paths {
+        core.inner.db.allow_opened_path(&path);
+        match track_for_path(core, &path) {
+            Ok(track) => tracks.push(track),
+            Err(err) => log::warn!("[DesktopFFI] Skipping opened file: {err}"),
+        }
+    }
+    let Some(first) = tracks.first().cloned() else {
+        return err_json("No se pudo abrir ningún archivo de audio");
+    };
+    let rest: Vec<Track> = tracks.into_iter().skip(1).collect();
+    match core.inner.player.play_queue(vec![first], 0) {
+        Ok(_) => {
+            if !rest.is_empty() {
+                let _ = core.inner.player.enqueue(rest);
+            }
+            let snapshot = core.inner.snapshot();
+            queue_payload(core, snapshot)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn poll_events_json(core: &DesktopCore) -> String {
+    let drained = core.events.drain();
+    let mut updated_tracks = HashSet::new();
+    let values: Vec<serde_json::Value> = drained
+        .into_iter()
+        .filter_map(|event| match event {
+            CoreEvent::TrackStatisticsChanged { track_id } => updated_tracks
+                .insert(track_id)
+                .then(|| track_statistics_event(core, track_id))
+                .flatten(),
+            other => serialize_core_event(other),
+        })
+        .collect();
+    serde_json::to_string(&values).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn track_statistics_event(core: &DesktopCore, track_id: i64) -> Option<serde_json::Value> {
+    // Read the latest row once per poll, not the state at the time of the
+    // event. The track may have played again or been removed in the meantime.
+    let track = match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => track,
+        Ok(None) => return None,
+        Err(err) => {
+            log::warn!("[DesktopFFI] Failed to read statistics for track {track_id}: {err}");
+            return None;
+        }
+    };
+    Some(serde_json::json!({
+        "event": "track_statistics_changed",
+        "track": {
+            "id": track.id,
+            "path": track.path,
+            "playCount": track.play_count,
+            "skipCount": track.skip_count,
+            "dateLastPlayed": track.date_last_played,
+        },
+    }))
+}
+
+fn serialize_core_event(event: CoreEvent) -> Option<serde_json::Value> {
+    match event {
+        // CoreEvent uses #[serde(tag = "event")], so serde cannot flatten a bare String newtype.
+        CoreEvent::MediaControlAction(action) => Some(serde_json::json!({
+            "event": "media_control_action",
+            "action": action,
+        })),
+        other => match serde_json::to_value(other) {
+            Ok(val) => Some(val),
+            Err(err) => {
+                log::warn!("[DesktopFFI] Failed to serialize CoreEvent: {err}");
+                None
+            }
+        },
+    }
+}
+
+pub fn poll_responses_json(core: &DesktopCore) -> String {
+    let drained = {
+        let mut guard = core.responses.lock().unwrap_or_else(|p| p.into_inner());
+        guard.drain(..).collect::<Vec<_>>()
+    };
+    {
+        let mut pending = core
+            .plugin_play_cancel
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if pending
+            .as_ref()
+            .is_some_and(|(id, _)| drained.iter().any(|reply| reply.id == *id))
+        {
+            pending.take();
+        }
+    }
+    if drained
+        .iter()
+        .any(|reply| reply.kind == "plugin_play" && reply.error.is_none())
+    {
+        // Update Windows media metadata on the UI thread from the current
+        // snapshot, not from a delayed result that may now be stale.
+        sync_media_controls(core, &core.inner.snapshot());
+    }
+    serde_json::to_string(&drained).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn jobs_json(core: &DesktopCore) -> String {
+    serde_json::to_string(&core.inner.jobs.list()).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn cancel_job_json(core: &DesktopCore, job_id: &str) -> String {
+    let cancelled = core.inner.jobs.cancel(job_id);
+    #[cfg(target_os = "windows")]
+    if cancelled
+        && core
+            .inner
+            .jobs
+            .get(job_id)
+            .is_some_and(|job| job.kind == "align-library")
+    {
+        ciacco_core::integrations::local_align::request_cancel();
+    }
+    ok_json(serde_json::json!({
+        "cancelled": cancelled,
+    }))
+}
+
+#[cfg(target_os = "windows")]
+fn parse_local_sync_plan(
+    plan: &str,
+    fallback: ciacco_core::models::LocalSyncPlan,
+) -> Result<ciacco_core::models::LocalSyncPlan, String> {
+    use ciacco_core::models::LocalSyncPlan;
+    match plan.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(fallback),
+        "lite" => Ok(LocalSyncPlan::Lite),
+        "basic" => Ok(LocalSyncPlan::Basic),
+        "medium" => Ok(LocalSyncPlan::Medium),
+        "auto" => Ok(LocalSyncPlan::Auto),
+        other => Err(format!("Plan de alineado desconocido: {other}")),
+    }
+}
+
+pub fn local_align_status_json(core: &DesktopCore, plan: &str) -> String {
+    let settings = core.inner.settings.get();
+    #[cfg(target_os = "windows")]
+    {
+        let plan = match parse_local_sync_plan(plan, settings.local_sync_plan) {
+            Ok(plan) => plan,
+            Err(err) => return err_json(err),
+        };
+        ok_json(ciacco_core::integrations::local_align::status(
+            &core.inner.paths.app_data,
+            plan,
+            &settings.whisper_model_id,
+        ))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (core, plan, settings);
+        ok_json(ciacco_core::models::LocalAlignStatus {
+            supported: false,
+            state: "unavailable".to_string(),
+            ..Default::default()
+        })
+    }
+}
+
+pub fn local_align_prepare_request(core: &DesktopCore, plan: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let settings = core.inner.settings.get();
+        let plan = match parse_local_sync_plan(plan, settings.local_sync_plan) {
+            Ok(plan) => plan,
+            Err(err) => return err_json(err),
+        };
+        let app_data = core.inner.paths.app_data.clone();
+        let selected = settings.whisper_model_id.clone();
+        let result = spawn_async(core, "localAlignPrepare", async move {
+            let status =
+                ciacco_core::integrations::local_align::prepare_runtime(&app_data, plan, &selected)
+                    .await?;
+            serde_json::to_value(status).map_err(|err| err.to_string())
+        });
+        match result {
+            Ok(id) => request_started(id, "localAlignPrepare"),
+            Err(err) => err_json(err),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (core, plan);
+        err_json("El motor de letras local solo está disponible en Windows por ahora")
+    }
+}
+
+pub fn local_align_cancel_download(core: &DesktopCore) -> bool {
+    let _ = core;
+    #[cfg(target_os = "windows")]
+    {
+        ciacco_core::integrations::local_align::request_cancel();
+        true
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+pub fn local_align_remove_request(core: &DesktopCore) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let app_data = core.inner.paths.app_data.clone();
+        let result = spawn_async(core, "localAlignRemove", async move {
+            let status = ciacco_core::integrations::local_align::remove_runtime(&app_data).await?;
+            serde_json::to_value(status).map_err(|err| err.to_string())
+        });
+        match result {
+            Ok(id) => request_started(id, "localAlignRemove"),
+            Err(err) => err_json(err),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = core;
+        err_json("El motor de letras local solo está disponible en Windows por ahora")
+    }
+}
+
+pub fn start_local_align_library_json(core: &DesktopCore) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let tracks = match core.inner.db.get_tracks(None) {
+            Ok(tracks) => tracks,
+            Err(err) => return err_json(err),
+        };
+        if tracks.is_empty() {
+            return err_json("La biblioteca todavía no tiene canciones");
+        }
+        let (job_id, token) = core.inner.jobs.create("align-library", None, None);
+        let worker_job_id = job_id.clone();
+        let inner = Arc::clone(&core.inner);
+        let spawn = std::thread::Builder::new()
+            .name("ciacco-align-library".to_string())
+            .spawn(move || {
+                let jobs = Arc::clone(&inner.jobs);
+                jobs.start(&worker_job_id);
+                let settings = inner.settings.get();
+                let plan = settings.local_sync_plan;
+                let total = tracks.len().max(1);
+                let mut done = 0usize;
+                let mut created = 0usize;
+                let mut skipped = 0usize;
+                let mut failed = 0usize;
+                let outcome: Result<(), String> = (|| {
+                    let runtime = inner.ensure_runtime().map_err(|err| err.to_string())?;
+                    runtime.block_on(async {
+                        for track in tracks {
+                            if token.is_cancelled() {
+                                break;
+                            }
+                            let title = if track.title.trim().is_empty() {
+                                track.path.clone()
+                            } else {
+                                track.title.clone()
+                            };
+                            let reference = match inner
+                                .integrations
+                                .get_lyrics(
+                                    &track,
+                                    Some(inner.db.as_ref()),
+                                    settings.download_lyrics_online,
+                                    false,
+                                    false,
+                                )
+                                .await
+                            {
+                                Ok(lyrics) => Some(lyrics),
+                                Err(err) => {
+                                    log::warn!(
+                                        "[Lyrics] Library alignment could not load a reference: {err}"
+                                    );
+                                    None
+                                }
+                            };
+                            match reference {
+                                None => failed += 1,
+                                Some(reference)
+                                    if reference.has_word_timing
+                                        || (reference.text.trim().is_empty()
+                                            && plan == ciacco_core::models::LocalSyncPlan::Lite) =>
+                                {
+                                    skipped += 1;
+                                }
+                                Some(reference) => {
+                                    match ciacco_core::integrations::align_track_local(
+                                        &inner.paths.app_data,
+                                        inner.db.as_ref(),
+                                        track,
+                                        reference.text,
+                                        reference.lines,
+                                        settings.save_lyrics_to_lrc,
+                                        plan,
+                                        settings.local_lyrics_repair,
+                                        &settings.whisper_model_id,
+                                    )
+                                    .await
+                                    {
+                                        Ok(result) => {
+                                            if result.created_lyrics {
+                                                created += 1;
+                                            }
+                                        }
+                                        Err(err) => {
+                                            log::warn!(
+                                                "[Lyrics] Library alignment failed for {title}: {err}"
+                                            );
+                                            failed += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            done += 1;
+                            if token.is_cancelled() {
+                                break;
+                            }
+                            jobs.progress(
+                                &worker_job_id,
+                                done as f32 / total as f32,
+                                &format!("{done}/{total} · {title}"),
+                            );
+                        }
+                    });
+                    Ok(())
+                })();
+                if token.is_cancelled() {
+                    return;
+                }
+                match outcome {
+                    Ok(()) => {
+                        jobs.progress(
+                            &worker_job_id,
+                            1.0,
+                            &format!(
+                                "Análisis terminado: {done}/{total} · {created} creadas · {skipped} omitidas · {failed} fallos"
+                            ),
+                        );
+                        jobs.complete(&worker_job_id);
+                    }
+                    Err(err) => {
+                        jobs.fail(&worker_job_id, &err);
+                    }
+                }
+            });
+        match spawn {
+            Ok(_) => ok_json(serde_json::json!({ "jobId": job_id })),
+            Err(err) => {
+                core.inner.jobs.fail(&job_id, &err.to_string());
+                err_json(format!("No se pudo iniciar el análisis de letras: {err}"))
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = core;
+        err_json("El motor de letras local solo está disponible en Windows por ahora")
+    }
+}
+
+pub fn output_devices_json() -> String {
+    serde_json::to_string(&ciacco_core::audio::list_output_devices())
+        .unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String {
+    match core.inner.integrations.extract_accent_palette(artwork_path) {
+        Ok(Some(palette)) => ok_json(palette),
+        Ok(None) => ok_json(serde_json::Value::Null),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn similar_tracks_json(core: &DesktopCore, track_id: i64, limit: usize) -> String {
+    match core
+        .inner
+        .db
+        .find_similar_tracks(track_id, limit.clamp(1, 50))
+    {
+        Ok(items) => ok_json(items),
+        Err(err) => err_json(err),
+    }
+}
+
+fn spawn_async<F>(core: &DesktopCore, kind: &'static str, future: F) -> Result<u64, String>
+where
+    F: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+{
+    let id = core.requests.fetch_add(1, Ordering::Relaxed) + 1;
+    let responses = Arc::clone(&core.responses);
+    let runtime = core.inner.ensure_runtime().map_err(|err| err.to_string())?;
+    runtime.spawn(async move {
+        let response = match future.await {
+            Ok(data) => AsyncResponse {
+                id,
+                kind: kind.to_string(),
+                data: Some(data),
+                error: None,
+            },
+            Err(error) => AsyncResponse {
+                id,
+                kind: kind.to_string(),
+                data: None,
+                error: Some(error),
+            },
+        };
+        if let Ok(mut guard) = responses.lock() {
+            guard.push_back(response);
+        }
+    });
+    Ok(id)
+}
+
+fn request_started(id: u64, kind: &str) -> String {
+    ok_json(serde_json::json!({
+        "requestId": id,
+        "kind": kind,
+    }))
+}
+
+pub fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String {
+    let track = match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => track,
+        Ok(None) => return err_json("La pista no existe"),
+        Err(err) => return err_json(err),
+    };
+    let settings = core.inner.settings.get();
+    let integrations = Arc::clone(&core.inner.integrations);
+    let db = Arc::clone(&core.inner.db);
+    let result = spawn_async(core, "lyrics", async move {
+        let lyrics = integrations
+            .get_lyrics(
+                &track,
+                Some(&db),
+                settings.download_lyrics_online,
+                settings.save_lyrics_to_lrc,
+                force,
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(lyrics).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "lyrics"),
+        Err(err) => err_json(err),
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DesktopAlignmentOptions {
+    reference: Option<ciacco_core::models::LyricsResult>,
+    repair_timing: bool,
+    regenerate: bool,
+}
+
+async fn complete_desktop_alignment<F, Fut>(
+    reference: Option<ciacco_core::models::LyricsResult>,
+    plan: ciacco_core::models::LocalSyncPlan,
+    allow_online: bool,
+    repair_timing: bool,
+    regenerate: bool,
+    align: F,
+) -> Result<serde_json::Value, String>
+where
+    F: FnOnce(String, Vec<ciacco_core::models::LyricsLine>) -> Fut,
+    Fut: std::future::Future<Output = Result<ciacco_core::models::LyricsResult, String>>,
+{
+    use ciacco_core::models::LocalSyncPlan;
+
+    let reference = if regenerate {
+        None
+    } else {
+        reference.filter(|lyrics| !lyrics.text.trim().is_empty())
+    };
+    let aligned = match reference {
+        Some(lyrics) if lyrics.has_word_timing && !repair_timing => lyrics,
+        Some(lyrics) => {
+            let lines = if repair_timing {
+                Vec::new()
+            } else {
+                lyrics.lines
+            };
+            // Plain lyrics are valid input. The aligner gives them timestamps.
+            align(lyrics.text, lines).await?
+        }
+        None if plan == LocalSyncPlan::Lite => {
+            let hint = if allow_online || regenerate {
+                "Lite necesita una letra de referencia. Elige Turbo, Studio o Smart para crearla desde el audio."
+            } else {
+                "Lite necesita una letra de referencia. Añade un .lrc, activa la búsqueda de letras o elige Turbo, Studio o Smart."
+            };
+            return Err(hint.into());
+        }
+        // Turbo, Studio and Smart can transcribe a track without a reference.
+        None => align(String::new(), Vec::new()).await?,
+    };
+    if !aligned.is_synced || aligned.lines.is_empty() {
+        return Err("El motor local no devolvió una letra sincronizada.".into());
+    }
+    serde_json::to_value(aligned).map_err(|err| err.to_string())
+}
+
+pub fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &str) -> String {
+    if options_json.len() > MAX_LRC_BYTES * 4 {
+        return err_json("La letra de referencia supera el tamaño máximo");
+    }
+    let mut options: DesktopAlignmentOptions = match serde_json::from_str(options_json) {
+        Ok(options) => options,
+        Err(_) => return err_json("No se pudo leer la referencia de la letra"),
+    };
+    let track = match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => track,
+        Ok(None) => return err_json("La pista no existe en la biblioteca local"),
+        Err(err) => return err_json(err),
+    };
+    let settings = core.inner.settings.get();
+    let integrations = Arc::clone(&core.inner.integrations);
+    let db = Arc::clone(&core.inner.db);
+    let app_data = core.inner.paths.app_data.clone();
+    let result = spawn_async(core, "align", async move {
+        let reference = if options.regenerate {
+            None
+        } else if options
+            .reference
+            .as_ref()
+            .is_some_and(|lyrics| !lyrics.text.trim().is_empty())
+        {
+            options.reference.take()
+        } else {
+            // Use the same source policy as the normal lyrics request, but
+            // leave persistence to the aligned output.
+            match integrations
+                .get_lyrics(
+                    &track,
+                    Some(&db),
+                    settings.download_lyrics_online,
+                    false,
+                    false,
+                )
+                .await
+            {
+                Ok(lyrics) => Some(lyrics),
+                Err(err) => {
+                    log::warn!("[Lyrics] Could not load the alignment reference: {err}");
+                    None
+                }
+            }
+        };
+        let plan = settings.local_sync_plan;
+        complete_desktop_alignment(
+            reference,
+            plan,
+            settings.download_lyrics_online,
+            options.repair_timing,
+            options.regenerate,
+            |text, lines| async move {
+                ciacco_core::integrations::align_track_local(
+                    &app_data,
+                    &db,
+                    track,
+                    text,
+                    lines,
+                    settings.save_lyrics_to_lrc,
+                    plan,
+                    settings.local_lyrics_repair,
+                    &settings.whisper_model_id,
+                )
+                .await
+            },
+        )
+        .await
+    });
+    match result {
+        Ok(id) => request_started(id, "align"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn save_lyrics_json(
+    core: &DesktopCore,
+    track_id: i64,
+    lrc: &str,
+    save_sidecar: bool,
+) -> String {
+    if lrc.len() > MAX_LRC_BYTES {
+        return err_json("La letra supera el tamaño máximo");
+    }
+    let track = match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => track,
+        Ok(None) => return err_json("La pista no existe"),
+        Err(err) => return err_json(err),
+    };
+    let audio_hash = match core
+        .inner
+        .db
+        .get_audio_hash(track_id)
+        .ok()
+        .flatten()
+        .filter(|hash| !hash.is_empty())
+    {
+        Some(hash) => hash,
+        None => {
+            let computed =
+                ciacco_core::sync::manifest::compute_partial_sha256(Path::new(&track.path))
+                    .map_err(err_json);
+            match computed {
+                Ok(hash) => {
+                    let _ = core.inner.db.set_audio_hash(track_id, &hash);
+                    hash
+                }
+                Err(envelope) => return envelope,
+            }
+        }
+    };
+    let store_in_app = || {
+        core.inner
+            .db
+            .save_app_lyrics(&audio_hash, &track.path, lrc, "manual")
+            .map_err(|err| err.to_string())
+    };
+    let saved_path = save_sidecar
+        .then(|| ciacco_core::integrations::lyrics::lrc_path_for_track(&track.path))
+        .flatten();
+    let result = match &saved_path {
+        Some(path) => studio_sidecar::save(Path::new(&track.path), path, lrc, store_in_app),
+        None => store_in_app(),
+    };
+    if let Err(error) = result {
+        return err_json(error);
+    }
+    let _ = core.inner.db.set_has_lyrics(track_id, true);
+    let saved_path = saved_path.map(|path| path.to_string_lossy().into_owned());
+    core.inner.sink.emit(CoreEvent::LibraryUpdated);
+    ok_json(serde_json::json!({
+        "audioHash": audio_hash,
+        "savedPath": saved_path,
+    }))
+}
+
+pub fn artist_info_request(core: &DesktopCore, artist: &str, refresh_days: i32) -> String {
+    let name = artist.trim().to_string();
+    if name.is_empty() {
+        return err_json("El artista no puede estar vacío");
+    }
+    let integrations = Arc::clone(&core.inner.integrations);
+    let result = spawn_async(core, "artistInfo", async move {
+        let refresh = if refresh_days < 0 {
+            None
+        } else {
+            Some(refresh_days as u32)
+        };
+        let info = integrations
+            .get_artist_info(&name, refresh)
+            .await
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "artistInfo"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn autoeq_search_request(core: &DesktopCore, query: &str) -> String {
+    let query = query.trim().to_string();
+    let integrations = Arc::clone(&core.inner.integrations);
+    let result = spawn_async(core, "autoeqSearch", async move {
+        let models = integrations
+            .search_autoeq_models(&query)
+            .await
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(models).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "autoeqSearch"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn autoeq_profile_request(core: &DesktopCore, model_path: &str) -> String {
+    let model_path = model_path.trim().to_string();
+    if model_path.is_empty() {
+        return err_json("El perfil AutoEQ no puede estar vacío");
+    }
+    let integrations = Arc::clone(&core.inner.integrations);
+    let result = spawn_async(core, "autoeqProfile", async move {
+        let profile = integrations
+            .get_autoeq_profile(&model_path)
+            .await
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(profile).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "autoeqProfile"),
+        Err(err) => err_json(err),
+    }
+}
+
+/// Parse an import preview. The caller supplies UTF-8 text and a file name
+/// without a path; this does not open a file, use a Core, or apply a profile.
+pub fn autoeq_import_profile_text_json(name: &str, text: &str) -> String {
+    // Count the original bytes, including an optional UTF-8 BOM.
+    if text.len() > MAX_AUTOEQ_IMPORT_BYTES {
+        return err_json("El perfil AutoEQ supera los 64 KiB.");
+    }
+    if name.len() > MAX_AUTOEQ_IMPORT_NAME_BYTES
+        || matches!(name.trim(), "" | "." | "..")
+        || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+    {
+        return err_json("Usa un nombre de archivo válido, sin ruta y de hasta 255 bytes.");
+    }
+    let invalid = "El texto no contiene un perfil AutoEQ válido.";
+    if text.as_bytes().contains(&0) {
+        return err_json(invalid);
+    }
+    let source = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Ok(profile) = ciacco_core::integrations::autoeq::import_profile_text(source, name) else {
+        return err_json(invalid);
+    };
+    // JSON would otherwise turn some non-finite parsed values into null.
+    if !profile.preamp_db.is_finite()
+        || profile.filters.iter().any(|filter| {
+            !filter.frequency.is_finite() || !filter.gain_db.is_finite() || !filter.q.is_finite()
+        })
+    {
+        return err_json(invalid);
+    }
+    ok_json(serde_json::json!({ "profile": profile }))
+}
+
+pub fn start_sync_server_json(core: &DesktopCore) -> String {
+    match core.inner.start_sync_server() {
+        Ok(info) => ok_json(info),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn stop_sync_server_json(core: &DesktopCore) -> String {
+    core.inner.stop_sync_server();
+    ok_json(serde_json::Value::Null)
+}
+
+pub fn sync_status_json(core: &DesktopCore) -> String {
+    let status = core
+        .inner
+        .block_on(core.inner.sync.server_status())
+        .unwrap_or_default();
+    serde_json::to_string(&status).unwrap_or_else(|_| "{}".to_string())
+}
+
+// Playlist writes must be all-or-nothing. In particular, a stale ID is not
+// permission to replace a non-empty playlist with the surviving subset.
+fn playlist_track_path(core: &DesktopCore, id: i64) -> Result<String, String> {
+    core.inner
+        .db
+        .get_track_by_id(id)
+        .map_err(|err| err.to_string())?
+        .map(|track| track.path)
+        .ok_or_else(|| format!("La pista {id} ya no existe en la biblioteca"))
+}
+
+fn playlist_paths(core: &DesktopCore, ids_json: &str) -> Result<Vec<String>, String> {
+    ids_from_json(ids_json)?
+        .into_iter()
+        .map(|id| playlist_track_path(core, id))
+        .collect()
+}
+
+pub fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> String {
+    let paths = match playlist_paths(core, ids_json) {
+        Ok(paths) => paths,
+        Err(err) => return err_json(err),
+    };
+    create_playlist_from_paths(core, name, &paths)
+}
+
+pub fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String {
+    // Clone the queue under the Player's state lock once; then let edits and
+    // playback continue while we save the displayed order under the DB lock.
+    let paths: Vec<_> = core
+        .inner
+        .player
+        .queue()
+        .into_iter()
+        .map(|row| row.path)
+        .filter(|path| !path.is_empty())
+        .collect();
+    if paths.is_empty() {
+        return err_json("No hay canciones en la cola para guardar.");
+    }
+    let session_only = core.inner.plugins.session_only_sources();
+    if paths
+        .iter()
+        .any(|path| ciacco_core::plugins::is_session_only_uri(path, &session_only))
+    {
+        return err_json("La cola incluye pistas de una fuente que solo funciona durante la sesión. No se guardó ninguna pista.");
+    }
+    if paths.iter().any(|path| {
+        path.as_str() != path.trim() || path.starts_with('#') || path.contains(['\n', '\r', '\0'])
+    }) {
+        return err_json("La cola contiene una ruta que no se puede guardar en una lista M3U.");
+    }
+    // The managed writer deduplicates exact paths in first-occurrence order.
+    // No TrackID lookup: local unindexed tracks and durable plugin URIs stay in the list.
+    create_playlist_from_paths(core, name, &paths)
+}
+
+fn create_playlist_from_paths(core: &DesktopCore, name: &str, paths: &[String]) -> String {
+    match core.inner.db.create_custom_playlist(name, paths, None) {
+        Ok(playlist) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(serde_json::json!({
+                "playlist": playlist,
+                "library": snapshot,
+            })),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn add_playlist_track_json(core: &DesktopCore, playlist_path: &str, track_id: i64) -> String {
+    let path = match playlist_track_path(core, track_id) {
+        Ok(path) => path,
+        Err(err) => return err_json(err),
+    };
+    match core
+        .inner
+        .db
+        .add_custom_playlist_track(playlist_path, &path)
+    {
+        Ok(added) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(serde_json::json!({
+                "added": added,
+                "library": snapshot,
+            })),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn remove_playlist_track_json(
+    core: &DesktopCore,
+    playlist_path: &str,
+    track_id: i64,
+    expected_track_path: &str,
+) -> String {
+    let path = match playlist_track_path(core, track_id) {
+        Ok(path) => path,
+        Err(err) => return err_json(err),
+    };
+    // The row might come from an old snapshot. IDs can be reused after a
+    // library rescan; the current row must still have the path the user saw.
+    if path != expected_track_path {
+        return err_json("La pista cambió. Vuelve a abrir la lista antes de quitarla.");
+    }
+    match core
+        .inner
+        .db
+        .remove_custom_playlist_track(playlist_path, &path)
+    {
+        Ok(removed) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(serde_json::json!({
+                "removed": removed,
+                "library": snapshot,
+            })),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn set_playlist_tracks_json(core: &DesktopCore, playlist_path: &str, ids_json: &str) -> String {
+    let paths = match playlist_paths(core, ids_json) {
+        Ok(paths) => paths,
+        Err(err) => return err_json(err),
+    };
+    match core
+        .inner
+        .db
+        .set_custom_playlist_tracks(playlist_path, &paths)
+    {
+        Ok(()) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(snapshot),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn rename_playlist_json(core: &DesktopCore, playlist_path: &str, name: &str) -> String {
+    match core.inner.db.rename_custom_playlist(playlist_path, name) {
+        Ok(playlist) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(serde_json::json!({
+                "playlist": playlist,
+                "library": snapshot,
+            })),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn delete_playlist_json(core: &DesktopCore, playlist_path: &str) -> String {
+    match core.inner.db.delete_custom_playlist(playlist_path) {
+        Ok(()) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(snapshot),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn playlist_entries_json(core: &DesktopCore, playlist_path: &str) -> String {
+    match core.inner.db.get_playlist_entries(playlist_path) {
+        Ok(paths) => {
+            let mut tracks = Vec::with_capacity(paths.len());
+            for path in &paths {
+                match core.inner.db.get_track_by_path(path) {
+                    Ok(Some(track)) => tracks.push(track),
+                    Ok(None) => {}
+                    Err(err) => return err_json(err),
+                }
+            }
+            ok_json(serde_json::json!({
+                "paths": paths,
+                "tracks": tracks,
+            }))
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn init_media_controls_json(core: &DesktopCore, hwnd: usize) -> String {
+    let already_active = core
+        .media_controls
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .is_some_and(OsMediaControls::is_active);
+    if already_active {
+        return ok_json(serde_json::Value::Null);
+    }
+
+    let hwnd_opt = (hwnd != 0).then_some(hwnd);
+    let mc = OsMediaControls::try_new_with_hwnd(
+        Arc::clone(&core.inner.player),
+        Arc::clone(&core.inner.sink),
+        hwnd_opt,
+    );
+    {
+        let mut guard = core
+            .media_controls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = Some(mc);
+    }
+    let snapshot = core.inner.snapshot();
+    sync_media_controls(core, &snapshot);
+    ok_json(serde_json::Value::Null)
+}
+
+pub fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms: u64) {
+    let settings = core.inner.settings.get();
+    if !settings.enable_discord_rich_presence {
+        let _ = core.discord.clear();
+        return;
+    }
+    let snap = core.inner.snapshot();
+    let track = snap
+        .track_id
+        .and_then(|id| core.inner.db.get_track_by_id(id).ok().flatten());
+    if track.is_none() && !settings.discord_idle_presence {
+        let _ = core.discord.clear();
+        return;
+    }
+    let rt = match core.inner.ensure_runtime() {
+        Ok(rt) => rt,
+        Err(err) => {
+            log::warn!("[Discord] Core runtime unavailable: {err}");
+            return;
+        }
+    };
+    let discord = Arc::clone(&core.discord);
+    let http = core.http.clone();
+    rt.spawn(async move {
+        if let Err(err) = discord
+            .sync_with_settings(
+                &http,
+                &settings,
+                track.as_ref(),
+                is_playing,
+                position_ms,
+                None,
+            )
+            .await
+        {
+            log::warn!("[Discord] Failed to update presence: {err}");
+        }
+    });
+}
+
+pub fn check_for_updates_shell_json(current_version: &str) -> String {
+    match updater::check_for_updates(current_version) {
+        Ok(info) => ok_json(info),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn verify_update_signature_json(pubkey_b64: &str, message: &str, signature: &str) -> String {
+    match updater::verify_minisign_manifest(pubkey_b64, message.as_bytes(), signature) {
+        Ok(()) => ok_json(serde_json::Value::Null),
+        Err(err) => err_json(err),
+    }
+}
+
+fn build_plugin_track_model(
+    remote_id: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: i64,
+    artwork_url: &str,
+) -> ciacco_core::plugins::PluginTrack {
+    let remote = remote_id.trim();
+    let clean_title = title.trim();
+    let artists: Vec<String> = artist
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let artwork = artwork_url.trim();
+    ciacco_core::plugins::PluginTrack {
+        remote_id: remote.to_string(),
+        title: if clean_title.is_empty() {
+            remote.to_string()
+        } else {
+            clean_title.to_string()
+        },
+        artists,
+        album: album.trim().to_string(),
+        duration_ms: u64::try_from(duration_ms.max(0)).unwrap_or(0),
+        artwork_url: (!artwork.is_empty()).then(|| artwork.to_string()),
+    }
+}
+
+pub fn plugins_list_json(core: &DesktopCore) -> String {
+    match core.inner.plugins.list_plugins() {
+        Ok(items) => ok_json(items),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugins_bundled_catalog_json(core: &DesktopCore) -> String {
+    match core.inner.plugins.bundled_catalog() {
+        Ok(items) => ok_json(items),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_install_bundled_request(core: &DesktopCore, plugin_id: &str) -> String {
+    let plugin_id = plugin_id.trim().to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_install", async move {
+        let info = tokio::task::spawn_blocking(move || inner.plugins.install_bundled(&plugin_id))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_install"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_install_path_request(core: &DesktopCore, path: &str) -> String {
+    let path = path.trim().to_string();
+    if path.is_empty() {
+        return err_json("Elige un archivo .zip o una carpeta de plugin");
+    }
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_install", async move {
+        let info =
+            tokio::task::spawn_blocking(move || inner.plugins.install_from_path(Path::new(&path)))
+                .await
+                .map_err(|err| err.to_string())?
+                .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_install"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_set_config_json(
+    core: &DesktopCore,
+    plugin_id: &str,
+    enabled: bool,
+    config_json: &str,
+) -> String {
+    let config: serde_json::Value = if config_json.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        match serde_json::from_str(config_json) {
+            Ok(v) => v,
+            Err(err) => return err_json(format!("Configuración JSON inválida: {err}")),
+        }
+    };
+    match core
+        .inner
+        .plugins
+        .set_config(plugin_id, config, Some(enabled))
+    {
+        Ok(info) => ok_json(info),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_uninstall_json(core: &DesktopCore, plugin_id: &str) -> String {
+    match core.inner.plugins.uninstall(plugin_id) {
+        Ok(()) => ok_json(serde_json::Value::Null),
+        Err(err) => err_json(err),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plugin_play_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: i64,
+    artwork_url: &str,
+) -> String {
+    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+        return err_json(err);
+    }
+    let trimmed_remote = remote_id.trim();
+    if trimmed_remote.is_empty() {
+        return err_json("remoteId de pista vacío");
+    }
+    let meta = build_plugin_track_model(
+        trimmed_remote,
+        title,
+        artist,
+        album,
+        duration_ms,
+        artwork_url,
+    );
+    let uri = ciacco_core::plugins::format_plugin_uri(plugin_id, &meta.remote_id);
+    let track = Track {
+        id: 0,
+        path: uri,
+        file_name: meta.remote_id.clone(),
+        title: meta.title,
+        artists: meta.artists,
+        album_title: meta.album,
+        duration_ms: meta.duration_ms,
+        ..Track::default()
+    };
+    let request = match core.inner.player.begin_plugin_play(track) {
+        Ok(request) => request,
+        Err(err) => return err_json(err),
+    };
+    let cancellation = request.cancellation();
+    let result = spawn_async(core, "plugin_play", async move {
+        tokio::task::spawn_blocking(move || request.finish())
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        Ok(serde_json::Value::Null)
+    });
+    match result {
+        Ok(id) => {
+            let mut pending = core
+                .plugin_play_cancel
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some((_, previous)) = pending.replace((id, cancellation)) {
+                previous.cancel();
+            }
+            request_started(id, "plugin_play")
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn cancel_plugin_play(core: &DesktopCore, request_id: u64) -> bool {
+    let mut pending = core
+        .plugin_play_cancel
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if pending
+        .as_ref()
+        .is_some_and(|(id, cancellation)| *id == request_id && cancellation.cancel())
+    {
+        pending.take();
+        true
+    } else {
+        false
+    }
+}
+
+pub fn plugins_marketplace_request(core: &DesktopCore) -> String {
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugins_marketplace", async move {
+        let entries = tokio::task::spawn_blocking(move || inner.plugins.fetch_marketplace())
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(entries).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugins_marketplace"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_install_request(core: &DesktopCore, url: &str, sha256: &str) -> String {
+    let url_trimmed = url.trim().to_string();
+    if url_trimmed.is_empty() {
+        return err_json("La URL del plugin no puede estar vacía");
+    }
+    let sha_trimmed = sha256.trim().to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_install", async move {
+        let info = tokio::task::spawn_blocking(move || {
+            let expected = (!sha_trimmed.is_empty()).then_some(sha_trimmed.as_str());
+            inner.plugins.install_from_url(&url_trimmed, expected)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_install"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_search_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    query: &str,
+    kind: &str,
+    page: u32,
+) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Search)
+    {
+        return err_json(err);
+    }
+    let plugin_id = plugin_id.to_string();
+    let query = query.trim().to_string();
+    let kind_trimmed = kind.trim();
+    let kind = if kind_trimmed.is_empty() {
+        "track".to_string()
+    } else {
+        kind_trimmed.to_string()
+    };
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_search", async move {
+        let res = tokio::task::spawn_blocking(move || {
+            inner.plugins.search(&plugin_id, &query, &kind, page)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        serde_json::to_value(res).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_search"),
+        Err(err) => err_json(err),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plugin_download_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: i64,
+    artwork_url: &str,
+) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Download)
+    {
+        return err_json(err);
+    }
+    let remote = remote_id.trim();
+    if remote.is_empty() {
+        return err_json("remoteId de pista vacío");
+    }
+    let plugin_id = plugin_id.to_string();
+    let track = build_plugin_track_model(remote, title, artist, album, duration_ms, artwork_url);
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_download", async move {
+        let outcome = tokio::task::spawn_blocking(move || {
+            inner.download_plugin_track(&plugin_id, &track, None)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        serde_json::to_value(outcome).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_download"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_import_playlist_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::ImportPlaylists)
+    {
+        return err_json(err);
+    }
+    let remote = remote_id.trim().to_string();
+    if remote.is_empty() {
+        return err_json("remoteId de playlist vacío");
+    }
+    let plugin_id = plugin_id.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_import_playlist", async move {
+        let report = tokio::task::spawn_blocking(move || {
+            inner.import_plugin_playlist(&plugin_id, &remote, None)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        serde_json::to_value(report).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_import_playlist"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_import_likes_request(core: &DesktopCore, plugin_id: &str) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::ImportLikes)
+    {
+        return err_json(err);
+    }
+    let plugin_id = plugin_id.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_import_likes", async move {
+        let report = tokio::task::spawn_blocking(move || inner.import_plugin_likes(&plugin_id, 0))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(report).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_import_likes"),
+        Err(err) => err_json(err),
+    }
+}
+
+fn sync_media_controls(core: &DesktopCore, snapshot: &PlayerSnapshot) {
+    let mut guard = core
+        .media_controls
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let Some(mc) = guard.as_mut() else {
+        return;
+    };
+    if !mc.is_active() {
+        return;
+    }
+    let cover_path = core
+        .inner
+        .db
+        .resolve_cover_art_path(snapshot.artwork_id.as_deref());
+    mc.update_from_snapshot(snapshot, cover_path.as_deref());
+}
+
+async fn read_json_limited<T: DeserializeOwned>(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<T, String> {
+    if let Some(len) = response.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!(
+                "Response too large: {len} bytes (limit {max_bytes})"
+            ));
+        }
+    }
+    let mut body = Vec::new();
+    let mut response = response;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| format!("Failed to read response body: {err}"))?
+    {
+        if body.len() + chunk.len() > max_bytes {
+            return Err(format!("Response exceeds {max_bytes} byte limit"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|err| format!("Invalid JSON response: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    fn temp_root(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("ciacco-desktop-ffi-{label}-{nanos}"))
+    }
+
+    fn ok_envelope(json: &str) -> serde_json::Value {
+        let value: serde_json::Value = serde_json::from_str(json).expect("valid envelope JSON");
+        assert_eq!(value["ok"], true, "envelope failed: {json}");
+        value["data"].clone()
+    }
+
+    fn alignment_fixture() -> ciacco_core::models::LyricsResult {
+        use ciacco_core::models::{LyricsResult, LyricsSource};
+        LyricsResult {
+            source: LyricsSource::Lrc,
+            text: "Hola mundo".into(),
+            is_synced: true,
+            lines: ciacco_core::integrations::lyrics::parse_lrc(
+                "[00:00.10]<00:00.10>Hola <00:00.70>mundo",
+            ),
+            has_word_timing: true,
+            ..LyricsResult::default()
+        }
+    }
+
+    // These tests replace the engine at its call boundary. No models or
+    // network access are needed; the same request policy and JSON are used.
+    #[test]
+    fn desktop_alignment_accepts_plain_reference_and_returns_word_times() {
+        use ciacco_core::models::{LocalSyncPlan, LyricsResult};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let result = runtime
+            .block_on(complete_desktop_alignment(
+                Some(LyricsResult {
+                    text: "Hola mundo".into(),
+                    ..LyricsResult::default()
+                }),
+                LocalSyncPlan::Lite,
+                false,
+                false,
+                false,
+                |text, lines| {
+                    assert_eq!(text, "Hola mundo");
+                    assert!(lines.is_empty());
+                    std::future::ready(Ok(alignment_fixture()))
+                },
+            ))
+            .unwrap();
+        assert_eq!(result["isSynced"], true);
+        assert_eq!(result["hasWordTiming"], true);
+        assert_eq!(result["lines"][0]["words"][0]["timeMs"], 100);
+        assert_eq!(result["lines"][0]["words"][1]["timeMs"], 700);
+    }
+
+    #[test]
+    fn desktop_alignment_without_reference_is_limited_to_generation_plans() {
+        use ciacco_core::models::LocalSyncPlan;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let error = runtime
+            .block_on(complete_desktop_alignment(
+                None,
+                LocalSyncPlan::Lite,
+                false,
+                false,
+                false,
+                |_, _| panic_engine_called(),
+            ))
+            .unwrap_err();
+        assert!(error.contains("Lite necesita"));
+        for plan in [
+            LocalSyncPlan::Auto,
+            LocalSyncPlan::Basic,
+            LocalSyncPlan::Medium,
+        ] {
+            let result = runtime
+                .block_on(complete_desktop_alignment(
+                    Some(alignment_fixture()),
+                    plan,
+                    false,
+                    false,
+                    true,
+                    |text, lines| {
+                        assert!(text.is_empty() && lines.is_empty());
+                        std::future::ready(Ok(alignment_fixture()))
+                    },
+                ))
+                .unwrap();
+            assert_eq!(result["hasWordTiming"], true);
+        }
+    }
+
+    fn panic_engine_called() -> std::future::Ready<Result<ciacco_core::models::LyricsResult, String>>
+    {
+        panic!("unexpected call to the alignment engine")
+    }
+
+    #[test]
+    fn desktop_alignment_preserves_ready_words_and_repair_ignores_old_timings() {
+        use ciacco_core::models::LocalSyncPlan;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let result = runtime
+            .block_on(complete_desktop_alignment(
+                Some(alignment_fixture()),
+                LocalSyncPlan::Lite,
+                false,
+                false,
+                false,
+                |_, _| panic_engine_called(),
+            ))
+            .unwrap();
+        assert_eq!(result["lines"][0]["words"][1]["timeMs"], 700);
+        let err = runtime
+            .block_on(complete_desktop_alignment(
+                Some(alignment_fixture()),
+                LocalSyncPlan::Lite,
+                false,
+                true,
+                false,
+                |text, lines| {
+                    assert_eq!(text, "Hola mundo");
+                    assert!(lines.is_empty());
+                    std::future::ready(Err("fixture engine failed".into()))
+                },
+            ))
+            .unwrap_err();
+        assert_eq!(err, "fixture engine failed");
+    }
+
+    #[test]
+    fn desktop_alignment_ffi_preserves_request_id_and_never_needs_models_for_lite_preflight() {
+        let root = temp_root("align-preflight");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        let wav = write_test_wav(&music, "Sin letra.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let mut settings = core.inner.settings.get();
+        settings.download_lyrics_online = false;
+        settings.local_sync_plan = ciacco_core::models::LocalSyncPlan::Lite;
+        core.inner.settings.replace(settings).unwrap();
+
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        let scan = ok_envelope(&start_library_scan(&core, false));
+        let scan_id = scan["jobId"].as_str().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let track = loop {
+            let jobs: Vec<serde_json::Value> = serde_json::from_str(&jobs_json(&core)).unwrap();
+            if jobs
+                .iter()
+                .any(|job| job["id"] == scan_id && job["state"] == "done")
+            {
+                break core
+                    .inner
+                    .db
+                    .get_track_by_path(wav.to_str().unwrap())
+                    .unwrap()
+                    .unwrap();
+            }
+            assert!(Instant::now() < deadline, "fixture scan did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+
+        let response_for = |options: &str| {
+            let started = ok_envelope(&align_lyrics_request(&core, track.id, options));
+            assert_eq!(started["kind"], "align");
+            let request_id = started["requestId"].as_u64().unwrap();
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let responses: Vec<serde_json::Value> =
+                    serde_json::from_str(&poll_responses_json(&core)).unwrap();
+                if let Some(reply) = responses
+                    .into_iter()
+                    .find(|reply| reply["id"].as_u64() == Some(request_id))
+                {
+                    assert_eq!(reply["kind"], "align");
+                    break reply;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "alignment response did not arrive"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+
+        let failure = response_for("{}");
+        assert!(failure["data"].is_null());
+        assert!(failure["error"].as_str().unwrap().contains("Lite necesita"));
+        let options = serde_json::json!({"reference": alignment_fixture()}).to_string();
+        let ready = response_for(&options);
+        assert!(ready["error"].is_null());
+        assert_eq!(ready["data"]["hasWordTiming"], true);
+        assert_eq!(ready["data"]["lines"][0]["words"][1]["timeMs"], 700);
+        assert_eq!(
+            fs::read_dir(core.inner.paths.models_dir()).unwrap().count(),
+            0
+        );
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn write_test_wav(dir: &Path, name: &str) -> PathBuf {
+        let sample_rate = 8_000u32;
+        let channels = 1u16;
+        let bits_per_sample = 16u16;
+        let num_frames = 800u32;
+        let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
+        let block_align = channels * (bits_per_sample / 8);
+        let data_size = num_frames * block_align as u32;
+        let path = dir.join(name);
+        let mut file = fs::File::create(&path).unwrap();
+        file.write_all(b"RIFF").unwrap();
+        file.write_all(&(36 + data_size).to_le_bytes()).unwrap();
+        file.write_all(b"WAVE").unwrap();
+        file.write_all(b"fmt ").unwrap();
+        file.write_all(&16u32.to_le_bytes()).unwrap();
+        file.write_all(&1u16.to_le_bytes()).unwrap();
+        file.write_all(&channels.to_le_bytes()).unwrap();
+        file.write_all(&sample_rate.to_le_bytes()).unwrap();
+        file.write_all(&byte_rate.to_le_bytes()).unwrap();
+        file.write_all(&block_align.to_le_bytes()).unwrap();
+        file.write_all(&bits_per_sample.to_le_bytes()).unwrap();
+        file.write_all(b"data").unwrap();
+        file.write_all(&data_size.to_le_bytes()).unwrap();
+        for i in 0..num_frames {
+            let sample = ((i as f32 * 0.08).sin() * 2_000.0) as i16;
+            file.write_all(&sample.to_le_bytes()).unwrap();
+        }
+        path
+    }
+
+    // f32 settings serialize with long tails (0.05000000074505806) while the
+    // patch envelope rebuilds them from f64 JSON, so compare at 1e-6 precision.
+    fn round_numbers(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Number(number) => {
+                if let Some(f) = number.as_f64() {
+                    if let Some(rounded) = serde_json::Number::from_f64((f * 1e6).round() / 1e6) {
+                        *number = rounded;
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(round_numbers),
+            serde_json::Value::Object(map) => map.values_mut().for_each(round_numbers),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn autoeq_import_preview_preserves_unicode_crlf_and_the_first_preamp_after_bom() {
+        let text = "\u{feff}Preamp: -6.25 dB\r\n\
+                    Filter 1: ON LSC Fc 105 Hz Gain 6.5 dB Q 0.75\r\n\
+                    Filter 2: ON PK Fc 8800 Hz Gain 5.25 dB Q 1.5\r\n\
+                    Filter 3: OFF PK Fc 900 Hz Gain 19 dB Q 1.0\r\n";
+        let result = ok_envelope(&autoeq_import_profile_text_json(
+            "Écoute 音 🎧 ParametricEQ.txt",
+            text,
+        ));
+        let profile = &result["profile"];
+        assert_eq!(profile["name"], "Écoute 音 🎧");
+        assert_eq!(profile["preampDb"], -6.25);
+        let filters = profile["filters"].as_array().unwrap();
+        assert_eq!(filters.len(), 2);
+        assert_eq!(filters[0]["kind"], "lowShelf");
+        assert_eq!(filters[0]["frequency"], 105.0);
+        assert_eq!(filters[0]["q"], 0.75);
+        assert_eq!(filters[1]["kind"], "peak");
+        assert_eq!(filters[1]["gainDb"], 5.25);
+    }
+
+    #[test]
+    fn autoeq_import_preview_supports_graphic_eq_and_preserves_finite_values() {
+        let result = ok_envelope(&autoeq_import_profile_text_json(
+            "Mi curva GraphicEQ.txt",
+            "\u{feff}GraphicEQ: 20 6; 100 3; 1000 -2; 10000 0; 20000 -6;\r\n",
+        ));
+        assert_eq!(result["profile"]["name"], "Mi curva");
+        assert!(result["profile"]["preampDb"].as_f64().unwrap() < 0.0);
+        let filters = result["profile"]["filters"].as_array().unwrap();
+        assert!(!filters.is_empty());
+        assert!((filters[0]["frequency"].as_f64().unwrap() - 20.0).abs() < 0.001);
+
+        let parser_text = "Preamp: -3 dB\nFilter 1: ON PK Fc 25000 Hz Gain -18 dB Q 2.0";
+        let expected = ciacco_core::integrations::autoeq::import_profile_text(
+            parser_text,
+            "Finite profile.txt",
+        )
+        .unwrap();
+        let actual = ok_envelope(&autoeq_import_profile_text_json(
+            "Finite profile.txt",
+            parser_text,
+        ));
+        assert_eq!(actual["profile"], serde_json::to_value(expected).unwrap());
+    }
+
+    #[test]
+    fn autoeq_import_preview_checks_exact_utf8_byte_limit_before_stripping_bom() {
+        let mut text = String::from("\u{feff}Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.0\n#");
+        let remaining = MAX_AUTOEQ_IMPORT_BYTES - text.len();
+        text.push_str(&"é".repeat(remaining / 2));
+        if remaining % 2 == 1 {
+            text.push('x');
+        }
+        assert_eq!(text.len(), 65_536);
+        let longest_name = format!("{}.txt", "x".repeat(MAX_AUTOEQ_IMPORT_NAME_BYTES - 4));
+        let result = ok_envelope(&autoeq_import_profile_text_json(&longest_name, &text));
+        assert_eq!(result["profile"]["name"].as_str().unwrap().len(), 251);
+        text.push('x');
+        assert_eq!(text.len(), 65_537);
+        assert!(text.chars().count() < MAX_AUTOEQ_IMPORT_BYTES);
+        let error: serde_json::Value =
+            serde_json::from_str(&autoeq_import_profile_text_json("Demo.txt", &text)).unwrap();
+        assert_eq!(
+            error,
+            serde_json::json!({ "ok": false, "error": "El perfil AutoEQ supera los 64 KiB." })
+        );
+    }
+
+    #[test]
+    fn autoeq_import_preview_rejects_unsafe_names_invalid_text_and_non_finite_filters() {
+        let valid = "Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.0";
+        let too_long = format!("{}.txt", "é".repeat(126));
+        assert!(too_long.len() > MAX_AUTOEQ_IMPORT_NAME_BYTES);
+        for name in [
+            "",
+            "  ..  ",
+            "../Demo.txt",
+            r"C:\private\Demo.txt",
+            r"music\Demo.txt",
+            "label:Demo.txt",
+            "Demo\nextra.txt",
+            "Demo\0.txt",
+            "<b>Demo.txt",
+            &too_long,
+        ] {
+            let error: serde_json::Value =
+                serde_json::from_str(&autoeq_import_profile_text_json(name, valid)).unwrap();
+            assert_eq!(error["ok"], false, "invalid file name was accepted");
+            assert!(error.get("data").is_none());
+        }
+        let overflow = format!("Filter 1: ON PK Fc {} Hz Gain 3 dB Q 1.0", "9".repeat(96));
+        let parsed =
+            ciacco_core::integrations::autoeq::import_profile_text(&overflow, "Overflow.txt")
+                .unwrap();
+        assert!(
+            !parsed.filters[0].frequency.is_finite(),
+            "fixture must overflow in the parser"
+        );
+        let with_nul = format!("{valid}\n# comment\0");
+        for invalid in [
+            "",
+            "Preamp: -3 dB",
+            "Not an EQ profile",
+            "GraphicEQ: 100 2;",
+            overflow.as_str(),
+            with_nul.as_str(),
+        ] {
+            let error: serde_json::Value =
+                serde_json::from_str(&autoeq_import_profile_text_json("Demo.txt", invalid))
+                    .unwrap();
+            assert_eq!(
+                error,
+                serde_json::json!({
+                    "ok": false, "error": "El texto no contiene un perfil AutoEQ válido.",
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn autoeq_import_preview_never_changes_active_eq_saved_settings_or_cache() {
+        let root = temp_root("autoeq-preview-isolation");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let active = "Preamp: -4 dB\nFilter 1: ON PK Fc 300 Hz Gain 1 dB Q 1.0";
+        let mut equalizer = core.inner.settings.get().equalizer;
+        equalizer.enabled = true;
+        equalizer.auto_eq = Some(
+            ciacco_core::integrations::autoeq::import_profile_text(active, "Existing.txt").unwrap(),
+        );
+        core.inner
+            .settings
+            .patch(SettingsPatch {
+                equalizer: Some(equalizer),
+                ..Default::default()
+            })
+            .unwrap();
+        let cache = core.inner.paths.cache.join("AutoEq");
+        let settings = core.inner.paths.settings_path();
+        let settings_before = settings_json(&core);
+        let disk_before = fs::read(&settings).unwrap();
+        let events: Vec<serde_json::Value> =
+            serde_json::from_str(&poll_events_json(&core)).unwrap();
+        assert!(events
+            .iter()
+            .any(|event| event["event"] == "settings_changed"));
+        assert!(!cache.exists());
+
+        let pending = ok_envelope(&autoeq_import_profile_text_json(
+            "Pending.txt",
+            "Filter 1: ON PK Fc 900 Hz Gain 2 dB Q 0.7",
+        ));
+        assert_eq!(pending["profile"]["name"], "Pending");
+        let error: serde_json::Value =
+            serde_json::from_str(&autoeq_import_profile_text_json("Pending.txt", "bad")).unwrap();
+        assert_eq!(error["ok"], false);
+        assert_eq!(
+            core.inner.settings.get().equalizer.auto_eq.unwrap().name,
+            "Existing"
+        );
+        assert_eq!(settings_json(&core), settings_before);
+        assert_eq!(fs::read(settings).unwrap(), disk_before);
+        assert_eq!(poll_events_json(&core), "[]");
+        assert!(!cache.exists());
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn boot_dispatch_settings_events_and_shutdown() {
+        let root = temp_root("boot");
+        let root_str = root.to_str().expect("utf8 temp path");
+
+        assert_eq!(core_version(), ciacco_core::core_version());
+        let mut core = boot_core(root_str, "", false, false, false).expect("boot headless");
+
+        let lib_json = library_snapshot_json(&core);
+        let lib_val: serde_json::Value =
+            serde_json::from_str(&lib_json).expect("valid library snapshot JSON");
+        assert!(lib_val["tracks"].is_array());
+
+        let snap_env = dispatch_command_json(&core, r#"{"kind":"set_volume","volume":0.42}"#);
+        let snap_val = ok_envelope(&snap_env);
+        assert!((snap_val["volume"].as_f64().unwrap() - 0.42).abs() < 0.01);
+        assert!(dispatch_command_json(&core, r#"{"kind":"unknown"}"#).contains("\"ok\":false"));
+
+        let patched_json = patch_settings_json(&core, r#"{"theme":"light","discordRpc":false}"#);
+        let patched_val = ok_envelope(&patched_json);
+        assert_eq!(patched_val["theme"], "light");
+        assert_eq!(patched_val["enableDiscordRichPresence"], false);
+        // `settings_json` is the plain snapshot the C++ side parses directly;
+        // patch/replace answer with the {ok,data} envelope used by applyEnvelope.
+        let mut stored_val: serde_json::Value =
+            serde_json::from_str(&settings_json(&core)).expect("valid plain settings JSON");
+        let mut patched_cmp = patched_val.clone();
+        round_numbers(&mut stored_val);
+        round_numbers(&mut patched_cmp);
+        assert_eq!(stored_val, patched_cmp);
+        assert!(patch_settings_json(&core, "not-json").contains("\"ok\":false"));
+
+        core.inner
+            .sink
+            .emit(CoreEvent::MediaControlAction("play".to_string()));
+        let events_json = poll_events_json(&core);
+        let events: Vec<serde_json::Value> =
+            serde_json::from_str(&events_json).expect("valid events JSON array");
+        assert!(events.iter().any(|ev| ev["event"] == "playback_changed"));
+        assert!(events.iter().any(|ev| ev["event"] == "settings_changed"));
+        assert!(events
+            .iter()
+            .any(|ev| ev["event"] == "media_control_action" && ev["action"] == "play"));
+        assert_eq!(poll_events_json(&core), "[]");
+
+        assert!(init_media_controls_json(&core, 0).contains("\"ok\":true"));
+        update_discord_presence(&core, false, 0);
+        assert_eq!(poll_responses_json(&core), "[]");
+
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn playlist_edits_keep_offline_entries_and_reject_stale_ids() {
+        let root = temp_root("playlist-edits");
+        let music = root.join("Música #50% con espacios");
+        fs::create_dir_all(&music).unwrap();
+        let wav = write_test_wav(&music, "Nueva.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        core.inner.indexer.index_all_sync(&core.inner.db).unwrap();
+        let track = core
+            .inner
+            .db
+            .get_track_by_path(wav.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let created = ok_envelope(&create_playlist_json(&core, "Mix", "[]"));
+        let path = created["playlist"]["id"].as_str().unwrap();
+        let original = "\u{feff}#EXTM3U\r\n#EXTINF:40,Fuera de línea\r\n../offline.wav\r\n#Comentario\r\nplugin://fixture/Song";
+        fs::write(path, original).unwrap();
+        let stale = format!("[{},{}]", track.id, i64::MAX);
+        assert!(set_playlist_tracks_json(&core, path, &stale).contains("\"ok\":false"));
+        assert!(create_playlist_json(&core, "No parcial", &stale).contains("\"ok\":false"));
+        assert!(add_playlist_track_json(&core, path, i64::MAX).contains("\"ok\":false"));
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        assert_eq!(core.inner.db.get_custom_playlists().unwrap().len(), 1);
+
+        let added = ok_envelope(&add_playlist_track_json(&core, path, track.id));
+        assert_eq!(added["added"], true);
+        assert!(added["library"].is_object());
+        let saved = fs::read_to_string(path).unwrap();
+        assert_eq!(saved, format!("{original}\r\n{}\r\n", track.path));
+        let again = ok_envelope(&add_playlist_track_json(&core, path, track.id));
+        assert_eq!(again["added"], false);
+        assert_eq!(fs::read_to_string(path).unwrap(), saved);
+        let entries = ok_envelope(&playlist_entries_json(&core, path));
+        assert_eq!(entries["paths"].as_array().unwrap().len(), 3);
+        assert_eq!(entries["tracks"].as_array().unwrap().len(), 1);
+        ok_envelope(&set_playlist_tracks_json(&core, path, "[]"));
+        assert!(core.inner.db.get_playlist_entries(path).unwrap().is_empty());
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn queue_clear_except_current_preserves_the_selected_duplicate_and_legacy_clear() {
+        let root = temp_root("queue-clear-except-current");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        write_test_wav(&music, "First.wav");
+        write_test_wav(&music, "Second.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        assert_eq!(
+            core.inner.indexer.index_all_sync(&core.inner.db).unwrap(),
+            2
+        );
+        let tracks = core.inner.db.get_tracks(None).unwrap();
+        let (first, second) = (tracks[0].id, tracks[1].id);
+        ok_envelope(&play_tracks_json(
+            &core,
+            &format!("[{first},{second},{first},{second}]"),
+            2,
+        ));
+        ok_envelope(&dispatch_command_json(
+            &core,
+            r#"{"kind":"seek","position_ms":70}"#,
+        ));
+        ok_envelope(&dispatch_command_json(&core, r#"{"kind":"pause"}"#));
+        let before: serde_json::Value = serde_json::from_str(&player_queue_json(&core)).unwrap();
+        assert_ne!(before[0]["entryId"], before[2]["entryId"]);
+
+        let kept = ok_envelope(&queue_clear_except_current_json(&core));
+        assert_eq!(kept["queue"], serde_json::json!([before[2]]));
+        assert_eq!(kept["snapshot"]["queueIndex"], 0);
+        assert_eq!(kept["snapshot"]["queueLen"], 1);
+        assert_eq!(kept["snapshot"]["trackId"], first);
+        assert_eq!(kept["snapshot"]["positionMs"], 70);
+        assert_eq!(kept["snapshot"]["paused"], true);
+        assert_eq!(kept["snapshot"]["playing"], false);
+        assert!(core.inner.paths.session_path().is_file());
+
+        let cleared = ok_envelope(&queue_clear_json(&core));
+        assert_eq!(cleared["queue"], serde_json::json!([]));
+        assert_eq!(cleared["snapshot"]["trackId"], serde_json::Value::Null);
+        assert!(!core.inner.paths.session_path().exists());
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn playlist_remove_keeps_other_rows_and_rejects_obsolete_identity() {
+        let root = temp_root("playlist-remove");
+        let music = root.join("Música");
+        fs::create_dir_all(&music).unwrap();
+        write_test_wav(&music, "First.wav");
+        write_test_wav(&music, "Second.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        core.inner.indexer.index_all_sync(&core.inner.db).unwrap();
+        let tracks = core.inner.db.get_tracks(None).unwrap();
+        let (target, keep) = (&tracks[0], &tracks[1]);
+        let created = ok_envelope(&create_playlist_json(&core, "Mix", "[]"));
+        let path = created["playlist"]["id"].as_str().unwrap();
+        let retained = format!(
+            "#EXTINF:20,Keep\r\n{}\r\n#Comentario\r\n../offline.wav\r\n{}",
+            keep.path, keep.path
+        );
+        let original = format!(
+            "\u{feff}#EXTM3U\r\n#EXTINF:1,Remove\r\n{}\r\n{}\r\n{retained}",
+            target.path, target.path
+        );
+        fs::write(path, original.as_bytes()).unwrap();
+        let external = core.inner.paths.playlists.join("Mix.m3u8");
+        fs::write(&external, original.as_bytes()).unwrap();
+
+        for reply in [
+            remove_playlist_track_json(&core, path, i64::MAX, &target.path),
+            remove_playlist_track_json(&core, path, keep.id, &target.path),
+            remove_playlist_track_json(&core, external.to_str().unwrap(), target.id, &target.path),
+        ] {
+            let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(reply["ok"], false, "{reply}");
+        }
+        assert_eq!(fs::read(path).unwrap(), original.as_bytes());
+        assert_eq!(fs::read(&external).unwrap(), original.as_bytes());
+
+        let reply = ok_envelope(&remove_playlist_track_json(
+            &core,
+            path,
+            target.id,
+            &target.path,
+        ));
+        assert_eq!(reply["removed"], true);
+        assert_eq!(reply["library"]["customPlaylists"][0]["id"], path);
+        let entries = ok_envelope(&playlist_entries_json(&core, path));
+        assert_eq!(entries["paths"].as_array().unwrap().len(), 3);
+        assert_eq!(entries["tracks"].as_array().unwrap().len(), 2);
+        assert_eq!(entries["tracks"][0]["id"], keep.id);
+        assert_eq!(entries["tracks"][1]["id"], keep.id);
+        let expected = format!("\u{feff}#EXTM3U\r\n{retained}");
+        let repeat = ok_envelope(&remove_playlist_track_json(
+            &core,
+            path,
+            target.id,
+            &target.path,
+        ));
+        assert_eq!(repeat["removed"], false);
+        assert_eq!(fs::read(path).unwrap(), expected.as_bytes());
+        assert_eq!(fs::read(&external).unwrap(), original.as_bytes());
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_queue_playlist_uses_shuffled_paths_including_unindexed_and_duplicate_rows() {
+        let root = temp_root("save-live-queue");
+        let music = root.join("music");
+        let other = root.join("unindexed");
+        fs::create_dir_all(&music).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let indexed = write_test_wav(&music, "Indexed.wav");
+        let external = write_test_wav(&other, "Música aparte.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        assert!(!core.inner.db.custom_playlists_dir().exists());
+        let empty: serde_json::Value =
+            serde_json::from_str(&save_queue_playlist_json(&core, "Empty")).unwrap();
+        assert_eq!(empty["ok"], false);
+        assert!(
+            !core.inner.db.custom_playlists_dir().exists(),
+            "no writes for an empty queue"
+        );
+
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        assert_eq!(
+            core.inner.indexer.index_all_sync(&core.inner.db).unwrap(),
+            1
+        );
+        let files = serde_json::json!([external, indexed, external]);
+        let opened = ok_envelope(&open_paths_json(&core, &files.to_string()));
+        assert_eq!(opened["queue"].as_array().unwrap().len(), 3);
+        assert_eq!(opened["queue"][0]["trackId"], 0);
+        core.inner
+            .player
+            .enqueue(vec![
+                Track {
+                    path: "plugin://fixture/Track".into(),
+                    ..Track::default()
+                },
+                Track {
+                    path: "plugin://fixture/track".into(),
+                    ..Track::default()
+                },
+            ])
+            .unwrap();
+        ok_envelope(&dispatch_command_json(
+            &core,
+            r#"{"kind":"set_shuffle","enabled":true}"#,
+        ));
+        let before = core.inner.player.queue();
+        let before_session = fs::read(core.inner.paths.session_path()).unwrap();
+        let mut expected = Vec::new();
+        for item in &before {
+            if !expected.contains(&item.path) {
+                expected.push(item.path.clone());
+            }
+        }
+        assert_eq!(expected.len(), 4);
+        assert_eq!(expected[0], external.to_str().unwrap());
+        let invalid: serde_json::Value =
+            serde_json::from_str(&save_queue_playlist_json(&core, " ... ")).unwrap();
+        assert_eq!(invalid["ok"], false);
+        assert!(core.inner.db.get_custom_playlists().unwrap().is_empty());
+
+        let saved = ok_envelope(&save_queue_playlist_json(&core, "  Cola actual  "));
+        let id = saved["playlist"]["id"].as_str().unwrap();
+        assert_eq!(saved["playlist"]["name"], "Cola actual");
+        assert_eq!(saved["library"]["customPlaylists"][0]["id"], id);
+        assert_eq!(core.inner.db.get_playlist_entries(id).unwrap(), expected);
+        assert_eq!(core.inner.player.queue(), before);
+        assert_eq!(
+            fs::read(core.inner.paths.session_path()).unwrap(),
+            before_session
+        );
+        assert!(core.inner.snapshot().shuffle);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_queue_playlist_rejects_session_only_sources_without_partial_output() {
+        let root = temp_root("volatile_playlist");
+        let mut core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let source = root.join("fixture_source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("manifest.json"),
+            r#"{"id":"temporary-fixture","name":"Temporary","apiVersion":1,
+                "version":"1","entry":"index.js","capabilities":["stream"],"sessionOnly":true}"#,
+        )
+        .unwrap();
+        fs::write(source.join("index.js"), "globalThis.plugin = {};").unwrap();
+        core.inner.plugins.install_from_dir(&source).unwrap();
+        let local = Track {
+            path: root.join("unindexed.wav").to_string_lossy().into_owned(),
+            title: "Local fixture".into(),
+            ..Track::default()
+        };
+        let transient = Track {
+            path: "plugin://temporary-fixture/live".into(),
+            title: "Session fixture".into(),
+            ..Track::default()
+        };
+        core.inner
+            .player
+            .play_queue(vec![local, transient], 0)
+            .unwrap();
+        let expected_queue = core.inner.player.queue();
+        for uninstall in [false, true] {
+            if uninstall {
+                core.inner.plugins.uninstall("temporary-fixture").unwrap();
+            }
+            let refused: serde_json::Value =
+                serde_json::from_str(&save_queue_playlist_json(&core, "Mixed fixture")).unwrap();
+            assert_eq!(refused["ok"], false);
+            assert!(refused["error"].as_str().unwrap().contains("sesión"));
+            assert!(core.inner.db.get_custom_playlists().unwrap().is_empty());
+            assert_eq!(core.inner.player.queue(), expected_queue);
+        }
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn desktop_queue_marks_only_session_rows_and_keeps_the_flag_after_uninstall() {
+        let root = temp_root("volatile_projection");
+        let mut core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let source = root.join("fixture_source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("manifest.json"),
+            r#"{"id":"projection-fixture","name":"Temporary","apiVersion":1,
+                "version":"1","entry":"index.js","capabilities":["stream"],
+                "allowLocalhost":true,"sessionOnly":true}"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("index.js"),
+            r#"globalThis.plugin = {
+                resolveStream() { return { url: "http://127.0.0.1:9/synthetic.wav" }; }
+            };"#,
+        )
+        .unwrap();
+        core.inner.plugins.install_from_dir(&source).unwrap();
+
+        let tracks: Vec<_> = [
+            root.join("unindexed.wav").to_string_lossy().into_owned(),
+            "plugin://projection-fixture/Sample".into(),
+            "plugin://internet-radio/station".into(),
+        ]
+        .into_iter()
+        .map(|path| Track {
+            path,
+            ..Track::default()
+        })
+        .collect();
+        core.inner.player.play_queue(tracks, 1).unwrap();
+        assert!(core.inner.player.snapshot().playing);
+        let before: serde_json::Value = serde_json::from_str(&player_queue_json(&core)).unwrap();
+        assert!(before[0].get("sessionOnly").is_none());
+        assert_eq!(before[1]["sessionOnly"], true);
+        assert!(before[2].get("sessionOnly").is_none());
+        let entry_id = before[1]["entryId"].clone();
+
+        core.inner.plugins.uninstall("projection-fixture").unwrap();
+        let moved = ok_envelope(&queue_move_json(&core, 2, 0));
+        assert!(moved["queue"][0].get("sessionOnly").is_none());
+        assert!(moved["queue"][1].get("sessionOnly").is_none());
+        assert_eq!(moved["queue"][2]["sessionOnly"], true);
+        let live: serde_json::Value = serde_json::from_str(&player_queue_json(&core)).unwrap();
+        assert_eq!(live, moved["queue"]);
+        let stored = fs::read_to_string(core.inner.paths.session_path()).unwrap();
+        assert!(!stored.contains("sessionOnly"));
+        assert!(!stored.contains("projection-fixture"));
+        let kept = ok_envelope(&queue_clear_except_current_json(&core));
+        assert_eq!(kept["queue"][0]["entryId"], entry_id);
+        assert_eq!(kept["queue"][0]["sessionOnly"], true);
+        assert!(!core.inner.paths.session_path().exists());
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_queue_playlist_rejects_unrepresentable_m3u_paths_without_partial_output() {
+        let root = temp_root("save-invalid-queue");
+        fs::create_dir_all(&root).unwrap();
+        let wav = write_test_wav(&root, "Fixture.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&play_path_json(&core, wav.to_str().unwrap()));
+        core.inner
+            .player
+            .enqueue(vec![Track {
+                path: "bad\n#EXTINF:2,Metadata.wav".into(),
+                ..Track::default()
+            }])
+            .unwrap();
+        let before = core.inner.player.queue();
+        let session = fs::read(core.inner.paths.session_path()).unwrap();
+        let result: serde_json::Value =
+            serde_json::from_str(&save_queue_playlist_json(&core, "No parcial")).unwrap();
+        assert_eq!(result["ok"], false);
+        assert!(!core.inner.db.custom_playlists_dir().exists());
+        assert_eq!(core.inner.player.queue(), before);
+        assert_eq!(fs::read(core.inner.paths.session_path()).unwrap(), session);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn run_scan(core: &DesktopCore, full: bool) {
+        let scan = ok_envelope(&start_library_scan(core, full));
+        let id = scan["jobId"].as_str().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let jobs: Vec<serde_json::Value> = serde_json::from_str(&jobs_json(core)).unwrap();
+            let job = jobs.iter().find(|job| job["id"] == id).unwrap();
+            match job["state"].as_str() {
+                Some("done") => return,
+                Some("failed" | "cancelled") => panic!("library scan failed: {job}"),
+                _ => assert!(Instant::now() < deadline, "scan timeout: {job}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn desktop_full_scan_refreshes_a_new_sidecar_for_an_unchanged_file() {
+        let root = temp_root("full-rescan");
+        let music = root.join("Música");
+        fs::create_dir_all(&music).unwrap();
+        let wav = write_test_wav(&music, "Demo.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        core.inner.indexer.index_all_sync(&core.inner.db).unwrap();
+        let track = core
+            .inner
+            .db
+            .get_track_by_path(wav.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(!track.has_lyrics);
+        fs::write(wav.with_extension("lrc"), "[00:00.00]Demo\n").unwrap();
+        run_scan(&core, true);
+        assert!(
+            core.inner
+                .db
+                .get_track_by_id(track.id)
+                .unwrap()
+                .unwrap()
+                .has_lyrics
+        );
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn playback_statistics_publish_current_rows_without_an_index_refresh() {
+        let root = temp_root("playback-statistics");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        write_test_wav(&music, "First.wav");
+        write_test_wav(&music, "Second.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let folder = core.inner.db.add_folder(music.to_str().unwrap()).unwrap();
+        assert_eq!(
+            core.inner.indexer.index_all_sync(&core.inner.db).unwrap(),
+            2
+        );
+        let tracks = core.inner.db.get_tracks(None).unwrap();
+        let (first, second) = (&tracks[0], &tracks[1]);
+        ok_envelope(&play_tracks_json(
+            &core,
+            &format!("[{},{},{}]", first.id, second.id, first.id),
+            0,
+        ));
+        let _ = poll_events_json(&core);
+        assert_eq!(
+            core.inner.player.handle_eof().unwrap().track_id,
+            Some(second.id)
+        );
+        let after_skip = ok_envelope(&dispatch_command_json(&core, r#"{"kind":"next"}"#));
+        assert_eq!(after_skip["trackId"], first.id);
+        core.inner.player.handle_eof().unwrap();
+
+        let db = &core.inner.db;
+        assert_eq!(db.get_track_by_id(first.id).unwrap().unwrap().play_count, 2);
+        assert_eq!(
+            db.get_track_by_id(second.id).unwrap().unwrap().skip_count,
+            1
+        );
+        // A consumed notification must use the latest committed stats, not a
+        // stale copy of the track captured before the next write.
+        db.record_track_play(first.id).unwrap();
+        let events: Vec<serde_json::Value> =
+            serde_json::from_str(&poll_events_json(&core)).unwrap();
+        assert!(events
+            .iter()
+            .all(|event| event["event"] != "library_updated"));
+        let rows: Vec<_> = events
+            .iter()
+            .filter(|event| event["event"] == "track_statistics_changed")
+            .map(|event| &event["track"])
+            .collect();
+        assert_eq!(rows.len(), 2, "{events:?}");
+        let played = db.get_track_by_id(first.id).unwrap().unwrap();
+        assert!(played.date_last_played > 0);
+        assert_eq!(
+            *rows[0],
+            serde_json::json!({
+                "id": first.id, "path": first.path, "playCount": 3,
+                "skipCount": 0, "dateLastPlayed": played.date_last_played,
+            })
+        );
+        assert_eq!(
+            *rows[1],
+            serde_json::json!({
+                "id": second.id, "path": second.path, "playCount": 0,
+                "skipCount": 1, "dateLastPlayed": 0,
+            })
+        );
+
+        // If the track vanishes before the polling tick, the delayed event
+        // must not reinsert a cached copy of the deleted row.
+        ok_envelope(&play_tracks_json(&core, &format!("[{}]", first.id), 0));
+        core.inner.player.handle_eof().unwrap();
+        db.remove_folder(folder.id).unwrap();
+        assert!(db.get_track_by_id(first.id).unwrap().is_none());
+        let events: Vec<serde_json::Value> =
+            serde_json::from_str(&poll_events_json(&core)).unwrap();
+        assert!(events
+            .iter()
+            .all(|event| event["event"] != "track_statistics_changed"));
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn library_scan_playback_queue_stats_playlist_and_lyrics_roundtrip() {
+        let root = temp_root("roundtrip");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        let wav = write_test_wav(&music, "Prueba Uno.wav");
+        let root_str = root.to_str().expect("utf8 temp path");
+        let mut core = boot_core(root_str, "", false, false, false).expect("boot headless");
+
+        let added = library_add_folder_json(&core, music.to_str().unwrap());
+        assert!(added.contains("\"ok\":true"), "{added}");
+
+        run_scan(&core, false);
+
+        let library = ok_envelope(&library_snapshot_json_fixed(&core));
+        let tracks = library["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1, "library snapshot: {library}");
+        let track_id = tracks[0]["id"].as_i64().unwrap();
+        assert_eq!(tracks[0]["title"], "Prueba Uno");
+        assert!(wav.is_file());
+
+        let played = ok_envelope(&play_tracks_json(&core, &format!("[{track_id}]"), 0));
+        assert_eq!(played["trackId"], track_id);
+        let queue: Vec<serde_json::Value> =
+            serde_json::from_str(&player_queue_json(&core)).unwrap();
+        assert_eq!(queue.len(), 1);
+        assert!(queue_move_json(&core, 0, 0).contains("\"ok\":true"));
+        assert!(queue_play_index_json(&core, 1).contains("\"ok\":false"));
+        let selected = ok_envelope(&queue_play_index_json(&core, 0));
+        assert_eq!(selected["snapshot"]["trackId"], track_id);
+        assert_eq!(selected["queue"].as_array().unwrap().len(), 1);
+
+        // Missing rows before the selected item must not shift playback to the
+        // next row; selecting the missing row must not replace the live queue.
+        let missing = i64::MAX;
+        let duplicate_ids = format!("[{missing},{track_id},{track_id}]");
+        let selected = ok_envelope(&play_tracks_json(&core, &duplicate_ids, 1));
+        assert_eq!(selected["queueIndex"], 0);
+        assert_eq!(selected["queueLen"], 2);
+        assert!(play_tracks_json(&core, &duplicate_ids, 0).contains("\"ok\":false"));
+        assert_eq!(core.inner.snapshot().queue_len, 2);
+
+        let loved = ok_envelope(&set_track_love_json(&core, track_id, 1));
+        assert_eq!(loved["love"], 1);
+        let rated = ok_envelope(&set_track_rating_json(&core, track_id, 8));
+        assert_eq!(rated["rating"], 8);
+
+        let create = ok_envelope(&create_playlist_json(
+            &core,
+            "Favoritas",
+            &format!("[{track_id}]"),
+        ));
+        let playlist_path = create["playlist"]["id"].as_str().unwrap().to_string();
+        let entries = ok_envelope(&playlist_entries_json(&core, &playlist_path));
+        assert_eq!(entries["tracks"].as_array().unwrap().len(), 1);
+        let renamed = ok_envelope(&rename_playlist_json(&core, &playlist_path, "Favoritas v2"));
+        assert_eq!(renamed["playlist"]["name"], "Favoritas v2");
+        let new_path = renamed["playlist"]["id"].as_str().unwrap().to_string();
+        assert!(delete_playlist_json(&core, &new_path).contains("\"ok\":true"));
+
+        let lrc = "[00:00.50]Hola\n[00:01.00]Mundo\n";
+        let saved = ok_envelope(&save_lyrics_json(&core, track_id, lrc, true));
+        let saved_path = saved["savedPath"].as_str().expect("sidecar path saved");
+        assert_eq!(fs::read_to_string(saved_path).unwrap(), lrc);
+        let hash = saved["audioHash"].as_str().unwrap();
+        assert!(hash.len() > 10);
+
+        let edited = "[00:00.60]<00:00.60>Hola <00:00.80>mundo\n";
+        let rewritten = ok_envelope(&save_lyrics_json(&core, track_id, edited, true));
+        assert_eq!(rewritten["savedPath"], saved_path);
+        assert_eq!(fs::read_to_string(saved_path).unwrap(), edited);
+        let backup = wav.with_extension("lrc.bak");
+        assert_eq!(fs::read(&backup).unwrap(), lrc.as_bytes());
+        assert_eq!(
+            core.inner.db.get_app_lyrics(hash).unwrap().unwrap().lrc,
+            edited
+        );
+
+        let neighbor = wav.with_extension("flac");
+        fs::write(&neighbor, b"other local audio path").unwrap();
+        let refused: serde_json::Value =
+            serde_json::from_str(&save_lyrics_json(&core, track_id, lrc, true)).unwrap();
+        assert_eq!(refused["ok"], false);
+        assert_eq!(fs::read_to_string(saved_path).unwrap(), edited);
+        assert_eq!(fs::read(&backup).unwrap(), lrc.as_bytes());
+        assert_eq!(fs::read(&neighbor).unwrap(), b"other local audio path");
+        assert_eq!(
+            core.inner.db.get_app_lyrics(hash).unwrap().unwrap().lrc,
+            edited
+        );
+
+        let mut settings: AppSettings = serde_json::from_str(&settings_json(&core)).unwrap();
+        settings.equalizer.enabled = true;
+        settings.equalizer.bands[0] = 4.0;
+        let replaced = replace_settings_json(&core, &serde_json::to_string(&settings).unwrap());
+        let replaced_val = ok_envelope(&replaced);
+        assert_eq!(replaced_val["equalizer"]["enabled"], true);
+        assert_eq!(replaced_val["equalizer"]["bands"][0], 4.0);
+
+        assert!(queue_clear_json(&core).contains("\"ok\":true"));
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // Library snapshots are plain JSON (no envelope), so wrap them for the shared helper.
+    fn library_snapshot_json_fixed(core: &DesktopCore) -> String {
+        ok_json(
+            serde_json::from_str::<serde_json::Value>(&library_snapshot_json(core))
+                .unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[test]
+    fn verify_update_signature_accepts_valid_and_rejects_tampered() {
+        const PUBKEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        const SIG: &str = "untrusted comment: signature from minisign secret key\n\
+RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\n\
+trusted comment: timestamp:1556193335\tfile:test\n\
+y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
+
+        assert!(verify_update_signature_json(PUBKEY, "test", SIG).contains("\"ok\":true"));
+        assert!(verify_update_signature_json(PUBKEY, "tampered", SIG).contains("\"ok\":false"));
+        let bad_sig = SIG.replacen("y/rUw", "z/rUw", 1);
+        assert!(verify_update_signature_json(PUBKEY, "test", &bad_sig).contains("\"ok\":false"));
+    }
+
+    #[test]
+    fn plugins_config_search_and_uninstall_roundtrip() {
+        let root = temp_root("plugins");
+        let root_str = root.to_str().expect("utf8 temp path");
+        let mut core = boot_core(root_str, "", false, false, false).expect("boot headless");
+
+        let sample_dir = root.join("sample-plugin");
+        fs::create_dir_all(&sample_dir).unwrap();
+        fs::write(
+            sample_dir.join("manifest.json"),
+            r#"{
+                "id": "demo-radio",
+                "name": "Demo Radio",
+                "version": "0.1.0",
+                "apiVersion": 1,
+                "runtime": "js",
+                "entry": "index.js",
+                "capabilities": ["search", "stream"],
+                "allowedDomains": ["example.com"],
+                "configSchema": [
+                    { "key": "apiKey", "label": "API Key", "type": "string", "secret": true }
+                ]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            sample_dir.join("index.js"),
+            r#"
+            globalThis.plugin = {
+                search(q) {
+                    return {
+                        items: [{
+                            kind: "track",
+                            remoteId: "t1",
+                            title: "Station " + q,
+                            artists: ["Demo"],
+                            album: "Live",
+                            durationMs: 0,
+                            artworkUrl: null
+                        }],
+                        nextPage: null
+                    };
+                },
+                resolveStream(id) {
+                    return { url: "https://example.com/" + id + ".mp3" };
+                }
+            };
+            "#,
+        )
+        .unwrap();
+
+        core.inner
+            .plugins
+            .install_from_dir(&sample_dir)
+            .expect("install from dir");
+
+        let list = ok_envelope(&plugins_list_json(&core));
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["manifest"]["id"], "demo-radio");
+
+        let configured = ok_envelope(&plugin_set_config_json(
+            &core,
+            "demo-radio",
+            true,
+            r#"{"apiKey":"s3cr3t"}"#,
+        ));
+        assert_eq!(
+            configured["config"]["apiKey"],
+            serde_json::json!("********")
+        );
+
+        let search_req = ok_envelope(&plugin_search_request(
+            &core,
+            "demo-radio",
+            "ambient",
+            "track",
+            0,
+        ));
+        let req_id = search_req["requestId"].as_u64().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let search_data = loop {
+            let responses: Vec<serde_json::Value> =
+                serde_json::from_str(&poll_responses_json(&core)).unwrap_or_default();
+            if let Some(found) = responses.into_iter().find(|r| r["id"] == req_id) {
+                assert!(found["error"].is_null(), "search failed: {found}");
+                break found["data"].clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "plugin_search response timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(search_data["items"][0]["title"], "Station ambient");
+
+        let requests_before = core.requests.load(Ordering::Relaxed);
+        for (raw, capability) in [
+            (
+                plugin_download_request(&core, "demo-radio", "ambient", "", "", "", 0, ""),
+                "download",
+            ),
+            (
+                plugin_import_playlist_request(&core, "demo-radio", "album"),
+                "import_playlists",
+            ),
+            (
+                plugin_import_likes_request(&core, "demo-radio"),
+                "import_likes",
+            ),
+        ] {
+            let denied: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(denied["ok"], false);
+            assert!(denied["error"].as_str().unwrap().contains(capability));
+        }
+        assert_eq!(core.requests.load(Ordering::Relaxed), requests_before);
+        assert!(core.inner.jobs.list().is_empty());
+        assert_eq!(poll_responses_json(&core), "[]");
+
+        assert!(plugin_uninstall_json(&core, "demo-radio").contains("\"ok\":true"));
+        assert_eq!(
+            ok_envelope(&plugins_list_json(&core))
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn plugin_play_async_delivers_one_error_without_a_new_selection() {
+        let root = temp_root("plugin-play-errors");
+        let mut core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let local = Track {
+            path: root
+                .join("headless-local.wav")
+                .to_string_lossy()
+                .into_owned(),
+            title: "Existing local selection".into(),
+            duration_ms: 6_000,
+            ..Track::default()
+        };
+        core.inner
+            .player
+            .play_queue(vec![local.clone(), local], 1)
+            .unwrap();
+        core.inner.player.dispatch(PlayerCommand::Pause).unwrap();
+        core.inner
+            .player
+            .dispatch(PlayerCommand::Seek { position_ms: 1350 })
+            .unwrap();
+        let queue = core.inner.player.queue();
+        let session = fs::read(core.inner.paths.session_path()).unwrap();
+        let _ = poll_events_json(&core);
+
+        let src = root.join("catalog_only");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("manifest.json"),
+            r#"{"id":"catalog-only","name":"Catalog fixture","version":"1",
+                "apiVersion":1,"entry":"index.js","capabilities":["search"]}"#,
+        )
+        .unwrap();
+        fs::write(src.join("index.js"), "globalThis.plugin = {};").unwrap();
+        core.inner.plugins.install_from_dir(&src).unwrap();
+        for (provider, expected) in [
+            ("missing-fixture", "manifest"),
+            ("catalog-only", "'stream'"),
+        ] {
+            let started = ok_envelope(&plugin_play_request(
+                &core,
+                provider,
+                "sample",
+                "Remote sample",
+                "",
+                "",
+                5_000,
+                "",
+            ));
+            let id = started["requestId"].as_u64().unwrap();
+            let start = Instant::now();
+            loop {
+                let responses: Vec<serde_json::Value> =
+                    serde_json::from_str(&poll_responses_json(&core)).unwrap();
+                if !responses.is_empty() {
+                    assert_eq!(responses.len(), 1);
+                    assert_eq!(responses[0]["id"], id);
+                    assert_eq!(responses[0]["kind"], "plugin_play");
+                    assert!(responses[0]["data"].is_null());
+                    assert!(responses[0]["error"].as_str().unwrap().contains(expected));
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(4));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!cancel_plugin_play(&core, id));
+            assert_eq!(core.inner.player.queue(), queue);
+            assert_eq!(core.inner.player.snapshot().position_ms, 1350);
+            assert_eq!(fs::read(core.inner.paths.session_path()).unwrap(), session);
+            assert!(!poll_events_json(&core).contains("playback_changed"));
+            assert_eq!(poll_responses_json(&core), "[]");
+        }
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+}

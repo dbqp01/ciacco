@@ -1,0 +1,761 @@
+//! Thread-safe, atomically persisted application settings store.
+
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::audio::eq::normalize_eq_settings;
+use crate::audio::sanitize_volume;
+use crate::contracts::{AppPaths, CoreError, CoreEvent, CoreResult, EventSink, SettingsPatch};
+use crate::models::{AppSettings, EqSettings};
+
+static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+const MAX_CROSSFADE_SECONDS: u32 = 10;
+const MAX_CONTROLS: usize = 32;
+const MAX_CONTROL_ID_LEN: usize = 64;
+const MAX_PLUGIN_REGISTRIES: usize = 16;
+
+pub struct SettingsStore {
+    paths: AppPaths,
+    settings: Mutex<AppSettings>,
+    /// Name of the output device the audio engine actually opened (runtime only,
+    /// never persisted). Used to route per-device EQ while a fallback is active.
+    active_output_device: Mutex<Option<String>>,
+    sink: Arc<dyn EventSink>,
+}
+
+impl SettingsStore {
+    pub fn load_or_default(paths: &AppPaths, sink: Arc<dyn EventSink>) -> Self {
+        let mut loaded = read_settings_file(&paths.settings_path());
+        sanitize_app_settings(&mut loaded);
+        Self {
+            paths: paths.clone(),
+            settings: Mutex::new(loaded),
+            active_output_device: Mutex::new(None),
+            sink,
+        }
+    }
+
+    pub fn get(&self) -> AppSettings {
+        self.lock_settings().clone()
+    }
+
+    pub fn replace(&self, mut next: AppSettings) -> CoreResult<AppSettings> {
+        sanitize_app_settings(&mut next);
+        {
+            let mut guard = self.lock_settings();
+            write_settings_atomic(&self.paths.settings_path(), &next)?;
+            *guard = next.clone();
+        }
+        self.sink.emit(CoreEvent::SettingsChanged);
+        Ok(next)
+    }
+
+    pub fn patch(&self, patch: SettingsPatch) -> CoreResult<AppSettings> {
+        let active_device = self.active_output_device();
+        let updated = {
+            let mut guard = self.lock_settings();
+            let mut next = guard.clone();
+            apply_patch(&mut next, patch, active_device.as_deref());
+            sanitize_app_settings(&mut next);
+            write_settings_atomic(&self.paths.settings_path(), &next)?;
+            *guard = next.clone();
+            next
+        };
+        self.sink.emit(CoreEvent::SettingsChanged);
+        Ok(updated)
+    }
+
+    /// Generates and persists the LAN sync token only when none is stored yet.
+    /// Only the token field is touched, so a concurrent settings change survives.
+    pub fn ensure_sync_token(&self) -> CoreResult<AppSettings> {
+        let updated = {
+            let mut guard = self.lock_settings();
+            if !guard.sync_token.trim().is_empty() {
+                return Ok(guard.clone());
+            }
+            let mut next = guard.clone();
+            next.sync_token = crate::sync::server::generate_sync_token();
+            write_settings_atomic(&self.paths.settings_path(), &next)?;
+            *guard = next.clone();
+            next
+        };
+        self.sink.emit(CoreEvent::SettingsChanged);
+        Ok(updated)
+    }
+
+    pub fn set_device_eq(&self, device: &str, eq: EqSettings) -> CoreResult<AppSettings> {
+        let updated = {
+            let mut guard = self.lock_settings();
+            let mut next = guard.clone();
+            set_eq_profile(&mut next, Some(device), eq);
+            write_settings_atomic(&self.paths.settings_path(), &next)?;
+            *guard = next.clone();
+            next
+        };
+        self.sink.emit(CoreEvent::SettingsChanged);
+        Ok(updated)
+    }
+
+    pub fn get_device_eq(&self, device: Option<&str>) -> EqSettings {
+        let guard = self.lock_settings();
+        if let Some(name) = device.map(str::trim).filter(|name| !name.is_empty()) {
+            if let Some(profile) = guard.eq_profiles_by_device.get(name) {
+                return profile.clone();
+            }
+        }
+        guard.equalizer.clone()
+    }
+
+    /// Records the output device the audio engine really opened; the profile of
+    /// that device is the one patches and playback must use.
+    pub fn set_active_output_device(&self, device: Option<String>) {
+        let normalized = device
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        let mut guard = self
+            .active_output_device
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = normalized;
+    }
+
+    pub fn active_output_device(&self) -> Option<String> {
+        self.active_output_device
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Device whose profile applies now: the opened one, else the persisted choice.
+    pub fn effective_output_device(&self) -> Option<String> {
+        self.active_output_device()
+            .or_else(|| self.get().output_device)
+    }
+
+    fn lock_settings(&self) -> MutexGuard<'_, AppSettings> {
+        self.settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+fn sanitize_ambient_volume(volume: f32) -> f32 {
+    if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        crate::models::default_ambient_volume()
+    }
+}
+
+fn sanitize_app_settings(settings: &mut AppSettings) {
+    settings.volume = sanitize_volume(settings.volume);
+    settings.ambient_volume = sanitize_ambient_volume(settings.ambient_volume);
+    settings.crossfade_seconds = settings.crossfade_seconds.min(MAX_CROSSFADE_SECONDS);
+    settings.output_device = settings
+        .output_device
+        .take()
+        .map(|dev| dev.trim().to_string())
+        .filter(|dev| !dev.is_empty());
+    settings.controls_layout =
+        sanitize_controls_layout(std::mem::take(&mut settings.controls_layout));
+    settings.plugin_registries =
+        sanitize_plugin_registries(std::mem::take(&mut settings.plugin_registries));
+    normalize_eq_settings(&mut settings.equalizer);
+    for profile in settings.eq_profiles_by_device.values_mut() {
+        normalize_eq_settings(profile);
+    }
+}
+
+/// Trims, drops empty/oversized ids and duplicates while keeping the user's order.
+fn sanitize_controls_layout(layout: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in layout {
+        let id = id.trim();
+        if id.is_empty() || id.len() > MAX_CONTROL_ID_LEN {
+            continue;
+        }
+        if !out.iter().any(|existing: &String| existing == id) {
+            out.push(id.to_string());
+        }
+        if out.len() >= MAX_CONTROLS {
+            break;
+        }
+    }
+    out
+}
+
+fn sanitize_plugin_registries(urls: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in urls {
+        let trimmed = raw.trim();
+        let valid_scheme = trimmed
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || trimmed
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+        if !valid_scheme || trimmed.len() <= 8 {
+            continue;
+        }
+        if !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+        if out.len() >= MAX_PLUGIN_REGISTRIES {
+            break;
+        }
+    }
+    out
+}
+
+fn set_eq_profile(settings: &mut AppSettings, device: Option<&str>, mut eq: EqSettings) {
+    normalize_eq_settings(&mut eq);
+    match device.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(device) => {
+            settings
+                .eq_profiles_by_device
+                .insert(device.to_string(), eq);
+        }
+        None => settings.equalizer = eq,
+    }
+}
+
+fn apply_patch(settings: &mut AppSettings, patch: SettingsPatch, active_device: Option<&str>) {
+    // A patch that changes the output device targets the new device; otherwise
+    // mirror EQ toggles onto the device actually open (fallback included).
+    let eq_target_device = if patch.output_device.is_some() {
+        patch
+            .output_device
+            .clone()
+            .flatten()
+            .map(|device| device.trim().to_string())
+            .filter(|device| !device.is_empty())
+    } else {
+        active_device.map(ToOwned::to_owned)
+    };
+
+    if let Some(enabled) = patch.ambient_mode {
+        settings.ambient_mode = enabled;
+    }
+    // A single volume change targets the active slider. A pair sets both levels.
+    if let Some(volume) = patch.volume {
+        if settings.ambient_mode && patch.ambient_volume.is_none() {
+            settings.ambient_volume = sanitize_ambient_volume(volume);
+        } else {
+            settings.volume = sanitize_volume(volume);
+        }
+    }
+    if let Some(ambient_volume) = patch.ambient_volume {
+        settings.ambient_volume = sanitize_ambient_volume(ambient_volume);
+    }
+    if let Some(crossfade_ms) = patch.crossfade_ms {
+        let secs = (u64::from(crossfade_ms).saturating_add(500) / 1000)
+            .min(u64::from(MAX_CROSSFADE_SECONDS));
+        settings.crossfade_seconds = secs as u32;
+    }
+    if let Some(gapless) = patch.gapless_playback {
+        settings.gapless_playback = gapless;
+    }
+    if let Some(output_device) = patch.output_device {
+        settings.output_device = output_device
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
+    }
+    if let Some(mode) = patch.replaygain_mode {
+        settings.replay_gain_mode = mode;
+    }
+    if let Some(eq) = patch.equalizer {
+        set_eq_profile(settings, None, eq);
+    }
+    if let Some(profile) = patch.device_eq {
+        let device = profile.device.as_deref();
+        set_eq_profile(settings, device, profile.equalizer);
+    }
+    if let Some(loudness) = patch.loudness_compensation {
+        let target = eq_target_device
+            .as_deref()
+            .and_then(|dev| settings.eq_profiles_by_device.get_mut(dev));
+        match target {
+            Some(profile) => profile.loudness = loudness,
+            None => settings.equalizer.loudness = loudness,
+        }
+    }
+    if let Some(sync_enabled) = patch.sync_enabled {
+        settings.sync_enabled = sync_enabled;
+    }
+    if let Some(eq_enabled) = patch.eq_enabled {
+        let target = eq_target_device
+            .as_deref()
+            .and_then(|dev| settings.eq_profiles_by_device.get_mut(dev));
+        match target {
+            Some(profile) => profile.enabled = eq_enabled,
+            None => settings.equalizer.enabled = eq_enabled,
+        }
+    }
+    if let Some(controls_layout) = patch.controls_layout {
+        settings.controls_layout = sanitize_controls_layout(controls_layout);
+    }
+    if let Some(theme) = patch.theme {
+        let trimmed = theme.trim();
+        if !trimmed.is_empty() {
+            settings.theme = trimmed.to_string();
+        }
+    }
+    if let Some(accent_color) = patch.accent_color {
+        let trimmed = accent_color.trim();
+        if !trimmed.is_empty() {
+            settings.accent_color = trimmed.to_string();
+        }
+    }
+    if let Some(reduced_motion) = patch.reduced_motion {
+        settings.reduced_motion = reduced_motion;
+    }
+    if let Some(discord_rpc) = patch.discord_rpc {
+        settings.enable_discord_rich_presence = discord_rpc;
+    }
+    if let Some(plugin_registries) = patch.plugin_registries {
+        settings.plugin_registries = sanitize_plugin_registries(plugin_registries);
+    }
+}
+
+fn read_settings_file(path: &Path) -> AppSettings {
+    if !path.exists() {
+        return AppSettings::default();
+    }
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) => {
+            log::warn!(
+                "[Settings] Failed to read {}: {err}; falling back to defaults",
+                path.display()
+            );
+            return AppSettings::default();
+        }
+    };
+    match serde_json::from_str::<AppSettings>(&raw) {
+        Ok(settings) => settings,
+        Err(err) => {
+            log::warn!(
+                "[Settings] Failed to parse {}: {err}; falling back to defaults",
+                path.display()
+            );
+            AppSettings::default()
+        }
+    }
+}
+
+fn write_settings_atomic(path: &Path, settings: &AppSettings) -> CoreResult<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("v5-settings.json");
+    let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|err| CoreError::Internal(format!("Failed to serialize settings: {err}")))?;
+
+    write_private_file(&tmp_path, json.as_bytes())?;
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> CoreResult<()> {
+    use std::io::Write as _;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    if let Err(err) = file.write_all(bytes) {
+        let _ = fs::remove_file(path);
+        return Err(err.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::NullEventSink;
+    use crate::models::ReplayGainMode;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path =
+                std::env::temp_dir().join(format!("ciacco-{label}-{}-{stamp}", std::process::id()));
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+
+        fn paths(&self) -> AppPaths {
+            AppPaths::from_root(self.path.join("app_data"), self.path.join("playlists"))
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    struct RecordingSink {
+        count: AtomicU64,
+    }
+
+    impl RecordingSink {
+        fn new() -> Self {
+            Self {
+                count: AtomicU64::new(0),
+            }
+        }
+    }
+
+    impl EventSink for RecordingSink {
+        fn emit(&self, event: CoreEvent) {
+            if matches!(event, CoreEvent::SettingsChanged) {
+                self.count.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[test]
+    fn load_or_default_recovers_from_missing_or_corrupt_file() {
+        let dir = TempDir::new("settings-recover");
+        let paths = dir.paths();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+        assert_eq!(store.get().volume, AppSettings::default().volume);
+
+        fs::create_dir_all(&paths.app_data).unwrap();
+        fs::write(paths.settings_path(), "{not valid json").unwrap();
+        let recovered = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+        assert_eq!(recovered.get().theme, "dark");
+    }
+
+    #[test]
+    fn patch_updates_fields_persists_atomically_and_emits_event() {
+        let dir = TempDir::new("settings-patch");
+        let paths = dir.paths();
+        let sink = Arc::new(RecordingSink::new());
+        let store = SettingsStore::load_or_default(&paths, sink.clone());
+
+        let updated = store
+            .patch(SettingsPatch {
+                volume: Some(0.42),
+                ambient_volume: Some(0.18),
+                crossfade_ms: Some(4_000),
+                gapless_playback: Some(false),
+                output_device: Some(Some("Studio DAC".to_string())),
+                replaygain_mode: Some(ReplayGainMode::Album),
+                loudness_compensation: Some(false),
+                sync_enabled: Some(true),
+                eq_enabled: Some(true),
+                theme: Some("light".to_string()),
+                accent_color: Some("#ff5500".to_string()),
+                reduced_motion: Some(true),
+                discord_rpc: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+
+        assert!((updated.volume - 0.42).abs() < 1e-6);
+        assert!((updated.ambient_volume - 0.18).abs() < 1e-6);
+        assert_eq!(updated.crossfade_seconds, 4);
+        assert!(!updated.gapless_playback);
+        assert_eq!(updated.output_device.as_deref(), Some("Studio DAC"));
+        assert_eq!(updated.replay_gain_mode, ReplayGainMode::Album);
+        assert!(!updated.equalizer.loudness);
+        assert!(updated.sync_enabled);
+        assert!(updated.equalizer.enabled);
+        assert_eq!(updated.theme, "light");
+        assert_eq!(updated.accent_color, "#ff5500");
+        assert!(updated.reduced_motion);
+        assert!(!updated.enable_discord_rich_presence);
+        assert_eq!(sink.count.load(Ordering::Relaxed), 1);
+
+        let reloaded = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink)).get();
+        assert!((reloaded.ambient_volume - 0.18).abs() < 1e-6);
+        assert!((reloaded.volume - 0.42).abs() < 1e-6);
+        assert!(reloaded.reduced_motion);
+        assert_eq!(reloaded.output_device.as_deref(), Some("Studio DAC"));
+        assert_eq!(reloaded.crossfade_seconds, 4);
+
+        // No stray .tmp files left beside v5-settings.json
+        let entries: Vec<_> = fs::read_dir(&paths.app_data)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["v5-settings.json".to_string()]);
+    }
+
+    #[test]
+    fn device_eq_profiles_fall_back_to_default() {
+        let dir = TempDir::new("settings-eq");
+        let paths = dir.paths();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+
+        let default_eq = EqSettings {
+            enabled: true,
+            preset: "Warm".to_string(),
+            bands: [3.0, 2.0, 1.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 0.0],
+            ..EqSettings::default()
+        };
+        store.set_device_eq("", default_eq.clone()).unwrap();
+
+        let headphones = EqSettings {
+            enabled: true,
+            preset: "HD600".to_string(),
+            bands: [4.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0, -2.0, 1.0, 2.0],
+            ..EqSettings::default()
+        };
+        store
+            .set_device_eq("Headphones", headphones.clone())
+            .unwrap();
+
+        assert_eq!(store.get_device_eq(Some("Headphones")), headphones);
+        assert_eq!(store.get_device_eq(Some("Unknown DAC")), default_eq);
+        assert_eq!(store.get_device_eq(None), default_eq);
+    }
+
+    #[test]
+    fn replace_sanitizes_and_persists() {
+        let dir = TempDir::new("settings-replace");
+        let paths = dir.paths();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+        let next = AppSettings {
+            volume: f32::NAN,
+            ambient_volume: 4.5,
+            crossfade_seconds: 99,
+            reduced_motion: true,
+            ..AppSettings::default()
+        };
+        let saved = store.replace(next).unwrap();
+        assert_eq!(saved.volume, 0.75);
+        assert_eq!(saved.ambient_volume, 1.0);
+        assert_eq!(saved.crossfade_seconds, 10);
+        assert!(saved.reduced_motion);
+    }
+
+    #[test]
+    fn explicit_null_output_device_switches_back_to_default() {
+        let dir = TempDir::new("settings-null-device");
+        let paths = dir.paths();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+
+        let selected = store
+            .patch(SettingsPatch {
+                output_device: Some(Some(" Studio DAC ".to_string())),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(selected.output_device.as_deref(), Some("Studio DAC"));
+
+        let reset: SettingsPatch = serde_json::from_str(r#"{"outputDevice":null}"#).unwrap();
+        let plain = store.patch(reset).unwrap();
+        assert_eq!(plain.output_device, None);
+
+        // The omitted field leaves the current selection untouched.
+        let untouched = store
+            .patch(SettingsPatch {
+                theme: Some("light".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(untouched.output_device, None);
+        let reloaded = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink)).get();
+        assert_eq!(reloaded.output_device, None);
+    }
+
+    #[test]
+    fn eq_patches_target_default_and_active_device_profiles() {
+        let dir = TempDir::new("settings-eq-patch");
+        let paths = dir.paths();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+
+        let other = EqSettings {
+            enabled: true,
+            preset: "Other".to_string(),
+            ..EqSettings::default()
+        };
+        store.set_device_eq("Other DAC", other.clone()).unwrap();
+
+        let headphones = EqSettings {
+            enabled: false,
+            preset: "HD600".to_string(),
+            loudness: true,
+            ..EqSettings::default()
+        };
+        let saved = store
+            .patch(SettingsPatch {
+                device_eq: Some(crate::contracts::DeviceEqProfilePatch {
+                    device: Some("Headphones".to_string()),
+                    equalizer: headphones.clone(),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            saved.eq_profiles_by_device.get("Headphones"),
+            Some(&headphones)
+        );
+
+        // Toggles follow the device that is actually open, not the requested one.
+        store.set_active_output_device(Some("Headphones".to_string()));
+        store
+            .patch(SettingsPatch {
+                eq_enabled: Some(true),
+                loudness_compensation: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let active = store.get_device_eq(Some("Headphones"));
+        assert!(active.enabled);
+        assert!(!active.loudness);
+        assert_eq!(active.preset, "HD600");
+        let untouched = store.get_device_eq(Some("Other DAC"));
+        assert_eq!(untouched, other);
+
+        // A padded device name selects the same (trimmed) profile.
+        store
+            .patch(SettingsPatch {
+                output_device: Some(Some(" Headphones ".to_string())),
+                eq_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!store.get_device_eq(Some("Headphones")).enabled);
+        assert_eq!(store.get().equalizer, EqSettings::default());
+        assert_eq!(
+            store.get().equalizer,
+            EqSettings::default(),
+            "a device profile toggle must not touch the default curve"
+        );
+    }
+
+    #[test]
+    fn equalizer_patch_replaces_default_profile_and_normalizes_values() {
+        let dir = TempDir::new("settings-eq-default");
+        let paths = dir.paths();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+
+        let mut eq = EqSettings {
+            enabled: true,
+            preset: "Loud".to_string(),
+            ..EqSettings::default()
+        };
+        eq.bands[0] = 99.0;
+        let saved = store
+            .patch(SettingsPatch {
+                equalizer: Some(eq),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(saved.equalizer.preset, "Loud");
+        assert_eq!(saved.equalizer.bands[0], 12.0);
+        assert_eq!(store.get_device_eq(Some("Unknown")), saved.equalizer);
+    }
+
+    #[test]
+    fn ensure_sync_token_generates_once_and_keeps_other_settings() {
+        let dir = TempDir::new("settings-sync-token");
+        let paths = dir.paths();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+
+        store
+            .patch(SettingsPatch {
+                volume: Some(0.31),
+                theme: Some("light".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let first = store.ensure_sync_token().unwrap();
+        assert!(!first.sync_token.trim().is_empty());
+        assert_eq!(first.theme, "light");
+        assert!((first.volume - 0.31).abs() < 1e-6);
+
+        let second = store.ensure_sync_token().unwrap();
+        assert_eq!(second.sync_token, first.sync_token);
+
+        let patched = store
+            .patch(SettingsPatch {
+                volume: Some(0.4),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(patched.sync_token, first.sync_token);
+        let reloaded = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink)).get();
+        assert_eq!(reloaded.sync_token, first.sync_token);
+    }
+
+    #[test]
+    fn controls_layout_patch_dedupes_trims_and_persists() {
+        let dir = TempDir::new("settings-controls");
+        let paths = dir.paths();
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+
+        let patch: SettingsPatch =
+            serde_json::from_str(r#"{"controlsLayout":[" shuffle ","play","shuffle","","next"]}"#)
+                .unwrap();
+        let saved = store.patch(patch).unwrap();
+        assert_eq!(saved.controls_layout, vec!["shuffle", "play", "next"]);
+
+        let reloaded = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink)).get();
+        assert_eq!(reloaded.controls_layout, vec!["shuffle", "play", "next"]);
+    }
+
+    #[test]
+    fn stored_profiles_are_normalized_on_load() {
+        let dir = TempDir::new("settings-eq-load");
+        let paths = dir.paths();
+        fs::create_dir_all(&paths.app_data).unwrap();
+        let raw = r##"{
+            "theme": "dark",
+            "accentColor": "#ededed",
+            "followAlbumCoverColor": true,
+            "volume": 0.5,
+            "enableDiscordRichPresence": true,
+            "downloadLyricsOnline": true,
+            "saveLyricsToLrc": true,
+            "downloadArtistInformation": true,
+            "gaplessPlayback": true,
+            "equalizer": {"enabled": true, "preset": "Flat", "bands": [99,0,0,0,0,0,0,0,0,0]},
+            "eqProfilesByDevice": {
+                "DAC": {"enabled": true, "preset": "DAC", "bands": [0,0,0,0,0,0,0,0,0,-99]}
+            }
+        }"##;
+        fs::write(paths.settings_path(), raw).unwrap();
+
+        let store = SettingsStore::load_or_default(&paths, Arc::new(NullEventSink));
+        let settings = store.get();
+        assert_eq!(settings.equalizer.bands[0], 12.0);
+        assert_eq!(store.get_device_eq(Some("DAC")).bands[9], -12.0);
+    }
+}

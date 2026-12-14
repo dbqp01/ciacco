@@ -1,0 +1,142 @@
+//! External integrations module: synced lyrics, artist info, AutoEQ, accent colorimetry,
+//! and Windows on-device lyric alignment.
+
+pub mod accent;
+pub mod artist_info;
+pub mod autoeq;
+#[cfg(target_os = "windows")]
+pub mod local_align;
+pub mod lyrics;
+
+use std::path::Path;
+
+use serde::de::DeserializeOwned;
+use thiserror::Error;
+
+use crate::integrations::artist_info::ArtistInfoCache;
+use crate::integrations::autoeq::AutoEqStore;
+use crate::models::{AccentPalette, ArtistInfo, AutoEqModel, AutoEqProfile, LyricsResult, Track};
+
+#[cfg(target_os = "windows")]
+pub use local_align::{align_track_local, request_cancel};
+
+#[cfg(not(target_os = "windows"))]
+#[allow(clippy::too_many_arguments)]
+pub async fn align_track_local(
+    _app_data: &Path,
+    _db: &crate::db::Database,
+    _track: Track,
+    _lyrics_text: String,
+    _lyrics_lines: Vec<crate::models::LyricsLine>,
+    _save_lrc: bool,
+    _plan: crate::models::LocalSyncPlan,
+    _repair: bool,
+    _selected_whisper_model: &str,
+) -> Result<LyricsResult, String> {
+    Err("Local lyric alignment is only available on Windows".into())
+}
+
+/// LRCLIB API base URL.
+pub const LRCLIB_BASE_URL: &str = "https://lrclib.net/api";
+
+/// Default cache TTL for artist info JSON files (monthly).
+pub const ARTIST_INFO_CACHE_TTL_DAYS: u64 = 30;
+
+#[derive(Debug, Error)]
+pub enum IntegrationsError {
+    #[error("HTTP error: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Integration error: {0}")]
+    Message(String),
+}
+
+pub type IntegrationsResult<T> = Result<T, IntegrationsError>;
+
+/// RFC-3986 percent-encoding for a single URL path segment.
+pub(crate) fn encode_url_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Maximum accepted JSON response body from a remote integration API (2 MiB).
+const MAX_JSON_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+pub(crate) use crate::http_util::body_limited;
+
+/// Parse a JSON response body, reading it in chunks so an oversized or
+/// chunked body cannot exhaust memory.
+pub(crate) async fn json_body<T: DeserializeOwned>(resp: reqwest::Response) -> Option<T> {
+    let body = body_limited(resp, MAX_JSON_RESPONSE_BYTES).await?;
+    serde_json::from_slice(&body).ok()
+}
+
+pub struct Integrations {
+    http: reqwest::Client,
+    artist_cache: ArtistInfoCache,
+    autoeq: AutoEqStore,
+}
+
+impl Integrations {
+    pub fn with_app_data_dir(app_data_dir: &Path) -> Self {
+        // Fixed API endpoints never redirect; refusing redirects also keeps the
+        // query (title/artist) from being bounced to another host.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        let artist_cache = ArtistInfoCache::in_app_data_dir(app_data_dir);
+        artist_cache.spawn_portrait_sweep();
+        Self {
+            http,
+            artist_cache,
+            autoeq: AutoEqStore::in_app_data_dir(app_data_dir),
+        }
+    }
+
+    pub async fn get_lyrics(
+        &self,
+        track: &Track,
+        db: Option<&crate::db::Database>,
+        allow_online: bool,
+        save_lrc: bool,
+        force: bool,
+    ) -> IntegrationsResult<LyricsResult> {
+        lyrics::get_lyrics(&self.http, track, db, allow_online, save_lrc, force).await
+    }
+
+    /// `refresh_days`: 0 forces a refetch, `None` uses the monthly default.
+    pub async fn get_artist_info(
+        &self,
+        artist_name: &str,
+        refresh_days: Option<u32>,
+    ) -> IntegrationsResult<ArtistInfo> {
+        artist_info::get_artist_info(&self.http, &self.artist_cache, artist_name, refresh_days)
+            .await
+    }
+
+    pub async fn search_autoeq_models(&self, query: &str) -> IntegrationsResult<Vec<AutoEqModel>> {
+        self.autoeq.search(&self.http, query).await
+    }
+
+    pub async fn get_autoeq_profile(&self, model_path: &str) -> IntegrationsResult<AutoEqProfile> {
+        self.autoeq.profile(&self.http, model_path).await
+    }
+
+    pub fn extract_accent_palette(
+        &self,
+        artwork_path: &str,
+    ) -> IntegrationsResult<Option<AccentPalette>> {
+        accent::extract_accent_palette(artwork_path)
+    }
+}

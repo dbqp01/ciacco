@@ -1,0 +1,204 @@
+cmake_minimum_required(VERSION 3.21)
+project(CiaccoDesktop VERSION 5.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Qt6 6.12 REQUIRED COMPONENTS
+    Quick
+    QuickControls2
+    QuickEffects
+    Widgets
+    Network
+    Svg
+)
+
+qt_standard_project_setup(REQUIRES 6.12)
+
+set(CIACCO_CORE_SOURCES
+    src/startup_problem.h
+    src/startup_problem.cpp
+    src/core_bridge.h
+    src/core_bridge.cpp
+    src/shell_controller.h
+    src/shell_controller.cpp
+)
+
+qt_add_executable(ciacco_desktop src/main.cpp ${CIACCO_CORE_SOURCES})
+
+set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+
+set(CIACCO_QML_FILES
+        qml/Main.qml
+        qml/Theme.qml
+        qml/Store.qml
+        qml/Sidebar.qml
+        qml/PlaybackBar.qml
+        qml/QueuePanel.qml
+        qml/components/AppIcon.qml
+        qml/components/BrandMark.qml
+        qml/components/PlayGlyph.qml
+        qml/components/IconButton.qml
+        qml/components/NavItem.qml
+        qml/components/SeekBar.qml
+        qml/components/SyncedLyrics.qml
+        qml/components/AlbumCard.qml
+        qml/components/HomeShelves.qml
+        qml/components/HomeContext.qml
+        qml/components/TrackRow.qml
+        qml/components/ToggleSwitch.qml
+        qml/components/SettingsColors.qml
+        qml/components/SettingRow.qml
+        qml/components/SectionLabel.qml
+        qml/components/EmptyState.qml
+        qml/components/Toast.qml
+        qml/components/CoverArt.qml
+        qml/components/ArtistPortrait.qml
+        qml/components/GlassSurface.qml
+        qml/components/SoftShadow.qml
+        qml/components/RadialWash.qml
+        qml/components/LyricsSyncPreview.qml
+        qml/components/EqPreview.qml
+        qml/components/ActionButton.qml
+        qml/components/EqBandSlider.qml
+        qml/components/ValueSlider.qml
+        qml/components/JobProgress.qml
+        qml/effects/EffectCanvas.qml
+        qml/effects/SynesthesiaField.qml
+        qml/effects/Synesthesia.js
+        qml/views/HomeView.qml
+        qml/views/HighlightsView.qml
+        qml/views/LibraryView.qml
+        qml/views/TracksView.qml
+        qml/views/AlbumsView.qml
+        qml/views/ArtistsView.qml
+        qml/views/ArtistIndex.qml
+        qml/views/ArtistShelf.qml
+        qml/views/GenresView.qml
+        qml/views/FoldersView.qml
+        qml/views/PlaylistsView.qml
+        qml/views/LyricsAiView.qml
+        qml/views/SourcesView.qml
+        qml/views/SettingsView.qml
+        qml/views/SearchView.qml
+        qml/views/NowPlayingView.qml
+        qml/views/EqualizerView.qml
+        qml/views/LyricsStudio.qml
+        qml/views/OnboardingView.qml
+        qml/windows/FloatingPlayer.qml
+)
+
+qt_add_qml_module(ciacco_desktop
+    URI Ciacco.Desktop
+    VERSION 5.0
+    QML_FILES ${CIACCO_QML_FILES}
+)
+
+qt_add_resources(ciacco_desktop "app_assets"
+    PREFIX "/"
+    FILES
+        assets/ciacco-mark.png
+)
+
+# Match the C++ profile; a Release shell linked against the debug core is slow.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(_ciacco_default_rust_profile debug)
+else()
+    set(_ciacco_default_rust_profile release)
+endif()
+set(CIACCO_RUST_PROFILE "${_ciacco_default_rust_profile}" CACHE STRING "Rust target profile directory (debug or release)")
+set(CIACCO_RUST_TARGET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../target/${CIACCO_RUST_PROFILE}")
+
+if(MSVC)
+    set(CIACCO_DESKTOP_FFI_LIB "${CIACCO_RUST_TARGET_DIR}/ciacco_desktop_ffi.lib")
+else()
+    set(CIACCO_DESKTOP_FFI_LIB "${CIACCO_RUST_TARGET_DIR}/libciacco_desktop_ffi.a")
+endif()
+
+function(ciacco_link_native target)
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../target/cxxbridge"
+    )
+
+    target_link_libraries(${target} PRIVATE
+        Qt6::Quick
+        Qt6::QuickControls2
+        Qt6::QuickEffects
+        Qt6::Widgets
+        Qt6::Network
+        Qt6::Svg
+        "${CIACCO_DESKTOP_FFI_LIB}"
+    )
+
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE
+            ws2_32 advapi32 userenv bcrypt ntdll crypt32 secur32 iphlpapi
+            ole32 oleaut32 shell32 gdi32 comdlg32 propsys dwmapi
+        )
+    endif()
+endfunction()
+ciacco_link_native(ciacco_desktop)
+
+set_target_properties(ciacco_desktop PROPERTIES
+    WIN32_EXECUTABLE TRUE
+)
+
+include(CTest)
+if(BUILD_TESTING)
+    option(CIACCO_UI_TESTS "Build the isolated Qt Quick UI integration tests" OFF)
+    if(CIACCO_UI_TESTS)
+        find_package(Qt6 6.12 REQUIRED COMPONENTS QuickTest Test)
+        qt_add_executable(ciacco_startup_tests tests/startup.cpp src/startup_problem.cpp)
+        target_include_directories(ciacco_startup_tests PRIVATE src)
+        target_link_libraries(ciacco_startup_tests PRIVATE Qt6::Test Qt6::Widgets Qt6::Network)
+        target_compile_definitions(ciacco_startup_tests PRIVATE
+            CIACCO_EXECUTABLE="$<TARGET_FILE:ciacco_desktop>")
+        add_dependencies(ciacco_startup_tests ciacco_desktop)
+        add_test(NAME desktop_startup COMMAND ciacco_startup_tests)
+        set_tests_properties(desktop_startup PROPERTIES
+            ENVIRONMENT "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen"
+            TIMEOUT 180)
+
+        qt_add_executable(ciacco_ui_tests tests/quick_main.cpp ${CIACCO_CORE_SOURCES})
+        qt_add_qml_module(ciacco_ui_tests
+            URI Ciacco.Desktop VERSION 5.0
+            OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/Ciacco/Desktop"
+            NO_CACHEGEN NO_LINT NO_GENERATE_QMLTYPES
+            QML_FILES ${CIACCO_QML_FILES}
+        )
+        ciacco_link_native(ciacco_ui_tests)
+        target_include_directories(ciacco_ui_tests PRIVATE src)
+        target_link_libraries(ciacco_ui_tests PRIVATE Qt6::QuickTest)
+        target_compile_definitions(ciacco_ui_tests PRIVATE
+            QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/quick")
+        add_test(NAME desktop_ui COMMAND ciacco_ui_tests)
+        set_tests_properties(desktop_ui PROPERTIES
+            ENVIRONMENT "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen"
+            TIMEOUT 120)
+    endif()
+
+    set(smoke_profile "${CMAKE_CURRENT_BINARY_DIR}/smoke-profile")
+    foreach(asset IN ITEMS manifest.json index.js)
+        configure_file("../plugins/internet-radio/${asset}"
+                       "${smoke_profile}/plugins/internet-radio/${asset}" COPYONLY)
+    endforeach()
+    add_test(NAME desktop_smoke
+        COMMAND ciacco_desktop --smoke --smoke-radio --no-audio --no-agent-api --no-sync
+                --app-data "${smoke_profile}" --playlists "${smoke_profile}/Playlists"
+    )
+    set_tests_properties(desktop_smoke PROPERTIES
+        ENVIRONMENT "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 180
+    )
+endif()
+
+install(TARGETS ciacco_desktop
+    BUNDLE DESTINATION .
+    RUNTIME DESTINATION .
+)
+qt_generate_deploy_qml_app_script(
+    TARGET ciacco_desktop
+    OUTPUT_SCRIPT deploy_script
+    NO_UNSUPPORTED_PLATFORM_ERROR
+)
+install(SCRIPT ${deploy_script})

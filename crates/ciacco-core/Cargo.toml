@@ -1,0 +1,39 @@
+[package]
+name = "ciacco-core"
+version = "5.0.0-alpha.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Pure Rust core for Ciacco v5 (audio/DSP, library, player, sync, ML, agent API)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "io-util", "fs", "time", "process"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+symphonia = { version = "0.5", features = ["all"] }
+cpal = "0.15"
+lofty = "0.22"
+rustfft = "6"
+walkdir = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
+sha2 = "0.10"
+getrandom = "0.3"
+icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+mdns-sd = "0.22"
+if-addrs = "0.15"
+portmapper = { version = "0.20", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+dirs = "6"
+log = "0.4"
+boa_engine = { version = "0.22", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "directml"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+cpal = { version = "0.15", features = ["oboe-shared-stdcxx"] }
