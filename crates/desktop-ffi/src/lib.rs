@@ -141,6 +141,7 @@ mod ffi {
         fn stop_sync_server_json(core: &DesktopCore) -> String;
         fn sync_status_json(core: &DesktopCore) -> String;
         fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> String;
+        fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String;
         fn add_playlist_track_json(
             core: &DesktopCore,
             playlist_path: &str,
@@ -1239,7 +1240,35 @@ pub fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> S
         Ok(paths) => paths,
         Err(err) => return err_json(err),
     };
-    match core.inner.db.create_custom_playlist(name, &paths, None) {
+    create_playlist_from_paths(core, name, &paths)
+}
+
+pub fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String {
+    // Clone the queue under the Player's state lock once; then let edits and
+    // playback continue while we save the displayed order under the DB lock.
+    let paths: Vec<_> = core
+        .inner
+        .player
+        .queue()
+        .into_iter()
+        .map(|row| row.path)
+        .filter(|path| !path.is_empty())
+        .collect();
+    if paths.is_empty() {
+        return err_json("No hay canciones en la cola para guardar.");
+    }
+    if paths.iter().any(|path| {
+        path.as_str() != path.trim() || path.starts_with('#') || path.contains(['\n', '\r', '\0'])
+    }) {
+        return err_json("La cola contiene una ruta que no se puede guardar en una lista M3U.");
+    }
+    // The managed writer deduplicates exact paths in first-occurrence order.
+    // No TrackID lookup: local unindexed tracks and plugin URIs stay in the list.
+    create_playlist_from_paths(core, name, &paths)
+}
+
+fn create_playlist_from_paths(core: &DesktopCore, name: &str, paths: &[String]) -> String {
+    match core.inner.db.create_custom_playlist(name, paths, None) {
         Ok(playlist) => match core.inner.db.get_library_snapshot() {
             Ok(snapshot) => ok_json(serde_json::json!({
                 "playlist": playlist,
@@ -2228,6 +2257,107 @@ mod tests {
         assert_eq!(repeat["removed"], false);
         assert_eq!(fs::read(path).unwrap(), expected.as_bytes());
         assert_eq!(fs::read(&external).unwrap(), original.as_bytes());
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_queue_playlist_uses_shuffled_paths_including_unindexed_and_duplicate_rows() {
+        let root = temp_root("save-live-queue");
+        let music = root.join("music");
+        let other = root.join("unindexed");
+        fs::create_dir_all(&music).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let indexed = write_test_wav(&music, "Indexed.wav");
+        let external = write_test_wav(&other, "Música aparte.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        assert!(!core.inner.db.custom_playlists_dir().exists());
+        let empty: serde_json::Value =
+            serde_json::from_str(&save_queue_playlist_json(&core, "Empty")).unwrap();
+        assert_eq!(empty["ok"], false);
+        assert!(
+            !core.inner.db.custom_playlists_dir().exists(),
+            "no writes for an empty queue"
+        );
+
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        assert_eq!(
+            core.inner.indexer.index_all_sync(&core.inner.db).unwrap(),
+            1
+        );
+        let files = serde_json::json!([external, indexed, external]);
+        let opened = ok_envelope(&open_paths_json(&core, &files.to_string()));
+        assert_eq!(opened["queue"].as_array().unwrap().len(), 3);
+        assert_eq!(opened["queue"][0]["trackId"], 0);
+        core.inner
+            .player
+            .enqueue(vec![
+                Track {
+                    path: "plugin://fixture/Track".into(),
+                    ..Track::default()
+                },
+                Track {
+                    path: "plugin://fixture/track".into(),
+                    ..Track::default()
+                },
+            ])
+            .unwrap();
+        ok_envelope(&dispatch_command_json(
+            &core,
+            r#"{"kind":"set_shuffle","enabled":true}"#,
+        ));
+        let before = core.inner.player.queue();
+        let before_session = fs::read(core.inner.paths.session_path()).unwrap();
+        let mut expected = Vec::new();
+        for item in &before {
+            if !expected.contains(&item.path) {
+                expected.push(item.path.clone());
+            }
+        }
+        assert_eq!(expected.len(), 4);
+        assert_eq!(expected[0], external.to_str().unwrap());
+        let invalid: serde_json::Value =
+            serde_json::from_str(&save_queue_playlist_json(&core, " ... ")).unwrap();
+        assert_eq!(invalid["ok"], false);
+        assert!(core.inner.db.get_custom_playlists().unwrap().is_empty());
+
+        let saved = ok_envelope(&save_queue_playlist_json(&core, "  Cola actual  "));
+        let id = saved["playlist"]["id"].as_str().unwrap();
+        assert_eq!(saved["playlist"]["name"], "Cola actual");
+        assert_eq!(saved["library"]["customPlaylists"][0]["id"], id);
+        assert_eq!(core.inner.db.get_playlist_entries(id).unwrap(), expected);
+        assert_eq!(core.inner.player.queue(), before);
+        assert_eq!(
+            fs::read(core.inner.paths.session_path()).unwrap(),
+            before_session
+        );
+        assert!(core.inner.snapshot().shuffle);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_queue_playlist_rejects_unrepresentable_m3u_paths_without_partial_output() {
+        let root = temp_root("save-invalid-queue");
+        fs::create_dir_all(&root).unwrap();
+        let wav = write_test_wav(&root, "Fixture.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&play_path_json(&core, wav.to_str().unwrap()));
+        core.inner
+            .player
+            .enqueue(vec![Track {
+                path: "bad\n#EXTINF:2,Metadata.wav".into(),
+                ..Track::default()
+            }])
+            .unwrap();
+        let before = core.inner.player.queue();
+        let session = fs::read(core.inner.paths.session_path()).unwrap();
+        let result: serde_json::Value =
+            serde_json::from_str(&save_queue_playlist_json(&core, "No parcial")).unwrap();
+        assert_eq!(result["ok"], false);
+        assert!(!core.inner.db.custom_playlists_dir().exists());
+        assert_eq!(core.inner.player.queue(), before);
+        assert_eq!(fs::read(core.inner.paths.session_path()).unwrap(), session);
         drop(core);
         let _ = fs::remove_dir_all(root);
     }
