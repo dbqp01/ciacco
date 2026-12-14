@@ -39,7 +39,13 @@ FolderCase {
         win.height = 620
         const compact = data.w <= 1000
         const rail = itemNamed("collectionRail")
+        // A wide-to-wide resize can keep the 216 px width while the rail
+        // still has the old 800 px window's height for one event cycle.
+        tryCompare(win, "width", data.w)
+        tryCompare(win, "height", 620)
         tryCompare(rail, "width", compact ? 64 : 216)
+        tryCompare(rail, "height", 532)
+        tryCompare(itemNamed("railScroll"), "height", compact ? 422 : 414)
         waitForPolish(win)
         compare(rail.compact, compact)
         compare(!!itemNamed("railSearchButton"), compact)
@@ -54,7 +60,7 @@ FolderCase {
         verify(point(lyrics).y + lyrics.height <= rail.height + 0.5)
         verify(lyrics.glyphVisible)
         // At minimum height, Ajustes is below the fold, not over the footer art.
-        verify(!itemNamed("rail-settings").glyphVisible)
+        tryCompare(itemNamed("rail-settings"), "glyphVisible", false)
         const marker = itemNamed("railIndicator")
         tryVerify(() => Math.abs(point(marker).y - point(home).y) < 0.5)
         verify(itemNamed("homeAddFolder").visible)
