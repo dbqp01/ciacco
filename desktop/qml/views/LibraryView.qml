@@ -7,9 +7,7 @@ Item {
 
     required property var store
 
-    readonly property bool folderSelected: store.libraryTab === "songs" && store.selectedFolderPath.length > 0
-    readonly property var visibleSongContext: store.libraryTab === "favorites" ? store.favoriteTracks
-        : folderSelected ? store.tracksInFolder(store.selectedFolderPath, store.sortedTracks) : store.sortedTracks
+    readonly property var favoriteContext: store.libraryTab === "favorites" ? store.favoriteTracks : []
 
     readonly property var allPlaylists: {
         const list = [];
@@ -46,7 +44,7 @@ Item {
 
     Item {
         id: header
-        visible: root.store.libraryTab !== "albums"
+        visible: root.store.libraryTab !== "albums" && root.store.libraryTab !== "songs"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -69,8 +67,7 @@ Item {
             anchors.top: parent.top
             anchors.topMargin: 56
             width: parent.width - Theme.pagePadding * 2 - 300
-            text: root.folderSelected ? store.selectedFolderPath
-                : store.librarySummary + (store.busy ? qsTr("   /   Trabajando") : "")
+            text: store.librarySummary + (store.busy ? qsTr("   /   Trabajando") : "")
             textFormat: Text.PlainText
             elide: Text.ElideMiddle
             color: Theme.muted
@@ -107,18 +104,18 @@ Item {
             }
 
             ActionButton {
-                visible: trackList.count > 0 && (store.libraryTab === "songs" || store.libraryTab === "favorites")
+                visible: trackList.count > 0 && store.libraryTab === "favorites"
                 text: qsTr("Reproducir")
                 icon: "play"
                 primary: true
-                onClicked: store.playTracksList(root.visibleSongContext, 0)
+                onClicked: store.playTracksList(root.favoriteContext, 0)
             }
 
             ActionButton {
-                visible: trackList.count > 0 && (store.libraryTab === "songs" || store.libraryTab === "favorites")
+                visible: trackList.count > 0 && store.libraryTab === "favorites"
                 text: qsTr("Aleatorio")
                 icon: "shuffle"
-                onClicked: store.shuffleTracksList(root.visibleSongContext)
+                onClicked: store.shuffleTracksList(root.favoriteContext)
             }
         }
 
@@ -220,11 +217,16 @@ Item {
         anchors.top: header.visible ? header.bottom : parent.top
         anchors.bottom: parent.bottom
 
-        // ----- Song / favorite list -----
-        Item {
-            id: songsView
+        Loader {
             anchors.fill: parent
-            visible: store.libraryTab === "songs" || store.libraryTab === "favorites"
+            active: root.store.libraryTab === "songs"
+            sourceComponent: TracksView { store: root.store }
+        }
+
+        // ----- Favorites -----
+        Item {
+            anchors.fill: parent
+            visible: root.store.libraryTab === "favorites"
 
             Row {
                 id: songToolbar
@@ -261,19 +263,10 @@ Item {
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: root.visibleSongContext.length
-                          + (root.store.libraryTab === "favorites" ? qsTr(" favoritas") : qsTr(" canciones"))
+                    text: root.favoriteContext.length + qsTr(" favoritas")
                     color: Theme.muted
                     font.family: Theme.font
                     font.pixelSize: 12
-                }
-
-                ActionButton {
-                    visible: root.folderSelected
-                    small: true
-                    icon: "close"
-                    text: qsTr("Ver todas")
-                    onClicked: root.store.setLibraryTab("songs")
                 }
             }
 
@@ -398,7 +391,7 @@ Item {
                 anchors.leftMargin: Theme.pagePadding
                 anchors.rightMargin: Theme.pagePadding
                 clip: true
-                model: root.visibleSongContext
+                model: root.favoriteContext
                 cacheBuffer: 600
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {
@@ -414,13 +407,12 @@ Item {
 
                     TrackRow {
                         objectName: "libraryTrack-" + trackDelegate.index
-                        songList: root.store.libraryTab === "songs"
                         width: parent.width
                         store: root.store
                         track: trackDelegate.modelData
                         index: trackDelegate.index
                         externalPlayback: true
-                        onPlayRequested: root.store.playTracksList(root.visibleSongContext, trackDelegate.index)
+                        onPlayRequested: root.store.playTracksList(root.favoriteContext, trackDelegate.index)
                         showAlbum: true
                     }
                 }
@@ -433,23 +425,11 @@ Item {
                 width: parent.width - Theme.pagePadding * 2
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.verticalCenter: parent.verticalCenter
-                icon: root.store.libraryTab === "favorites" ? "heart" : "music"
-                title: root.store.libraryTab === "favorites" ? qsTr("Todavía no hay favoritas")
-                    : root.folderSelected ? qsTr("Esta carpeta no tiene canciones")
-                    : root.store.scanning ? qsTr("Buscando música…") : qsTr("La biblioteca está vacía")
-                body: root.store.libraryTab === "favorites"
-                    ? qsTr("Marca una canción con el corazón y aparecerá aquí.")
-                    : root.folderSelected ? root.store.selectedFolderPath
-                    : root.store.folderFeedback || qsTr("Añade una carpeta con música. Tus archivos se quedan donde están.")
-                actionText: root.store.libraryTab === "favorites" || root.folderSelected ? qsTr("Ver canciones")
-                    : root.store.scanning ? "" : qsTr("Añadir carpeta")
-                onAction: {
-                    if (root.store.libraryTab === "favorites" || root.folderSelected) {
-                        root.store.setLibraryTab("songs");
-                    } else {
-                        root.store.requestMusicFolder();
-                    }
-                }
+                icon: "heart"
+                title: qsTr("Todavía no hay favoritas")
+                body: qsTr("Marca una canción con el corazón y aparecerá aquí.")
+                actionText: qsTr("Ver canciones")
+                onAction: root.store.setLibraryTab("songs")
             }
         }
 

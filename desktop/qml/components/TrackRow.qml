@@ -14,16 +14,27 @@ Item {
     property bool albumDetail: false
     property string albumCredit: ""
     property bool artistDetail: false
-    property bool songList: false
+    // TracksView shares its column measurements with each virtualized row.
+    property var songColumns: null
+    readonly property bool songList: !!songColumns
     readonly property bool detailRow: albumDetail || artistDetail
+    readonly property bool collectionRow: detailRow || songList
     property color currentBackground: Theme.accentSoft
     readonly property bool revealActions: rowPointer.containsMouse || activeFocus
-        || (artistDetail && (artistHover.hovered || loveAction.activeFocus || moreAction.activeFocus))
+        || ((artistDetail || songList) && (actionHover.hovered || loveAction.activeFocus
+                                           || moreAction.activeFocus || addAction.activeFocus))
+    // A live re-sort may recycle this delegate for a different song. Do not
+    // leave an open menu bound to the new occupant of the same row.
+    readonly property int menuSongId: songList ? track?.id ?? -1 : -1
+    onMenuSongIdChanged: {
+        if (rowMenu?.visible) rowMenu.close();
+        if (playlistPicker?.visible) playlistPicker.close();
+    }
     readonly property int number: detailRow && track?.trackNumber > 0 ? track.trackNumber : index + 1
     readonly property string artistLine: {
         if (!track) return "";
         const artists = (track.artists || []).join(", ");
-        if (artistDetail) return artists || track.albumArtists?.join(", ") || qsTr("Artista desconocido");
+        if (artistDetail || songList) return artists || track.albumArtists?.join(", ") || qsTr("Artista desconocido");
         const credit = albumDetail && artists === albumCredit ? "" : artists;
         const mood = track.moodLabel || "";
         return mood && credit ? credit + "   /   " + mood : (credit || mood);
@@ -35,10 +46,11 @@ Item {
     readonly property bool loved: track && track.love > 0
     readonly property int ratingStars: track ? Math.round(track.rating / 2) : 0
 
-    height: artistDetail ? 48 : albumDetail ? (artistLine.length ? 56 : 40) : 60
+    height: songList ? 56 : artistDetail ? 48 : albumDetail ? (artistLine.length ? 56 : 40) : 60
     activeFocusOnTab: true
     Accessible.role: Accessible.ListItem
-    Accessible.name: track ? (track.title + " — " + (track.artists || []).join(", ")) : ""
+    Accessible.name: songList ? titleText.text + " — " + artistLine
+        : track ? (track.title + " — " + (track.artists || []).join(", ")) : ""
     Accessible.onPressAction: play()
 
     function play() {
@@ -54,7 +66,9 @@ Item {
         anchors.fill: parent
         radius: Theme.radiusSm
         border.color: root.activeFocus ? Theme.focusRing : "transparent"
-        color: root.artistDetail && root.current ? root.currentBackground
+        color: (root.artistDetail || root.songList) && root.current ? root.currentBackground
+            : root.songList && rowPointer.pressed ? Theme.active
+            : root.songList && actionHover.hovered ? Theme.hover
             : rowPointer.containsMouse ? Theme.hover : (root.current ? root.currentBackground : "transparent")
 
         Behavior on color {
@@ -62,14 +76,15 @@ Item {
         }
     }
 
-    HoverHandler { id: artistHover; enabled: root.artistDetail }
+    HoverHandler { id: actionHover; enabled: root.artistDetail || root.songList }
     MouseArea {
         id: rowPointer
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        acceptedButtons: root.detailRow ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
+        acceptedButtons: root.collectionRow ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
         onClicked: function (mouse) {
+            if (root.songList && mouse.button === Qt.LeftButton && mouse.x >= root.width - 108) return;
             root.forceActiveFocus();
             if (mouse.button === Qt.RightButton) rowMenu.popup();
             else root.play();
@@ -79,20 +94,21 @@ Item {
     Item {
         id: marker
         anchors.left: parent.left
-        anchors.leftMargin: root.artistDetail ? 8 : 10
+        anchors.leftMargin: root.songList ? 12 : root.artistDetail ? 8 : 10
         anchors.verticalCenter: parent.verticalCenter
-        width: root.artistDetail ? 24 : 22
+        width: root.songList ? root.songColumns.numberWidth : root.artistDetail ? 24 : 22
         height: 18
 
         Text {
             anchors.centerIn: parent
-            width: root.artistDetail ? marker.width : implicitWidth
-            horizontalAlignment: root.artistDetail ? Text.AlignRight : Text.AlignHCenter
+            width: root.artistDetail || root.songList ? marker.width : implicitWidth
+            horizontalAlignment: root.artistDetail || root.songList ? Text.AlignRight : Text.AlignHCenter
             text: root.number
-            visible: !rowPointer.containsMouse && !root.current
-            color: root.artistDetail && Theme.dark ? "#949494" : Theme.muted
-            font.family: root.detailRow ? "Segoe UI" : Theme.mono
-            font.pixelSize: root.detailRow ? 13 : 11
+            visible: (root.songList || !rowPointer.containsMouse) && !root.current
+            color: (root.artistDetail || root.songList) && Theme.dark ? "#949494" : Theme.muted
+            font.family: root.songList ? "Palatino Linotype" : root.detailRow ? "Segoe UI" : Theme.mono
+            font.pixelSize: root.songList ? 14 : root.detailRow ? 13 : 11
+            font.italic: root.songList
         }
 
         AppIcon {
@@ -102,17 +118,18 @@ Item {
             name: "play"
             filled: true
             color: Theme.text
-            visible: rowPointer.containsMouse && !root.current
+            visible: !root.songList && rowPointer.containsMouse && !root.current
         }
 
         Row {
             anchors.centerIn: parent
             spacing: 2
             visible: root.current
+            anchors.horizontalCenterOffset: root.songList ? (marker.width - width) / 2 : 0
             height: 14
 
             Repeater {
-                model: root.artistDetail ? 3 : 4
+                model: root.artistDetail || root.songList ? 3 : 4
                 Rectangle {
                     width: 2
                     height: 3 + 10 * (root.playing && Theme.motion && root.visible && root.store
@@ -134,34 +151,61 @@ Item {
         id: cover
         visible: !root.detailRow
         anchors.left: marker.right
-        anchors.leftMargin: 8
+        anchors.leftMargin: root.songList ? 12 : 8
         anchors.verticalCenter: parent.verticalCenter
-        width: 42
-        height: 42
-        radius: 6
+        width: root.songList ? 40 : 42
+        height: width
+        radius: root.songList ? 5 : 6
         masked: true
         title: root.track ? root.track.albumTitle : ""
         source: (!root.detailRow && root.store && root.track && root.track.artworkId) ? root.store.fileUrl(root.track.artworkId) : ""
     }
 
+    Rectangle {
+        anchors.fill: cover
+        radius: cover.radius
+        visible: root.songList && !root.track?.artworkId
+        color: Theme.coverBg
+        AppIcon {
+            anchors.centerIn: parent
+            width: 17; height: 17; name: "album"; strokeWidth: 1.35
+            color: Theme.dark ? "#949494" : Theme.muted
+        }
+    }
+
+    Rectangle {
+        anchors.fill: cover
+        radius: cover.radius
+        visible: opacity > 0
+        color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.55)
+        opacity: root.songList && (actionHover.hovered || root.activeFocus) ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+        AppIcon {
+            anchors.centerIn: parent
+            width: 16; height: 16; name: "play"; filled: true; color: Theme.text
+        }
+    }
+
     Item {
         id: albumColumn
         anchors.right: duration.left
-        anchors.rightMargin: root.artistDetail ? 48 : 16
+        anchors.rightMargin: root.songList ? root.songColumns.albumGap : root.artistDetail ? 48 : 16
         anchors.verticalCenter: parent.verticalCenter
-        width: root.artistDetail ? (root.width - 16) * 0.3 : root.width > 760 ? 190 : 0
+        width: root.songList ? root.songColumns.albumWidth
+            : root.artistDetail ? (root.width - 16) * 0.3 : root.width > 760 ? 190 : 0
         height: 32
-        visible: root.showAlbum && root.width > (root.artistDetail ? 500 : 760)
+        visible: root.showAlbum && (root.songList || root.width > (root.artistDetail ? 500 : 760))
 
         Text {
             anchors.fill: parent
             // Leave room for v5 rating and menu actions as well as the v4 heart.
             anchors.rightMargin: root.artistDetail ? Math.max(0, controls.width - 24) : 0
-            text: root.track ? root.track.albumTitle : ""
-            textFormat: root.artistDetail ? Text.PlainText : Text.AutoText
-            color: root.artistDetail ? Theme.textSecondary : Theme.muted
-            font.family: root.artistDetail ? "Segoe UI" : Theme.font
-            font.pixelSize: 13
+            text: root.songList ? root.track?.albumTitle || qsTr("Álbum desconocido")
+                : root.track ? root.track.albumTitle : ""
+            textFormat: root.artistDetail || root.songList ? Text.PlainText : Text.AutoText
+            color: root.artistDetail || root.songList ? Theme.textSecondary : Theme.muted
+            font.family: root.artistDetail || root.songList ? "Segoe UI" : Theme.font
+            font.pixelSize: root.songList ? 14 : 13
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
         }
@@ -172,7 +216,7 @@ Item {
         anchors.left: root.detailRow ? marker.right : cover.right
         anchors.leftMargin: 12
         anchors.right: albumColumn.visible ? albumColumn.left : controls.left
-        anchors.rightMargin: root.albumDetail ? 6 : root.artistDetail ? 12 : 16
+        anchors.rightMargin: root.albumDetail ? 6 : root.artistDetail || root.songList ? 12 : 16
         anchors.verticalCenter: parent.verticalCenter
         height: root.albumDetail && !root.artistLine.length ? 22 : 40
 
@@ -181,13 +225,13 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.topMargin: root.artistDetail ? 0 : 2
-            text: root.detailRow ? root.track?.title || root.track?.fileName || "" : (root.track ? root.track.title : "")
-            textFormat: root.detailRow ? Text.PlainText : Text.AutoText
-            color: root.current ? Theme.accent : Theme.text
-            font.family: root.detailRow ? "Segoe UI" : Theme.font
-            font.pixelSize: 14
-            font.weight: root.artistDetail ? Font.Bold : root.albumDetail ? Font.DemiBold : 600
+            anchors.topMargin: root.artistDetail || root.songList ? 0 : 2
+            text: root.collectionRow ? root.track?.title || root.track?.fileName || "" : (root.track ? root.track.title : "")
+            textFormat: root.collectionRow ? Text.PlainText : Text.AutoText
+            color: root.current ? (root.songList ? root.songColumns.accentInk : Theme.accent) : Theme.text
+            font.family: root.collectionRow ? "Segoe UI" : Theme.font
+            font.pixelSize: root.songList ? 15 : 14
+            font.weight: root.artistDetail ? Font.Bold : root.albumDetail || root.songList ? Font.DemiBold : 600
             elide: Text.ElideRight
         }
 
@@ -197,29 +241,44 @@ Item {
             anchors.top: titleText.bottom
             anchors.topMargin: root.artistDetail ? 1 : 2
             text: root.artistLine
-            textFormat: root.detailRow ? Text.PlainText : Text.AutoText
+            textFormat: root.collectionRow ? Text.PlainText : Text.AutoText
             color: Theme.textSecondary
-            font.family: root.detailRow ? "Segoe UI" : Theme.font
-            font.pixelSize: root.detailRow ? 13 : 12
+            font.family: root.collectionRow ? "Segoe UI" : Theme.font
+            font.pixelSize: root.songList ? 14 : root.detailRow ? 13 : 12
             elide: Text.ElideRight
         }
     }
 
+    Text {
+        objectName: root.songList ? "songYear" : ""
+        visible: root.songList && root.songColumns.showYear
+        anchors.right: duration.left
+        anchors.rightMargin: 12
+        anchors.verticalCenter: parent.verticalCenter
+        width: 52
+        text: !visible ? "" : root.track?.year > 0 ? root.track.year : "—"
+        color: Theme.dark ? "#949494" : Theme.muted
+        font.family: "Segoe UI"
+        font.pixelSize: 13
+        horizontalAlignment: Text.AlignRight
+        elide: Text.ElideRight
+    }
+
     Item {
         id: duration
-        anchors.right: root.detailRow ? parent.right : controls.left
-        anchors.rightMargin: root.detailRow ? 8 : 12
+        anchors.right: root.collectionRow ? parent.right : controls.left
+        anchors.rightMargin: root.songList ? root.songColumns.durationMargin : root.detailRow ? 8 : 12
         anchors.verticalCenter: parent.verticalCenter
-        width: root.artistDetail ? Math.max(24, durationText.implicitWidth) : 52
+        width: root.songList ? 60 : root.artistDetail ? Math.max(24, durationText.implicitWidth) : 52
         height: 24
 
         Text {
             id: durationText
             anchors.fill: parent
             text: root.track ? root.store.formatTime(root.track.durationMs) : ""
-            color: root.artistDetail && Theme.dark ? "#949494" : Theme.muted
-            font.family: root.detailRow ? "Segoe UI" : Theme.mono
-            font.pixelSize: root.detailRow ? 13 : 11
+            color: (root.artistDetail || root.songList) && Theme.dark ? "#949494" : Theme.muted
+            font.family: root.collectionRow ? "Segoe UI" : Theme.mono
+            font.pixelSize: root.collectionRow ? 13 : 11
             horizontalAlignment: Text.AlignRight
             verticalAlignment: Text.AlignVCenter
         }
@@ -228,7 +287,7 @@ Item {
     Row {
         id: controls
         anchors.right: parent.right
-        anchors.rightMargin: root.artistDetail ? duration.width + 20 : root.albumDetail ? 56 : 8
+        anchors.rightMargin: root.songList ? 12 : root.artistDetail ? duration.width + 20 : root.albumDetail ? 56 : 8
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
 
@@ -236,7 +295,7 @@ Item {
             id: ratingBox
             width: 64
             height: 24
-            visible: root.width > 680
+            visible: !root.songList && root.width > 680
             opacity: (root.revealActions || root.ratingStars > 0) ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
 
@@ -274,11 +333,14 @@ Item {
 
         IconButton {
             id: loveAction
+            objectName: root.songList ? "songLove" : ""
+            circular: root.songList
             icon: "heart"
             filledIcon: root.loved
-            baseColor: root.loved ? Theme.love : Theme.faint
+            baseColor: root.loved ? (root.songList && Theme.dark ? "#f43f5e" : Theme.love)
+                                 : root.songList ? Theme.textSecondary : Theme.faint
             tooltip: root.loved ? qsTr("Quitar de favoritas") : qsTr("Marcar como favorita")
-            buttonSize: 28
+            buttonSize: root.songList ? 30 : 28
             iconSize: 15
             opacity: (root.revealActions || root.loved) ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
@@ -287,13 +349,32 @@ Item {
             }
         }
 
+        Loader {
+            id: addAction
+            active: root.songList && root.store.customPlaylists.length > 0
+            visible: active
+            sourceComponent: IconButton {
+                objectName: "songAdd"
+                circular: true
+                icon: "plus"
+                tooltip: qsTr("Agregar a una lista")
+                buttonSize: 30
+                iconSize: 16
+                opacity: root.revealActions ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+                onClicked: playlistPicker.open()
+            }
+        }
+
         IconButton {
             id: moreAction
+            objectName: root.songList ? "songMore" : ""
+            circular: root.songList
             icon: "more"
             tooltip: qsTr("Acciones de la pista")
-            buttonSize: 28
+            buttonSize: root.songList ? 30 : 28
             iconSize: 16
-            opacity: root.revealActions ? 1 : root.artistDetail ? 0 : 0.35
+            opacity: root.revealActions ? 1 : root.artistDetail || root.songList ? 0 : 0.35
             Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
             onClicked: rowMenu.popup()
         }
@@ -303,7 +384,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        visible: !root.detailRow
+        visible: !root.collectionRow
         height: 1
         color: Theme.border
     }
@@ -313,16 +394,22 @@ Item {
         color: "transparent"
         border.width: 1
         border.color: Theme.accentRing
-        visible: root.activeFocus
+        visible: root.activeFocus && !root.songList
     }
 
     Keys.onShortcutOverride: function (event) {
-        if ((root.detailRow || (root.songList && root.activeFocus))
+        if ((root.detailRow || (root.songList && (root.activeFocus || loveAction.activeFocus
+                || addAction.activeFocus || moreAction.activeFocus)))
                 && event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier)
             event.accepted = true;
     }
     Keys.onPressed: function (event) {
-        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        if (root.songList && !root.activeFocus) return;
+        if (root.songList && (event.key === Qt.Key_Menu ||
+                (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier))) {
+            rowMenu.popup();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             root.play();
             event.accepted = true;
         }
@@ -330,7 +417,8 @@ Item {
 
     Menu {
         id: rowMenu
-        objectName: root.albumDetail ? "albumTrackMenu" : root.artistDetail ? "artistTrackMenu" : ""
+        objectName: root.albumDetail ? "albumTrackMenu" : root.artistDetail ? "artistTrackMenu"
+            : root.songList ? "songTrackMenu" : ""
         width: 226
 
         MenuItem {

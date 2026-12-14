@@ -18,8 +18,221 @@ FolderCase {
         tryCompare(win.store, "onboardingOpen", false)
     }
 
+    // Simulate only the catalog for collation, scale and virtualization. The
+    // fixture in test_requested_track_and_queue uses the real Store and WAVs.
+    Component {
+        id: browser
+        TracksView {
+            x: win.width <= 1000 ? 64 : 216
+            y: Theme.titlebarHeight
+            z: 90
+            width: win.width - x
+            height: win.height - Theme.footerHeight - y
+            store: QtObject {
+                property var player: ({trackId: -1})
+                property bool playing: false
+                property string selectedFolderPath: ""
+                property bool scanning: false
+                property string folderFeedback: ""
+                property var customPlaylists: []
+                property var tracks: []
+                property var played: []
+                property int start: -1
+                function formatTime(ms) { return String(ms) }
+                function playTracksList(items, index) {
+                    played = items.map(t => t.id)
+                    start = index
+                }
+            }
+        }
+    }
+
+    function sample() {
+        return [
+            {id: 8, title: "Día 10", artists: ["Luz"], genres: ["Clásica"], trackNumber: 9,
+             albumTitle: "Río 2", year: 2022, durationMs: 1903000, playCount: 1, dateAdded: 6},
+            {id: 5, title: "dia 2", artists: ["Dársena"], albumTitle: "Río 10", fileName: "Aurora.wav",
+             year: 2020, durationMs: 1800000, playCount: 14, dateAdded: 1},
+            {id: 2, title: "DÍA 02", artists: ["Darsena"], albumTitle: "rio 2", year: 2022,
+             durationMs: 1250, playCount: 0, dateAdded: 10},
+            {id: 7, title: "", fileName: "Último.wav", artists: [], albumArtists: ["Faro"], albumTitle: "",
+             year: 0, durationMs: -15, playCount: 1, dateAdded: 5}
+        ]
+    }
+
+    function pageWith(tracks, width = 1400) {
+        win.width = width
+        win.height = 620
+        const page = createTemporaryObject(browser, win.contentItem)
+        verify(page)
+        page.store.tracks = tracks.map(track => Object.assign({albumKey: "Disc", albumTitle: ""}, track))
+        verify(waitForRendering(page))
+        return page
+    }
+
+    function part(page, name) {
+        const item = visibleItem(i => i.objectName === name, page)
+        verify(item !== null, name)
+        return item
+    }
+
+    function test_order_and_filter() {
+        const page = pageWith(sample())
+        const ids = () => page.songs.map(t => t.id).join(",")
+        compare(ids(), "5,2,8,7")
+        compare(page.total, "1 h 2 min")
+        const last = part(page, "libraryTrack-3")
+        compare(last.artistLine, "Faro")
+        verify(visibleItem(i => i.text === "Último.wav", last))
+        verify(visibleItem(i => i.text === "Álbum desconocido", last))
+        compare(part(last, "songYear").text, "—")
+        const title = part(page, "songOrder-title")
+        title.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        compare(ids(), "7,8,5,2") // Stable numeric ties in both directions.
+        mouseClick(part(page, "songOrder-artist"))
+        compare(ids(), "5,2,7,8")
+        mouseClick(part(page, "songOrder-album"))
+        compare(ids(), "7,8,2,5")
+        mouseClick(part(page, "songOrder-year"))
+        compare(ids(), "7,5,8,2")
+        mouseClick(part(page, "songOrder-duration"))
+        compare(ids(), "7,2,5,8")
+        keyClick(Qt.Key_Return)
+        compare(ids(), "8,5,2,7")
+        const orders = part(page, "songSortExtra")
+        const menu = findChild(page, "songSortMenu")
+        mouseClick(orders)
+        verifyInitialTargets(menu, 2)
+        mouseClick(menu.itemAt(1))
+        tryCompare(menu, "visible", false)
+        compare(ids(), "2,8,7,5")
+        compare(page.sortBy, "plays")
+        tryCompare(orders, "activeFocus", true)
+        mouseClick(part(page, "songOrder-plays"))
+        compare(ids(), "5,8,7,2")
+        mouseClick(orders)
+        verifyInitialTargets(menu, 2)
+        mouseClick(menu.itemAt(0))
+        tryCompare(menu, "visible", false)
+        compare(ids(), "5,7,8,2")
+        const button = part(page, "songFilterButton")
+        mouseClick(button)
+        const filter = part(page, "songFilter")
+        tryCompare(filter, "activeFocus", true)
+        filter.text = "  clasica "
+        compare(ids(), "8")
+        filter.text = "aurora"
+        compare(ids(), "5")
+        filter.text = "rio 2"
+        compare(ids(), "8,2")
+        filter.text = "DARSENA"
+        compare(ids(), "5,2")
+        filter.text = "nada"
+        compare(ids(), "")
+        verify(!findChild(page, "songPlay").visible)
+        verify(!findChild(page, "songShuffle").visible)
+        keyClick(Qt.Key_Escape)
+        compare(ids(), "5,7,8,2")
+        tryCompare(button, "activeFocus", true)
+        compare(page.filterOpen, false)
+        compare(page.store.played.length, 0)
+    }
+
+    function verifyInitialTargets(menu, count) {
+        tryCompare(menu, "opened", true)
+        let edge = 0
+        for (let n = 0; n < count; ++n) {
+            const item = menu.itemAt(n)
+            const top = item.mapToItem(menu.contentItem, 0, 0).y
+            verify(item.height > 0 && top >= edge)
+            edge = top + item.height
+        }
+        verify(edge <= menu.contentItem.height)
+    }
+
+    function test_grid_data() {
+        return [960, 1000, 1001, 1400].map(w => ({tag: String(w), width: w}))
+    }
+
+    function test_grid(data) {
+        const page = pageWith(sample(), data.width)
+        const row = part(page, "libraryTrack-0")
+        const second = part(page, "libraryTrack-1")
+        const at = item => item.mapToItem(win.contentItem, 0, 0)
+        const year = findChild(row, "songYear")
+        const firstX = data.width <= 1000 ? 80 : 232
+        compare(row.height, 56)
+        compare(row.number, 1)
+        compare(row.width, data.width - firstX - 16)
+        compare(at(row).x, firstX)
+        compare(at(row).y, 270)
+        compare(at(second).y - at(row).y, 56)
+        compare(year.visible, data.width > 1000)
+        compare(at(part(page, "songHeading")).y, 226)
+        compare(at(part(page, "songPlay")).x, firstX + 12)
+        // Neither the old 54 px spacer nor a 60 px overhanging click target.
+        mouseClick(row, 120, 54)
+        compare(page.store.start, 0)
+        mouseClick(second, 120, 1)
+        compare(page.store.start, 1)
+        verify(!findChild(second, "songAdd"))
+        if (data.width <= 1000) {
+            mouseClick(part(page, "songSortExtra"))
+            const menu = findChild(page, "songSortMenu")
+            verifyInitialTargets(menu, 3)
+            mouseClick(menu.itemAt(2))
+            tryCompare(menu, "visible", false)
+            compare(page.sortBy, "year")
+            compare(page.songs.map(t => t.id).join(","), "7,5,8,2")
+        }
+    }
+
+    function test_virtual_rows() {
+        const tracks = []
+        for (let i = 0; i < 500; ++i)
+            tracks.push({id: i, title: "Tema " + i, artists: ["Mar"], albumKey: "Mar", albumTitle: "Mar", durationMs: 50000})
+        const page = pageWith(tracks, 1001)
+        const list = part(page, "songList")
+        compare(list.count, 500)
+        compare(list.itemAtIndex(246), null)
+        list.positionViewAtIndex(246, ListView.Center)
+        tryVerify(() => list.itemAtIndex(246) !== null)
+        const row = part(page, "libraryTrack-246")
+        row.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(page.store.start, 246)
+        compare(page.store.played.length, 500)
+        compare(page.store.played[246], 246)
+        const pos = list.contentY - list.originY
+        page.store.tracks = tracks.map(t => t.id === 246 ? Object.assign({}, t, {playCount: 2}) : t)
+        waitForPolish(win)
+        compare(list.contentY - list.originY, pos)
+        compare(row.track.playCount, 2)
+        keyClick(Qt.Key_Menu)
+        const menu = findChild(row, "songTrackMenu")
+        tryCompare(menu, "opened", true)
+        page.order("title")
+        tryCompare(menu, "visible", false)
+        verify(row.track.id !== 246)
+    }
+
     function test_requested_track_and_queue() {
         const store = win.store
+        win.width = 960
+        win.height = 620
+        store.setLibraryTab("songs")
+        tryVerify(() => itemNamed("songAddFolder") !== null)
+        const add = itemNamed("songAddFolder")
+        compare(add.text, "Agregar carpeta de música")
+        const at = add.mapToItem(win.contentItem, 0, 0)
+        verify(at.x >= 64 && at.x + add.width <= win.width)
+        verify(at.y >= Theme.titlebarHeight && at.y + add.height <= win.height - Theme.footerHeight)
+        capture("songs-empty")
+        win.width = 1400
+        win.height = 926
+        store.go("home")
+
         const folder = fixture.createHighlightsFixture()
         verify(String(folder).length > 0 && store.addFolder(folder))
         tryCompare(store, "trackCount", 2, 10000)
@@ -74,13 +287,119 @@ FolderCase {
         mouseClick(withText("Añadir a una lista…"))
         const picker = findChild(row, "trackPlaylistPicker")
         verify(picker)
-        tryCompare(picker, "visible", true)
+        tryCompare(picker, "opened", true)
         const choice = visibleItem(i => i.text === "Para luego", picker.contentItem)
         verify(choice)
+        waitForPolish(win)
         mouseClick(choice)
         tryCompare(picker, "visible", false, 1000)
         compare(core.playlistEntries(target).map(t => t.id).join(","), queue)
         compare(store.queue.map(t => t.trackId).join(","), queue)
         compare(store.currentId, second.id)
+
+        const page = itemNamed("tracksView")
+        const albumFolder = store.folders[0]
+        const head = itemNamed("songOrder-title")
+        mouseClick(head)
+        compare(page.ascending, false)
+        compare(page.songs[0].id, second.id)
+        mouseClick(itemNamed("songPlay"))
+        const reversed = [second.id, first.id].join(",")
+        compare(store.queue.map(t => t.trackId).join(","), reversed)
+        tryCompare(store, "currentId", second.id)
+        const selectedRow = itemNamed("libraryTrack-1")
+        mouseClick(selectedRow, 160, 24, Qt.RightButton)
+        const menu = findChild(selectedRow, "songTrackMenu")
+        verify(menu)
+        tryCompare(menu, "visible", true)
+        mouseClick(menu.itemAt(0))
+        tryCompare(menu, "visible", false)
+        tryCompare(store, "currentId", first.id)
+        compare(store.queue.map(t => t.trackId).join(","), reversed)
+        capture("songs-ordered")
+
+        mouseClick(selectedRow, 160, 24, Qt.RightButton)
+        tryCompare(menu, "visible", true)
+        mouseClick(menu.itemAt(1))
+        tryCompare(menu, "visible", false)
+        tryVerify(() => store.queue.length === 3)
+        compare(store.queue[2].trackId, first.id)
+        compare(store.currentId, first.id)
+
+        // Row actions must never bubble into playback or the global shortcut.
+        const love = findChild(selectedRow, "songLove")
+        verify(love)
+        love.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        tryVerify(() => store.favoriteTracks.some(t => t.id === first.id))
+        compare(store.currentId, first.id)
+        verify(store.playing)
+        compare(store.queue.length, 3)
+        store.createEmptyPlaylist("Nocturna")
+        tryVerify(() => store.customPlaylists.length === 2)
+        const other = store.customPlaylists.find(item => item.name === "Nocturna")
+        verify(other)
+        tryVerify(() => findChild(selectedRow, "songAdd") !== null)
+        const plus = findChild(selectedRow, "songAdd")
+        plus.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        const secondPicker = findChild(selectedRow, "trackPlaylistPicker")
+        tryCompare(secondPicker, "opened", true)
+        const secondChoice = visibleItem(i => i.text === "Nocturna", secondPicker.contentItem)
+        verify(secondChoice)
+        waitForPolish(win)
+        mouseClick(secondChoice)
+        tryCompare(secondPicker, "visible", false)
+        tryVerify(() => core.playlistEntries(other.id).length === 1)
+        compare(core.playlistEntries(other.id)[0].id, first.id)
+        compare(core.playlistEntries(target).map(t => t.id).join(","), queue)
+        compare(store.queue.length, 3)
+        compare(store.currentId, first.id)
+        verify(store.playing)
+
+        // Add an unrelated WAV. Opening the album folder must scope both
+        // playback commands to its two songs, then to the single filtered hit.
+        verify(store.addFolder(musicFolder))
+        tryCompare(store, "trackCount", 3, 10000)
+        tryVerify(() => store.scanJob?.state === "done", 10000)
+        store.openFolder(albumFolder)
+        tryCompare(page, "folder", albumFolder.path)
+        compare(page.songs.length, 2)
+        mouseClick(itemNamed("songPlay"))
+        compare(store.queue.map(t => t.trackId).join(","), reversed)
+        tryCompare(store, "currentId", second.id)
+        mouseClick(itemNamed("songShuffle"))
+        compare(store.queue.map(t => t.trackId).sort().join(","), [first.id, second.id].sort().join(","))
+
+        mouseClick(itemNamed("songFilterButton"))
+        const filter = itemNamed("songFilter")
+        tryCompare(filter, "activeFocus", true)
+        keyClick(Qt.Key_U)
+        keyClick(Qt.Key_M)
+        tryCompare(page, "query", "um")
+        compare(page.songs.length, 1)
+        mouseClick(itemNamed("songPlay"))
+        compare(store.queue.map(t => t.trackId).join(","), String(second.id))
+        mouseClick(itemNamed("songShuffle"))
+        compare(store.queue.map(t => t.trackId).join(","), String(second.id))
+        compare(store.currentId, second.id)
+        mouseClick(itemNamed("songAllFolders"))
+        compare(store.selectedFolderPath, "")
+        compare(page.query, "")
+        compare(page.songs.length, 3)
+        compare(store.queue.length, 1)
+        compare(store.currentId, second.id)
+        compare(store.trackSort, "title")
+        compare(store.sortAscending, true)
+
+        // Filtering songs must not replace or reserve the global search.
+        for (const key of [Qt.Key_K, Qt.Key_F]) {
+            itemNamed("songFilterButton").forceActiveFocus(Qt.TabFocusReason)
+            keyClick(key, Qt.ControlModifier)
+            tryCompare(store, "searchOpen", true)
+            keyClick(Qt.Key_Escape)
+            tryCompare(store, "searchOpen", false)
+            tryVerify(() => itemNamed("tracksView") !== null)
+        }
     }
 }

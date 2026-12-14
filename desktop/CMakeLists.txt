@@ -62,6 +62,7 @@ set(CIACCO_QML_FILES
         qml/views/HomeView.qml
         qml/views/HighlightsView.qml
         qml/views/LibraryView.qml
+        qml/views/TracksView.qml
         qml/views/AlbumsView.qml
         qml/views/ArtistsView.qml
         qml/views/ArtistIndex.qml
