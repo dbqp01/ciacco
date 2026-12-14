@@ -353,11 +353,12 @@ Item {
             wait(60);
             const context = target("Context");
             compare(context.active, 3);
-            compare(context.preview.length, 6);
-            compare(context.preview[0], "Verso 2");
+            // HomeContext displays a five-line window. Verify the complete
+            // range, not only its length and the first line.
+            compare(context.preview, ["Verso 2", "Verso 3", "Verso 4", "Verso 5", "Verso 6"]);
             fixture.positionMs = 4500;
             compare(context.active, 4);
-            compare(context.preview[0], "Verso 3");
+            compare(context.preview, ["Verso 3", "Verso 4", "Verso 5", "Verso 6", "Verso 7"]);
             expect("Lyrics", "player");
             fixture.currentTrack = fixture.second;
             wait(40);
