@@ -4,6 +4,7 @@ import Ciacco.Desktop
 
 Item {
     id: root
+    objectName: "queueDrawer"
 
     required property var store
     property Item backdropSource: null
@@ -55,15 +56,17 @@ Item {
             spacing: 2
 
             IconButton {
+                objectName: "queueClearRest"
                 icon: "trash"
-                tooltip: qsTr("Vaciar la cola")
+                tooltip: qsTr("Vaciar lo que sigue")
                 buttonSize: 28
                 iconSize: 14
-                enabled: root.store.queue.length > 0
-                onClicked: root.store.queueClear()
+                visible: root.store.queue.length > 1
+                onClicked: root.store.queueClearExceptCurrent()
             }
 
             IconButton {
+                objectName: "queueClose"
                 icon: "close"
                 tooltip: qsTr("Cerrar la cola")
                 buttonSize: 28
@@ -83,6 +86,7 @@ Item {
 
     ListView {
         id: queueList
+        objectName: "queueTracks"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.bottom
@@ -94,6 +98,7 @@ Item {
 
         delegate: Rectangle {
             id: queueRow
+            objectName: "queueTrack-" + index
             required property var modelData
             required property int index
             readonly property bool current: root.store.currentQueueIndex === index
@@ -236,6 +241,7 @@ Item {
                 opacity: queuePointer.containsMouse || queueRow.activeFocus || activeFocus ? 1 : 0.72
 
                 IconButton {
+                    objectName: "queueUp-" + queueRow.index
                     icon: "chevron-down"
                     tooltip: qsTr("Subir en la cola")
                     buttonSize: 22
@@ -246,6 +252,7 @@ Item {
                 }
 
                 IconButton {
+                    objectName: "queueDown-" + queueRow.index
                     icon: "chevron-down"
                     tooltip: qsTr("Bajar en la cola")
                     buttonSize: 22
@@ -255,6 +262,7 @@ Item {
                 }
 
                 IconButton {
+                    objectName: "queueRemove-" + queueRow.index
                     icon: "close"
                     tooltip: qsTr("Quitar de la cola")
                     buttonSize: 22

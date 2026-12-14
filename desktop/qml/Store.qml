@@ -950,6 +950,10 @@ Item {
         core.queueClear();
     }
 
+    function queueClearExceptCurrent() {
+        return core.queueClearExceptCurrent();
+    }
+
     // ----- Jobs -----
     function latestJob(kind) {
         // JobManager.list() returns newest first, including completed jobs.

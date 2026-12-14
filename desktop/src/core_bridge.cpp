@@ -804,6 +804,20 @@ bool CoreBridge::queueClear()
     return true;
 }
 
+bool CoreBridge::queueClearExceptCurrent()
+{
+    if (!m_ready)
+        return false;
+    // The player keeps the active occurrence atomically, including while paused
+    // or shuffled. Replaying it here would lose its position and session.
+    QJsonValue data;
+    const QString raw = rustString(queue_clear_except_current_json(**m_core->core));
+    if (!applyEnvelope(raw, &data, nullptr, true))
+        return false;
+    applyQueuePayload(data);
+    return true;
+}
+
 // The returned path, not the entered title, identifies the saved playlist:
 // the backend sanitizes filenames and resolves collisions on disk.
 QVariantMap CoreBridge::applyPlaylistRecord(const QString &raw)

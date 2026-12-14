@@ -88,6 +88,7 @@ public:
     Q_INVOKABLE bool queueRemove(int index);
     Q_INVOKABLE bool queueMove(int from, int to);
     Q_INVOKABLE bool queueClear();
+    Q_INVOKABLE bool queueClearExceptCurrent();
 
     Q_INVOKABLE bool createPlaylist(const QString &name, const QVariantList &trackIds);
     Q_INVOKABLE QVariantMap createPlaylistRecord(const QString &name, const QVariantList &trackIds);
