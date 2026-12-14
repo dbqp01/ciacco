@@ -76,8 +76,9 @@ pub struct Resampler {
     src_channels: usize,
     dst_rate: u32,
     dst_channels: usize,
-    /// Output position in source frames relative to `buf[0]`.
-    phase: f64,
+    /// Position relative to buf[0], in 1/dst_rate source frames. Exact even
+    /// when a rational rate lands on EOF after thousands of packets.
+    phase: u64,
     /// Channel-converted source frames: kernel history plus not-yet-emitted lookahead.
     buf: Vec<f32>,
     kernel: Option<SincKernel>,
@@ -95,7 +96,7 @@ impl Resampler {
             src_channels,
             dst_rate,
             dst_channels,
-            phase: 0.0,
+            phase: 0,
             buf: Vec::new(),
             kernel,
         }
@@ -124,7 +125,7 @@ impl Resampler {
 
     /// Resets phase and boundary history (e.g. after seeking or switching tracks).
     pub fn reset(&mut self) {
-        self.phase = 0.0;
+        self.phase = 0;
         self.buf.clear();
     }
 
@@ -137,7 +138,7 @@ impl Resampler {
         }
         let src_range = &input[..src_frames * self.src_channels];
 
-        let Some(kernel) = self.kernel.as_ref() else {
+        if self.kernel.is_none() {
             // Same sample rate: channel conversion only, still neutralizing non-finite samples.
             let start = out.len();
             if self.src_channels == self.dst_channels {
@@ -151,12 +152,9 @@ impl Resampler {
                 }
             }
             return;
-        };
+        }
 
         let dst_ch = self.dst_channels;
-        let half = kernel.half_taps;
-        let taps = half * 2;
-        let step = self.src_rate as f64 / self.dst_rate as f64;
 
         // Convert into the frame buffer and neutralize non-finite samples so one bad
         // packet cannot poison the accumulator.
@@ -167,16 +165,40 @@ impl Resampler {
                 *sample = 0.0;
             }
         }
+        self.emit_ready(out);
+    }
+
+    /// Append the pending lookahead once at a natural end of input. Silence
+    /// beyond the last frame is kernel context, never extra output duration.
+    /// A seek/stop must use reset() instead: the old tail is not audible there.
+    pub fn finish(&mut self, out: &mut Vec<f32>) {
+        if self.buf.is_empty() {
+            return;
+        }
+        if let Some(kernel) = &self.kernel {
+            self.buf
+                .resize(self.buf.len() + kernel.half_taps * self.dst_channels, 0.0);
+            self.emit_ready(out);
+        }
+        self.reset();
+    }
+
+    fn emit_ready(&mut self, out: &mut Vec<f32>) {
+        let Some(kernel) = &self.kernel else { return };
+        let dst_ch = self.dst_channels;
+        let half = kernel.half_taps;
+        let taps = half * 2;
         let frames = self.buf.len() / dst_ch;
+        let scale = u64::from(self.dst_rate);
+        let step = u64::from(self.src_rate);
+        let end = frames.saturating_sub(half) as u64 * scale;
+        let count = end.saturating_sub(self.phase).div_ceil(step);
+        out.reserve(count as usize * dst_ch);
 
-        let estimated_out = ((src_frames as f64 / step).ceil() as usize + 2) * dst_ch;
-        out.reserve(estimated_out);
-
-        // Emit every output frame whose right kernel context is already buffered.
-        while self.phase < frames as f64 - half as f64 {
-            let idx0 = self.phase.floor() as isize;
-            let frac = self.phase - idx0 as f64;
-            let row_index = ((frac * KERNEL_PHASES as f64) as usize).min(KERNEL_PHASES - 1);
+        // Emit each position strictly before the end of the available signal.
+        while self.phase < end {
+            let idx0 = (self.phase / scale) as isize;
+            let row_index = ((self.phase % scale) * KERNEL_PHASES as u64 / scale) as usize;
             let row = &kernel.weights[row_index * taps..(row_index + 1) * taps];
             let base = idx0 - (half as isize - 1);
             // Left edge of the stream: taps before frame 0 read as silence.
@@ -193,11 +215,11 @@ impl Resampler {
         }
 
         // Drop frames behind the left kernel reach of the next output position.
-        let keep_from = (self.phase.floor() as isize - (half as isize - 1)).max(0) as usize;
+        let keep_from = ((self.phase / scale) as isize - (half as isize - 1)).max(0) as usize;
         if keep_from > 0 {
             let drop_frames = keep_from.min(frames);
             self.buf.drain(..drop_frames * dst_ch);
-            self.phase -= drop_frames as f64;
+            self.phase -= drop_frames as u64 * scale;
         }
     }
 }
@@ -254,6 +276,53 @@ fn convert_channels(input: &[f32], src_ch: usize, dst_ch: usize, out: &mut Vec<f
 mod tests {
     use super::*;
     use std::f32::consts::PI;
+
+    #[test]
+    fn sinc_eof_exact_once_and_packet_independent() {
+        for (src, dst, len) in [
+            (44_100, 48_000, 44_100),
+            (48_000, 44_100, 48_000),
+            (96_000, 48_000, 961),
+            (384_000, 8_000, 385),
+            (8_000, 384_000, 11),
+            (44_100, 48_000, 1),
+            (48_000, 48_000, 73),
+        ] {
+            let mut r = Resampler::new(src, 1, dst, 2);
+            let mut input = vec![0.0; len];
+            input[len - 1] = 0.75; // A final impulse must not disappear.
+            let mut reference = Vec::new();
+            r.process(&input, &mut reference);
+            r.finish(&mut reference);
+            let expected = (len * dst as usize).div_ceil(src as usize);
+            assert_eq!(reference.len(), expected * 2, "{src}->{dst}");
+            assert!(reference.iter().any(|s| s.abs() > 1e-4), "{src}->{dst}");
+            r.finish(&mut reference);
+            let mut split = Vec::new();
+            for part in input.chunks(113) {
+                r.process(part, &mut split);
+            }
+            r.finish(&mut split);
+            assert_eq!(reference, split, "{src}->{dst}");
+        }
+    }
+
+    #[test]
+    fn sinc_seek_discards_history_and_drain_appends_only_current_track() {
+        let mut r = Resampler::new(8_000, 1, 48_000, 1);
+        let mut out = vec![0.25];
+        r.process(&[0.75; 8], &mut out);
+        r.reset();
+        r.process(&[0.0; 8], &mut out);
+        r.finish(&mut out);
+        assert_eq!(out.len(), 49);
+        assert_eq!(out[0], 0.25);
+        assert!(out[1..].iter().all(|&s| s == 0.0));
+        r.reconfigure(48_000, 1);
+        r.process(&[0.5], &mut out);
+        r.finish(&mut out);
+        assert_eq!(&out[49..], &[0.5]);
+    }
 
     #[test]
     fn resampler_identity_passthrough() {

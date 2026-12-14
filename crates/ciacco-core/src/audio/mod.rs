@@ -1622,6 +1622,31 @@ fn fill_audio_callback_with_meter<T>(
 
 // --- Dedicated Audio Worker Thread ---
 
+/// The final sinc lookahead is a normal audio chunk. Return EOF on the
+/// *next* pump so gain, mixing, pending writes and gapless accounting all
+/// include the tail before either decoder is promoted.
+fn decode_resampled(
+    decoder: &mut SymphoniaDecoder,
+    resampler: &mut Resampler,
+    raw: &mut Vec<f32>,
+    out: &mut Vec<f32>,
+) -> AudioResult<bool> {
+    raw.clear();
+    if !decoder.decode_next(raw)? {
+        let before = out.len();
+        resampler.finish(out);
+        return Ok(out.len() != before);
+    }
+    let (rate, channels) = (decoder.sample_rate(), decoder.channels());
+    if rate != resampler.src_rate() || channels != resampler.src_channels() {
+        // A continuous stream may change format between valid packets.
+        resampler.finish(out);
+        resampler.reconfigure(rate, channels);
+    }
+    resampler.process(raw, out);
+    Ok(true)
+}
+
 struct ActiveCrossfade {
     next_decoder: SymphoniaDecoder,
     next_resampler: Resampler,
@@ -1680,21 +1705,14 @@ impl ActiveCrossfade {
                 self.next_resampled_buf.drain(..self.next_offset);
                 self.next_offset = 0;
             }
-            self.next_raw_buf.clear();
-            match self.next_decoder.decode_next(&mut self.next_raw_buf) {
+            let before = self.next_resampled_buf.len();
+            match decode_resampled(
+                &mut self.next_decoder,
+                &mut self.next_resampler,
+                &mut self.next_raw_buf,
+                &mut self.next_resampled_buf,
+            ) {
                 Ok(true) => {
-                    let (rate, channels) = (
-                        self.next_decoder.sample_rate(),
-                        self.next_decoder.channels(),
-                    );
-                    if rate != self.next_resampler.src_rate()
-                        || channels != self.next_resampler.src_channels()
-                    {
-                        self.next_resampler.reconfigure(rate, channels);
-                    }
-                    let before = self.next_resampled_buf.len();
-                    self.next_resampler
-                        .process(&self.next_raw_buf, &mut self.next_resampled_buf);
                     apply_gain(
                         &mut self.next_resampled_buf[before..],
                         self.next_replay_gain.linear_gain(mode),
@@ -2645,18 +2663,14 @@ impl WorkerContext {
             return false;
         };
 
-        self.raw_buf.clear();
-        match dec.decode_next(&mut self.raw_buf) {
+        self.resampled_buf.clear();
+        match decode_resampled(
+            dec,
+            &mut self.resampler,
+            &mut self.raw_buf,
+            &mut self.resampled_buf,
+        ) {
             Ok(true) => {
-                let (dec_rate, dec_channels) = (dec.sample_rate(), dec.channels());
-                if dec_rate != self.resampler.src_rate()
-                    || dec_channels != self.resampler.src_channels()
-                {
-                    self.resampler.reconfigure(dec_rate, dec_channels);
-                }
-                self.resampled_buf.clear();
-                self.resampler
-                    .process(&self.raw_buf, &mut self.resampled_buf);
                 apply_gain(
                     &mut self.resampled_buf,
                     self.replay_gain.linear_gain(self.replay_gain_mode),
@@ -4744,6 +4758,50 @@ mod tests {
             seen.lock().expect("seen lock").as_slice(),
             &[Some("Speakers".to_string())]
         );
+    }
+
+    #[test]
+    fn sinc_eof_short_tracks_keep_gapless_and_crossfade_boundaries() {
+        // Both clips fit entirely in sinc lookahead; no audio device is opened.
+        let a = write_test_wav("sinc_tail_a", 8_000, 1, 0.002, 440.0);
+        let b = write_test_wav("sinc_tail_b", 16_000, 1, 0.001, 880.0);
+        for fade in [0, 1] {
+            let mut ctx = test_worker_context();
+            ctx.decoder = Some(SymphoniaDecoder::open(&a.to_string_lossy()).unwrap());
+            ctx.current_track_duration_ms = 2;
+            ctx.preloaded = Some((
+                SymphoniaDecoder::open(&b.to_string_lossy()).unwrap(),
+                preload_track(&b),
+            ));
+            ctx.shared.stream_active.store(true, Ordering::Release);
+            ctx.shared.crossfade_seconds.store(fade, Ordering::Release);
+            for _ in 0..16 {
+                ctx.pump_decoder_once();
+                if ctx.decoder_eof {
+                    break;
+                }
+            }
+            assert!(ctx.decoder_eof, "fade {fade}");
+            assert_eq!(
+                ctx.shared.gapless_boundary_frames.load(Ordering::Acquire),
+                96
+            );
+            let consumed = if fade == 0 { 0 } else { 48 };
+            assert_eq!(
+                ctx.shared.gapless_next_start_frames.load(Ordering::Acquire),
+                consumed
+            );
+            assert_eq!(ctx.written_frames_in_track, 48);
+            let mut samples = vec![0.0; if fade == 0 { 144 * 2 } else { 96 * 2 }];
+            assert_eq!(ctx.shared.pcm_ring.available_read(), samples.len());
+            assert_eq!(
+                ctx.shared.pcm_ring.pop_slice(&mut samples, 2),
+                samples.len()
+            );
+            assert!(samples[samples.len() - 32..].iter().any(|s| s.abs() > 0.01));
+        }
+        let _ = fs::remove_file(a);
+        let _ = fs::remove_file(b);
     }
 
     #[test]
