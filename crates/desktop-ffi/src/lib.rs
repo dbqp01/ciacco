@@ -25,6 +25,8 @@ use serde::Serialize;
 
 const MAX_BUFFERED_EVENTS: usize = 1024;
 const MAX_LRC_BYTES: usize = 2 * 1024 * 1024;
+const MAX_AUTOEQ_IMPORT_BYTES: usize = 64 * 1024;
+const MAX_AUTOEQ_IMPORT_NAME_BYTES: usize = 255;
 
 #[derive(Default)]
 struct BufferedEventSink {
@@ -137,6 +139,7 @@ mod ffi {
         fn artist_info_request(core: &DesktopCore, artist: &str, refresh_days: i32) -> String;
         fn autoeq_search_request(core: &DesktopCore, query: &str) -> String;
         fn autoeq_profile_request(core: &DesktopCore, model_path: &str) -> String;
+        fn autoeq_import_profile_text_json(name: &str, text: &str) -> String;
         fn start_sync_server_json(core: &DesktopCore) -> String;
         fn stop_sync_server_json(core: &DesktopCore) -> String;
         fn sync_status_json(core: &DesktopCore) -> String;
@@ -1197,6 +1200,39 @@ pub fn autoeq_profile_request(core: &DesktopCore, model_path: &str) -> String {
     }
 }
 
+/// Parse an import preview. The caller supplies UTF-8 text and a file name
+/// without a path; this does not open a file, use a Core, or apply a profile.
+pub fn autoeq_import_profile_text_json(name: &str, text: &str) -> String {
+    // Count the original bytes, including an optional UTF-8 BOM.
+    if text.len() > MAX_AUTOEQ_IMPORT_BYTES {
+        return err_json("El perfil AutoEQ supera los 64 KiB.");
+    }
+    if name.len() > MAX_AUTOEQ_IMPORT_NAME_BYTES
+        || matches!(name.trim(), "" | "." | "..")
+        || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+    {
+        return err_json("Usa un nombre de archivo válido, sin ruta y de hasta 255 bytes.");
+    }
+    let invalid = "El texto no contiene un perfil AutoEQ válido.";
+    if text.as_bytes().contains(&0) {
+        return err_json(invalid);
+    }
+    let source = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Ok(profile) = ciacco_core::integrations::autoeq::import_profile_text(source, name) else {
+        return err_json(invalid);
+    };
+    // JSON would otherwise turn some non-finite parsed values into null.
+    if !profile.preamp_db.is_finite()
+        || profile.filters.iter().any(|filter| {
+            !filter.frequency.is_finite() || !filter.gain_db.is_finite() || !filter.q.is_finite()
+        })
+    {
+        return err_json(invalid);
+    }
+    ok_json(serde_json::json!({ "profile": profile }))
+}
+
 pub fn start_sync_server_json(core: &DesktopCore) -> String {
     match core.inner.start_sync_server() {
         Ok(info) => ok_json(info),
@@ -2052,6 +2088,175 @@ mod tests {
             serde_json::Value::Object(map) => map.values_mut().for_each(round_numbers),
             _ => {}
         }
+    }
+
+    #[test]
+    fn autoeq_import_preview_preserves_unicode_crlf_and_the_first_preamp_after_bom() {
+        let text = "\u{feff}Preamp: -6.25 dB\r\n\
+                    Filter 1: ON LSC Fc 105 Hz Gain 6.5 dB Q 0.75\r\n\
+                    Filter 2: ON PK Fc 8800 Hz Gain 5.25 dB Q 1.5\r\n\
+                    Filter 3: OFF PK Fc 900 Hz Gain 19 dB Q 1.0\r\n";
+        let result = ok_envelope(&autoeq_import_profile_text_json(
+            "Écoute 音 🎧 ParametricEQ.txt",
+            text,
+        ));
+        let profile = &result["profile"];
+        assert_eq!(profile["name"], "Écoute 音 🎧");
+        assert_eq!(profile["preampDb"], -6.25);
+        let filters = profile["filters"].as_array().unwrap();
+        assert_eq!(filters.len(), 2);
+        assert_eq!(filters[0]["kind"], "lowShelf");
+        assert_eq!(filters[0]["frequency"], 105.0);
+        assert_eq!(filters[0]["q"], 0.75);
+        assert_eq!(filters[1]["kind"], "peak");
+        assert_eq!(filters[1]["gainDb"], 5.25);
+    }
+
+    #[test]
+    fn autoeq_import_preview_supports_graphic_eq_and_preserves_finite_values() {
+        let result = ok_envelope(&autoeq_import_profile_text_json(
+            "Mi curva GraphicEQ.txt",
+            "\u{feff}GraphicEQ: 20 6; 100 3; 1000 -2; 10000 0; 20000 -6;\r\n",
+        ));
+        assert_eq!(result["profile"]["name"], "Mi curva");
+        assert!(result["profile"]["preampDb"].as_f64().unwrap() < 0.0);
+        let filters = result["profile"]["filters"].as_array().unwrap();
+        assert!(!filters.is_empty());
+        assert!((filters[0]["frequency"].as_f64().unwrap() - 20.0).abs() < 0.001);
+
+        let parser_text = "Preamp: -3 dB\nFilter 1: ON PK Fc 25000 Hz Gain -18 dB Q 2.0";
+        let expected = ciacco_core::integrations::autoeq::import_profile_text(
+            parser_text,
+            "Finite profile.txt",
+        )
+        .unwrap();
+        let actual = ok_envelope(&autoeq_import_profile_text_json(
+            "Finite profile.txt",
+            parser_text,
+        ));
+        assert_eq!(actual["profile"], serde_json::to_value(expected).unwrap());
+    }
+
+    #[test]
+    fn autoeq_import_preview_checks_exact_utf8_byte_limit_before_stripping_bom() {
+        let mut text = String::from("\u{feff}Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.0\n#");
+        let remaining = MAX_AUTOEQ_IMPORT_BYTES - text.len();
+        text.push_str(&"é".repeat(remaining / 2));
+        if remaining % 2 == 1 {
+            text.push('x');
+        }
+        assert_eq!(text.len(), 65_536);
+        let longest_name = format!("{}.txt", "x".repeat(MAX_AUTOEQ_IMPORT_NAME_BYTES - 4));
+        let result = ok_envelope(&autoeq_import_profile_text_json(&longest_name, &text));
+        assert_eq!(result["profile"]["name"].as_str().unwrap().len(), 251);
+        text.push('x');
+        assert_eq!(text.len(), 65_537);
+        assert!(text.chars().count() < MAX_AUTOEQ_IMPORT_BYTES);
+        let error: serde_json::Value =
+            serde_json::from_str(&autoeq_import_profile_text_json("Demo.txt", &text)).unwrap();
+        assert_eq!(
+            error,
+            serde_json::json!({ "ok": false, "error": "El perfil AutoEQ supera los 64 KiB." })
+        );
+    }
+
+    #[test]
+    fn autoeq_import_preview_rejects_unsafe_names_invalid_text_and_non_finite_filters() {
+        let valid = "Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.0";
+        let too_long = format!("{}.txt", "é".repeat(126));
+        assert!(too_long.len() > MAX_AUTOEQ_IMPORT_NAME_BYTES);
+        for name in [
+            "",
+            "  ..  ",
+            "../Demo.txt",
+            r"C:\private\Demo.txt",
+            r"music\Demo.txt",
+            "label:Demo.txt",
+            "Demo\nextra.txt",
+            "Demo\0.txt",
+            "<b>Demo.txt",
+            &too_long,
+        ] {
+            let error: serde_json::Value =
+                serde_json::from_str(&autoeq_import_profile_text_json(name, valid)).unwrap();
+            assert_eq!(error["ok"], false, "invalid file name was accepted");
+            assert!(error.get("data").is_none());
+        }
+        let overflow = format!("Filter 1: ON PK Fc {} Hz Gain 3 dB Q 1.0", "9".repeat(96));
+        let parsed =
+            ciacco_core::integrations::autoeq::import_profile_text(&overflow, "Overflow.txt")
+                .unwrap();
+        assert!(
+            !parsed.filters[0].frequency.is_finite(),
+            "fixture must overflow in the parser"
+        );
+        let with_nul = format!("{valid}\n# comment\0");
+        for invalid in [
+            "",
+            "Preamp: -3 dB",
+            "Not an EQ profile",
+            "GraphicEQ: 100 2;",
+            overflow.as_str(),
+            with_nul.as_str(),
+        ] {
+            let error: serde_json::Value =
+                serde_json::from_str(&autoeq_import_profile_text_json("Demo.txt", invalid))
+                    .unwrap();
+            assert_eq!(
+                error,
+                serde_json::json!({
+                    "ok": false, "error": "El texto no contiene un perfil AutoEQ válido.",
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn autoeq_import_preview_never_changes_active_eq_saved_settings_or_cache() {
+        let root = temp_root("autoeq-preview-isolation");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let active = "Preamp: -4 dB\nFilter 1: ON PK Fc 300 Hz Gain 1 dB Q 1.0";
+        let mut equalizer = core.inner.settings.get().equalizer;
+        equalizer.enabled = true;
+        equalizer.auto_eq = Some(
+            ciacco_core::integrations::autoeq::import_profile_text(active, "Existing.txt").unwrap(),
+        );
+        core.inner
+            .settings
+            .patch(SettingsPatch {
+                equalizer: Some(equalizer),
+                ..Default::default()
+            })
+            .unwrap();
+        let cache = core.inner.paths.cache.join("AutoEq");
+        let settings = core.inner.paths.settings_path();
+        let settings_before = settings_json(&core);
+        let disk_before = fs::read(&settings).unwrap();
+        let events: Vec<serde_json::Value> =
+            serde_json::from_str(&poll_events_json(&core)).unwrap();
+        assert!(events
+            .iter()
+            .any(|event| event["event"] == "settings_changed"));
+        assert!(!cache.exists());
+
+        let pending = ok_envelope(&autoeq_import_profile_text_json(
+            "Pending.txt",
+            "Filter 1: ON PK Fc 900 Hz Gain 2 dB Q 0.7",
+        ));
+        assert_eq!(pending["profile"]["name"], "Pending");
+        let error: serde_json::Value =
+            serde_json::from_str(&autoeq_import_profile_text_json("Pending.txt", "bad")).unwrap();
+        assert_eq!(error["ok"], false);
+        assert_eq!(
+            core.inner.settings.get().equalizer.auto_eq.unwrap().name,
+            "Existing"
+        );
+        assert_eq!(settings_json(&core), settings_before);
+        assert_eq!(fs::read(settings).unwrap(), disk_before);
+        assert_eq!(poll_events_json(&core), "[]");
+        assert!(!cache.exists());
+        drop(core);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
