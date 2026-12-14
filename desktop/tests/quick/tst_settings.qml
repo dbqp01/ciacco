@@ -1,0 +1,242 @@
+import QtQuick
+import QtQuick.Controls
+import QtTest
+import Ciacco.Desktop
+
+FolderCase {
+    id: qa
+    name: "SettingsShell"
+    readonly property var app: win.store
+    readonly property var titles: ["Apariencia", "Audio", "Biblioteca y Letras", "Conexiones y Sistema"]
+    readonly property var symbols: ["palette", "sliders-horizontal", "library", "wifi"]
+    readonly property var starts: [3, 1, 0, 5]
+    readonly property var groups: [2, 1, 1, 0, 2, 3, 3, 3, 3]
+
+    function initTestCase() {
+        verify(app.isReady, app.bootError)
+        app.finishOnboarding()
+        verify(app.setSetting("reducedMotion", true))
+    }
+
+    function init() {
+        win.width = 960
+        win.height = 620
+        win.requestActivate()
+        app.go("home")
+    }
+
+    function cleanup() {
+        if (app.section === "settings") app.toggleSettings()
+        win.requestActivate()
+    }
+
+    function openSettings(tab) {
+        app.openSettings(tab)
+        tryVerify(() => !!itemNamed("settingsNavigation"))
+        waitForPolish(win)
+        return visibleItem(x => x instanceof SettingsView)
+    }
+
+    function tabAt(index) {
+        return itemNamed("settingsTab-" + index)
+    }
+
+    function verifyTab(index, page) {
+        const button = visibleItem(x => x.objectName === "settingsTab-" + index, page)
+        verify(button && button.enabled)
+        compare(button.Accessible.role, Accessible.PageTab)
+        compare(button.Accessible.name, titles[index])
+        compare(button.Accessible.selected, groups[app.settingsTab] === index)
+        const glyph = visibleItem(x => x.objectName === "settingsTabIcon-" + index, button)
+        compare(glyph.name, symbols[index])
+        compare(glyph.width, 16)
+        verify(glyph.pathData.length > 0 && glyph.pathData !== glyph.iconPath("unknown"))
+        const title = visibleItem(x => x.text === titles[index], button)
+        verify(title && !title.truncated, titles[index])
+    }
+
+    function test_geometry_data() {
+        return [960, 1001, 1400].map(width => ({tag: String(width), width: width}))
+    }
+
+    function test_geometry(data) {
+        win.width = data.width
+        if (win.width > 1000) win.height = 926
+        const page = openSettings()
+        const nav = itemNamed("settingsNavigation")
+        const content = itemNamed("settingsContent")
+        const margin = Math.max(0, (page.width - 940) / 2) + 28
+        compare(nav.Accessible.role, Accessible.PageTabList)
+        compare(nav.Accessible.name, "Secciones de ajustes")
+        compare(nav.mapToItem(page, 0, 0).x, margin)
+        compare(nav.mapToItem(page, 0, 0).y, 75)
+        compare(nav.width, 224)
+        compare(nav.height, 182)
+        compare(content.x, margin + 224 + 28)
+        compare(content.x + content.width, page.width - margin)
+        for (let i = 0; i < 4; i++) verifyTab(i, page)
+        compare(itemNamed("settingsBack").Accessible.name, "Volver a la biblioteca")
+        compare(app.settingsTab, 3)
+        if (data.width !== 1001) capture(data.width === 960 ? "settings-compact" : "settings-normal")
+    }
+
+    function test_back_and_general_entry() {
+        app.openAlbum("Álbum de prueba")
+        openSettings(0)
+        verify(!!itemNamed("settingsAddFolder"))
+        mouseClick(itemNamed("settingsBack"))
+        tryCompare(app, "section", "library")
+        compare(app.libraryTab, "albums")
+        compare(app.selectedAlbumKey, "Álbum de prueba")
+        app.toggleSettings()
+        tryCompare(app, "settingsTab", 3)
+        tryVerify(() => !!tabAt(0))
+        mouseClick(tabAt(1))
+        compare(app.settingsTab, 1)
+        keyClick(Qt.Key_Escape)
+        tryCompare(app, "section", "library")
+        compare(app.selectedAlbumKey, "Álbum de prueba")
+        app.runCommand("settings")
+        tryCompare(app, "settingsTab", 3)
+        tryVerify(() => !!itemNamed("settingsPanel-3"))
+    }
+
+    function test_destination_links_and_no_requests() {
+        const before = JSON.stringify(app.updateInfo)
+        const sync = app.syncInfo.running
+        app.marketplaceError = "Conservar hasta la siguiente consulta"
+        const page = openSettings()
+        const content = itemNamed("settingsContent")
+        for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 8, 5, 3]) {
+            app.openSettings(i)
+            const panel = itemNamed("settingsPanel-" + i)
+            verify(!!panel, "Destination " + i)
+            tryVerify(() => {
+                const y = panel.mapToItem(content, 0, 0).y
+                return y >= 0 && y + 28 <= content.height
+            }, 1800, "Destination not in the viewport: " + i)
+            compare(panel.Accessible.role, Accessible.Pane)
+            compare(panel.Accessible.name, app.settingsSections[i])
+            for (let k = 0; k < 4; k++) verifyTab(k, page)
+            compare(app.marketplaceLoading, false)
+            compare(app.marketplaceError, "Conservar hasta la siguiente consulta")
+            compare(app.syncInfo.running, sync)
+            compare(JSON.stringify(app.updateInfo), before)
+        }
+        app.marketplaceError = ""
+    }
+
+    function test_keyboard() {
+        openSettings()
+        const back = itemNamed("settingsBack")
+        back.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Tab)
+        tryCompare(tabAt(0), "activeFocus", true)
+        for (const [key, index] of [[Qt.Key_Right, 1], [Qt.Key_Down, 2], [Qt.Key_End, 3],
+                                     [Qt.Key_Right, 0], [Qt.Key_Up, 3], [Qt.Key_Left, 2],
+                                     [Qt.Key_Home, 0], [Qt.Key_Return, 0], [Qt.Key_Space, 0]]) {
+            keyClick(key)
+            compare(app.settingsTab, starts[index])
+            tryCompare(tabAt(index), "activeFocus", true)
+        }
+        keyClick(Qt.Key_Tab)
+        const content = itemNamed("settingsContent")
+        tryVerify(() => !!visibleItem(x => x.activeFocus && x.activeFocusOnTab, content))
+        keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+        tryCompare(tabAt(0), "activeFocus", true)
+        keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+        tryCompare(back, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        tryCompare(app, "section", "home")
+    }
+
+    function test_keyboard_reveals_audio_controls() {
+        openSettings(1)
+        tabAt(1).forceActiveFocus(Qt.TabFocusReason)
+        const content = itemNamed("settingsContent")
+        let reached = false
+        for (let i = 0; i < 60; ++i) {
+            keyClick(Qt.Key_Tab)
+            const current = win.activeFocusItem
+            verify(current && visibleItem(x => x === current, content), "Lost focus at " + i)
+            tryVerify(() => {
+                const y = current.mapToItem(content, 0, 0).y
+                return y >= 0 && y + current.height <= content.height
+            }, 700, "Clipped focus at " + i)
+            if (current === itemNamed("settingsAmbientVolume")) {
+                reached = true
+                break
+            }
+        }
+        verify(reached)
+        verify(content.contentY > 0)
+        for (let step = 0; step < 60 && !tabAt(1).activeFocus; ++step) {
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            const focused = win.activeFocusItem
+            if (focused !== tabAt(1)) {
+                tryVerify(() => {
+                    const top = focused.mapToItem(content, 0, 0).y
+                    return top >= 0 && top + focused.height <= content.height
+                }, 700, "Backtab clipping at " + step)
+            }
+        }
+        compare(tabAt(1).activeFocus, true)
+    }
+
+    // A separate viewport exercises the compact rule below Main's 960 px
+    // minimum, without changing the real application's window constraints.
+    Component {
+        id: viewport
+        Window {
+            width: 720
+            height: 500
+            visible: true
+            flags: Qt.FramelessWindowHint | Qt.Window
+            color: Theme.bg
+            SettingsView {
+                x: 64
+                y: 34
+                width: parent.width - x
+                height: parent.height - y - 88
+                store: qa.app
+            }
+        }
+    }
+
+    function test_wrapped_navigation_data() {
+        return [720, 432].map(width => ({tag: String(width), width: width}))
+    }
+
+    function test_wrapped_navigation(data) {
+        app.settingsTab = 3
+        const frame = createTemporaryObject(viewport, null, {width: data.width})
+        verify(!!frame)
+        tryCompare(frame, "visible", true)
+        const page = visibleItem(x => x instanceof SettingsView, frame.contentItem)
+        const nav = visibleItem(x => x.objectName === "settingsNavigation", page)
+        waitForPolish(frame)
+        compare(nav.width, page.width - 32)
+        compare(nav.height, data.width === 720 ? 40 : 136)
+        for (let i = 0; i < 4; i++) {
+            verifyTab(i, page)
+            const button = visibleItem(x => x.objectName === "settingsTab-" + i, page)
+            const p = button.mapToItem(page, 0, 0)
+            verify(p.x >= 16 && p.x + button.width <= page.width - 16)
+            verify(p.y >= 0 && p.y + button.height <= page.height)
+            mouseClick(button)
+            compare(app.settingsTab, starts[i])
+        }
+        frame.requestActivate()
+        const back = visibleItem(x => x.objectName === "settingsBack", page)
+        back.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(back, "activeFocus", true)
+        keyClick(Qt.Key_Tab)
+        tryVerify(() => frame.activeFocusItem?.objectName === "settingsTab-3", 900)
+        keyClick(Qt.Key_Right)
+        compare(app.settingsTab, 3)
+        keyClick(Qt.Key_Tab)
+        tryVerify(() => !!visibleItem(x => x === frame.activeFocusItem,
+                    visibleItem(x => x.objectName === "settingsPanel-3", page)), 900)
+        frame.close()
+    }
+}

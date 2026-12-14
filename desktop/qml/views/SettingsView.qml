@@ -12,7 +12,19 @@ Item {
     readonly property var sync: store.syncInfo || ({})
     readonly property var gateway: sync.gateway || ({})
     readonly property var update: store.updateInfo || ({})
-    readonly property var sections: store.settingsSections
+    // Keep the nine native destinations addressable, but browse them through
+    // the four groups from v4. Opening a group never starts a service.
+    readonly property var groups: [
+        { label: qsTr("Apariencia"), icon: "palette", start: 3 },
+        { label: qsTr("Audio"), icon: "sliders-horizontal", start: 1 },
+        { label: qsTr("Biblioteca y Letras"), icon: "library", start: 0 },
+        { label: qsTr("Conexiones y Sistema"), icon: "wifi", start: 5 }
+    ]
+    readonly property var groupForPanel: [2, 1, 1, 0, 2, 3, 3, 3, 3]
+    readonly property int activeGroup: groupForPanel[store.settingsTab] ?? 0
+    readonly property bool stacked: (Window.window ? Window.window.width : width) <= 768
+    readonly property real inset: stacked ? 16 : Math.max(0, (width - 940) / 2) + 28
+    readonly property real topInset: stacked ? 12 : Math.max(0, 56 - Theme.titlebarHeight)
     readonly property var controls: [
         { id: "shuffle", label: qsTr("Aleatorio") },
         { id: "previous", label: qsTr("Pista anterior") },
@@ -33,7 +45,6 @@ Item {
     property bool devicesLoaded: false
     property string registryDraft: ""
     property string pluginUrlDraft: ""
-    property bool marketplaceAutoLoaded: false
 
     // Match v4's onValueCommit: a held pointer changes the preview only.
     // Never replay an old drag after another control changed this setting.
@@ -126,6 +137,7 @@ Item {
         portDraft = String(settings.syncPort || 47823);
         store.refreshOutputDevices();
         devicesLoaded = true;
+        Qt.callLater(root.revealDestination);
         if (sync.running) {
             ensureSyncQr();
         }
@@ -137,101 +149,186 @@ Item {
             root.ensureSyncQr();
         }
         function onSettingsTabChanged() {
-            content.contentY = 0;
-            if (Theme.motion) panelIn.restart();
-            if (root.store.settingsTab === 6 && !root.marketplaceAutoLoaded) {
-                root.marketplaceAutoLoaded = true;
-                root.store.fetchMarketplace();
-            }
+            Qt.callLater(root.revealDestination);
+            if (Theme.motion && !root.settings.liteMode) panelIn.restart();
         }
     }
 
-    // ----- Header -----
-    Item {
-        id: header
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        height: 96
-
-        Text {
-            x: Theme.pagePadding - 1
-            y: 15
-            text: qsTr("Ajustes")
-            color: Theme.text
-            font.family: Theme.display
-            font.pixelSize: 30
-            font.weight: 700
-            font.letterSpacing: -0.7
-        }
-
-        Text {
-            anchors.left: parent.left
-            anchors.leftMargin: Theme.pagePadding
-            anchors.top: parent.top
-            anchors.topMargin: 56
-            text: qsTr("Ciacco ") + store.appVersion
-            color: Theme.muted
-            font.family: Theme.mono
-            font.pixelSize: 11
-        }
+    function openGroup(index) {
+        const item = sectionTabs.itemAt(index);
+        if (!item) return;
+        item.forceActiveFocus(Qt.TabFocusReason);
+        if (store.settingsTab === groups[index].start) revealDestination();
+        else store.settingsTab = groups[index].start;
     }
 
-    // ----- Section navigation -----
+    function revealDestination() {
+        content.cancelFlick();
+        panels.forceLayout();
+        const target = panels.children[store.settingsTab];
+        const top = !target || store.settingsTab === groups[activeGroup].start
+                  ? 0 : panels.y + target.y;
+        content.contentY = Math.max(0, Math.min(top, content.contentHeight - content.height));
+    }
+
+    // React only to keyboard traversal. A pointer may be dragging a
+    // half-visible control; never move it between press and release.
+    PointHandler { id: pointer }
+    Connections {
+        target: root.Window.window
+        function onActiveFocusItemChanged() { Qt.callLater(root.revealFocus); }
+    }
+
+    function revealFocus() {
+        const item = Window.window?.activeFocusItem;
+        if (pointer.active || !item || !item.visible || item.height > content.height) return;
+        let ancestor = item.parent;
+        while (ancestor && ancestor !== content.contentItem) ancestor = ancestor.parent;
+        if (!ancestor) return;
+        const y = item.mapToItem(content.contentItem, 0, 0).y;
+        const bottom = y + item.height;
+        if (y < content.contentY) content.contentY = Math.max(0, y - 8);
+        else if (bottom > content.contentY + content.height)
+            content.contentY = Math.min(content.contentHeight - content.height, bottom - content.height + 8);
+    }
+
     Column {
-        id: sectionNav
-        anchors.left: parent.left
-        anchors.leftMargin: Theme.pagePadding
-        anchors.top: header.bottom
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 20
-        width: 176
-        spacing: 1
+        id: rail
+        objectName: "settingsRail"
+        parent: root.stacked ? content.contentItem : root
+        x: root.stacked ? 0 : root.inset
+        y: root.topInset
+        width: root.stacked ? content.width : 224
+        spacing: root.stacked ? 12 : 18
 
-        Repeater {
-            model: root.sections
+        Item {
+            width: rail.width
+            height: root.stacked ? 44 : 35
 
-            Rectangle {
-                width: sectionNav.width
-                height: 34
-                radius: Theme.radiusSm
-                color: root.store.settingsTab === index
-                       ? Theme.navActive
-                       : (navPointer.containsMouse ? Theme.hover : "transparent")
-                border.width: root.store.settingsTab === index ? 1 : 0
-                border.color: root.store.settingsTab === index ? Theme.navActiveBorder : "transparent"
+            IconButton {
+                id: back
+                objectName: "settingsBack"
+                x: root.stacked ? -8 : -2
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "arrow-left"
+                iconSize: 16
+                buttonSize: root.stacked ? 44 : 32
+                circular: true
+                tooltip: qsTr("Volver a la biblioteca")
+                baseColor: root.stacked ? Theme.text : Theme.textSecondary
+                onClicked: root.store.toggleSettings()
+            }
 
-                Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            Text {
+                x: back.x + back.width + 8
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Ajustes")
+                color: Theme.text
+                font.family: root.stacked ? Theme.display : Theme.font
+                font.pixelSize: root.stacked ? 30 : 24
+                font.weight: root.stacked ? 500 : 600
+                font.letterSpacing: root.stacked ? -0.45 : -0.24
+            }
+        }
 
-                Text {
-                    anchors.left: parent.left
-                    anchors.leftMargin: 12
-                    anchors.right: parent.right
-                    anchors.rightMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: modelData
-                    color: root.store.settingsTab === index ? Theme.ink : Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 13
-                    font.weight: root.store.settingsTab === index ? 600 : 500
-                    elide: Text.ElideRight
-                }
+        Rectangle {
+            objectName: "settingsNavigation"
+            width: rail.width
+            height: tabs.implicitHeight + 2 * tabs.y
+            radius: 12
+            color: root.stacked ? "transparent" : (root.settings.liteMode ? Theme.elevated : Theme.glassCard)
+            border.width: root.stacked ? 0 : 1
+            border.color: Theme.glassBorder
+            Accessible.role: Accessible.PageTabList
+            Accessible.name: qsTr("Secciones de ajustes")
 
-                MouseArea {
-                    id: navPointer
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.store.settingsTab = index
+            Flow {
+                id: tabs
+                x: root.stacked ? 0 : 9
+                y: x
+                width: parent.width - 2 * x
+                spacing: root.stacked ? 8 : 4
+
+                Repeater {
+                    id: sectionTabs
+                    model: root.groups
+
+                    Rectangle {
+                        id: tab
+                        required property int index
+                        required property var modelData
+                        readonly property bool selected: root.activeGroup === index
+                        readonly property color ink: !selected ? (hovered.hovered ? Theme.text : Theme.textSecondary)
+                                                   : root.stacked ? Theme.accentText : Theme.text
+                        objectName: "settingsTab-" + index
+                        width: root.stacked ? Math.min(tabs.width, Math.ceil(measure.advanceWidth) + 56) : tabs.width
+                        height: root.stacked ? 40 : 38
+                        radius: root.stacked ? 20 : 8
+                        color: selected ? (root.stacked ? Theme.accent : Theme.accentSoft)
+                                        : hovered.hovered ? Theme.hover : "transparent"
+                        border.width: activeFocus ? 2 : (root.stacked ? 1 : 0)
+                        border.color: activeFocus ? Theme.focusRing : selected ? Theme.accent : Theme.glassBorderStrong
+                        activeFocusOnTab: selected
+                        Accessible.role: Accessible.PageTab
+                        Accessible.selected: selected
+                        Accessible.name: modelData.label
+                        Accessible.onPressAction: root.openGroup(index)
+                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+
+                        AppIcon {
+                            objectName: "settingsTabIcon-" + tab.index
+                            x: root.stacked ? 15 : 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 16
+                            height: 16
+                            name: tab.modelData.icon
+                            color: tab.ink
+                            opacity: tab.selected ? 1 : 0.85
+                        }
+                        TextMetrics {
+                            id: measure
+                            text: tab.modelData.label
+                            font: label.font
+                        }
+                        Text {
+                            id: label
+                            x: root.stacked ? 41 : 38
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - x - (root.stacked ? 15 : 12)
+                            text: tab.modelData.label
+                            color: tab.ink
+                            font.family: Theme.font
+                            font.pixelSize: 14
+                            font.weight: 500
+                            elide: Text.ElideRight
+                        }
+                        HoverHandler { id: hovered; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: root.openGroup(tab.index) }
+                        Keys.onPressed: event => {
+                            const count = sectionTabs.count;
+                            let next = index;
+                            if (event.modifiers !== Qt.NoModifier) return;
+                            switch (event.key) {
+                            case Qt.Key_Left: case Qt.Key_Up: next = (index + count - 1) % count; break;
+                            case Qt.Key_Right: case Qt.Key_Down: next = (index + 1) % count; break;
+                            case Qt.Key_Home: next = 0; break;
+                            case Qt.Key_End: next = count - 1; break;
+                            case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Space: break;
+                            default: return;
+                            }
+                            event.accepted = true;
+                            root.openGroup(next);
+                        }
+                    }
                 }
             }
         }
 
-        Item { width: 1; height: 14 }
-
         Text {
-            text: qsTr("Los ajustes ligados al dispositivo no se sincronizan con Android.")
-            width: parent.width - 8
+            width: parent.width
+            visible: !root.stacked
+            text: (root.store.appVersion ? qsTr("Ciacco ") + root.store.appVersion + " · " : "") +
+                  qsTr("Los ajustes ligados al dispositivo no se sincronizan con Android.")
             color: Theme.faint
             font.family: Theme.font
             font.pixelSize: 10
@@ -240,37 +337,45 @@ Item {
         }
     }
 
+    component Section: Column {
+        required property int destination
+        objectName: "settingsPanel-" + destination
+        width: panels.width
+        spacing: 14
+        visible: root.activeGroup === root.groupForPanel[destination]
+        Accessible.role: Accessible.Pane
+        Accessible.name: root.store.settingsSections[destination]
+    }
+
     // ----- Content -----
     Flickable {
         id: content
-        transform: Translate { id: panelOffset }
-        ParallelAnimation {
-            id: panelIn
-            NumberAnimation { target: panelOffset; property: "y"; from: 14; to: 0; duration: Theme.durMed; easing.type: Easing.OutCubic }
-            NumberAnimation { target: content; property: "opacity"; from: 0.3; to: 1; duration: Theme.durMed }
-        }
-        anchors.left: sectionNav.right
-        anchors.leftMargin: 16
-        anchors.right: parent.right
-        anchors.rightMargin: Theme.pagePadding
-        anchors.top: header.bottom
-        anchors.bottom: parent.bottom
+        objectName: "settingsContent"
+        x: root.inset + (root.stacked ? 0 : rail.width + 28)
+        y: root.stacked ? 0 : root.topInset
+        width: Math.max(1, parent.width - x - root.inset)
+        height: Math.max(1, parent.height - y)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
-        contentHeight: panels.height + 24
+        contentHeight: panels.y + panels.height + (root.stacked ? 36 : 56)
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         Column {
             id: panels
-            width: Math.min(860, content.width)
-            spacing: 14
+            y: root.stacked ? rail.y + rail.height + 18 : 2
+            width: content.width - (root.stacked ? 0 : 4)
+            spacing: 26
+            transform: Translate { id: panelOffset }
+            ParallelAnimation {
+                id: panelIn
+                NumberAnimation { target: panelOffset; property: "y"; from: 4; to: 0; duration: 180; easing.type: Easing.OutQuint }
+                NumberAnimation { target: panels; property: "opacity"; from: 0; to: 1; duration: 180 }
+            }
 
             // ===== 0. Biblioteca =====
-            Column {
-                width: panels.width
-                spacing: 14
-                visible: root.store.settingsTab === 0
+            Section {
+                destination: 0
 
                 Text {
                     text: qsTr("Biblioteca")
@@ -465,10 +570,8 @@ Item {
             }
 
             // ===== 1. Audio y EQ =====
-            Column {
-                width: panels.width
-                spacing: 14
-                visible: root.store.settingsTab === 1
+            Section {
+                destination: 1
 
                 Text {
                     text: qsTr("Audio y EQ")
@@ -633,10 +736,8 @@ Item {
             }
 
             // ===== 2. Reproducción =====
-            Column {
-                width: panels.width
-                spacing: 14
-                visible: root.store.settingsTab === 2
+            Section {
+                destination: 2
 
                 Text {
                     text: qsTr("Reproducción")
@@ -777,10 +878,8 @@ Item {
             }
 
             // ===== 3. Apariencia =====
-            Column {
-                width: panels.width
-                spacing: 14
-                visible: root.store.settingsTab === 3
+            Section {
+                destination: 3
 
                 Text {
                     text: qsTr("Apariencia")
@@ -1013,10 +1112,8 @@ Item {
             }
 
             // ===== 4. Letras =====
-            Column {
-                width: panels.width
-                spacing: 14
-                visible: root.store.settingsTab === 4
+            Section {
+                destination: 4
 
                 Text {
                     text: qsTr("Letras")
@@ -1136,10 +1233,8 @@ Item {
             }
 
             // ===== 5. Sincronización =====
-            Column {
-                width: panels.width
-                spacing: 14
-                visible: root.store.settingsTab === 5
+            Section {
+                destination: 5
 
                 Text {
                     text: qsTr("Sincronización")
@@ -1403,10 +1498,8 @@ Item {
             }
 
             // ===== 6. Integraciones =====
-            Column {
-                width: panels.width
-                spacing: 14
-                visible: root.store.settingsTab === 6
+            Section {
+                destination: 6
 
                 Text {
                     text: qsTr("Integraciones")
@@ -2094,10 +2187,8 @@ Item {
             }
 
             // ===== 7. Actualizaciones =====
-            Column {
-                width: panels.width
-                spacing: 14
-                visible: root.store.settingsTab === 7
+            Section {
+                destination: 7
 
                 Text {
                     text: qsTr("Actualizaciones")
@@ -2178,10 +2269,8 @@ Item {
             }
 
             // ===== 8. Acerca de =====
-            Column {
-                width: panels.width
-                spacing: 14
-                visible: root.store.settingsTab === 8
+            Section {
+                destination: 8
 
                 Text {
                     text: qsTr("Acerca de")

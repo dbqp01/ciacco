@@ -43,6 +43,14 @@ Item {
             return "M9 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3.5 20c.6-3.3 2.7-5 5.5-5s4.9 1.7 5.5 5M17 5a2 2 0 1 0 0 4M16 12c2.5 0 4.2 1.4 4.7 4"
         case "genres":
             return "M4 5h7l9 9-6 6-9-9zM8 8h.01"
+        case "arrow-left":
+            return "M20 12H4m7-7-7 7 7 7"
+        case "palette":
+            return "M22 12c0 4-2.5 5-5.5 5h-2a1.5 1.5 0 0 0-1.2 2.4c1 1.4-.3 2.6-1.4 2.6A10 10 0 1 1 22 12ZM6 12h.12M9 7.5h.12M14 6.5h.12M18 10h.12"
+        case "sliders-horizontal":
+            return "M3 5h3m4 0h11M3 12h11m4 0h3M3 19h5m4 0h9M6 5a2 2 0 1 0 4 0 2 2 0 0 0-4 0M14 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0M8 19a2 2 0 1 0 4 0 2 2 0 0 0-4 0"
+        case "wifi":
+            return "M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8.5 15.5a5.7 5.7 0 0 1 7 0M12 19.5h.01"
         case "settings":
             return "M4 7h5M13 7h7M4 12h10M18 12h2M4 17h3M11 17h9"
         case "search":

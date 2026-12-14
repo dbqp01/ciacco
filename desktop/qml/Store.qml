@@ -29,7 +29,7 @@ Item {
     property bool floatingOpen: false
     property bool similarOpen: false
     property bool typing: false
-    property int settingsTab: 0
+    property int settingsTab: 3
     property string selectedAlbumKey: ""
     property string selectedArtist: ""
     property string selectedGenre: ""
@@ -641,7 +641,7 @@ Item {
     }
 
     function openSettings(tab) {
-        settingsTab = tab === undefined ? 0 : tab;
+        settingsTab = tab === undefined ? 3 : tab;
         section = "settings";
         searchOpen = false;
         nowPlayingOpen = false;
@@ -1763,7 +1763,7 @@ Item {
         case "eq": eqOpen = true; break;
         case "nowplaying": openNowPlaying(); break;
         case "lyrics": go("lyrics"); break;
-        case "settings": openSettings(0); break;
+        case "settings": openSettings(); break;
         case "library": go("library"); break;
         }
         if (id !== "nowplaying" && id !== "settings" && id !== "library" && id !== "queue" && id !== "eq") {
