@@ -796,20 +796,17 @@ Item {
 
     function setVolume(value) {
         const clamped = Math.max(0, Math.min(1, value));
-        if (clamped > 0.005) {
-            lastNonZeroVolume = clamped;
-        }
+        // Match the engine and 4.6.2: only zero is muted. Remember even
+        // very low levels, including a direct slider jump to silence.
+        if (clamped > 0) lastNonZeroVolume = clamped;
+        else if (player.volume > 0) lastNonZeroVolume = player.volume;
         core.command({ kind: "set_volume", volume: clamped });
     }
 
     function toggleMute() {
         const current = player.volume !== undefined ? player.volume : 0.75;
-        if (current > 0.005) {
-            lastNonZeroVolume = current;
-            core.command({ kind: "set_volume", volume: 0 });
-        } else {
-            core.command({ kind: "set_volume", volume: Math.max(0.15, lastNonZeroVolume) });
-        }
+        const restore = lastNonZeroVolume > 0 ? lastNonZeroVolume : 0.75;
+        setVolume(current > 0 ? 0 : restore);
     }
 
     readonly property var nextUpTrack: {

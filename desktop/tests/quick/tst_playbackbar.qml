@@ -268,6 +268,46 @@ FolderCase {
         compare(store.player.volume, 1)
     }
 
+    function checkMute(button, values) {
+        const store = win.store
+        verify(button && button.visible && button.enabled)
+        const ambient = store.settings.ambientMode
+        const original = store.player.volume
+        for (const level of values) {
+            store.setVolume(level)
+            const previous = store.player.volume
+            fuzzyCompare(previous, level, 0.000001)
+            compare(button.icon, level < 0.5 ? "volume-low" : "volume")
+            verify(button.tooltip.startsWith("Volumen "))
+            if (previous < 0.005) verify(button.tooltip.includes("<1"))
+            mouseClick(button)
+            compare(store.player.volume, 0)
+            compare(button.icon, "volume-mute")
+            verify(button.tooltip.startsWith("Activar sonido"))
+            mouseClick(button)
+            compare(store.player.volume, previous)
+            compare(store.settings.ambientMode, ambient)
+        }
+        store.setVolume(original)
+    }
+
+    function test_mute() {
+        const store = win.store
+        const button = itemNamed("dock-mute")
+        checkMute(button, [0.03, 0.005, 0.001, 0.35, 1])
+        const original = store.player.volume
+        store.setVolume(0.003)
+        const quiet = store.player.volume
+        store.setVolume(0)
+        mouseClick(button)
+        compare(store.player.volume, quiet)
+        store.setVolume(0)
+        store.lastNonZeroVolume = 0
+        mouseClick(button)
+        compare(store.player.volume, 0.75)
+        store.setVolume(original)
+    }
+
     function test_indexed_dock() {
         win.width = 1400
         const store = win.store
@@ -291,6 +331,9 @@ FolderCase {
         activate(itemNamed("dockTitle"), Qt.Key_Space)
         tryCompare(store, "nowPlayingOpen", true)
         compare(store.playing, false)
+        tryVerify(() => itemNamed("nowMute") !== null)
+        waitForPolish(win)
+        checkMute(itemNamed("nowMute"), [0.001, 0.67])
         keyClick(Qt.Key_Escape)
         tryCompare(store, "nowPlayingOpen", false)
         tryVerify(() => itemNamed("dockCover") !== null)

@@ -777,13 +777,13 @@ Item {
 
                 IconButton {
                     objectName: "dock-mute"
-                    icon: root.currentVolume <= 0.005 ? "volume-mute"
+                    icon: root.currentVolume <= 0 ? "volume-mute"
                           : (root.currentVolume < 0.5 ? "volume-low" : "volume")
                     motion: "volume"
                     anchors.verticalCenter: parent.verticalCenter
-                    tooltip: root.currentVolume <= 0.005
+                    tooltip: root.currentVolume <= 0
                              ? qsTr("Activar sonido (M)")
-                             : qsTr("Volumen %1% (M)").arg(Math.round(root.currentVolume * 100))
+                             : qsTr("Volumen %1% (M)").arg(Math.round(root.currentVolume * 100) || "<1")
                     buttonSize: 36
                     iconSize: 17
                     iconStrokeWidth: 1.95

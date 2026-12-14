@@ -597,11 +597,11 @@ Item {
                             }
                             IconButton {
                                 objectName: "nowMute"
-                                icon: controls.volume <= 0.005 ? "volume-mute" : controls.volume < 0.5 ? "volume-low" : "volume"
+                                icon: controls.volume <= 0 ? "volume-mute" : controls.volume < 0.5 ? "volume-low" : "volume"
                                 buttonSize: 36
                                 iconSize: 17
-                                tooltip: controls.volume <= 0.005 ? qsTr("Activar sonido")
-                                         : qsTr("Volumen %1 %").arg(Math.round(controls.volume * 100))
+                                tooltip: controls.volume <= 0 ? qsTr("Activar sonido")
+                                         : qsTr("Volumen %1 %").arg(Math.round(controls.volume * 100) || "<1")
                                 onClicked: root.store.toggleMute()
                             }
                             SeekBar {
