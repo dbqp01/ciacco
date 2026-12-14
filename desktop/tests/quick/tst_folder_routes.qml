@@ -17,7 +17,7 @@ FolderCase {
             { tag: "settings", name: "settingsAddFolder" },
             { tag: "search", label: "Añadir carpeta" },
             { tag: "artists", label: "Añadir música" },
-            { tag: "genres", label: "Añadir música" }
+            { tag: "genres", name: "genreAddFolder" }
         ]
     }
 

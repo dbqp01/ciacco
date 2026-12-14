@@ -1,350 +1,483 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
 
 Item {
     id: root
-
+    objectName: "genresView"
     required property var store
 
-    function seedHue(text) {
-        let hash = 0;
-        const value = String(text || "ciacco");
-        for (let i = 0; i < value.length; ++i) {
-            hash = (hash * 31 + value.charCodeAt(i)) % 997;
-        }
-        return hash / 997;
+    // Only the genre survives navigation. Searching narrows each of the
+    // three source collections independently, as in the original browser.
+    property string albumKey: ""
+    property bool filterOpen: false
+    readonly property string query: fold(filter.text.trim())
+    readonly property var genres: query ? store.genres.filter(g => fold(g.name).includes(query)) : store.genres
+    readonly property string genre: store.selectedGenre && genres.some(g => g.name === store.selectedGenre)
+                                    ? store.selectedGenre : ""
+    readonly property string tag: genre.toLowerCase()
+    readonly property var albums: store.albums.filter(a => {
+        if (tag && !matches(a)) return false;
+        return !query || [a.title, ...(a.albumArtists || []), ...(a.artists || []), ...(a.genres || [])]
+            .some(text => fold(text).includes(query));
+    })
+    onAlbumsChanged: if (albumKey && !albums.some(a => a.albumKey === albumKey)) albumKey = ""
+
+    function matches(item) {
+        return !!item.genres?.some(g => g.toLowerCase() === tag);
     }
 
-    Item {
-        id: header
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        height: 88
-
-        Text {
-            x: Theme.pagePadding - 1
-            y: 15
-            text: root.store.selectedGenre.length > 0 ? qsTr("Género") : qsTr("Géneros")
-            color: Theme.text
-            font.family: Theme.display
-            font.pixelSize: 30
-            font.weight: 700
-            font.letterSpacing: -0.7
-        }
-
-        Text {
-            anchors.left: parent.left
-            anchors.leftMargin: Theme.pagePadding
-            anchors.top: parent.top
-            anchors.topMargin: 56
-            text: root.store.selectedGenre.length > 0
-                  ? root.store.selectedGenre
-                  : root.store.genreCount + (root.store.genreCount === 1 ? qsTr(" género") : qsTr(" géneros"))
-            color: Theme.muted
-            font.family: Theme.font
-            font.pixelSize: 12
-        }
-
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.leftMargin: 20
-            anchors.rightMargin: 20
-            anchors.bottom: parent.bottom
-            height: 1
-            color: Theme.border
-        }
+    function fold(text) {
+        return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
     }
 
-    // ----- Genre grid -----
-    Item {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: header.bottom
-        anchors.bottom: parent.bottom
-        visible: root.store.selectedGenre.length === 0
+    // QV4's localeCompare does not honor numeric/base options. Generate the
+    // keys once per library snapshot, not for every filter keystroke.
+    readonly property bool spanish: Qt.locale().name.startsWith("es")
+    function sortKey(text) {
+        let key = String(text || "").toLocaleLowerCase().normalize("NFD");
+        if (spanish) key = key.replace(/n\u0303/g, "ñ");
+        return key.replace(/[\u0300-\u036f]/g, "").replace(/\d+/g, run => {
+            const digits = run.replace(/^0+(?=\d)/, "");
+            return String(digits.length).padStart(10, "0") + digits;
+        });
+    }
 
-        Item {
-            anchors.fill: parent
-            anchors.leftMargin: Theme.pagePadding
-            anchors.rightMargin: Theme.pagePadding
+    function inRecordOrder(source, singleAlbum) {
+        const rows = source.map((t, index) => ({
+            t, index, album: singleAlbum ? "" : sortKey(t.albumTitle), title: sortKey(t.title)
+        }));
+        rows.sort((a, b) => a.album.localeCompare(b.album)
+            || (a.t.discNumber || 0) - (b.t.discNumber || 0)
+            || (a.t.trackNumber || 0) - (b.t.trackNumber || 0)
+            || a.title.localeCompare(b.title) || a.index - b.index);
+        return rows.map(r => r.t);
+    }
+    readonly property var ordered: inRecordOrder(store.tracks, false)
+    readonly property var songs: {
+        if (!albumKey && !tag && !query) return ordered;
+        // A stray album-title tag must not split one record's disc sequence.
+        if (albumKey && !query)
+            return inRecordOrder(store.tracks.filter(t => t.albumKey === albumKey && (!tag || matches(t))), true);
+        return ordered.filter(t => {
+            if ((albumKey && t.albumKey !== albumKey) || (tag && !matches(t))) return false;
+            return !query || fold([t.title, t.albumTitle, t.fileName, t.artists?.join(" "),
+                                   t.genres?.join(" ")].join(" ")).includes(query);
+        });
+    }
 
-            GridView {
-                id: catalogGrid
-                anchors.fill: parent
-                anchors.topMargin: 12
-                readonly property int columns: Math.max(1, Math.min(6, Math.floor(width / 180)))
-                cellWidth: Math.max(1, Math.floor(width / columns))
-                cellHeight: 134
-                cacheBuffer: cellHeight
-                clip: true
-                model: root.store.genres
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+    function selectGenre(name) {
+        albumKey = "";
+        store.selectedGenre = name;
+    }
 
-                delegate: Item {
-                    id: cell
-                    required property var modelData
-                    width: catalogGrid.cellWidth
-                    height: catalogGrid.cellHeight
+    function closeFilter() {
+        filter.clear();
+        filterOpen = false;
+        filterButton.forceActiveFocus(Qt.TabFocusReason);
+    }
 
-                    Rectangle {
-                        id: genreCard
-                        x: 8
-                        y: 8
-                        readonly property var modelData: cell.modelData
-                        readonly property real hue: root.seedHue(modelData.name)
-                        width: Math.max(1, Math.min(240, cell.width - 16))
-                        height: 116
-                        radius: Theme.radiusLg
-                        color: Qt.hsla(hue, Theme.dark ? 0.3 : 0.32, Theme.dark ? 0.11 : 0.84, 1)
-                        border.width: 1
-                        border.color: genrePointer.containsMouse ? Theme.borderStrong : Theme.border
-                        scale: Theme.motion && genrePointer.containsMouse ? 1.008 : 1
-                        activeFocusOnTab: true
-                        Accessible.role: Accessible.Button
-                        Accessible.name: modelData.name
-                        Accessible.onPressAction: root.store.openGenre(modelData.name)
+    onGenreChanged: {
+        if (grid) grid.positionViewAtBeginning();
+        if (tracks) tracks.positionViewAtBeginning();
+    }
+    onAlbumKeyChanged: if (tracks) tracks.positionViewAtBeginning()
+    onQueryChanged: {
+        if (indexList) indexList.positionViewAtBeginning();
+        if (grid) grid.positionViewAtBeginning();
+        if (tracks) tracks.positionViewAtBeginning();
+    }
 
-                        Behavior on scale {
-                            NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
-                        }
+    readonly property color accent: Theme.light && Theme.accent === Theme.defaultAccent ? "#2563eb" : Theme.accent
+    readonly property color ink: (Theme.luminance(accent) > 0.2) === Theme.dark ? accent : Theme.text
+    readonly property color tint: Theme.dark && Theme.accent === Theme.defaultAccent ? "#4883e0" : accent
+    readonly property color muted: Theme.dark ? "#949494" : Theme.muted
+    readonly property color selected: Qt.rgba(tint.r, tint.g, tint.b, Theme.dark ? 0.19 : 0.14)
+    readonly property color soft: Qt.rgba(tint.r, tint.g, tint.b, Theme.dark ? 0.11 : 0.085)
 
-                        Column {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            anchors.leftMargin: 16
-                            anchors.rightMargin: 16
-                            anchors.bottomMargin: 14
-                            spacing: 2
-
-                            Text {
-                                width: parent.width
-                                text: genreCard.modelData.name
-                                color: Theme.text
-                                font.family: Theme.display
-                                font.pixelSize: 21
-                                font.weight: 700
-                                elide: Text.ElideRight
-                            }
-
-                            Text {
-                                text: genreCard.modelData.trackCount
-                                      + (genreCard.modelData.trackCount === 1 ? qsTr(" canción  /  ") : qsTr(" canciones  /  "))
-                                      + genreCard.modelData.albumCount
-                                      + (genreCard.modelData.albumCount === 1 ? qsTr(" álbum") : qsTr(" álbumes"))
-                                color: Theme.textSecondary
-                                font.family: Theme.font
-                                font.pixelSize: 11
-                            }
-                        }
-
-                        Rectangle {
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 12
-                            width: 26
-                            height: 26
-                            radius: Theme.radiusSm
-                            color: Theme.accent
-                            opacity: genrePointer.containsMouse ? 1 : 0
-                            visible: opacity > 0
-
-                            AppIcon {
-                                anchors.centerIn: parent
-                                width: 12
-                                height: 12
-                                name: "chevron-right"
-                                color: Theme.accentText
-                            }
-                        }
-
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: Theme.radiusLg
-                            color: "transparent"
-                            border.width: 1
-                            border.color: Theme.accentRing
-                            visible: genreCard.activeFocus
-                        }
-
-                        MouseArea {
-                            id: genrePointer
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                genreCard.forceActiveFocus();
-                                root.store.openGenre(genreCard.modelData.name);
-                            }
-                        }
-
-                        Keys.onPressed: function (event) {
-                            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                root.store.openGenre(genreCard.modelData.name);
-                                event.accepted = true;
-                            }
-                        }
-                    }
+    component LabelText: Text {
+        font.family: "Segoe UI"
+        font.pixelSize: 13
+        textFormat: Text.PlainText
+        color: Theme.text
+        elide: Text.ElideRight
+        verticalAlignment: Text.AlignVCenter
+    }
+    component Count: LabelText {
+        font.family: "Palatino Linotype"
+        font.italic: true; font.pixelSize: 14
+        color: root.muted
+    }
+    component Rule: Rectangle {
+        x: 16; y: 67
+        width: parent.width - 32; height: 1; color: Theme.border
+    }
+    component Heading: Row {
+        required property string label
+        required property int count
+        x: 16; y: 36; spacing: 8
+        LabelText {
+            text: parent.label
+            height: 22
+            font.pixelSize: 16; font.weight: Font.Bold; font.letterSpacing: -0.32
+        }
+        Count { text: parent.count; height: 22 }
+    }
+    component Quiet: LabelText {
+        x: 16; y: 96
+        width: parent.width - 32
+        color: root.muted
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.WordWrap
+    }
+    component Action: Button {
+        padding: 0; horizontalPadding: 0
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: text
+        Keys.onShortcutOverride: function(event) {
+            if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+        }
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        background: Rectangle {
+            radius: 4
+            color: parent.hovered ? Theme.hover : "transparent"
+            border.color: parent.visualFocus ? Theme.focusRing : "transparent"
+        }
+    }
+    component Solid: Action {
+        id: solid
+        required property string glyph
+        property bool iconOnly: false
+        property int size: 12
+        width: iconOnly ? height : caption.implicitWidth + size + (size === 13 ? 28 : 23)
+        contentItem: Item {
+            Row {
+                anchors.centerIn: parent; spacing: 5
+                AppIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: solid.size; height: solid.size
+                    name: solid.glyph; filled: name === "play"
+                    color: caption.color
+                }
+                LabelText {
+                    id: caption
+                    visible: !solid.iconOnly
+                    text: solid.text
+                    font.pixelSize: solid.size; font.weight: Font.Medium
+                    color: Theme.readableInk(root.accent)
                 }
             }
-
-            EmptyState {
-                visible: root.store.genreCount === 0
-                width: parent.width
-                height: 260
-                anchors.verticalCenter: parent.verticalCenter
-                icon: "genres"
-                title: qsTr("Sin géneros")
-                body: qsTr("Los géneros se crean a partir de las etiquetas de tu música.")
-                actionText: qsTr("Añadir música")
-                onAction: root.store.requestMusicFolder()
-            }
+        }
+        background: Rectangle {
+            radius: height / 2
+            color: solid.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
+            border.width: solid.visualFocus ? 2 : 0; border.color: caption.color
         }
     }
 
-    // ----- Genre detail -----
-    Item {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: header.bottom
-        anchors.bottom: parent.bottom
-        visible: root.store.selectedGenre.length > 0
+    component Rise: Translate {
+        id: rise
+        required property int delay
+        property real progress: 1
+        readonly property bool enabled: Theme.motion
+        y: 8 * (1 - progress)
+        property SequentialAnimation animation: SequentialAnimation {
+            PauseAnimation { duration: rise.delay }
+            NumberAnimation { target: rise; property: "progress"; to: 1; duration: 420; easing.type: Easing.OutQuart }
+        }
+        Component.onCompleted: if (enabled) { progress = 0; animation.start(); }
+        onEnabledChanged: if (!enabled && animation) { animation.stop(); progress = 1; }
+    }
+
+    Rectangle {
+        id: directory
+        objectName: "genreIndex"
+        width: Math.min(240, Math.max(180, root.width - 520))
+        height: parent.height; color: Theme.side
+        Row {
+            visible: !root.filterOpen
+            x: 16; y: 13; spacing: 7
+            LabelText {
+                text: qsTr("TU MÚSICA"); color: root.ink
+                font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 1.6
+            }
+            Count {
+                text: "04"; color: root.ink; font.pixelSize: 12; font.weight: Font.DemiBold
+            }
+        }
+        Row {
+            visible: !root.filterOpen
+            x: 16; y: 30; spacing: 8
+            LabelText {
+                text: qsTr("Géneros")
+                height: 26
+                font.pixelSize: 21; font.weight: Font.Bold; font.letterSpacing: -0.59
+            }
+            Count { text: root.genres.length; height: 26 }
+        }
+        IconButton {
+            id: filterButton
+            objectName: "genreFilterButton"
+            anchors.right: parent.right; anchors.rightMargin: 12
+            y: 28
+            buttonSize: 30; iconSize: 14; circular: true
+            visible: root.store.tracks.length > 0 || root.filterOpen
+            icon: root.filterOpen ? "close" : "search"
+            baseColor: root.muted
+            tooltip: root.filterOpen ? qsTr("Quitar filtro") : qsTr("Filtrar géneros, álbumes y canciones")
+            Keys.onShortcutOverride: function(event) { if (event.key === Qt.Key_Space) event.accepted = true; }
+            onClicked: {
+                if (root.filterOpen) root.closeFilter();
+                else {
+                    root.filterOpen = true;
+                    filter.forceActiveFocus(Qt.TabFocusReason);
+                }
+            }
+        }
+        TextField {
+            id: filter
+            objectName: "genreFilter"
+            visible: root.filterOpen
+            x: 12; y: 26
+            width: filterButton.x - x - 4; height: 34
+            leftPadding: 12; rightPadding: 10
+            placeholderText: qsTr("Filtrar música")
+            Accessible.name: placeholderText
+            color: Theme.text; placeholderTextColor: root.muted
+            selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
+            font.family: "Segoe UI"; font.pixelSize: 13
+            background: Rectangle {
+                radius: 17; color: Theme.searchBg
+                border.color: filter.activeFocus ? Theme.focusRing : Theme.border
+            }
+            Keys.onShortcutOverride: function (event) {
+                if (event.key === Qt.Key_Escape || event.key === Qt.Key_Space
+                        || (event.modifiers === Qt.ControlModifier
+                            && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)))
+                    event.accepted = true;
+            }
+            Keys.onEscapePressed: root.closeFilter()
+        }
+        Rule { y: 68 }
 
         ListView {
-            id: detailTracks
-            anchors.fill: parent
+            id: indexList
+            objectName: "genreList"
+            x: 8; y: 69
+            width: parent.width - 16; height: parent.height - y
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            model: root.store.selectedGenreTracks
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-            footer: Item { width: 1; height: 16 }
-
-            Connections {
-                target: root.store
-                function onSelectedGenreChanged() { detailTracks.positionViewAtBeginning(); }
-            }
-
-            header: Item {
-                width: detailTracks.width
-                height: genreDetailColumn.implicitHeight + 20
-
-                Column {
-                    id: genreDetailColumn
-                    x: Theme.pagePadding
-                    y: 14
-                    width: parent.width - Theme.pagePadding * 2
-                    spacing: 16
-
-                    ActionButton {
-                        text: qsTr("Todos los géneros")
-                        icon: "chevron-left"
-                        small: true
-                        onClicked: root.store.selectedGenre = ""
-                    }
-
-                    Row {
-                        width: parent.width
-                        spacing: 18
-
-                        Rectangle {
-                            width: 128
-                            height: 128
-                            radius: Theme.radiusLg
-                            color: Qt.hsla(root.seedHue(root.store.selectedGenre), Theme.dark ? 0.3 : 0.32,
-                                           Theme.dark ? 0.11 : 0.84, 1)
-                            border.width: 1
-                            border.color: Theme.border
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: root.store.selectedGenre.substring(0, 2).toUpperCase()
-                                color: Theme.textSecondary
-                                font.family: Theme.display
-                                font.pixelSize: 38
-                                font.weight: 700
-                            }
-                        }
-
-                        Column {
-                            width: parent.width - 146
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 6
-
-                            Text {
-                                width: parent.width
-                                text: root.store.selectedGenre
-                                color: Theme.text
-                                font.family: Theme.display
-                                font.pixelSize: 34
-                                font.weight: 700
-                                elide: Text.ElideRight
-                            }
-
-                            Text {
-                                text: root.store.selectedGenreTracks.length
-                                      + (root.store.selectedGenreTracks.length === 1 ? qsTr(" canción") : qsTr(" canciones"))
-                                color: Theme.muted
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                            }
-
-                            Row {
-                                spacing: 8
-
-                                ActionButton {
-                                    text: qsTr("Reproducir")
-                                    icon: "play"
-                                    primary: true
-                                    onClicked: root.store.playGenre(root.store.selectedGenre)
-                                }
-                                ActionButton {
-                                    text: qsTr("Aleatorio")
-                                    icon: "shuffle"
-                                    onClicked: {
-                                        const list = root.store.selectedGenreTracks.slice();
-                                        for (let i = list.length - 1; i > 0; --i) {
-                                            const j = Math.floor(Math.random() * (i + 1));
-                                            const temp = list[i];
-                                            list[i] = list[j];
-                                            list[j] = temp;
-                                        }
-                                        root.store.playTracksList(list, 0);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        width: parent.width
-                        height: 1
-                        color: Theme.border
-                    }
-
-                }
-            }
-
-            delegate: Item {
-                id: genreTrackDelegate
-                required property var modelData
+            bottomMargin: 14
+            model: root.genres.length ? root.genres.length + 1 : 0
+            ScrollBar.vertical: ScrollBar {}
+            delegate: Action {
+                id: entry
                 required property int index
-                x: Theme.pagePadding
-                width: ListView.view.width - Theme.pagePadding * 2
-                height: 54
-
-                TrackRow {
-                    width: parent.width
-                    store: root.store
-                    track: genreTrackDelegate.modelData
-                    index: genreTrackDelegate.index
-                    externalPlayback: true
-                    onPlayRequested: root.store.playTracksList(root.store.selectedGenreTracks, genreTrackDelegate.index)
-                    showAlbum: true
+                readonly property var record: index > 0 ? root.genres[index - 1] : null
+                readonly property string name: record?.name || ""
+                readonly property bool chosen: root.genre === name
+                objectName: "genreItem-" + index
+                width: indexList.width; height: 30.8
+                text: name || qsTr("Todos los géneros")
+                Accessible.selected: chosen
+                Accessible.name: text + ", " + countLabel.text
+                background: Rectangle {
+                    radius: 4
+                    color: entry.chosen ? root.selected : entry.hovered ? Theme.hover : "transparent"
+                    border.color: entry.visualFocus ? Theme.focusRing : "transparent"
                 }
+                contentItem: Item {
+                    transform: Rise { delay: Math.min(entry.index, 9) * 32 }
+                    LabelText {
+                        x: 8; width: countLabel.x - 16; height: parent.height
+                        text: entry.text
+                        font.weight: entry.chosen ? Font.Bold : Font.Normal
+                        color: entry.chosen ? root.ink : Theme.text
+                        font.letterSpacing: -0.1
+                    }
+                    Count {
+                        id: countLabel
+                        anchors.right: parent.right; anchors.rightMargin: 8
+                        height: parent.height
+                        font.pixelSize: 13
+                        text: entry.record?.trackCount ?? root.genres.length
+                    }
+                }
+                onActiveFocusChanged: if (activeFocus) indexList.positionViewAtIndex(index, ListView.Contain)
+                onClicked: root.selectGenre(name)
+                onDoubleClicked: if (name) {
+                    root.selectGenre(name);
+                    root.store.playGenre(name);
+                }
+            }
+        }
+        Column {
+            visible: indexList.count === 0
+            y: 118; width: parent.width; spacing: 10
+            AppIcon {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 30; height: 30; name: "genres"
+                color: root.muted; strokeWidth: 1.3
+            }
+            LabelText {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: root.query || root.store.scanning ? 160 : 100; horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap; lineHeight: 1.1
+                font.pixelSize: 16; font.weight: Font.DemiBold
+                text: root.query ? qsTr("Ningún género coincide")
+                    : root.store.scanning ? qsTr("Buscando música…") : qsTr("Todavía no hay géneros")
+            }
+            LabelText {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 145; lineHeight: 1.1; horizontalAlignment: Text.AlignHCenter
+                color: Theme.textSecondary; wrapMode: Text.WordWrap; maximumLineCount: 4
+                text: root.query ? qsTr("Prueba con otro género.")
+                    : root.store.folderFeedback || qsTr("Agrega una carpeta de música y Ciacco agrupará tus canciones por género.")
+                ToolTip.visible: truncated && help.hovered
+                ToolTip.text: text
+                HoverHandler { id: help }
+            }
+            Solid {
+                objectName: root.query ? "genreClearFilter" : "genreAddFolder"
+                anchors.horizontalCenter: parent.horizontalCenter
+                height: 32; size: 13
+                visible: !!root.query || !root.store.scanning
+                glyph: root.query ? "close" : "folder"
+                text: root.query ? qsTr("Quitar filtro") : qsTr("Agregar carpeta de música")
+                onClicked: if (root.query) root.closeFilter(); else root.store.requestMusicFolder()
+            }
+        }
+    }
+
+    Item {
+        id: shelves
+        objectName: "genreShelves"
+        x: directory.width; height: parent.height
+        // 1.05fr : 1.35fr. At 1001 px the expanded rail leaves only 785 px:
+        // keep the first two widths and fit the last column without cropping.
+        width: Math.max(260, (root.width - x) * 7 / 16)
+        Heading { label: qsTr("Álbumes"); count: root.albums.length }
+        Action {
+            id: clearAlbum
+            objectName: "genreClearAlbum"
+            visible: !!root.albumKey
+            anchors.right: parent.right; anchors.rightMargin: 16
+            y: 34; height: 24; width: clearText.implicitWidth + 12
+            text: qsTr("Mostrar todo")
+            contentItem: LabelText {
+                id: clearText
+                text: clearAlbum.text; font.pixelSize: 12
+                color: root.ink; horizontalAlignment: Text.AlignHCenter
+            }
+            onClicked: {
+                root.albumKey = "";
+                grid.forceActiveFocus(Qt.TabFocusReason);
+            }
+        }
+        Rule {}
+        Quiet {
+            visible: !grid.count
+            text: qsTr("No hay álbumes en este género.")
+        }
+
+        GridView {
+            id: grid
+            objectName: "genreAlbums"
+            x: 16; y: 72
+            width: parent.width - 32 + gap; height: parent.height - y
+            readonly property int gap: 14
+            readonly property int columns: Math.max(1, Math.floor(width / (122 + gap)))
+            cellWidth: width / columns
+            cellHeight: cellWidth - gap + 47.75 + 16
+            clip: true
+            model: root.albums.length
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            delegate: Item {
+                id: cell
+                required property int index
+                readonly property var sleeve: root.albums[index]
+                readonly property bool chosen: !!root.albumKey && root.albumKey === sleeve?.albumKey
+                width: grid.cellWidth; height: grid.cellHeight
+                transform: Rise { delay: 60 + Math.min(cell.index, 7) * 32 }
+                Rectangle {
+                    visible: cell.chosen
+                    anchors.fill: tile; anchors.margins: -7
+                    color: root.soft; radius: 8
+                    border.color: tile.activeFocus ? "transparent" : Qt.rgba(root.tint.r, root.tint.g, root.tint.b, 0.5)
+                }
+                AlbumCard {
+                    id: tile
+                    objectName: "genreTile-" + cell.index
+                    x: 7; y: 7
+                    store: root.store
+                    album: cell.sleeve
+                    credit: album?.albumArtists?.join(", ") || album?.artists?.join(", ") || qsTr("Artista desconocido")
+                    albumBrowser: true; rounded: true
+                    openOnClick: true
+                    cardWidth: Math.max(1, grid.cellWidth - grid.gap - 14)
+                    Accessible.selected: cell.chosen
+                    onActivated: if (album) root.albumKey = cell.chosen ? "" : album.albumKey
+                    onActiveFocusChanged: if (activeFocus) grid.positionViewAtIndex(cell.index, GridView.Contain)
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        id: pane
+        objectName: "genreSongs"
+        x: shelves.x + shelves.width
+        width: Math.max(0, parent.width - x); height: parent.height
+        color: Theme.side
+        Heading { id: songHead; label: qsTr("Canciones"); count: root.songs.length }
+        Row {
+            visible: root.songs.length > 0
+            anchors.right: parent.right; anchors.rightMargin: 16
+            y: 31; spacing: 4
+            Solid {
+                objectName: "genrePlay"
+                height: 25; y: 0.5; glyph: "play"; text: qsTr("Reproducir")
+                iconOnly: songHead.implicitWidth + 170 > pane.width
+                onClicked: root.store.playTracksList(root.songs, 0)
+            }
+            IconButton {
+                objectName: "genreShuffle"
+                icon: "shuffle"; motion: "shuffle"; tooltip: qsTr("Aleatorio")
+                buttonSize: 26; iconSize: 13; circular: true
+                Keys.onShortcutOverride: function(event) { if (event.key === Qt.Key_Space) event.accepted = true; }
+                onClicked: root.store.shuffleTracksList(root.songs)
+            }
+        }
+        Rule {}
+        Quiet {
+            visible: !tracks.count
+            text: qsTr("No se encontraron canciones.")
+        }
+
+        ListView {
+            id: tracks
+            objectName: "genreTracks"
+            x: 8; y: 68
+            width: parent.width - 16; height: parent.height - y
+            clip: true; bottomMargin: 14; cacheBuffer: 264
+            boundsBehavior: Flickable.StopAtBounds
+            model: root.songs.length
+            ScrollBar.vertical: ScrollBar {}
+            delegate: TrackRow {
+                required index
+                objectName: "genreTrack-" + index
+                width: tracks.width; height: 44
+                store: root.store
+                track: root.songs[index]
+                artistDetail: true; showAlbum: false
+                currentBackground: root.soft
+                externalPlayback: true
+                onPlayRequested: root.store.playTracksList(root.songs, index)
+                onActiveFocusChanged: if (activeFocus) tracks.positionViewAtIndex(index, ListView.Contain)
             }
         }
     }

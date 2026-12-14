@@ -420,10 +420,7 @@ Item {
                 route: "genres"
                 text: qsTr("Géneros")
                 glyph: "genres"
-                onClicked: {
-                    root.store.selectedGenre = "";
-                    root.store.go("genres");
-                }
+                onClicked: root.store.go("genres")
             }
 
             Destination {

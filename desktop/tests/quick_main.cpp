@@ -30,14 +30,17 @@ public:
                                                 : QString();
     }
 
-    // Only the Highlights journey needs album tags. Copy the silent WAV to
-    // its own folder with RIFF INFO tags; leave the original fixture untouched.
-    Q_INVOKABLE QUrl createHighlightsFixture() const
+    Q_INVOKABLE QUrl createHighlightsFixture() const { return createAlbumFixture(false); }
+    Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
+
+private:
+    // Opt into mixed tags in a separate directory, never on the shared WAV.
+    QUrl createAlbumFixture(bool withGenres) const
     {
         if (!m_profiles.isValid() || m_run < 1)
             return {};
         const QDir root(m_profiles.filePath(QString::number(m_run)));
-        const QDir album(root.filePath(QStringLiteral("Par de estudio")));
+        const QDir album(root.filePath(withGenres ? QStringLiteral("Genero") : QStringLiteral("Par de estudio")));
         QFile source(m_silentWav);
         if (!source.open(QIODevice::ReadOnly) || !root.mkpath(album.absolutePath()))
             return {};
@@ -62,6 +65,8 @@ public:
             field("IPRD", "Par de estudio");
             field("INAM", track == 1 ? "Umbral" : "Amanecer");
             field("IPRT", QByteArray::number(track));
+            if (withGenres)
+                field("IGNR", track == 1 ? "Ambient;Jazz;jAzZ" : "Ambient;Soul");
 
             // Deliberately invert filename order, so index order can't replace track order.
             QFile file(album.filePath(track == 1 ? QStringLiteral("B.wav") : QStringLiteral("A.wav")));
