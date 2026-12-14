@@ -1,6 +1,8 @@
 //! Streaming windowed-sinc resampler and channel converter for smooth playback across
 //! arbitrary source/device sample rates (e.g., 44.1kHz, 48kHz, 96kHz) and channel layouts.
 
+use symphonia::core::audio::Channels;
+
 /// Polyphase table resolution: kernel rows per source frame of fractional phase.
 const KERNEL_PHASES: usize = 512;
 /// Half kernel length (source frames) when upsampling: 56-tap Blackman-sinc.
@@ -82,6 +84,7 @@ pub struct Resampler {
     /// Channel-converted source frames: kernel history plus not-yet-emitted lookahead.
     buf: Vec<f32>,
     kernel: Option<SincKernel>,
+    stereo_mix: StereoMix,
 }
 
 impl Resampler {
@@ -99,6 +102,7 @@ impl Resampler {
             phase: 0,
             buf: Vec::new(),
             kernel,
+            stereo_mix: StereoMix::default(),
         }
     }
 
@@ -120,7 +124,28 @@ impl Resampler {
                 .then(|| SincKernel::new(self.src_rate, self.dst_rate));
         }
         self.src_channels = src_channels.max(1);
+        self.stereo_mix = StereoMix::default();
         self.reset();
+    }
+
+    /// Symphonia may report a different layout with the same channel count.
+    /// Rebuild only the fold matrix, never discard already converted frames.
+    pub(super) fn set_source_layout(&mut self, layout: Channels) {
+        if self.dst_channels != 2 || self.src_channels <= 2 {
+            return;
+        }
+        let layout = if layout.count() == self.src_channels {
+            layout
+        } else {
+            Channels::empty()
+        };
+        if self.stereo_mix.layout != layout {
+            self.stereo_mix.layout = layout;
+            self.stereo_mix.gains.clear();
+            self.stereo_mix
+                .gains
+                .extend(layout.iter().map(stereo_gains));
+        }
     }
 
     /// Resets phase and boundary history (e.g. after seeking or switching tracks).
@@ -144,7 +169,13 @@ impl Resampler {
             if self.src_channels == self.dst_channels {
                 out.extend_from_slice(src_range);
             } else {
-                convert_channels(src_range, self.src_channels, self.dst_channels, out);
+                convert_channels(
+                    src_range,
+                    self.src_channels,
+                    self.dst_channels,
+                    &self.stereo_mix.gains,
+                    out,
+                );
             }
             for sample in &mut out[start..] {
                 if !sample.is_finite() {
@@ -159,7 +190,13 @@ impl Resampler {
         // Convert into the frame buffer and neutralize non-finite samples so one bad
         // packet cannot poison the accumulator.
         let appended_from = self.buf.len();
-        convert_channels(src_range, self.src_channels, dst_ch, &mut self.buf);
+        convert_channels(
+            src_range,
+            self.src_channels,
+            dst_ch,
+            &self.stereo_mix.gains,
+            &mut self.buf,
+        );
         for sample in &mut self.buf[appended_from..] {
             if !sample.is_finite() {
                 *sample = 0.0;
@@ -224,8 +261,60 @@ impl Resampler {
     }
 }
 
+#[derive(Default)]
+struct StereoMix {
+    layout: Channels,
+    gains: Vec<[f32; 2]>,
+}
+
+fn stereo_gains(speaker: Channels) -> [f32; 2] {
+    use std::f32::consts::FRAC_1_SQRT_2;
+    use symphonia::core::audio::Channels as Ch;
+    match speaker {
+        Ch::FRONT_LEFT => [1.0, 0.0],
+        Ch::FRONT_RIGHT => [0.0, 1.0],
+        Ch::FRONT_CENTRE => [FRAC_1_SQRT_2; 2],
+        Ch::LFE1 | Ch::LFE2 => [0.0; 2],
+        Ch::REAR_LEFT
+        | Ch::SIDE_LEFT
+        | Ch::FRONT_LEFT_CENTRE
+        | Ch::TOP_FRONT_LEFT
+        | Ch::TOP_REAR_LEFT
+        | Ch::REAR_LEFT_CENTRE
+        | Ch::FRONT_LEFT_WIDE
+        | Ch::FRONT_LEFT_HIGH => [0.5, 0.0],
+        Ch::REAR_RIGHT
+        | Ch::SIDE_RIGHT
+        | Ch::FRONT_RIGHT_CENTRE
+        | Ch::TOP_FRONT_RIGHT
+        | Ch::TOP_REAR_RIGHT
+        | Ch::REAR_RIGHT_CENTRE
+        | Ch::FRONT_RIGHT_WIDE
+        | Ch::FRONT_RIGHT_HIGH => [0.0, 0.5],
+        _ => [0.5; 2], // rear/top centre
+    }
+}
+
+/// Preserve the existing convention only for callers with no usable mask.
+fn fallback_gains(index: usize, channels: usize) -> [f32; 2] {
+    match index {
+        0 => [1.0, 0.0],
+        1 => [0.0, 1.0],
+        2 if channels != 4 => [std::f32::consts::FRAC_1_SQRT_2; 2],
+        3 if channels != 4 => [0.0; 2],
+        n if n.is_multiple_of(2) => [0.5, 0.0],
+        _ => [0.0, 0.5],
+    }
+}
+
 /// Converts interleaved frames from `src_ch` channels to `dst_ch` channels.
-fn convert_channels(input: &[f32], src_ch: usize, dst_ch: usize, out: &mut Vec<f32>) {
+fn convert_channels(
+    input: &[f32],
+    src_ch: usize,
+    dst_ch: usize,
+    gains: &[[f32; 2]],
+    out: &mut Vec<f32>,
+) {
     if src_ch == dst_ch {
         out.extend_from_slice(input);
         return;
@@ -243,27 +332,21 @@ fn convert_channels(input: &[f32], src_ch: usize, dst_ch: usize, out: &mut Vec<f
             let sum: f32 = frame.iter().copied().sum();
             out.push(sum / src_ch as f32);
         } else if dst_ch == 2 && src_ch > 2 {
-            // Multichannel -> stereo downmix: FL/FR direct, then fold the rest in.
-            let mut l = frame[0];
-            let mut r = frame[1];
-            if src_ch == 4 {
-                // Quad (FL, FR, BL, BR): rear channels at -6 dB.
-                l += 0.5 * frame[2];
-                r += 0.5 * frame[3];
-            } else {
-                // 5.1/7.1: FC at -3 dB to both, LFE skipped, surrounds alternate L/R at -6 dB.
-                l += std::f32::consts::FRAC_1_SQRT_2 * frame[2];
-                r += std::f32::consts::FRAC_1_SQRT_2 * frame[2];
-                for (c, &s) in frame.iter().enumerate().skip(4) {
-                    if (c - 4).is_multiple_of(2) {
-                        l += 0.5 * s;
-                    } else {
-                        r += 0.5 * s;
-                    }
+            let mut left = 0.0;
+            let mut right = 0.0;
+            for (i, &sample) in frame.iter().enumerate() {
+                if sample.is_finite() {
+                    let [l, r] = gains
+                        .get(i)
+                        .copied()
+                        .unwrap_or_else(|| fallback_gains(i, src_ch));
+                    left += l * sample;
+                    right += r * sample;
                 }
             }
-            out.push(l.clamp(-1.0, 1.0));
-            out.push(r.clamp(-1.0, 1.0));
+            // Preserve headroom for ReplayGain/volume before the output limiter.
+            out.push(left);
+            out.push(right);
         } else {
             for c in 0..dst_ch {
                 out.push(frame.get(c).copied().unwrap_or(0.0));
@@ -408,6 +491,58 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!((out[0] - expected_l).abs() < 1e-5, "left = {}", out[0]);
         assert!((out[1] - expected_r).abs() < 1e-5, "right = {}", out[1]);
+    }
+
+    #[test]
+    fn stereo_follows_speaker_mask_per_impulse_even_when_count_is_unchanged() {
+        let mut r = Resampler::new(48_000, 4, 48_000, 2);
+        let fronts = Channels::FRONT_LEFT | Channels::FRONT_RIGHT;
+        let rear = Channels::REAR_LEFT | Channels::REAR_RIGHT;
+        let fc = [std::f32::consts::FRAC_1_SQRT_2; 2];
+        let side = Channels::SIDE_LEFT | Channels::SIDE_RIGHT;
+        let surround = fronts | Channels::FRONT_CENTRE | Channels::LFE1;
+        let impulse = |r: &mut Resampler, layout: Channels, expected: &[[f32; 2]]| {
+            r.set_source_layout(layout);
+            for (i, pair) in expected.iter().enumerate() {
+                let mut frame = vec![0.0; expected.len()];
+                frame[i] = 1.0;
+                let mut out = Vec::new();
+                r.process(&frame, &mut out);
+                assert_eq!(&out, pair, "{layout:?}, channel {i}");
+            }
+        };
+        let (l, rgt, sl, sr) = ([1., 0.], [0., 1.], [0.5, 0.], [0., 0.5]);
+        impulse(&mut r, surround, &[l, rgt, fc, [0.; 2]]);
+        impulse(&mut r, fronts | rear, &[l, rgt, sl, sr]);
+        impulse(&mut r, fronts | side, &[l, rgt, sl, sr]);
+        r.reconfigure(48_000, 5);
+        impulse(
+            &mut r,
+            fronts | Channels::FRONT_CENTRE | rear,
+            &[l, rgt, fc, sl, sr],
+        );
+        r.reconfigure(48_000, 6);
+        impulse(&mut r, surround | side, &[l, rgt, fc, [0.; 2], sl, sr]);
+        r.reconfigure(48_000, 8);
+        impulse(
+            &mut r,
+            surround | rear | side,
+            &[l, rgt, fc, [0.; 2], sl, sr, sl, sr],
+        );
+    }
+
+    #[test]
+    fn stereo_fold_keeps_headroom_and_ignores_bad_channels() {
+        let mut r = Resampler::new(48_000, 4, 48_000, 2);
+        r.set_source_layout(
+            Channels::FRONT_LEFT
+                | Channels::FRONT_RIGHT
+                | Channels::REAR_LEFT
+                | Channels::REAR_RIGHT,
+        );
+        let mut out = Vec::new();
+        r.process(&[1.0, 0.25, 1.0, f32::NAN], &mut out);
+        assert_eq!(out, [1.5, 0.25]);
     }
 
     #[test]

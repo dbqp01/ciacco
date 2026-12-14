@@ -1643,6 +1643,7 @@ fn decode_resampled(
         resampler.finish(out);
         resampler.reconfigure(rate, channels);
     }
+    resampler.set_source_layout(decoder.channel_layout());
     resampler.process(raw, out);
     Ok(true)
 }

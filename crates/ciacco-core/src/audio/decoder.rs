@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::path::Path;
 
-use symphonia::core::audio::SampleBuffer;
+use symphonia::core::audio::{Channels, SampleBuffer};
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
@@ -23,6 +23,7 @@ pub struct SymphoniaDecoder {
     track_id: u32,
     sample_rate: u32,
     channels: usize,
+    channel_layout: Channels,
     duration_ms: u64,
     time_base: Option<TimeBase>,
     sample_buf: Option<SampleBuffer<f32>>,
@@ -160,6 +161,7 @@ impl SymphoniaDecoder {
             track_id,
             sample_rate,
             channels,
+            channel_layout: codec_params.channels.unwrap_or_default(),
             duration_ms,
             time_base,
             sample_buf: None,
@@ -176,6 +178,11 @@ impl SymphoniaDecoder {
 
     pub fn channels(&self) -> usize {
         self.channels
+    }
+
+    /// The packet's actual plane order, not an inference from the channel count.
+    pub(super) fn channel_layout(&self) -> Channels {
+        self.channel_layout
     }
 
     pub fn duration_ms(&self) -> u64 {
@@ -274,6 +281,7 @@ impl SymphoniaDecoder {
                     }
                     self.sample_rate = spec.rate;
                     self.channels = spec.channels.count().max(1);
+                    self.channel_layout = spec.channels;
 
                     let capacity = decoded.capacity() as u64;
                     let needs_realloc = match &self.sample_buf {
