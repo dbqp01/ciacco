@@ -81,35 +81,48 @@ pub struct AgentJsonGuard {
     port: u16,
 }
 
+#[derive(Deserialize)]
+struct AgentOwner {
+    pid: u32,
+    port: u16,
+}
+
+// Strictly read ownership fields only. Do not treat an unreadable or half-
+// written marker as permission to replace it or to start a second writer.
+fn read_owner(path: &Path) -> CoreResult<Option<AgentOwner>> {
+    let unreadable = || CoreError::Conflict("agent.json ownership cannot be verified".into());
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(unreadable()),
+    };
+    let owner: AgentOwner = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+    if owner.pid == 0 || owner.port == 0 {
+        return Err(unreadable());
+    }
+    Ok(Some(owner))
+}
+
+/// Check legacy desktop owners even when this launch disables the local API.
+/// A stale PID alone (e.g. reused after a reboot) does not establish ownership.
+pub(super) fn check_profile_owner(path: &Path) -> CoreResult<()> {
+    if let Some(owner) = read_owner(path)? {
+        if is_process_alive(owner.pid) && loopback_port_open(owner.port) {
+            return Err(CoreError::Conflict(
+                "agent.json already owned by a running instance".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl AgentJsonGuard {
     pub fn acquire(path: PathBuf, port: u16, token: &str) -> CoreResult<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-
-        if let Ok(existing_bytes) = fs::read(&path) {
-            if let Ok(existing) = serde_json::from_slice::<Value>(&existing_bytes) {
-                let existing_pid = existing["pid"]
-                    .as_u64()
-                    .and_then(|v| u32::try_from(v).ok())
-                    .unwrap_or(0);
-                let existing_port = existing["port"]
-                    .as_u64()
-                    .and_then(|v| u16::try_from(v).ok())
-                    .unwrap_or(0);
-                // A stale file whose PID was reused by an unrelated process must
-                // not brick boot. Only a live PID *and* its listening port mean
-                // the previous instance is still serving this file.
-                let pid_alive = existing_pid != 0 && is_process_alive(existing_pid);
-                let port_open = existing_port != 0 && loopback_port_open(existing_port);
-                if pid_alive && port_open {
-                    return Err(CoreError::Conflict(format!(
-                        "agent.json at {} is already owned by live process {existing_pid}",
-                        path.display()
-                    )));
-                }
-            }
-        }
+        // Recheck at publication in case an older application started during boot.
+        check_profile_owner(&path)?;
 
         let pid = std::process::id();
         let payload = json!({
@@ -137,16 +150,10 @@ impl AgentJsonGuard {
 
 impl Drop for AgentJsonGuard {
     fn drop(&mut self) {
-        let Ok(bytes) = fs::read(&self.path) else {
-            return;
-        };
-        let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
-            return;
-        };
-        if parsed["pid"].as_u64() == Some(u64::from(self.pid))
-            && parsed["port"].as_u64() == Some(u64::from(self.port))
-        {
-            let _ = fs::remove_file(&self.path);
+        if let Ok(Some(owner)) = read_owner(&self.path) {
+            if owner.pid == self.pid && owner.port == self.port {
+                let _ = fs::remove_file(&self.path);
+            }
         }
     }
 }
@@ -260,11 +267,35 @@ impl RunningAgentApi {
 }
 
 /// Spawns the loopback agent API in the background and returns a shutdown handle.
-pub async fn spawn(mut ctx: AgentApiContext) -> CoreResult<RunningAgentApi> {
+pub async fn spawn(ctx: AgentApiContext) -> CoreResult<RunningAgentApi> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    spawn_bound(ctx, listener)
+}
+
+/// Only a desktop shell already holding the exclusive profile lease may
+/// continue without the optional endpoint. Never swallow publication errors.
+pub(super) async fn spawn_desktop(ctx: AgentApiContext) -> CoreResult<Option<RunningAgentApi>> {
+    match TcpListener::bind(("127.0.0.1", 0)).await {
+        Ok(listener) => spawn_bound(ctx, listener).map(Some),
+        Err(err) => desktop_bind_failure(&ctx.paths, err),
+    }
+}
+
+fn desktop_bind_failure(
+    paths: &AppPaths,
+    err: std::io::Error,
+) -> CoreResult<Option<RunningAgentApi>> {
+    check_profile_owner(&paths.agent_info_path())?;
+    log::warn!(
+        "[AgentAPI] Could not bind local listener; desktop playback remains available: {err}"
+    );
+    Ok(None)
+}
+
+fn spawn_bound(mut ctx: AgentApiContext, listener: TcpListener) -> CoreResult<RunningAgentApi> {
     if ctx.token.is_empty() {
         ctx.token = generate_sync_token();
     }
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     let info_path = ctx.paths.agent_info_path();
     let guard = AgentJsonGuard::acquire(info_path.clone(), port, &ctx.token)?;
@@ -1963,6 +1994,31 @@ mod tests {
         assert!(parsed.get("syncToken").is_none());
         assert!(parsed.get("token").is_none());
         assert_eq!(parsed["reducedMotion"], true);
+    }
+
+    #[test]
+    fn desktop_bind_failure_never_masks_unknown_ownership() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ciacco-bind-{}-{nanos}", std::process::id()));
+        let paths = AppPaths::from_root(&root, root.join("Playlists"));
+        std::fs::create_dir_all(&root).unwrap();
+        let unavailable = || std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
+        assert!(desktop_bind_failure(&paths, unavailable())
+            .unwrap()
+            .is_none());
+        std::fs::write(paths.agent_info_path(), "{").unwrap();
+        assert!(matches!(
+            desktop_bind_failure(&paths, unavailable()),
+            Err(CoreError::Conflict(_))
+        ));
+        assert_eq!(
+            std::fs::read_to_string(paths.agent_info_path()).unwrap(),
+            "{"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

@@ -69,13 +69,7 @@ pub struct DesktopCore {
 
 impl Drop for DesktopCore {
     fn drop(&mut self) {
-        let _ = self.discord.clear();
-        let mut guard = self
-            .media_controls
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        *guard = None;
-        self.inner.shutdown();
+        shutdown_core(self);
     }
 }
 
@@ -96,6 +90,7 @@ mod ffi {
             enable_sync: bool,
         ) -> Result<Box<DesktopCore>>;
         fn shutdown_core(core: &mut DesktopCore);
+        fn agent_api_running(core: &DesktopCore) -> bool;
         fn dispatch_command_json(core: &DesktopCore, cmd_json: &str) -> String;
         fn player_snapshot_json(core: &DesktopCore) -> String;
         fn player_queue_json(core: &DesktopCore) -> String;
@@ -258,7 +253,7 @@ pub fn boot_core(
     };
     let events = Arc::new(BufferedEventSink::default());
     let sink: Arc<dyn EventSink> = events.clone();
-    let inner = CiaccoCore::boot(paths, config, sink).map_err(|e| e.to_string())?;
+    let inner = CiaccoCore::boot_desktop(paths, config, sink).map_err(|e| e.to_string())?;
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -275,13 +270,16 @@ pub fn boot_core(
     }))
 }
 
+pub fn agent_api_running(core: &DesktopCore) -> bool {
+    core.inner.agent_api_running()
+}
+
 pub fn shutdown_core(core: &mut DesktopCore) {
     let _ = core.discord.clear();
-    let mut guard = core
+    *core
         .media_controls
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    *guard = None;
+        .get_mut()
+        .unwrap_or_else(|p| p.into_inner()) = None;
     core.inner.shutdown();
 }
 

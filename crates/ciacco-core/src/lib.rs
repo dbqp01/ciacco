@@ -16,6 +16,7 @@ pub mod plugins;
 pub mod settings;
 pub mod sync;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use contracts::{
@@ -41,6 +42,49 @@ pub fn core_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BootMode {
+    Desktop,
+    Strict,
+    OneShot,
+}
+
+// QLockFile + IPC belong to Qt (focus/forward); this separate OS lease also
+// covers the daemon and API-disabled launches. Never unlink a live lock file.
+// CLI one-shot jobs may coexist; they already serialize playlist edits on disk.
+fn claim_profile(paths: &AppPaths, mode: BootMode) -> CoreResult<Option<std::fs::File>> {
+    use std::fs::{OpenOptions, TryLockError};
+    if cfg!(target_os = "android") && mode != BootMode::Desktop {
+        return Ok(None);
+    }
+    let marker = paths.agent_info_path();
+    agent_api::check_profile_owner(&marker)?;
+    std::fs::create_dir_all(&paths.app_data)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(paths.app_data.join(".ciacco-profile.lock"))?;
+    let result = if mode == BootMode::OneShot {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    match result {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            return Err(CoreError::Conflict(
+                "profile already owned by another instance".into(),
+            ))
+        }
+        Err(TryLockError::Error(err)) => return Err(err.into()),
+    }
+    // Legacy versions do not know this lease. Check before the first DB write.
+    agent_api::check_profile_owner(&marker)?;
+    Ok(Some(file))
+}
+
 /// Top-level Ciacco v5 core handle shared across Desktop (`cxx`), Android (`UniFFI`), and CLI.
 pub struct CiaccoCore {
     pub paths: AppPaths,
@@ -58,6 +102,9 @@ pub struct CiaccoCore {
     pub plugins: Arc<PluginManager>,
     runtime: OnceLock<tokio::runtime::Runtime>,
     agent_api: Mutex<Option<RunningAgentApi>>,
+    running: AtomicBool,
+    // Drop the lease last, after the profile's services and database.
+    _profile: Option<std::fs::File>,
 }
 
 impl CiaccoCore {
@@ -70,6 +117,31 @@ impl CiaccoCore {
         config: CoreBootConfig,
         sink: Arc<dyn EventSink>,
     ) -> CoreResult<Arc<Self>> {
+        let mode = if !config.enable_audio && !config.enable_agent_api && !config.enable_sync {
+            BootMode::OneShot
+        } else {
+            BootMode::Strict
+        };
+        Self::boot_inner(paths, config, sink, mode)
+    }
+
+    /// Desktop owns its profile even in --no-audio / --no-agent-api mode.
+    /// Unlike a daemon it can play music when just the local listener is unavailable.
+    pub fn boot_desktop(
+        paths: AppPaths,
+        config: CoreBootConfig,
+        sink: Arc<dyn EventSink>,
+    ) -> CoreResult<Arc<Self>> {
+        Self::boot_inner(paths, config, sink, BootMode::Desktop)
+    }
+
+    fn boot_inner(
+        paths: AppPaths,
+        config: CoreBootConfig,
+        sink: Arc<dyn EventSink>,
+        mode: BootMode,
+    ) -> CoreResult<Arc<Self>> {
+        let profile = claim_profile(&paths, mode)?;
         paths.ensure_dirs()?;
 
         let db = Arc::new(Database::open_with_paths_recovering(&paths).map_err(CoreError::from)?);
@@ -119,6 +191,8 @@ impl CiaccoCore {
             plugins,
             runtime: OnceLock::new(),
             agent_api: Mutex::new(None),
+            running: AtomicBool::new(false),
+            _profile: profile,
         });
 
         if config.enable_agent_api {
@@ -137,16 +211,22 @@ impl CiaccoCore {
                 sink: Arc::clone(&core.sink),
             };
             let rt = core.ensure_runtime()?;
-            let running = rt.block_on(agent_api::spawn(ctx))?;
-            if let Ok(mut guard) = core.agent_api.lock() {
-                *guard = Some(running);
-            }
+            let running = if mode == BootMode::Desktop {
+                rt.block_on(agent_api::spawn_desktop(ctx))?
+            } else {
+                Some(rt.block_on(agent_api::spawn(ctx))?)
+            };
+            *core.agent_api.lock().unwrap_or_else(|p| p.into_inner()) = running;
+        } else if core._profile.is_some() {
+            // There is no publication step to catch a late legacy owner.
+            agent_api::check_profile_owner(&core.paths.agent_info_path())?;
         }
 
         if config.enable_sync && cfg.sync_enabled {
             let _ = core.start_sync_server();
         }
 
+        core.running.store(true, Ordering::Release);
         Ok(core)
     }
 
@@ -246,6 +326,10 @@ impl CiaccoCore {
         let updated = self.settings.patch(patch)?;
         self.player.sync_settings();
         Ok(updated)
+    }
+
+    pub fn agent_api_running(&self) -> bool {
+        self.agent_api.lock().is_ok_and(|api| api.is_some())
     }
 
     pub fn agent_endpoint(&self) -> Option<(u16, String)> {
@@ -432,6 +516,11 @@ impl CiaccoCore {
 
     /// Gracefully stops the agent HTTP API and LAN sync server and removes `agent.json`.
     pub fn shutdown(&self) {
+        // Drop also runs on rejected boots, and FFI may explicitly shut down
+        // before releasing its handle. Only the accepted owner persists once.
+        if !self.running.swap(false, Ordering::AcqRel) {
+            return;
+        }
         // Quitting never pauses playback, so the live position must be saved here.
         self.player.save_session();
         self.sync.cancel_client();
@@ -461,6 +550,143 @@ impl Drop for CiaccoCore {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn isolated_paths(label: &str) -> AppPaths {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("ciacco-{label}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        AppPaths::from_root(&root, root.join("Playlists"))
+    }
+
+    fn silent_config(enable_agent_api: bool) -> CoreBootConfig {
+        CoreBootConfig {
+            enable_audio: false,
+            enable_agent_api,
+            enable_sync: false,
+        }
+    }
+
+    fn synthetic_owner() -> (std::net::TcpListener, String) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let marker = serde_json::json!({
+            "pid": std::process::id(),
+            "port": listener.local_addr().unwrap().port()
+        })
+        .to_string();
+        (listener, marker)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn profile_live_owner_is_rejected_before_any_writes() {
+        let paths = isolated_paths("live-owner");
+        let (_server, marker) = synthetic_owner();
+        std::fs::write(paths.agent_info_path(), &marker).unwrap();
+        std::fs::write(paths.session_path(), "owner-session").unwrap();
+        for config in [silent_config(true), silent_config(false)] {
+            let launch = CiaccoCore::boot_desktop(paths.clone(), config, Arc::new(NullEventSink));
+            assert!(
+                matches!(launch, Err(CoreError::Conflict(ref msg)) if msg.starts_with("agent.json"))
+            );
+        }
+        let daemon = CiaccoCore::boot(paths.clone(), silent_config(true), Arc::new(NullEventSink));
+        assert!(matches!(daemon, Err(CoreError::Conflict(_))));
+        assert_eq!(
+            std::fs::read_to_string(paths.agent_info_path()).unwrap(),
+            marker
+        );
+        assert_eq!(
+            std::fs::read_to_string(paths.session_path()).unwrap(),
+            "owner-session"
+        );
+        assert_eq!(std::fs::read_dir(&paths.app_data).unwrap().count(), 2);
+        assert!(!paths.db_path().exists());
+        assert!(!paths.settings_path().exists());
+        assert!(!paths.playlists.exists());
+        let _ = std::fs::remove_dir_all(paths.app_data);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn profile_allows_parallel_one_shots_but_excludes_desktop_and_daemon() {
+        let paths = isolated_paths("profile-lease");
+        let cli = || CiaccoCore::boot(paths.clone(), silent_config(false), Arc::new(NullEventSink));
+        let desktop = || {
+            CiaccoCore::boot_desktop(paths.clone(), silent_config(false), Arc::new(NullEventSink))
+        };
+        let one = cli().unwrap();
+        let two = cli().unwrap();
+        assert!(matches!(desktop(), Err(CoreError::Conflict(_))));
+        drop(one);
+        let daemon = CiaccoCore::boot(paths.clone(), silent_config(true), Arc::new(NullEventSink));
+        assert!(matches!(daemon, Err(CoreError::Conflict(_))));
+        drop(two);
+        let owner = desktop().unwrap();
+        assert!(!owner.agent_api_running());
+        assert!(matches!(cli(), Err(CoreError::Conflict(_))));
+        assert!(matches!(desktop(), Err(CoreError::Conflict(_))));
+        drop(owner);
+        drop(cli().unwrap());
+        let _ = std::fs::remove_dir_all(paths.app_data);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn profile_only_a_completed_boot_saves_the_session_once() {
+        let paths = isolated_paths("session-owner");
+        let core =
+            CiaccoCore::boot_desktop(paths.clone(), silent_config(false), Arc::new(NullEventSink))
+                .unwrap();
+        let track = paths.app_data.join("Fixture.wav");
+        std::fs::write(&track, b"test").unwrap();
+        core.player
+            .play_queue(
+                vec![models::Track {
+                    path: track.to_string_lossy().into_owned(),
+                    duration_ms: 20_000,
+                    ..Default::default()
+                }],
+                0,
+            )
+            .unwrap();
+        std::fs::remove_file(paths.session_path()).unwrap();
+        core.shutdown();
+        let mut saved = std::fs::read(paths.session_path()).unwrap();
+        // Valid JSON with different bytes detects an unwanted second serialization.
+        saved.push(b'\n');
+        std::fs::write(paths.session_path(), &saved).unwrap();
+        core.shutdown();
+        drop(core);
+        assert_eq!(std::fs::read(paths.session_path()).unwrap(), saved);
+
+        // The legacy shell can appear after preflight but before publication.
+        // Simulate that race as soon as the player restores its session.
+        struct LateOwner(std::path::PathBuf, String);
+        impl EventSink for LateOwner {
+            fn emit(&self, event: CoreEvent) {
+                if matches!(event, CoreEvent::PlaybackChanged(_)) {
+                    std::fs::write(&self.0, &self.1).unwrap();
+                }
+            }
+        }
+        let (_server, marker) = synthetic_owner();
+        for enabled in [true, false] {
+            let sink = Arc::new(LateOwner(paths.agent_info_path(), marker.clone()));
+            let rejected = CiaccoCore::boot_desktop(paths.clone(), silent_config(enabled), sink);
+            assert!(matches!(rejected, Err(CoreError::Conflict(_))));
+            assert_eq!(
+                std::fs::read_to_string(paths.agent_info_path()).unwrap(),
+                marker
+            );
+            assert_eq!(std::fs::read(paths.session_path()).unwrap(), saved);
+            std::fs::remove_file(paths.agent_info_path()).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(paths.app_data);
+    }
 
     #[test]
     fn boot_headless_with_agent_api_and_shutdown_cleans_agent_json() {
