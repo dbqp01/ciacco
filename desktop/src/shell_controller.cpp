@@ -41,6 +41,51 @@
 
 namespace {
 constexpr const char *kTrayIcon = ":/assets/ciacco-mark.png";
+
+QRect primaryWorkArea()
+{
+    if (const auto *screen = QGuiApplication::primaryScreen()) {
+        const QRect available = screen->availableGeometry();
+        if (available.isValid()) {
+            return available;
+        }
+    }
+    return QRect(0, 0, 1536, 864);
+}
+
+QRect fitToAvailableScreen(QRect saved)
+{
+    const auto *centerScreen = QGuiApplication::screenAt(saved.center());
+    QRect available = centerScreen ? centerScreen->availableGeometry() : QRect();
+    if (!available.isValid()) {
+        qint64 bestArea = 0;
+        for (const auto *screen : QGuiApplication::screens()) {
+            const QRect workArea = screen->availableGeometry();
+            const QRect overlap = workArea.intersected(saved);
+            const qint64 area = qint64(overlap.width()) * overlap.height();
+            if (overlap.isValid() && area > bestArea) {
+                bestArea = area;
+                available = workArea;
+            }
+        }
+    }
+
+    const bool offScreen = !available.isValid();
+    if (offScreen) {
+        available = primaryWorkArea();
+    }
+    saved.setSize(saved.size().boundedTo(available.size()));
+    if (offScreen) {
+        saved.moveCenter(available.center());
+    } else {
+        // Account for taskbars, a smaller work area and DPI changes since saving.
+        saved.moveTopLeft(QPoint(qBound(available.left(), saved.left(),
+                                        available.right() - saved.width() + 1),
+                                 qBound(available.top(), saved.top(),
+                                        available.bottom() - saved.height() + 1)));
+    }
+    return saved;
+}
 }
 
 ShellController::ShellController(const QString &appDataDir, bool startInTray, QObject *parent)
@@ -383,7 +428,17 @@ QVariantMap ShellController::loadBounds(const QString &key) const
         || bounds.value(QStringLiteral("height")).toInt() <= 0) {
         return {};
     }
-    return bounds;
+    const QRect fitted = fitToAvailableScreen(QRect(
+        bounds.value(QStringLiteral("x")).toInt(),
+        bounds.value(QStringLiteral("y")).toInt(),
+        bounds.value(QStringLiteral("width")).toInt(),
+        bounds.value(QStringLiteral("height")).toInt()));
+    return {
+        { QStringLiteral("x"), fitted.x() },
+        { QStringLiteral("y"), fitted.y() },
+        { QStringLiteral("width"), fitted.width() },
+        { QStringLiteral("height"), fitted.height() },
+    };
 }
 
 void ShellController::saveBounds(const QString &key, int x, int y, int width, int height)
@@ -401,7 +456,8 @@ void ShellController::saveBounds(const QString &key, int x, int y, int width, in
 
 void ShellController::saveWindowBounds()
 {
-    if (!m_window || m_window->visibility() == QWindow::Maximized
+    if (!m_window || m_window->visibility() == QWindow::Minimized
+        || m_window->visibility() == QWindow::Maximized
         || m_window->visibility() == QWindow::FullScreen) {
         return;
     }
@@ -415,23 +471,16 @@ void ShellController::restoreWindowBounds()
         return;
     }
     const QVariantMap bounds = loadBounds(QStringLiteral("main"));
-    const QRect available = QGuiApplication::primaryScreen()
-        ? QGuiApplication::primaryScreen()->availableGeometry()
-        : QRect(0, 0, 1536, 864);
     QRect geometry;
     if (!bounds.isEmpty()) {
         geometry = QRect(bounds.value(QStringLiteral("x")).toInt(),
                          bounds.value(QStringLiteral("y")).toInt(),
                          bounds.value(QStringLiteral("width")).toInt(),
                          bounds.value(QStringLiteral("height")).toInt());
-    }
-    if (geometry.isNull() || !QGuiApplication::screenAt(geometry.center())) {
-        const int width = qMin(1536, available.width());
-        const int height = qMin(864, available.height());
-        geometry = QRect(available.x() + (available.width() - width) / 2,
-                         available.y() + (available.height() - height) / 2,
-                         width,
-                         height);
+    } else {
+        const QRect available = primaryWorkArea();
+        geometry.setSize(QSize(1536, 864).boundedTo(available.size()));
+        geometry.moveCenter(available.center());
     }
     m_window->setGeometry(geometry);
 }
