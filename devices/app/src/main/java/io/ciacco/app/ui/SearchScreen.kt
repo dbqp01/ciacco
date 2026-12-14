@@ -3,7 +3,6 @@ package io.ciacco.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,20 +10,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -36,15 +32,14 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,9 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,7 +61,9 @@ import io.ciacco.app.core.PluginSearchItemUi
 import io.ciacco.app.core.Track
 import io.ciacco.app.sync.SyncForegroundService
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 private data class SearchCommand(
@@ -106,50 +102,44 @@ fun SearchScreen(
             .onFailure { sourceError = it.message ?: "No se pudo consultar la fuente." }
         searching = false
     }
-    var trackResults by remember { mutableStateOf(emptyList<Track>()) }
-    var total by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val term = query.trim()
+    val needle = remember(term) { normalizeQuery(term) }
+    val resultsPosition = key(term, sourceId) { rememberLazyListState() }
     var queueOpen by remember { mutableStateOf(false) }
     var eqOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(query) {
-        if (query.isBlank()) {
-            trackResults = emptyList()
-            total = 0
-            loading = false
-            return@LaunchedEffect
+    // Keep results tied to the term. A slow previous request must never leave the wrong song tappable.
+    var results by remember(term, library) { mutableStateOf(TrackResults()) }
+    var pageRequest by remember(term, library) { mutableStateOf(0) }
+    var loading by remember(term, library) { mutableStateOf(term.isNotEmpty()) }
+    var failed by remember(term, library) { mutableStateOf(false) }
+    var expanded by remember(term) { mutableStateOf(false) }
+    var groups by remember(term, library) { mutableStateOf(LibraryRows()) }
+    LaunchedEffect(term, library, pageRequest) {
+        if (term.isEmpty()) return@LaunchedEffect
+        if (pageRequest == 0) {
+            delay(160)
+            groups = withContext(Dispatchers.Default) {
+                LibraryRows(albums = library.albums, artists = library.artists, genres = library.genres)
+                    .matching(term, groupLimit = 6)
+            }
         }
+        repository.searchTracks(term, limit = 80, offset = results.offset)
+            .onSuccess { results = results.append(it) }
+            .onFailure { failed = true }
+        loading = false
+    }
+    fun requestPage() {
+        if (loading) return
+        failed = false
         loading = true
-        delay(160)
-        repository.searchTracks(query, 80)
-            .onSuccess {
-                trackResults = it.tracks
-                total = it.total
-                loading = false
-            }
-            .onFailure {
-                trackResults = emptyList()
-                total = 0
-                loading = false
-            }
+        pageRequest++
     }
-
-    val albums = remember(library.albums, query) {
-        if (query.isBlank()) emptyList() else library.albums.filter {
-            normalizeQuery(it.title).contains(normalizeQuery(query)) ||
-                normalizeQuery(it.artistLine).contains(normalizeQuery(query))
-        }.take(6)
-    }
-    val artists = remember(library.artists, query) {
-        if (query.isBlank()) emptyList() else library.artists.filter {
-            normalizeQuery(it.name).contains(normalizeQuery(query))
-        }.take(6)
-    }
-    val genres = remember(library.genres, query) {
-        if (query.isBlank()) emptyList() else library.genres.filter {
-            normalizeQuery(it.name).contains(normalizeQuery(query))
-        }.take(4)
-    }
+    val albums = groups.albums
+    val artists = groups.artists
+    val genres = groups.genres
+    val trackResults = results.tracks
 
     val commands = listOf(
         SearchCommand(
@@ -206,34 +196,17 @@ fun SearchScreen(
     val filteredCommands = remember(query, commands) {
         if (query.isBlank()) commands
         else commands.filter {
-            normalizeQuery(it.label).contains(normalizeQuery(query)) ||
-                normalizeQuery(it.detail).contains(normalizeQuery(query))
+            normalizeQuery(it.label).contains(needle) ||
+                normalizeQuery(it.detail).contains(needle)
         }
     }
 
     Column(Modifier.fillMaxSize()) {
         CiaccoTopBar(title = stringResource(R.string.nav_search))
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            placeholder = { Text(stringResource(R.string.search_hint)) },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) {
-                        Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.action_clear))
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(6.dp),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        )
+        CiaccoSearchField(query, stringResource(R.string.search_hint)) { query = it }
 
         LazyColumn(
+            state = resultsPosition,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 24.dp),
         ) {
@@ -241,7 +214,10 @@ fun SearchScreen(
                 item {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
                         sources.forEach { plugin ->
-                            TextButton(onClick = { sourceId = if (sourceId == plugin.id) null else plugin.id }) {
+                            TextButton(onClick = {
+                                focus.clearFocus()
+                                sourceId = if (sourceId == plugin.id) null else plugin.id
+                            }) {
                                 Text(when {
                                     sourceId == plugin.id -> "Cerrar ${plugin.name}"
                                     query.isBlank() -> "Explorar ${plugin.name}"
@@ -263,63 +239,96 @@ fun SearchScreen(
                 items(hits) { SourceResult(source, it, scope) }
                 if (query.isBlank()) return@LazyColumn
             }
-            if (filteredCommands.isNotEmpty()) {
-                item {
-                    SectionHeader(
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                        title = stringResource(R.string.search_commands),
-                    )
-                }
-                items(filteredCommands, key = { it.label }) { command ->
+            if (term.isNotEmpty() && (trackResults.isNotEmpty() || loading || failed)) {
+                item(key = "track-header") {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { command.run() }
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            Modifier
-                                .size(38.dp)
-                                .background(
-                                    MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    RoundedCornerShape(6.dp),
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = command.icon,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp),
+                        Text(
+                            text = stringResource(R.string.tab_songs),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        if (results.total > 0) {
+                            Text(
+                                text = results.total.toString(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(command.label, style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.width(10.dp))
+                        if (loading && trackResults.isEmpty()) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                // A short preview leaves space for matching artists and albums on phones.
+                val shown = if (expanded) trackResults else trackResults.take(5)
+                itemsIndexed(shown, key = { _, track -> "track-${track.id}" }) { index, track ->
+                    Box(Modifier.padding(horizontal = 12.dp)) {
+                        TrackRow(
+                            track = track,
+                            current = player.trackId == track.id,
+                            canDelegate = pairing != null,
+                            onPlay = {
+                                focus.clearFocus()
+                                repository.playTracks(trackResults.map(Track::id), index)
+                            },
+                        )
+                    }
+                }
+                if (failed) {
+                    item(key = "track-failure") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                command.detail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "No se pudieron cargar las pistas.",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { requestPage() }) { Text(stringResource(R.string.action_retry)) }
+                        }
+                    }
+                } else if (shown.size < trackResults.size || results.hasMore) {
+                    item(key = "more-tracks") {
+                        TextButton(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                            enabled = !loading,
+                            onClick = {
+                                if (shown.size < trackResults.size) expanded = true else requestPage()
+                            },
+                        ) {
+                            Text(
+                                when {
+                                    loading -> "Cargando pistas…"
+                                    shown.size < trackResults.size -> "Ver más pistas"
+                                    else -> "Cargar más · ${trackResults.size} de ${results.total}"
+                                },
                             )
                         }
                     }
                 }
             }
-
-            if (query.isBlank()) {
+            if (term.isNotEmpty() && source == null && !loading && !failed &&
+                trackResults.isEmpty() && albums.isEmpty() && artists.isEmpty() &&
+                genres.isEmpty() && filteredCommands.isEmpty()
+            ) {
                 item {
-                    Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                        Text(
-                            text = "Escribe para buscar en pistas, álbumes, artistas, géneros o comandos.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    EmptyPane(
+                        icon = Icons.Rounded.SearchOff,
+                        title = stringResource(R.string.empty_search),
+                        body = "Prueba con otro título, artista o álbum.",
+                        actionLabel = stringResource(R.string.action_clear),
+                        onAction = { query = "" },
+                    )
                 }
-                return@LazyColumn
             }
 
             if (albums.isNotEmpty()) {
@@ -421,55 +430,63 @@ fun SearchScreen(
                 }
             }
 
-            if (source != null && trackResults.isEmpty() && !loading) return@LazyColumn
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.tab_songs),
-                        style = MaterialTheme.typography.headlineSmall,
+            if (filteredCommands.isNotEmpty()) {
+                item {
+                    SectionHeader(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        title = stringResource(R.string.search_commands),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    if (total > 0) {
-                        Text(
-                            text = total.toString(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (loading) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                }
+                items(filteredCommands, key = { "command-${it.label}" }) { command ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { focus.clearFocus(); command.run() }
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(38.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    RoundedCornerShape(6.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = command.icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(command.label, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                command.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
-            if (trackResults.isEmpty() && !loading) {
+
+            if (query.isBlank()) {
                 item {
-                    EmptyPane(
-                        icon = Icons.Rounded.SearchOff,
-                        title = stringResource(R.string.empty_search),
-                        body = "Prueba con otro título, artista o álbum.",
-                    )
+                    Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                        Text(
+                            text = "Escribe para buscar en pistas, álbumes, artistas, géneros o comandos.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
-            } else {
-                items(trackResults, key = { "track-${it.id}" }) { track ->
-                    TrackRow(
-                        track = track,
-                        current = player.trackId == track.id,
-                        canDelegate = pairing != null,
-                        onPlay = {
-                            val ids = trackResults.map(Track::id)
-                            val index = ids.indexOf(track.id).coerceAtLeast(0)
-                            repository.playTracks(ids, index)
-                        },
-                    )
-                }
+                return@LazyColumn
             }
         }
     }

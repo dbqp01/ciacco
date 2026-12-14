@@ -702,6 +702,10 @@ class CoreRepository(context: Context) : AndroidEventSink {
 
     // --- Progress/effects --------------------------------------------------
 
+    /** A single cancellable read, also used by the dock without activating audio meters. */
+    internal suspend fun readProgress(): ProgressSnapshot? =
+        runCore { parseProgress(it.progressJson()) }.getOrNull()
+
     fun setNowPlayingVisible(visible: Boolean) {
         nowPlayingVisible = visible
         if (visible) {
@@ -718,7 +722,8 @@ class CoreRepository(context: Context) : AndroidEventSink {
         if (!nowPlayingVisible) return
         progressJob = scope.launch {
             while (isActive && nowPlayingVisible) {
-                val snapshot = runCatching { parseProgress(handle().progressJson()) }.getOrNull()
+                val snapshot = readProgress()
+                if (!isActive || !nowPlayingVisible) break
                 if (snapshot != null) _progress.value = snapshot
                 setMeters(effectsActive() && snapshot?.isPlaying == true)
                 delay(if (snapshot?.isPlaying == true) 50L else 500L)

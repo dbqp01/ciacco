@@ -3,6 +3,7 @@ package io.ciacco.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,12 +13,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -42,9 +43,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,11 +57,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,8 +73,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.R
 import io.ciacco.app.core.LyricWord
+import io.ciacco.app.core.LyricsLine
 import io.ciacco.app.core.LyricsResult
-import io.ciacco.app.core.Track
 import io.ciacco.app.core.formatDuration
 import io.ciacco.app.sync.SyncForegroundService
 import io.ciacco.app.ui.theme.LocalReducedMotion
@@ -89,32 +93,44 @@ fun LyricsScreen(
     val context = LocalContext.current
     val library by repository.library.collectAsStateWithLifecycle()
     val player by repository.player.collectAsStateWithLifecycle()
-    val progress by repository.progress.collectAsStateWithLifecycle()
+    val progress = repository.progress.collectAsStateWithLifecycle()
     val pairing by repository.pairing.collectAsStateWithLifecycle()
     val prefs = repository.prefs
     val scope = rememberCoroutineScope()
 
-    val track = remember(library.tracks, player.trackId) {
-        library.tracks.firstOrNull { it.id == player.trackId }
+    // Pin edits to the song that opened Studio. Playback can advance while the keyboard is open.
+    var editorTrackId by rememberSaveable { mutableStateOf(if (startInStudio) player.trackId else null) }
+    val editing = editorTrackId != null
+    val displayedId = editorTrackId ?: player.trackId
+    val track = remember(library.tracks, displayedId) {
+        library.tracks.firstOrNull { it.id == displayedId }
     }
     var lyrics by remember(track?.id) { mutableStateOf(LyricsResult.EMPTY) }
     var loading by remember(track?.id) { mutableStateOf(track != null) }
     var error by remember(track?.id) { mutableStateOf<String?>(null) }
-    var editing by rememberSaveable(startInStudio) { mutableStateOf(startInStudio) }
-    var draft by remember { mutableStateOf("") }
+    var draft by rememberSaveable(displayedId) { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var discardOpen by remember { mutableStateOf(false) }
+    val initialText = remember(lyrics) { reconstructLrc(lyrics) }
+    fun exitStudio() {
+        if (saving) return
+        if (draft != null && draft != initialText) {
+            discardOpen = true
+        } else {
+            draft = null
+            editorTrackId = null
+        }
+    }
     var menuOpen by remember { mutableStateOf(false) }
-    var following by rememberSaveable { mutableStateOf(true) }
+    var following by rememberSaveable(displayedId) { mutableStateOf(true) }
     var fontSp by remember { mutableStateOf(prefs.lyricsFontSp) }
     var highContrast by remember { mutableStateOf(prefs.lyricsHighContrast) }
     var reloadToken by remember { mutableStateOf(0) }
     var forceNext by remember { mutableStateOf(false) }
     val reducedMotion = LocalReducedMotion.current
-    val listState = rememberLazyListState()
-
-    DisposableEffect(Unit) {
-        repository.setNowPlayingVisible(true)
-        onDispose { repository.setNowPlayingVisible(false) }
-    }
+    val listState = key(displayedId) { rememberLazyListState() }
+    val dragged by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragged) { if (dragged) following = false }
 
     LaunchedEffect(track?.id, reloadToken) {
         val current = track
@@ -135,26 +151,42 @@ fun LyricsScreen(
         loading = false
     }
 
-    LaunchedEffect(lyrics, editing) {
-        if (!editing) draft = reconstructLrc(lyrics)
+    val position by remember(progress, displayedId, player.positionMs) {
+        derivedStateOf {
+            val live = progress.value
+            if (live.trackId != null && live.trackId == displayedId) live.positionMs else player.positionMs
+        }
     }
-
-    val position = if (progress.trackId != null && progress.trackId == track?.id) {
-        progress.positionMs
-    } else {
-        player.positionMs
+    val timeline = remember(lyrics) { LyricTimeline(lyrics.lines) }
+    val activeIndex by remember(timeline, editing, lyrics.isSynced, displayedId, player.positionMs) {
+        derivedStateOf { if (editing || !lyrics.isSynced) -1 else timeline.activeAt(position) }
     }
-    val activeIndex = remember(lyrics, position) {
-        if (!lyrics.isSynced || lyrics.lines.isEmpty()) -1
-        else lyrics.lines.indexOfLast { it.timeMs <= position }
-    }
-    LaunchedEffect(activeIndex, following, editing) {
+    LaunchedEffect(activeIndex, following, editing, reducedMotion) {
         if (!editing && following && activeIndex >= 0) {
-            if (reducedMotion) listState.scrollToItem(activeIndex) else listState.animateScrollToItem(activeIndex)
+            val offset = -listState.layoutInfo.viewportSize.height / 5
+            if (reducedMotion) listState.scrollToItem(activeIndex, offset)
+            else listState.animateScrollToItem(activeIndex, offset)
         }
     }
 
-    BackHandler(enabled = editing) { editing = false }
+    BackHandler(enabled = editing) { exitStudio() }
+    if (discardOpen) {
+        AlertDialog(
+            onDismissRequest = { discardOpen = false },
+            title = { Text("¿Descartar los cambios?") },
+            text = { Text("La letra que editaste aún no se ha guardado.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    discardOpen = false
+                    draft = null
+                    editorTrackId = null
+                }) { Text("Descartar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { discardOpen = false }) { Text("Seguir editando") }
+            },
+        )
+    }
 
     Column(
         Modifier
@@ -162,10 +194,8 @@ fun LyricsScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         CiaccoTopBar(
-            title = stringResource(R.string.action_lyrics),
-            onBack = {
-                if (editing) editing = false else onBack()
-            },
+            title = stringResource(if (editing) R.string.action_lyrics_studio else R.string.action_lyrics),
+            onBack = { if (editing) exitStudio() else onBack() },
             actions = {
                 if (!editing) {
                     IconButton(
@@ -204,7 +234,7 @@ fun LyricsScreen(
                         )
                     }
                 }
-                Box {
+                if (!editing) Box {
                     IconButton(onClick = { menuOpen = true }) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.action_more))
                     }
@@ -227,8 +257,8 @@ fun LyricsScreen(
                                 leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
-                                    draft = reconstructLrc(lyrics)
-                                    editing = true
+                                    draft = null
+                                    editorTrackId = track?.id
                                 },
                                 enabled = track != null,
                             )
@@ -271,7 +301,7 @@ fun LyricsScreen(
             },
         )
 
-        track?.let {
+        if (!editing) track?.let {
             Text(
                 text = listOf(it.title, it.artistLine).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
@@ -296,7 +326,12 @@ fun LyricsScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    lyrics.alignmentQuality?.let { quality ->
+                    if (!following && lyrics.isSynced) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { following = true }) {
+                            Text(stringResource(R.string.action_follow))
+                        }
+                    } else lyrics.alignmentQuality?.let { quality ->
                         Text(
                             text = " · ${(quality * 100).toInt()}%",
                             style = MaterialTheme.typography.labelSmall,
@@ -315,27 +350,6 @@ fun LyricsScreen(
                 actionLabel = stringResource(R.string.action_back),
                 onAction = onBack,
             )
-            editing -> StudioEditor(
-                draft = draft,
-                onDraftChange = { draft = it },
-                title = track.title,
-                hasWordTiming = lyrics.hasWordTiming,
-                onCancel = { editing = false },
-                onSave = { text ->
-                    scope.launch {
-                        repository.saveLyrics(track.id, text)
-                            .onSuccess {
-                                repository.notify("Letra guardada")
-                                editing = false
-                                forceNext = false
-                                reloadToken++
-                            }
-                            .onFailure {
-                                repository.notify(it.message ?: "No se pudo guardar la letra")
-                            }
-                    }
-                },
-            )
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(
                     strokeWidth = 2.dp,
@@ -350,6 +364,32 @@ fun LyricsScreen(
                 actionLabel = stringResource(R.string.action_retry),
                 onAction = { reloadToken++ },
             )
+            editing -> StudioEditor(
+                draft = draft ?: initialText,
+                saving = saving,
+                changed = draft != null && draft != initialText,
+                onDraftChange = { draft = it },
+                title = track.title,
+                hasWordTiming = lyrics.hasWordTiming,
+                onCancel = { exitStudio() },
+                onSave = { text ->
+                    if (!saving) scope.launch {
+                        saving = true
+                        repository.saveLyrics(track.id, text)
+                            .onSuccess {
+                                repository.notify("Letra guardada")
+                                draft = null
+                                editorTrackId = null
+                                forceNext = false
+                                reloadToken++
+                            }
+                            .onFailure {
+                                repository.notify(it.message ?: "No se pudo guardar la letra")
+                            }
+                        saving = false
+                    }
+                },
+            )
             lyrics.lines.isEmpty() && lyrics.text.isBlank() -> EmptyPane(
                 icon = Icons.Rounded.Lyrics,
                 title = stringResource(R.string.empty_lyrics),
@@ -360,8 +400,8 @@ fun LyricsScreen(
                 },
                 actionLabel = stringResource(R.string.action_write_lyrics),
                 onAction = {
-                    draft = ""
-                    editing = true
+                    draft = null
+                    editorTrackId = track.id
                 },
             )
             lyrics.isSynced && lyrics.lines.isNotEmpty() -> LazyColumn(
@@ -383,7 +423,7 @@ fun LyricsScreen(
                         text = if (line.words.isNotEmpty()) {
                             wordAnnotated(
                                 words = line.words,
-                                positionMs = position,
+                                positionMs = if (active) position else -1L,
                                 base = base,
                                 lineActive = active,
                                 highContrast = highContrast,
@@ -401,9 +441,14 @@ fun LyricsScreen(
                         textAlign = TextAlign.Start,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .playbackScale(active)
-                            .clickable { repository.seek(line.timeMs) }
-                            .padding(vertical = 3.dp),
+                            .semantics { selected = active }
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Ir a ${formatDuration(line.timeMs)}",
+                                onClick = { repository.seek(line.timeMs.coerceAtLeast(0L)) },
+                            )
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 7.dp),
                     )
                 }
                 item {
@@ -433,6 +478,8 @@ fun LyricsScreen(
 @Composable
 private fun StudioEditor(
     draft: String,
+    saving: Boolean,
+    changed: Boolean,
     onDraftChange: (String) -> Unit,
     title: String,
     hasWordTiming: Boolean,
@@ -460,8 +507,11 @@ private fun StudioEditor(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
-            TextButton(onClick = { onSave(draft) }) { Text(stringResource(R.string.action_save)) }
+            TextButton(onClick = onCancel, enabled = !saving) { Text(stringResource(R.string.action_cancel)) }
+            TextButton(
+                onClick = { onSave(draft) },
+                enabled = changed && !saving && draft.isNotBlank(),
+            ) { Text(if (saving) "Guardando…" else stringResource(R.string.action_save)) }
         }
         if (hasWordTiming) {
             Text(
@@ -474,6 +524,7 @@ private fun StudioEditor(
         }
         OutlinedTextField(
             value = draft,
+            readOnly = saving,
             onValueChange = onDraftChange,
             modifier = Modifier
                 .fillMaxWidth()
@@ -538,11 +589,27 @@ private fun needsSpace(current: String, next: String): Boolean {
     return !(cjk(last) || cjk(first))
 }
 
-private fun reconstructLrc(lyrics: LyricsResult): String =
-    if (lyrics.lines.isNotEmpty()) {
+/** Inclusive upper bound so a duplicate timestamp activates the last matching line. */
+internal class LyricTimeline(private val lines: List<LyricsLine>) {
+    private val sorted = (1 until lines.size).all { lines[it - 1].timeMs <= lines[it].timeMs }
+
+    fun activeAt(positionMs: Long): Int {
+        if (!sorted) return lines.indexOfLast { it.timeMs <= positionMs }
+        var low = 0
+        var high = lines.size
+        while (low < high) {
+            val middle = low + (high - low) / 2
+            if (lines[middle].timeMs <= positionMs) low = middle + 1 else high = middle
+        }
+        return low - 1
+    }
+}
+
+internal fun reconstructLrc(lyrics: LyricsResult): String =
+    if (lyrics.isSynced && lyrics.lines.isNotEmpty()) {
         lyrics.lines.joinToString("\n") { "${lrcTime(it.timeMs)}${it.text}" }
     } else {
-        lyrics.text
+        lyrics.text.ifBlank { lyrics.lines.joinToString("\n") { it.text } }
     }
 
 private fun lrcTime(ms: Long): String {

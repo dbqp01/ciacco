@@ -1,9 +1,8 @@
 package io.ciacco.app.ui
 
-import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,13 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -32,12 +28,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,7 +40,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -129,33 +122,6 @@ private fun DetailHero(
     }
 }
 
-@Composable
-private fun SelectionBar(
-    selected: Set<Long>,
-    onPlay: () -> Unit,
-    onQueue: () -> Unit,
-    onPlaylist: () -> Unit,
-    onDone: () -> Unit,
-) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.select_tracks, selected.size),
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.padding(start = 8.dp),
-            )
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onPlay) { Text(stringResource(R.string.action_play)) }
-            TextButton(onClick = onQueue) { Text(stringResource(R.string.action_queue)) }
-            TextButton(onClick = onPlaylist) { Text(stringResource(R.string.action_list)) }
-            TextButton(onClick = onDone) { Text(stringResource(R.string.action_done)) }
-        }
-    }
-}
-
 /**
  * Shared layout for album, artist, genre and M3U screens. Multi-select state
  * lives here so every collection gets the same play/queue/playlist actions.
@@ -176,27 +142,45 @@ fun CollectionDetailScreen(
     val repository = LocalRepository.current
     val player by repository.player.collectAsStateWithLifecycle()
     val pairing by repository.pairing.collectAsStateWithLifecycle()
-    var selected by remember(title) { mutableStateOf(emptySet<Long>()) }
+    // A playlist may contain the same song more than once. Select occurrences, not track IDs.
+    var selected by remember(title, tracks) { mutableStateOf(emptySet<Int>()) }
     var addTracks by remember { mutableStateOf<List<Track>?>(null) }
     val canDelegate = pairing != null
-    val orderedSelection = tracks.filter { it.id in selected }
+    fun orderedSelection() = tracks.filterIndexed { index, _ -> index in selected }
+    BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
 
     Column(Modifier.fillMaxSize()) {
-        CiaccoTopBar(
-            title = "",
-            onBack = onBack,
-            actions = {
-                if (tracks.isNotEmpty()) {
-                    IconButton(onClick = { repository.enqueue(tracks.map(Track::id)) }) {
-                        Icon(
-                            imageVector = Icons.Rounded.QueueMusic,
-                            contentDescription = stringResource(R.string.action_add_to_queue),
-                        )
+        if (selected.isNotEmpty()) {
+            TrackSelectionBar(
+                count = selected.size,
+                onPlay = {
+                    onPlay(orderedSelection(), 0)
+                    selected = emptySet()
+                },
+                onQueue = {
+                    repository.enqueue(orderedSelection().map(Track::id))
+                    selected = emptySet()
+                },
+                onPlaylist = { addTracks = orderedSelection() },
+                onDone = { selected = emptySet() },
+            )
+        } else {
+            CiaccoTopBar(
+                title = "",
+                onBack = onBack,
+                actions = {
+                    if (tracks.isNotEmpty()) {
+                        IconButton(onClick = { repository.enqueue(tracks.map(Track::id)) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.QueueMusic,
+                                contentDescription = stringResource(R.string.action_add_to_queue),
+                            )
+                        }
                     }
-                }
-                topActions()
-            },
-        )
+                    topActions()
+                },
+            )
+        }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 24.dp),
@@ -214,23 +198,6 @@ fun CollectionDetailScreen(
             if (headerExtra != null) {
                 item { headerExtra() }
             }
-            if (selected.isNotEmpty()) {
-                item {
-                    SelectionBar(
-                        selected = selected,
-                        onPlay = {
-                            if (orderedSelection.isNotEmpty()) onPlay(orderedSelection, 0)
-                            selected = emptySet()
-                        },
-                        onQueue = {
-                            repository.enqueue(orderedSelection.map(Track::id))
-                            selected = emptySet()
-                        },
-                        onPlaylist = { addTracks = orderedSelection },
-                        onDone = { selected = emptySet() },
-                    )
-                }
-            }
             if (tracks.isEmpty()) {
                 item {
                     EmptyPane(
@@ -240,23 +207,24 @@ fun CollectionDetailScreen(
                     )
                 }
             } else {
-                itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+                itemsIndexed(tracks, key = { index, track -> "${track.id}:$index" }) { index, track ->
                     TrackRow(
                         track = track,
                         current = player.trackId == track.id,
                         canDelegate = canDelegate,
-                        selected = track.id in selected,
+                        selected = index in selected,
+                        selectionMode = selected.isNotEmpty(),
                         onPlay = {
                             if (selected.isNotEmpty()) {
-                                selected = if (track.id in selected) selected - track.id
-                                else selected + track.id
+                                selected = if (index in selected) selected - index
+                                else selected + index
                             } else {
                                 onPlay(tracks, index)
                             }
                         },
                         onLongClick = {
-                            selected = if (track.id in selected) selected - track.id
-                            else selected + track.id
+                            selected = if (index in selected) selected - index
+                            else selected + index
                         },
                     )
                 }
@@ -599,7 +567,7 @@ fun CustomPlaylistScreen(playlistId: String, onBack: () -> Unit) {
                     )
                 }
             } else {
-                itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+                itemsIndexed(tracks, key = { index, track -> "${track.id}:$index" }) { index, track ->
                     TrackRow(
                         track = track,
                         current = player.trackId == track.id,

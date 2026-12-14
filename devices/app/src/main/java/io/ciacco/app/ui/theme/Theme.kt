@@ -5,6 +5,7 @@ import android.content.Context
 import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -33,6 +34,7 @@ object CiaccoColors {
     val DarkBg = Color(0xFF151412)
     val DarkSide = Color(0xFF211F1C)
     val DarkElevated = Color(0xFF292724)
+    val DarkHighest = Color(0xFF3A3834)
     val DarkHero = Color(0xFF1C1B19)
     val DarkText = Color(0xFFF4F3EC)
     val DarkTextSecondary = Color(0xFFCAC6C0)
@@ -44,6 +46,7 @@ object CiaccoColors {
     val LightBg = Color(0xFFEEEDEF)
     val LightSide = Color(0xFFF8F8FA)
     val LightElevated = Color(0xFFFDFDFE)
+    val LightHighest = Color(0xFFE5E8F0)
     val LightHero = Color(0xFFFDFDFE)
     val LightText = Color(0xFF14151A)
     val LightTextSecondary = Color(0xFF5C5E63)
@@ -80,26 +83,42 @@ fun parseAccent(value: String): Color? = try {
     null
 }
 
-private fun onColorFor(background: Color): Color =
-    if (background.luminance() > 0.179f) Color(0xFF111114) else Color.White
+internal fun contrastRatio(first: Color, second: Color): Float {
+    val a = first.luminance()
+    val b = second.luminance()
+    return (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f)
+}
 
-private fun ColorScheme.withAccent(accent: Color, dark: Boolean): ColorScheme {
-    val background = if (dark) CiaccoColors.DarkBg else CiaccoColors.LightBg
-    val container = accent.copy(alpha = if (dark) 0.18f else 0.12f).compositeOver(background)
-    return copy(
-        primary = accent,
-        onPrimary = onColorFor(accent),
-        primaryContainer = container,
-        onPrimaryContainer = if (dark) CiaccoColors.DarkText else CiaccoColors.LightText,
-        inversePrimary = accent.copy(alpha = 0.8f),
-        secondary = accent,
-        onSecondary = onColorFor(accent),
-        secondaryContainer = container,
-        onSecondaryContainer = if (dark) CiaccoColors.DarkText else CiaccoColors.LightText,
-        tertiary = if (dark) CiaccoColors.DarkTextSecondary else CiaccoColors.LightTextSecondary,
-        outline = if (dark) CiaccoColors.DarkBorder else CiaccoColors.LightBorder,
-        outlineVariant = if (dark) CiaccoColors.DarkBorderSoft else CiaccoColors.LightBorderSoft,
-    )
+internal fun onColorFor(background: Color): Color {
+    val ink = Color(0xFF111114)
+    return when {
+        contrastRatio(ink, background) >= 4.5f -> ink
+        contrastRatio(Color.White, background) >= 4.5f -> Color.White
+        else -> Color.Black
+    }
+}
+
+/** Preserve the chosen hue; only lift/lower its tone when text would disappear on a surface. */
+internal fun readableAccent(source: Color, dark: Boolean): Color {
+    val surface = if (dark) CiaccoColors.DarkHighest else CiaccoColors.LightHighest
+    val color = source.compositeOver(surface)
+    if (contrastRatio(color, surface) >= 4.5f) return color
+
+    val endpoint = if (dark) Color.White else Color.Black
+    var low = 0f
+    var high = 1f
+    var best = endpoint
+    repeat(9) {
+        val mix = (low + high) / 2f
+        val candidate = endpoint.copy(alpha = mix).compositeOver(color)
+        if (contrastRatio(candidate, surface) >= 4.5f) {
+            best = candidate
+            high = mix
+        } else {
+            low = mix
+        }
+    }
+    return best
 }
 
 private fun darkScheme(accent: Color): ColorScheme = darkColorScheme(
@@ -107,7 +126,7 @@ private fun darkScheme(accent: Color): ColorScheme = darkColorScheme(
     onPrimary = onColorFor(accent),
     primaryContainer = accent.copy(alpha = 0.18f).compositeOver(CiaccoColors.DarkBg),
     onPrimaryContainer = CiaccoColors.DarkText,
-    inversePrimary = accent,
+    inversePrimary = readableAccent(accent, dark = false),
     secondary = accent,
     onSecondary = onColorFor(accent),
     secondaryContainer = CiaccoColors.DarkElevated,
@@ -124,12 +143,12 @@ private fun darkScheme(accent: Color): ColorScheme = darkColorScheme(
     surfaceContainerLow = CiaccoColors.DarkSide,
     surfaceContainer = CiaccoColors.DarkElevated,
     surfaceContainerHigh = Color(0xFF302E2B),
-    surfaceContainerHighest = Color(0xFF3A3834),
+    surfaceContainerHighest = CiaccoColors.DarkHighest,
     surfaceTint = accent,
     inverseSurface = CiaccoColors.DarkText,
     inverseOnSurface = CiaccoColors.DarkBg,
-    error = CiaccoColors.Error,
-    onError = Color.White,
+    error = CiaccoColors.ErrorDark,
+    onError = CiaccoColors.DarkBg,
     errorContainer = Color(0xFF3A1112),
     onErrorContainer = CiaccoColors.ErrorDark,
     outline = CiaccoColors.DarkBorder,
@@ -142,7 +161,7 @@ private fun lightScheme(accent: Color): ColorScheme = lightColorScheme(
     onPrimary = onColorFor(accent),
     primaryContainer = accent.copy(alpha = 0.12f).compositeOver(CiaccoColors.LightBg),
     onPrimaryContainer = CiaccoColors.LightText,
-    inversePrimary = accent,
+    inversePrimary = readableAccent(accent, dark = true),
     secondary = accent,
     onSecondary = onColorFor(accent),
     secondaryContainer = CiaccoColors.LightElevated,
@@ -159,7 +178,7 @@ private fun lightScheme(accent: Color): ColorScheme = lightColorScheme(
     surfaceContainerLow = CiaccoColors.LightSide,
     surfaceContainer = CiaccoColors.LightElevated,
     surfaceContainerHigh = Color(0xFFECEFF5),
-    surfaceContainerHighest = Color(0xFFE5E8F0),
+    surfaceContainerHighest = CiaccoColors.LightHighest,
     surfaceTint = accent,
     inverseSurface = CiaccoColors.LightText,
     inverseOnSurface = CiaccoColors.LightBg,
@@ -296,7 +315,8 @@ fun CiaccoTheme(
         else -> parseAccent(settings.accentColor) ?: defaultAccent(dark)
     }
     val scheme = remember(dark, accent) {
-        if (dark) darkScheme(accent) else lightScheme(accent)
+        val readable = readableAccent(accent, dark)
+        if (dark) darkScheme(readable) else lightScheme(readable)
     }
     val systemReduced = rememberSystemReducedMotion()
     val reduced = settings.reducedMotion || settings.liteMode || systemReduced
@@ -311,11 +331,16 @@ fun CiaccoTheme(
         }
     }
 
-    CompositionLocalProvider(LocalReducedMotion provides reduced) {
-        MaterialTheme(
-            colorScheme = scheme,
-            typography = CiaccoTypography,
-            shapes = CiaccoShapes,
+    MaterialTheme(
+        colorScheme = scheme,
+        typography = CiaccoTypography,
+        shapes = CiaccoShapes,
+    ) {
+        // Onboarding, lyrics and the full player live outside Scaffold. Give them the same
+        // foreground as the shell instead of inheriting Compose's default black in dark mode.
+        CompositionLocalProvider(
+            LocalReducedMotion provides reduced,
+            LocalContentColor provides scheme.onBackground,
             content = content,
         )
     }

@@ -1,41 +1,37 @@
 package io.ciacco.app.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,16 +41,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.R
-import io.ciacco.app.core.CustomPlaylist
-import io.ciacco.app.core.Playlist
+import io.ciacco.app.core.PlayerSnapshot
 import io.ciacco.app.core.Track
 import kotlinx.coroutines.launch
 
@@ -78,17 +75,11 @@ fun HomeScreen(
     val canDelegate = pairing != null
 
     val recent = remember(library.tracks) {
-        library.tracks
-            .filter { it.dateLastPlayed > 0 }
-            .sortedByDescending { it.dateLastPlayed }
-            .ifEmpty { library.tracks.sortedByDescending { it.dateAdded } }
-            .take(12)
+        library.tracks.homeHighlights(limit = 12) { it.dateLastPlayed }
+            .ifEmpty { library.tracks.homeHighlights(limit = 12, includeZero = true) { it.dateAdded } }
     }
     val top = remember(library.tracks) {
-        library.tracks
-            .filter { it.playCount > 0 }
-            .sortedByDescending { it.playCount }
-            .take(6)
+        library.tracks.homeHighlights(limit = 6) { it.playCount.toLong() }
     }
 
     val now = remember { java.time.LocalDateTime.now() }
@@ -132,46 +123,16 @@ fun HomeScreen(
             }
             if (player.hasTrack || recent.isNotEmpty()) {
                 item {
-                    val latest = recent.firstOrNull()
-                    val playing = player.hasTrack && player.playing
-                    val play: () -> Unit = {
-                        if (player.hasTrack) repository.toggle()
-                        else repository.playTracks(recent.map(Track::id))
-                    }
-                    Row(
-                        modifier = Modifier.padding(horizontal = 20.dp).fillMaxWidth()
-                            .clip(MaterialTheme.shapes.extraLarge)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .clickable { if (player.hasTrack) onOpenNowPlaying() else play() }
-                            .padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).arrive(player.trackId)) {
-                            Text(if (player.hasTrack) player.title else latest?.title.orEmpty(),
-                                style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(if (player.hasTrack) player.artist else latest?.artistLine.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.height(12.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = play, modifier = Modifier.playbackScale(playing)) {
-                                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        stringResource(if (playing) R.string.action_pause else R.string.action_play),
-                                        Modifier.size(44.dp).background(MaterialTheme.colorScheme.primary, CircleShape).padding(10.dp),
-                                        tint = MaterialTheme.colorScheme.onPrimary)
-                                }
-                                IconButton(onClick = onNavigateLibrary) {
-                                    Icon(Icons.Rounded.QueueMusic, stringResource(R.string.nav_library))
-                                }
-                            }
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Box(contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(110.dp).offset(5.dp, 5.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)))
-                            Artwork(if (player.hasTrack) player.artworkId else latest?.artworkId, null,
-                                modifier = Modifier.playbackScale(playing), size = 110.dp)
-                        }
-                    }
+                    ListeningFeature(
+                        player = player,
+                        latest = recent.firstOrNull(),
+                        onToggle = {
+                            if (player.hasTrack) repository.toggle()
+                            else repository.playTracks(recent.map(Track::id))
+                        },
+                        onOpen = onOpenNowPlaying,
+                        onLibrary = onNavigateLibrary,
+                    )
                 }
             }
 
@@ -194,9 +155,10 @@ fun HomeScreen(
                 item {
                     Column(Modifier.padding(horizontal = 20.dp)) {
                         SectionHeader(
-                            title = if (recent.firstOrNull()?.dateLastPlayed == 0L) "Añadido recientemente"
+                            title = if (recent.firstOrNull()?.dateLastPlayed == 0L) "Recién añadidas"
                                 else stringResource(R.string.recently_played),
                             actionLabel = stringResource(R.string.action_play_all),
+                            actionIcon = Icons.Rounded.PlayArrow,
                             onAction = { repository.playTracks(recent.map(Track::id)) },
                         )
                     }
@@ -305,6 +267,105 @@ fun HomeScreen(
                 }
             },
         )
+    }
+}
+
+/** A quiet record sleeve. A single static drawing avoids animating every pixel behind the cover. */
+@Composable
+private fun ListeningFeature(
+    player: PlayerSnapshot,
+    latest: Track?,
+    onToggle: () -> Unit,
+    onOpen: () -> Unit,
+    onLibrary: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val playing = player.hasTrack && player.playing
+    val title = if (player.hasTrack) player.title else latest?.title.orEmpty()
+    val artist = if (player.hasTrack) player.artist else latest?.artistLine.orEmpty()
+    val label = when {
+        playing -> stringResource(R.string.now_playing)
+        player.hasTrack -> "Continuar escuchando"
+        (latest?.dateLastPlayed ?: 0L) > 0L -> "Volver a escuchar"
+        else -> "Recién añadido"
+    }
+    val background = remember(colors.surfaceContainer, colors.primaryContainer) {
+        Brush.horizontalGradient(listOf(colors.surfaceContainer, colors.primaryContainer))
+    }
+    BoxWithConstraints(
+        Modifier.padding(horizontal = 20.dp)
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.extraLarge)
+            .background(background)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = stringResource(if (player.hasTrack) R.string.now_playing else R.string.action_play),
+                onClick = if (player.hasTrack) onOpen else onToggle,
+            )
+            .padding(16.dp),
+    ) {
+        val cover = (maxWidth * 0.37f).coerceIn(76.dp, 148.dp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).arrive(player.trackId ?: latest?.id)) {
+                Text(
+                    text = label,
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    letterSpacing = (-0.5).sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = artist,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = colors.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onToggle, modifier = Modifier.playbackScale(playing)) {
+                        Icon(
+                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(if (playing) R.string.action_pause else R.string.action_play),
+                            modifier = Modifier.size(44.dp).background(colors.primary, CircleShape).padding(9.dp),
+                            tint = colors.onPrimary,
+                        )
+                    }
+                    IconButton(onClick = onLibrary) {
+                        Icon(Icons.Rounded.QueueMusic, contentDescription = stringResource(R.string.nav_library))
+                    }
+                }
+            }
+            Spacer(Modifier.width(16.dp))
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(cover)) {
+                    val stroke = Stroke(width = 1.dp.toPx())
+                    repeat(5) { index ->
+                        drawCircle(
+                            color = colors.primary.copy(alpha = 0.12f),
+                            center = center.copy(x = size.width * 0.68f),
+                            radius = size.width * (0.5f - index * 0.036f),
+                            style = stroke,
+                        )
+                    }
+                }
+                Artwork(
+                    artworkId = if (player.hasTrack) player.artworkId else latest?.artworkId,
+                    contentDescription = null,
+                    modifier = Modifier.playbackScale(playing),
+                    size = cover,
+                    corner = 12.dp,
+                )
+            }
+        }
     }
 }
 

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,12 +33,16 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +72,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -77,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.R
+import io.ciacco.app.ui.theme.LocalReducedMotion
 import io.ciacco.app.core.AppUiSettings
 import io.ciacco.app.core.CustomPlaylist
 import io.ciacco.app.core.EqState
@@ -343,6 +350,13 @@ fun QueueSheet(onDismiss: () -> Unit) {
     val repository = LocalRepository.current
     val queue by repository.queue.collectAsStateWithLifecycle()
     val player by repository.player.collectAsStateWithLifecycle()
+    val currentIndex = player.queueIndex.takeIf { index ->
+        player.hasTrack && queue.getOrNull(index)?.trackId == player.trackId
+    }
+    val reduced = LocalReducedMotion.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentIndex ?: 0).coerceAtLeast(0))
+    var confirmClear by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -355,16 +369,31 @@ fun QueueSheet(onDismiss: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.action_queue), style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "${queue.size} pistas · ahora ${player.queueIndex + 1}",
+                        text = stringResource(R.string.action_queue),
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    val count = pluralStringResource(R.plurals.track_count_plural, queue.size, queue.size)
+                    Text(
+                        text = if (currentIndex == null) count else "$count · actual: ${currentIndex + 1}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (currentIndex != null) {
+                    IconButton(onClick = {
+                        scope.launch {
+                            if (reduced) listState.scrollToItem(currentIndex)
+                            else listState.animateScrollToItem(currentIndex)
+                        }
+                    }) {
+                        Icon(Icons.Rounded.Equalizer, contentDescription = "Ir a la pista actual")
+                    }
+                }
                 if (queue.isNotEmpty()) {
-                    TextButton(onClick = repository::clearQueue) {
-                        Text(stringResource(R.string.action_clear_queue))
+                    TextButton(onClick = { confirmClear = true }) {
+                        Text("Vaciar")
                     }
                 }
             }
@@ -376,12 +405,16 @@ fun QueueSheet(onDismiss: () -> Unit) {
                     modifier = Modifier.padding(20.dp),
                 )
             } else {
-                LazyColumn(Modifier.heightIn(max = 500.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 500.dp), state = listState) {
                     itemsIndexed(queue, key = { index, item -> "$index-${item.trackId}" }) { index, item ->
-                        val current = index == player.queueIndex
+                        val current = index == currentIndex
+                        var menuOpen by remember(queue, index) { mutableStateOf(false) }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {
+                                    if (current) stateDescription = "Pista actual"
+                                }
                                 .background(
                                     if (current) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
                                     else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
@@ -389,13 +422,23 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                 .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = if (current) "▶" else "${index + 1}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (current) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(28.dp),
-                            )
+                            if (current) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Equalizer,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.width(32.dp).padding(end = 8.dp),
+                                )
+                            } else {
+                                Text(
+                                    text = "${index + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.width(32.dp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             Artwork(
                                 artworkId = item.artworkId,
                                 contentDescription = null,
@@ -425,32 +468,38 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            IconButton(
-                                enabled = index > 0,
-                                onClick = { repository.moveInQueue(index, index - 1) },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowUpward,
-                                    contentDescription = stringResource(R.string.action_move_up),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(
-                                enabled = index < queue.lastIndex,
-                                onClick = { repository.moveInQueue(index, index + 1) },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowDownward,
-                                    contentDescription = stringResource(R.string.action_move_down),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(onClick = { repository.removeFromQueue(index) }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.action_remove),
-                                    modifier = Modifier.size(18.dp),
-                                )
+                            Box {
+                                IconButton(onClick = { menuOpen = true }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones de ${item.title}")
+                                }
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_move_up)) },
+                                        leadingIcon = { Icon(Icons.Rounded.ArrowUpward, contentDescription = null) },
+                                        enabled = index > 0,
+                                        onClick = {
+                                            menuOpen = false
+                                            repository.moveInQueue(index, index - 1)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_move_down)) },
+                                        leadingIcon = { Icon(Icons.Rounded.ArrowDownward, contentDescription = null) },
+                                        enabled = index < queue.lastIndex,
+                                        onClick = {
+                                            menuOpen = false
+                                            repository.moveInQueue(index, index + 1)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_remove)) },
+                                        leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null) },
+                                        onClick = {
+                                            menuOpen = false
+                                            repository.removeFromQueue(index)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -458,6 +507,23 @@ fun QueueSheet(onDismiss: () -> Unit) {
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (confirmClear && queue.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("¿Vaciar la cola?") },
+            text = { Text("Se quitarán las pistas de la cola. Tu biblioteca no se modificará.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    repository.clearQueue()
+                }) { Text(stringResource(R.string.action_clear_queue)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
     }
 }
 

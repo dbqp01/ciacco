@@ -12,19 +12,27 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
@@ -47,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,12 +63,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.AppContainer
@@ -168,7 +180,11 @@ fun CiaccoRoot(container: AppContainer) {
             libraryAccess = LibraryAccess(mediaAccess.granted, requestAndScan),
             addToPlaylist = { playlistTrack = it },
         ) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+            ) {
                 when (val state = boot) {
                     BootState.Loading -> SplashPane()
                     is BootState.Failed -> BootFailurePane(state.message)
@@ -215,48 +231,69 @@ fun CiaccoRoot(container: AppContainer) {
 @Composable
 private fun CiaccoNavigation(repository: CoreRepository) {
     var backStack by rememberSaveable { mutableStateOf(listOf(ROUTE_HOME)) }
-    var rootTab by rememberSaveable { mutableStateOf(ROUTE_HOME) }
+    val screenState = rememberSaveableStateHolder()
     val current = backStack.last()
-    val push: (String) -> Unit = { route -> backStack = backStack + route }
-    val pop: () -> Unit = { if (backStack.size > 1) backStack = backStack.dropLast(1) }
+    val rootTab = backStack.first()
+    // An album can be reached again through its artist. Each stack entry needs its own scroll state.
+    fun entryKey(index: Int) = "$index:${backStack[index]}"
+    val push: (String) -> Unit = { route ->
+        if (route != backStack.last()) backStack = backStack + route
+    }
+    val pop: () -> Unit = {
+        if (backStack.size > 1) {
+            screenState.removeState(entryKey(backStack.lastIndex))
+            backStack = backStack.dropLast(1)
+        }
+    }
     val goRoot: (String) -> Unit = { route ->
-        rootTab = route
+        // Keep the four tabs, not every detail screen the user has ever visited.
+        for (index in 1..backStack.lastIndex) screenState.removeState(entryKey(index))
         backStack = listOf(route)
     }
     BackHandler(enabled = backStack.size > 1) { pop() }
 
-    when {
-        current == ROUTE_NOW_PLAYING -> NowPlayingScreen(
-            onBack = pop,
-            onOpenLyrics = { push(ROUTE_LYRICS) },
-            onOpenLyricsStudio = { push(ROUTE_LYRICS_STUDIO) },
-        )
-        current == ROUTE_LYRICS -> LyricsScreen(onBack = pop)
-        current == ROUTE_LYRICS_STUDIO -> LyricsScreen(onBack = pop, startInStudio = true)
-        current == ROUTE_QR -> QrScannerScreen(
-            onBack = pop,
-            onPaired = {
-                pop()
-                repository.notify("PC emparejado")
-            },
-        )
-        else -> MainShell(
-            route = current,
-            rootTab = rootTab,
-            repository = repository,
-            onNavigateRoot = goRoot,
-            onOpenNowPlaying = { push(ROUTE_NOW_PLAYING) },
-            onOpenAlbum = { push(albumRoute(it)) },
-            onOpenArtist = { push(artistRoute(it)) },
-            onOpenGenre = { push(genreRoute(it)) },
-            onOpenCustomPlaylist = { push(customPlaylistRoute(it)) },
-            onOpenM3uPlaylist = { push(m3uPlaylistRoute(it)) },
-            onOpenQr = { push(ROUTE_QR) },
-            onBack = pop,
-        )
+    // Keep one high-rate sampler across the player and lyrics, never behind another app.
+    if (current == ROUTE_NOW_PLAYING || current == ROUTE_LYRICS || current == ROUTE_LYRICS_STUDIO) {
+        LifecycleResumeEffect(repository) {
+            repository.setNowPlayingVisible(true)
+            onPauseOrDispose { repository.setNowPlayingVisible(false) }
+        }
+    }
+    screenState.SaveableStateProvider(entryKey(backStack.lastIndex)) {
+        when {
+            current == ROUTE_NOW_PLAYING -> NowPlayingScreen(
+                onBack = pop,
+                onOpenLyrics = { push(ROUTE_LYRICS) },
+                onOpenLyricsStudio = { push(ROUTE_LYRICS_STUDIO) },
+            )
+            current == ROUTE_LYRICS -> LyricsScreen(onBack = pop)
+            current == ROUTE_LYRICS_STUDIO -> LyricsScreen(onBack = pop, startInStudio = true)
+            current == ROUTE_QR -> QrScannerScreen(
+                onBack = pop,
+                onPaired = {
+                    pop()
+                    repository.notify("PC emparejado")
+                },
+            )
+            else -> MainShell(
+                route = current,
+                rootTab = rootTab,
+                repository = repository,
+                onNavigateRoot = goRoot,
+                onOpenNowPlaying = { push(ROUTE_NOW_PLAYING) },
+                onOpenAlbum = { push(albumRoute(it)) },
+                onOpenArtist = { push(artistRoute(it)) },
+                onOpenGenre = { push(genreRoute(it)) },
+                onOpenCustomPlaylist = { push(customPlaylistRoute(it)) },
+                onOpenM3uPlaylist = { push(m3uPlaylistRoute(it)) },
+                onOpenQr = { push(ROUTE_QR) },
+                onBack = pop,
+            )
+        }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MainShell(
     route: String,
@@ -272,12 +309,15 @@ private fun MainShell(
     onOpenQr: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val player by repository.player.collectAsStateWithLifecycle()
+    val keyboardOpen = WindowInsets.isImeVisible
     Scaffold(
+        modifier = Modifier.imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            Column {
+            // Let the keyboard replace the dock; never squeeze both above the results.
+            if (!keyboardOpen) Column {
+                val player by repository.player.collectAsStateWithLifecycle()
                 if (player.hasTrack) {
                     MiniPlayerBar(
                         player = player,
@@ -368,7 +408,7 @@ private fun CiaccoBottomBar(selected: String, onSelect: (String) -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
+            Row(Modifier.fillMaxWidth().selectableGroup().heightIn(min = 64.dp)) {
                 for (item in items) {
                     val active = item.route == selected
                     Column(
@@ -397,6 +437,8 @@ private fun CiaccoBottomBar(selected: String, onSelect: (String) -> Unit) {
                         Text(
                             text = stringResource(item.label),
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            overflow = TextOverflow.Ellipsis,
                             color = if (active) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

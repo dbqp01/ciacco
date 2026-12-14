@@ -16,21 +16,28 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
@@ -45,6 +52,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,8 +77,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -91,6 +105,8 @@ import io.ciacco.app.ffi.coreVersion
 import io.ciacco.app.sync.SyncForegroundService
 import io.ciacco.app.sync.SyncScheduler
 import io.ciacco.app.ui.theme.CiaccoAccents
+import io.ciacco.app.ui.theme.LocalReducedMotion
+import io.ciacco.app.ui.theme.onColorFor
 import io.ciacco.app.ui.theme.parseAccent
 import io.ciacco.app.update.UpdateInfo
 import java.io.File
@@ -251,19 +267,23 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
         }
     }
 
+    val listState = rememberLazyListState()
+    val reducedMotion = LocalReducedMotion.current
+    val focus = LocalFocusManager.current
+    var sectionsOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        CiaccoTopBar(title = stringResource(R.string.nav_settings))
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
-        ) {
+        val rows = SettingsRows().apply {
             // --- Appearance -------------------------------------------------
-            item { SettingsSection(stringResource(R.string.settings_appearance)) }
+            section(R.string.settings_appearance)
             item {
                 SettingsBlock {
                     Text(stringResource(R.string.settings_theme), style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         listOf(
                             "dark" to stringResource(R.string.theme_dark),
                             "light" to stringResource(R.string.theme_light),
@@ -286,40 +306,17 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
                 SettingsBlock {
                     Text(stringResource(R.string.settings_accent), style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CiaccoAccents.choices.forEach { hex ->
-                            val selected = settings.accentColor.equals(hex, ignoreCase = true)
-                            val color = parseAccent(hex) ?: MaterialTheme.colorScheme.primary
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(color)
-                                    .border(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.onSurface
-                                        else MaterialTheme.colorScheme.outlineVariant,
-                                        shape = RoundedCornerShape(6.dp),
-                                    )
-                                    .clickable {
-                                        scope.launch {
-                                            repository.updateSettings {
-                                                it.put("accentColor", hex)
-                                            }
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (selected) {
-                                    Icon(
-                                        Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.surface,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
+                    AccentPalette(settings.accentColor) { hex ->
+                        scope.launch {
+                            repository.updateSettings { it.put("accentColor", hex) }
                         }
+                    }
+                    if (settings.followAlbumCoverColor) {
+                        Text(
+                            text = "Este color se usa cuando la portada no ofrece un acento.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     Spacer(Modifier.height(10.dp))
                     SettingSwitch(
@@ -348,7 +345,11 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
                 SettingsBlock {
                     Text(stringResource(R.string.settings_effects), style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         listOf(
                             "bokeh" to stringResource(R.string.effects_bokeh),
                             "lava" to stringResource(R.string.effects_lava),
@@ -366,7 +367,11 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         listOf(
                             "off" to stringResource(R.string.effects_off),
                             "subtle" to stringResource(R.string.effects_subtle),
@@ -397,7 +402,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
             }
 
             // --- Playback ---------------------------------------------------
-            item { SettingsSection(stringResource(R.string.settings_playback)) }
+            section(R.string.settings_playback)
             item {
                 SettingsBlock {
                     SettingSwitch(
@@ -449,7 +454,11 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         listOf(
                             "off" to "Off",
                             "track" to "Pista",
@@ -488,27 +497,26 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = id != "play") {
-                                    val next = if (id in active) active - id else active + id
-                                    scope.launch {
-                                        repository.updateSettings {
-                                            it.put("controlsLayout", JSONArray(next))
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = id in active || id == "play",
+                                    enabled = id != "play",
+                                    role = Role.Checkbox,
+                                    onValueChange = { checked ->
+                                        val next = if (checked) active + id else active - id
+                                        scope.launch {
+                                            repository.updateSettings { it.put("controlsLayout", JSONArray(next)) }
                                         }
-                                    }
-                                }
+                                    },
+                                )
                                 .padding(vertical = 2.dp),
                         ) {
                             Checkbox(
                                 checked = id in active || id == "play",
-                                onCheckedChange = if (id == "play") null else { checked ->
-                                    val next = if (checked) active + id else active - id
-                                    scope.launch {
-                                        repository.updateSettings {
-                                            it.put("controlsLayout", JSONArray(next))
-                                        }
-                                    }
-                                },
+                                onCheckedChange = null,
+                                enabled = id != "play",
                             )
+                            Spacer(Modifier.width(12.dp))
                             Text(label, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
@@ -516,7 +524,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
             }
 
             // --- Lyrics -----------------------------------------------------
-            item { SettingsSection(stringResource(R.string.settings_lyrics)) }
+            section(R.string.settings_lyrics)
             item {
                 SettingsBlock {
                     SettingSwitch(
@@ -582,7 +590,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
             }
 
             // --- Library ----------------------------------------------------
-            item { SettingsSection(stringResource(R.string.settings_library)) }
+            section(R.string.settings_library)
             item {
                 SettingsBlock {
                     Text(
@@ -634,7 +642,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = access.requestAndScan) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -680,7 +688,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
             }
 
             // --- Plugins & Marketplace -------------------------------------
-            item { SettingsSection(stringResource(R.string.settings_plugins)) }
+            section(R.string.settings_plugins)
             item {
                 SettingsBlock {
                     Text("Catálogos (registry.json)", style = MaterialTheme.typography.titleSmall)
@@ -725,7 +733,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
                         shape = RoundedCornerShape(6.dp),
                     )
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
                                 val clean = registryInput.trim()
@@ -948,7 +956,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
             }
 
             // --- Sync -------------------------------------------------------
-            item { SettingsSection(stringResource(R.string.settings_sync)) }
+            section(R.string.settings_sync)
             item {
                 SettingsBlock {
                     Text(
@@ -1016,7 +1024,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = onOpenQr) {
                             Icon(Icons.Rounded.QrCode, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1064,7 +1072,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { pairWith(manualUrl, manualToken) },
                             enabled = manualUrl.isNotBlank() && !pairingBusy,
@@ -1189,7 +1197,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
             }
 
             // --- Permissions ------------------------------------------------
-            item { SettingsSection(stringResource(R.string.settings_permissions)) }
+            section(R.string.settings_permissions)
             item {
                 SettingsBlock {
                     PermissionRow(
@@ -1245,7 +1253,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
             }
 
             // --- Updates ----------------------------------------------------
-            item { SettingsSection(stringResource(R.string.settings_updates)) }
+            section(R.string.settings_updates)
             item {
                 SettingsBlock {
                     if (!updater.isSupported()) {
@@ -1333,7 +1341,7 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
             }
 
             // --- About ------------------------------------------------------
-            item { SettingsSection(stringResource(R.string.settings_about)) }
+            section(R.string.settings_about)
             item {
                 SettingsBlock {
                     Text(
@@ -1364,6 +1372,41 @@ fun SettingsScreen(onOpenQr: () -> Unit, onOpenSearch: () -> Unit) {
                     }
                 }
             }
+        }
+        CiaccoTopBar(
+            title = stringResource(R.string.nav_settings),
+            actions = {
+                Box {
+                    TextButton(onClick = {
+                        focus.clearFocus()
+                        sectionsOpen = true
+                    }) {
+                        Text("Secciones")
+                        Icon(Icons.Rounded.ArrowDropDown, contentDescription = null)
+                    }
+                    DropdownMenu(expanded = sectionsOpen, onDismissRequest = { sectionsOpen = false }) {
+                        rows.sections.forEach { (label, index) ->
+                            DropdownMenuItem(
+                                text = { Text(stringResource(label)) },
+                                onClick = {
+                                    sectionsOpen = false
+                                    scope.launch {
+                                        if (reducedMotion) listState.scrollToItem(index)
+                                        else listState.animateScrollToItem(index)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        ) {
+            items(rows.entries, key = { it.key }) { it.content() }
         }
     }
 
@@ -1540,13 +1583,80 @@ private fun PluginConfigDialog(
     )
 }
 
+/** Build the jump index with the lazy rows. Active jobs and pairing can add/remove rows at runtime. */
+private class SettingsRows {
+    class Entry(val key: String, val content: @Composable () -> Unit)
+
+    val entries = mutableListOf<Entry>()
+    val sections = linkedMapOf<Int, Int>()
+    private var current = 0
+
+    fun section(labelId: Int) {
+        current = labelId
+        sections[labelId] = entries.size
+        item { SettingsSection(stringResource(labelId)) }
+    }
+
+    fun item(content: @Composable () -> Unit) {
+        val withinSection = entries.size - sections.getValue(current)
+        entries += Entry("$current:$withinSection", content)
+    }
+}
+
+@Composable
+private fun AccentPalette(value: String, onSelect: (String) -> Unit) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        maxItemsInEachRow = 4,
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        CiaccoAccents.choices.forEach { hex ->
+            val selected = value.equals(hex, ignoreCase = true)
+            val color = parseAccent(hex) ?: MaterialTheme.colorScheme.primary
+            val name = when (hex) {
+                "#ededed" -> "Neutro"
+                "#f43f5e" -> "Coral"
+                "#f59e0b" -> "Ámbar"
+                "#10b981" -> "Esmeralda"
+                "#3b82f6" -> "Azul"
+                "#8b5cf6" -> "Violeta"
+                "#ec4899" -> "Rosa"
+                "#14b8a6" -> "Turquesa"
+                else -> hex
+            }
+            Box(
+                modifier = Modifier.size(48.dp).clip(MaterialTheme.shapes.large)
+                    .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(hex) })
+                    .semantics { contentDescription = name },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier.size(34.dp)
+                        .background(color, MaterialTheme.shapes.medium)
+                        .border(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.outlineVariant,
+                            shape = MaterialTheme.shapes.medium,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, tint = onColorFor(color))
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingsSection(title: String) {
     Spacer(Modifier.height(22.dp))
     Text(
         text = title,
         style = MaterialTheme.typography.headlineSmall,
-        modifier = Modifier.padding(bottom = 6.dp),
+        modifier = Modifier.padding(bottom = 6.dp).semantics { heading() },
     )
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
@@ -1557,8 +1667,8 @@ private fun SettingsBlock(content: @Composable () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 10.dp)
-            .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.medium)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.large)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         content()
     }
@@ -1574,7 +1684,8 @@ private fun SettingSwitch(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .heightIn(min = 52.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1588,7 +1699,7 @@ private fun SettingSwitch(
                 )
             }
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -1596,14 +1707,15 @@ private fun SettingSwitch(
 private fun ChoiceBox(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .playbackScale(selected)
-            .clip(RoundedCornerShape(5.dp))
+            .heightIn(min = 48.dp)
+            .clip(MaterialTheme.shapes.medium)
             .background(
                 if (selected) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.surfaceContainerHigh,
             )
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,

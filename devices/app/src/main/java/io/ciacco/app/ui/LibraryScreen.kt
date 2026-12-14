@@ -1,5 +1,6 @@
 package io.ciacco.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,17 +19,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
@@ -42,12 +41,13 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,47 +58,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.R
 import io.ciacco.app.core.Album
 import io.ciacco.app.core.Artist
 import io.ciacco.app.core.Genre
 import io.ciacco.app.core.Track
-import java.text.Normalizer
-import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-fun normalizeQuery(value: String): String =
-    Normalizer.normalize(value, Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "")
-        .lowercase(Locale.ROOT)
-        .trim()
-
-private fun matches(track: Track, query: String): Boolean {
-    if (query.isBlank()) return true
-    val q = normalizeQuery(query)
-    return normalizeQuery(track.title).contains(q) ||
-        track.artists.any { normalizeQuery(it).contains(q) } ||
-        normalizeQuery(track.albumTitle).contains(q) ||
-        track.genres.any { normalizeQuery(it).contains(q) }
-}
-
-private sealed interface TrackSort {
-    data object Title : TrackSort
-    data object Artist : TrackSort
-    data object Album : TrackSort
-    data object Added : TrackSort
-    data object Duration : TrackSort
-}
-
-private enum class AlbumSort { TITLE, YEAR, ADDED }
+import kotlinx.coroutines.withContext
 
 @Composable
 fun LibraryScreen(
@@ -122,7 +96,7 @@ fun LibraryScreen(
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     var albumSort by rememberSaveable { mutableStateOf("title") }
     var albumsGrid by rememberSaveable { mutableStateOf(true) }
-    var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    var selectedIds by remember(library.tracks, query, favoritesOnly) { mutableStateOf(emptySet<Long>()) }
     var menuOpen by remember { mutableStateOf(false) }
     var sortOpen by remember { mutableStateOf(false) }
     var playlistsOpen by remember { mutableStateOf(false) }
@@ -136,193 +110,120 @@ fun LibraryScreen(
         stringResource(R.string.tab_genres),
     )
 
-    val filteredTracks = remember(library.tracks, query, favoritesOnly, trackSort) {
-        val base = library.tracks
-            .filter { matches(it, query) }
-            .filter { !favoritesOnly || it.love > 0 }
-        when (trackSort) {
-            "artist" -> base.sortedWith(
-                compareBy<Track> { it.artistLine.lowercase() }.thenBy { it.albumTitle.lowercase() }
-                    .thenBy { it.discNumber }.thenBy { it.trackNumber },
-            )
-            "album" -> base.sortedWith(
-                compareBy<Track> { it.albumTitle.lowercase() }.thenBy { it.discNumber }
-                    .thenBy { it.trackNumber }.thenBy { it.title.lowercase() },
-            )
-            "added" -> base.sortedByDescending { it.dateAdded }
-            "duration" -> base.sortedBy { it.durationMs }
-            else -> base.sortedBy { it.title.lowercase() }
-        }
+    val focus = LocalFocusManager.current
+    val currentTab = tab
+    val sort = if (currentTab == 1) albumSort else trackSort
+    val onlyLoved = currentTab == 0 && favoritesOnly
+    // Use remember/effect equality instead of a composition key: hashing a snapshot walks every track.
+    var sorted by remember(library, currentTab, sort, onlyLoved) { mutableStateOf<LibraryRows?>(null) }
+    LaunchedEffect(library, currentTab, sort, onlyLoved) {
+        sorted = withContext(Dispatchers.Default) { library.sortedTab(currentTab, sort, onlyLoved) }
     }
-    val filteredAlbums = remember(library.albums, query, albumSort) {
-        val base = library.albums.filter {
-            query.isBlank() || normalizeQuery(it.title).contains(normalizeQuery(query)) ||
-                it.artistLine.let { artist -> normalizeQuery(artist).contains(normalizeQuery(query)) }
-        }
-        when (albumSort) {
-            "year" -> base.sortedWith(
-                compareByDescending<Album> { it.year }.thenBy { it.title.lowercase() },
-            )
-            "added" -> base.sortedByDescending { it.dateAdded }
-            else -> base.sortedBy { it.title.lowercase() }
-        }
+    val source = sorted
+    val term = query.trim()
+    var matches by remember(source, term) { mutableStateOf<LibraryRows?>(null) }
+    LaunchedEffect(source, term) {
+        if (source == null || term.isBlank()) return@LaunchedEffect
+        delay(120)
+        matches = withContext(Dispatchers.Default) { source.matching(term) }
     }
-    val filteredArtists = remember(library.artists, query) {
-        library.artists
-            .filter { query.isBlank() || normalizeQuery(it.name).contains(normalizeQuery(query)) }
-            .sortedBy { it.name.lowercase() }
-    }
-    val filteredGenres = remember(library.genres, query) {
-        library.genres
-            .filter { query.isBlank() || normalizeQuery(it.name).contains(normalizeQuery(query)) }
-            .sortedBy { it.name.lowercase() }
-    }
+    val rows = if (term.isBlank()) source else matches
+    val filteredTracks = rows?.tracks.orEmpty()
+    val filteredAlbums = rows?.albums.orEmpty()
+    val filteredArtists = rows?.artists.orEmpty()
+    val filteredGenres = rows?.genres.orEmpty()
+
+    // A tab switch restores its position; a different query or sort starts at the first result.
+    val trackPosition = key(query, trackSort, favoritesOnly) { rememberLazyListState() }
+    val albumPosition = key(query, albumSort) { rememberLazyListState() }
+    val gridPosition = key(query, albumSort) { rememberLazyGridState() }
+    val artistPosition = key(query) { rememberLazyListState() }
+    val genrePosition = key(query) { rememberLazyListState() }
+    fun selectedTracks() = filteredTracks.filter { it.id in selectedIds }
+    BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
 
     Column(Modifier.fillMaxSize()) {
-        CiaccoTopBar(
-            title = stringResource(R.string.nav_library),
-            actions = {
-                IconButton(onClick = { playlistsOpen = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.QueueMusic,
-                        contentDescription = stringResource(R.string.playlists),
-                    )
-                }
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = stringResource(R.string.action_more),
-                    )
-                }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_add_music_folder)) },
-                        onClick = {
-                            menuOpen = false
-                            access.requestAndScan()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_scan_library)) },
-                        onClick = {
-                            menuOpen = false
-                            scope.launch {
-                                repository.scanLibrary().onFailure {
-                                    repository.notify(it.message ?: "No se pudo escanear")
-                                }
-                            }
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_analyze_library)) },
-                        onClick = {
-                            menuOpen = false
-                            scope.launch {
-                                repository.analyzeLibrary(force = true)
-                                    .onFailure { repository.notify(it.message ?: "Análisis no iniciado") }
-                                    .onSuccess { repository.notify("Análisis DSP en curso") }
-                            }
-                        },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_create_playlist)) },
-                        onClick = {
-                            menuOpen = false
-                            createPlaylist = true
-                        },
-                    )
-                }
-            },
-        )
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            placeholder = { Text("Filtrar biblioteca") },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) {
-                        Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.action_clear))
+        if (selectedIds.isNotEmpty()) {
+            TrackSelectionBar(
+                count = selectedIds.size,
+                onPlay = {
+                    repository.playTracks(selectedTracks().map(Track::id))
+                    selectedIds = emptySet()
+                },
+                onQueue = {
+                    repository.enqueue(selectedTracks().map(Track::id))
+                    selectedIds = emptySet()
+                },
+                onPlaylist = { addSelection = selectedTracks() },
+                onDone = { selectedIds = emptySet() },
+            )
+        } else {
+            CiaccoTopBar(
+                title = stringResource(R.string.nav_library),
+                actions = {
+                    IconButton(onClick = { playlistsOpen = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.QueueMusic,
+                            contentDescription = stringResource(R.string.playlists),
+                        )
                     }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(6.dp),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = {}),
-        )
-
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-            tabs.forEachIndexed { index, label ->
-                val active = tab == index
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .selectable(
-                            selected = active,
-                            role = Role.Tab,
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = stringResource(R.string.action_more),
+                        )
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_add_music_folder)) },
                             onClick = {
-                                tab = index
-                                selectedIds = emptySet()
+                                menuOpen = false
+                                access.requestAndScan()
                             },
                         )
-                        .padding(vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (active) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    SelectionLine(active, 30.dp)
-                }
-            }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_scan_library)) },
+                            onClick = {
+                                menuOpen = false
+                                scope.launch {
+                                    repository.scanLibrary().onFailure {
+                                        repository.notify(it.message ?: "No se pudo escanear")
+                                    }
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_analyze_library)) },
+                            onClick = {
+                                menuOpen = false
+                                scope.launch {
+                                    repository.analyzeLibrary(force = true)
+                                        .onFailure { repository.notify(it.message ?: "Análisis no iniciado") }
+                                        .onSuccess { repository.notify("Análisis DSP en curso") }
+                                }
+                            },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_create_playlist)) },
+                            onClick = {
+                                menuOpen = false
+                                createPlaylist = true
+                            },
+                        )
+                    }
+                },
+            )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        if (selectedIds.isNotEmpty() && tab == 0) {
-            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.select_tracks, selectedIds.size),
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = {
-                        val ids = filteredTracks.map(Track::id).filter { it in selectedIds }
-                        if (ids.isNotEmpty()) repository.playTracks(ids)
-                        selectedIds = emptySet()
-                    }) {
-                        Text("Reproducir")
-                    }
-                    TextButton(onClick = {
-                        repository.enqueue(selectedIds.toList())
-                        selectedIds = emptySet()
-                    }) {
-                        Text("Cola")
-                    }
-                    TextButton(onClick = {
-                        addSelection = filteredTracks.filter { it.id in selectedIds }
-                    }) {
-                        Text(stringResource(R.string.action_list))
-                    }
-                    TextButton(onClick = { selectedIds = emptySet() }) {
-                        Text(stringResource(R.string.action_done))
-                    }
-                }
-            }
+        CiaccoSearchField(query, "Filtrar biblioteca") { query = it }
+        LibraryTabs(tabs, tab) { index ->
+            focus.clearFocus()
+            tab = index
+            selectedIds = emptySet()
+        }
+        if (rows == null) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            return@Column
         }
 
         Box(Modifier.fillMaxSize().arrive(tab)) {
@@ -342,7 +243,16 @@ fun LibraryScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.weight(1f))
-                        if (filteredTracks.isNotEmpty()) {
+                        IconToggleButton(
+                            checked = favoritesOnly,
+                            onCheckedChange = { favoritesOnly = it },
+                        ) {
+                            Icon(
+                                imageVector = if (favoritesOnly) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = stringResource(R.string.action_filter_favorites),
+                            )
+                        }
+                        if (filteredTracks.isNotEmpty() && selectedIds.isEmpty()) {
                             IconButton(onClick = {
                                 repository.playTracks(filteredTracks.map(Track::id))
                             }) {
@@ -378,37 +288,40 @@ fun LibraryScreen(
                                         },
                                     )
                                 }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_filter_favorites)) },
-                                    trailingIcon = {
-                                        if (favoritesOnly) Text("•", color = MaterialTheme.colorScheme.primary)
-                                    },
-                                    onClick = {
-                                        favoritesOnly = !favoritesOnly
-                                        sortOpen = false
-                                    },
-                                )
                             }
                         }
                     }
                     if (filteredTracks.isEmpty()) {
                         EmptyPane(
                             icon = Icons.Outlined.LibraryMusic,
-                            title = if (query.isBlank()) stringResource(R.string.empty_library)
-                            else stringResource(R.string.empty_search),
-                            body = if (query.isNotBlank()) {
-                                "Prueba con otro título o artista."
-                            } else if (access.granted) {
-                                "Escanea la carpeta Música desde el menú de Biblioteca."
-                            } else {
-                                "Concede acceso a audio para ver tus pistas."
+                            title = when {
+                                favoritesOnly -> "Sin favoritas"
+                                query.isNotBlank() -> stringResource(R.string.empty_search)
+                                else -> stringResource(R.string.empty_library)
                             },
-                            actionLabel = if (!access.granted) stringResource(R.string.permission_grant) else null,
-                            onAction = if (!access.granted) access.requestAndScan else null,
+                            body = when {
+                                favoritesOnly -> "Quita el filtro de favoritas para ver las demás pistas."
+                                query.isNotBlank() -> "Prueba con otro título o artista."
+                                access.granted -> "Escanea la carpeta Música para ver tus pistas."
+                                else -> "Concede acceso al audio para ver tus pistas."
+                            },
+                            actionLabel = when {
+                                favoritesOnly -> "Mostrar todas"
+                                query.isNotBlank() -> "Borrar filtro"
+                                access.granted -> stringResource(R.string.action_scan_library)
+                                else -> stringResource(R.string.permission_grant)
+                            },
+                            onAction = {
+                                when {
+                                    favoritesOnly -> favoritesOnly = false
+                                    query.isNotBlank() -> query = ""
+                                    else -> access.requestAndScan()
+                                }
+                            },
                         )
                     } else {
                         LazyColumn(
+                            state = trackPosition,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -418,6 +331,7 @@ fun LibraryScreen(
                                     track = track,
                                     current = player.trackId == track.id,
                                     selected = isSelected,
+                                    selectionMode = selectedIds.isNotEmpty(),
                                     canDelegate = canDelegate,
                                     onPlay = {
                                         if (selectedIds.isNotEmpty()) {
@@ -429,6 +343,7 @@ fun LibraryScreen(
                                         }
                                     },
                                     onLongClick = {
+                                        focus.clearFocus()
                                         selectedIds = if (isSelected) selectedIds - track.id
                                         else selectedIds + track.id
                                     },
@@ -489,7 +404,8 @@ fun LibraryScreen(
                         )
                     } else if (albumsGrid) {
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
+                            columns = GridCells.Adaptive(132.dp),
+                            state = gridPosition,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -501,6 +417,7 @@ fun LibraryScreen(
                         }
                     } else {
                         LazyColumn(
+                            state = albumPosition,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -519,6 +436,7 @@ fun LibraryScreen(
                         )
                     } else {
                         LazyColumn(
+                            state = artistPosition,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -537,6 +455,7 @@ fun LibraryScreen(
                         )
                     } else {
                         LazyColumn(
+                            state = genrePosition,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {

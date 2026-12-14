@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -31,11 +32,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -60,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -68,26 +74,34 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.R
 import io.ciacco.app.core.Album
 import io.ciacco.app.core.CoreRepository
 import io.ciacco.app.core.PlayerSnapshot
+import io.ciacco.app.core.ProgressSnapshot
 import io.ciacco.app.core.Track
 import io.ciacco.app.core.formatDuration
 import io.ciacco.app.sync.SyncForegroundService
@@ -95,6 +109,9 @@ import io.ciacco.app.ui.theme.CoverRadius
 import io.ciacco.app.ui.theme.LocalReducedMotion
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 
 val LocalRepository = staticCompositionLocalOf<CoreRepository> {
@@ -173,18 +190,17 @@ private object ArtworkCache {
 fun rememberArtwork(artworkId: String?, size: Dp): ImageBitmap? {
     val repository = LocalRepository.current
     val px = with(LocalDensity.current) { size.toPx().toInt() }.coerceIn(96, 1200)
-    val state = produceState<ImageBitmap?>(initialValue = null, artworkId, px) {
-        val id = artworkId
-        if (id == null) {
-            value = null
-            return@produceState
-        }
-        value = withContext(Dispatchers.IO) {
-            val path = ArtworkCache.resolve(repository, id) ?: return@withContext null
-            ArtworkCache.load(path, px)
-        }
+    val id = artworkId?.takeIf { it.isNotBlank() } ?: return null
+    // produceState restarts a producer without clearing the old value. On a skip, never label the
+    // previous track's artwork with the next title, even while decoding a slow image.
+    return key(repository, id, px) {
+        produceState<ImageBitmap?>(initialValue = null) {
+            value = withContext(Dispatchers.IO) {
+                val path = ArtworkCache.resolve(repository, id) ?: return@withContext null
+                ArtworkCache.load(path, px)
+            }
+        }.value
     }
-    return state.value
 }
 
 @Composable
@@ -245,23 +261,15 @@ fun CiaccoTopBar(
                 )
             }
         }
-        if (title == null) {
-            Text(
-                text = "Ciacco",
-                style = MaterialTheme.typography.headlineMedium,
-                letterSpacing = (-0.6).sp,
-                modifier = Modifier.padding(start = 4.dp),
-            )
-        } else {
-            Text(
-                text = title,
-            style = if (onBack == null) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
-            modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    if (title == null) Spacer(Modifier.weight(1f))
+        Text(
+            text = title ?: "Ciacco",
+            style = if (onBack == null) MaterialTheme.typography.headlineMedium
+            else MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f).semantics { heading() },
+            letterSpacing = if (onBack == null) (-0.6).sp else 0.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         actions()
     }
 }
@@ -271,6 +279,7 @@ fun SectionHeader(
     title: String,
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
+    actionIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     onAction: (() -> Unit)? = null,
 ) {
     Row(
@@ -280,14 +289,20 @@ fun SectionHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics { heading() },
             text = title,
             style = MaterialTheme.typography.titleLarge,
             letterSpacing = (-0.3).sp,
         )
         if (actionLabel != null && onAction != null) {
-            TextButton(onClick = onAction) {
-                Text(actionLabel, style = MaterialTheme.typography.labelLarge)
+            if (actionIcon != null) {
+                IconButton(onClick = onAction) {
+                    Icon(actionIcon, contentDescription = actionLabel, tint = MaterialTheme.colorScheme.primary)
+                }
+            } else {
+                TextButton(onClick = onAction) {
+                    Text(actionLabel, style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }
@@ -301,34 +316,41 @@ fun EmptyPane(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 28.dp, vertical = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(36.dp),
-        )
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = body,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        if (actionLabel != null && onAction != null) {
-            Spacer(Modifier.height(18.dp))
-            Button(onClick = onAction, shape = MaterialTheme.shapes.small) { Text(actionLabel) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = constraints.hasBoundedHeight && maxHeight < 260.dp
+        // Also used inside lazy lists, whose children have no maximum height.
+        val scroll = if (constraints.hasBoundedHeight) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(scroll)
+                .padding(horizontal = 28.dp, vertical = if (compact) 12.dp else 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(36.dp),
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = title,
+                modifier = Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            if (actionLabel != null && onAction != null) {
+                Spacer(Modifier.height(18.dp))
+                Button(onClick = onAction, shape = MaterialTheme.shapes.small) { Text(actionLabel) }
+            }
         }
     }
 }
@@ -342,6 +364,7 @@ fun TrackRow(
     current: Boolean,
     canDelegate: Boolean,
     selected: Boolean = false,
+    selectionMode: Boolean = false,
     onPlay: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
@@ -363,24 +386,43 @@ fun TrackRow(
             .clip(RoundedCornerShape(8.dp))
             .background(background)
             .combinedClickable(
-                onClickLabel = stringResource(R.string.action_play),
-                onLongClickLabel = stringResource(R.string.action_select),
+                role = if (selectionMode) Role.Checkbox else Role.Button,
+                onClickLabel = when {
+                    !selectionMode -> stringResource(R.string.action_play)
+                    selected -> "Quitar de la selección"
+                    else -> stringResource(R.string.action_select)
+                },
+                onLongClickLabel = if (onLongClick != null) stringResource(R.string.action_select) else null,
                 onLongClick = onLongClick,
                 onClick = onPlay,
             )
             .semantics {
-                if (current) stateDescription = "En reproducción"
+                if (current) stateDescription = "Pista actual"
+                if (selectionMode) toggleableState = ToggleableState(selected)
             }
             .padding(horizontal = 8.dp, vertical = 7.dp)
             .heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(
-            artworkId = track.artworkId,
-            contentDescription = null,
-            size = 52.dp,
-            corner = 6.dp,
-        )
+        Box {
+            Artwork(
+                artworkId = track.artworkId,
+                contentDescription = null,
+                size = 52.dp,
+                corner = 8.dp,
+            )
+            if (selected || current) {
+                Icon(
+                    imageVector = if (selected) Icons.Rounded.Check else Icons.Rounded.Equalizer,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .size(24.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        .padding(4.dp),
+                )
+            }
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -417,7 +459,7 @@ fun TrackRow(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Box {
+        if (!selectionMode) Box {
             IconButton(onClick = { menuOpen = true }) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
@@ -625,27 +667,29 @@ fun MiniPlayerBar(
     onToggle: () -> Unit,
     onNext: () -> Unit,
 ) {
-    val artworkId = player.artworkId
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column {
-            MiniProgress(player)
+    val colors = MaterialTheme.colorScheme
+    val tint = remember(colors.primary) {
+        Brush.horizontalGradient(listOf(colors.primary.copy(alpha = 0.075f), colors.primary.copy(alpha = 0f)))
+    }
+    Surface(color = colors.surfaceContainer) {
+        Column(Modifier.background(tint)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 64.dp)
                     .combinedClickable(
+                        role = Role.Button,
                         onClickLabel = stringResource(R.string.now_playing),
-                        onLongClick = null,
                         onClick = onOpen,
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Artwork(
-                    artworkId = artworkId,
+                    artworkId = player.artworkId,
                     contentDescription = null,
                     size = 48.dp,
-                    corner = 6.dp,
+                    corner = 9.dp,
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f).arrive(player.trackId)) {
@@ -680,6 +724,7 @@ fun MiniPlayerBar(
                     )
                 }
             }
+            MiniProgress(player)
         }
     }
 }
@@ -725,7 +770,10 @@ fun AlbumGridCard(album: Album, onClick: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = album.artistLine.ifBlank { album.year.toString() },
+            text = album.artistLine.ifBlank {
+                if (album.year > 0) album.year.toString()
+                else pluralStringResource(R.plurals.track_count_plural, album.trackCount, album.trackCount)
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -815,12 +863,30 @@ internal fun SelectionLine(active: Boolean, width: Dp) {
 
 @Composable
 private fun MiniProgress(player: PlayerSnapshot) {
-    val progress = LocalRepository.current.progress.collectAsStateWithLifecycle()
+    val repository = LocalRepository.current
+    val sampled = key(repository, player.trackId, player.playing) {
+        val updates = remember { dockProgress(player.trackId, player.playing, repository::readProgress) }
+        updates.collectAsStateWithLifecycle(initialValue = player.progress, minActiveState = Lifecycle.State.RESUMED)
+    }
     val ink = MaterialTheme.colorScheme.primary
     Canvas(Modifier.fillMaxWidth().height(2.dp).background(MaterialTheme.colorScheme.outlineVariant)) {
-        val p = progress.value
-        val fraction = if (p.trackId == player.trackId && p.durationMs > 0)
-            (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f) else player.progress
+        val fraction = if (player.playing) sampled.value else player.progress
         drawRect(ink, size = size.copy(width = size.width * fraction))
+    }
+}
+
+/** Cold by design: each foreground collection starts with a fresh sample, never a timer estimate. */
+internal fun dockProgress(
+    trackId: Long?,
+    playing: Boolean,
+    sample: suspend () -> ProgressSnapshot?,
+): Flow<Float> = flow {
+    if (!playing || trackId == null) return@flow
+    while (true) {
+        val live = sample()
+        if (live?.trackId == trackId && live.durationMs > 0L) {
+            emit((live.positionMs.toFloat() / live.durationMs).coerceIn(0f, 1f))
+        }
+        delay(1_000L)
     }
 }

@@ -1,14 +1,18 @@
 package io.ciacco.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,7 +22,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GridView
@@ -44,12 +50,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.ciacco.app.R
 import io.ciacco.app.core.CoreRepository
+import io.ciacco.app.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.launch
 
 private data class OnboardingPage(
@@ -91,6 +100,14 @@ fun OnboardingScreen(repository: CoreRepository, onDone: () -> Unit) {
     )
     val pagerState = rememberPagerState(pageCount = { pages.size })
     val scope = rememberCoroutineScope()
+    val reduced = LocalReducedMotion.current
+    fun goTo(page: Int) {
+        if (page !in pages.indices || pagerState.isScrollInProgress) return
+        scope.launch {
+            if (reduced) pagerState.scrollToPage(page) else pagerState.animateScrollToPage(page)
+        }
+    }
+    BackHandler(enabled = pagerState.currentPage > 0) { goTo(pagerState.currentPage - 1) }
     val settings by repository.settings.collectAsStateWithLifecycle()
     val installedPlugins by repository.plugins.collectAsStateWithLifecycle()
     val marketplace by repository.marketplace.collectAsStateWithLifecycle()
@@ -113,7 +130,8 @@ fun OnboardingScreen(repository: CoreRepository, onDone: () -> Unit) {
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 8.dp),
@@ -135,47 +153,53 @@ fun OnboardingScreen(repository: CoreRepository, onDone: () -> Unit) {
         ) { page ->
             val item = pages[page]
             if (!item.isPluginsPage) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 28.dp).arrive(page),
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        text = item.index,
-                        style = MaterialTheme.typography.labelMedium,
-                        letterSpacing = 0.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Box(
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    Column(
                         modifier = Modifier
-                            .size(96.dp)
-                            .background(
-                                MaterialTheme.colorScheme.surfaceContainerHigh,
-                                RoundedCornerShape(18.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .heightIn(min = maxHeight)
+                            .padding(horizontal = 28.dp, vertical = 12.dp)
+                            .arrive(page),
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(46.dp),
+                        Text(
+                            text = item.index,
+                            style = MaterialTheme.typography.labelMedium,
+                            letterSpacing = 0.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(96.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    RoundedCornerShape(18.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(46.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(30.dp))
+                        Text(
+                            text = stringResource(item.title),
+                            modifier = Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.displaySmall,
+                            letterSpacing = (-0.6).sp,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = stringResource(item.body),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Spacer(Modifier.height(30.dp))
-                    Text(
-                        text = stringResource(item.title),
-                        style = MaterialTheme.typography.displaySmall,
-                        letterSpacing = (-0.6).sp,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = stringResource(item.body),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             } else {
                 Column(
@@ -393,9 +417,7 @@ fun OnboardingScreen(repository: CoreRepository, onDone: () -> Unit) {
                     if (last) {
                         onDone()
                     } else {
-                        scope.launch {
-                            pagerState.animateScrollToPage(pagerState.currentPage + 1)
-                        }
+                        goTo(pagerState.currentPage + 1)
                     }
                 },
                 shape = RoundedCornerShape(6.dp),
