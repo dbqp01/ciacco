@@ -25,6 +25,10 @@ Item {
 
     readonly property bool useBlur: blurEnabled && Theme.glassBlur && backdropSource !== null
                                     && visible && width > 1 && height > 1
+                                    && GraphicsInfo.api !== GraphicsInfo.Software
+                                    && GraphicsInfo.api !== GraphicsInfo.Unknown
+    readonly property bool followBackdrop: useBlur && !!root.Window.window
+                                           && root.Window.window.visible && root.Window.window.active
 
     Item {
         id: clipHost
@@ -35,9 +39,9 @@ Item {
             id: backdropCapture
             anchors.fill: parent
             visible: root.useBlur
-            // A live capture re-rendered and re-blurred the whole window on every
-            // frame. 30 Hz keeps the glass current at a fraction of the cost.
-            live: false
+            // Only the backdrop is a source, never this panel. Qt invalidates the
+            // texture when that subtree changes; no idle frame clock is needed.
+            live: root.followBackdrop
             sourceItem: root.useBlur ? root.backdropSource : null
             sourceRect: Qt.rect(root.backdropX, root.backdropY, root.width, root.height)
             textureSize: Qt.size(Math.max(1, Math.round(root.width * 0.45)),
@@ -68,15 +72,9 @@ Item {
         }
     }
 
-    Timer {
-        interval: 33
-        repeat: true
-        running: root.useBlur && !!Window.window && Window.window.active && Window.window.visible
-        onTriggered: backdropCapture.scheduleUpdate()
-    }
-
-    onUseBlurChanged: if (useBlur) backdropCapture.scheduleUpdate()
-    Component.onCompleted: if (root.useBlur) backdropCapture.scheduleUpdate()
+    // Keep the last frame when inactive. A newly created inactive panel
+    // needs one initial capture, including after returning from lite mode.
+    onUseBlurChanged: if (useBlur && !followBackdrop) backdropCapture.scheduleUpdate()
 
     Rectangle {
         anchors.fill: parent
