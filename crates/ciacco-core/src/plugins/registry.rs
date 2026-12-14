@@ -17,8 +17,8 @@ use zip::ZipArchive;
 
 use crate::contracts::{CoreError, CoreResult};
 
-use super::manifest::{PluginCapability, PluginManifest, PluginRuntimeKind};
-use super::{load_manifest, run_plugin_async};
+use super::manifest::{PluginCapability, PluginRuntimeKind};
+use super::run_plugin_async;
 
 const MAX_REGISTRY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -186,14 +186,9 @@ fn parse_registry_bytes(bytes: &[u8]) -> CoreResult<Vec<RegistryEntry>> {
     })
 }
 
-/// Downloads a plugin `.zip` package, checks `expected_sha256` (if provided),
-/// safely extracts without zip-slip or symlinks, validates `manifest.json`, and
-/// installs atomically into `<plugins_dir>/<id>/`.
-pub fn install_from_url(
-    url: &str,
-    expected_sha256: Option<&str>,
-    plugins_dir: &Path,
-) -> CoreResult<PluginManifest> {
+/// Download and verify the archive, but leave publication and the activation
+/// decision to PluginManager, just as for local packages.
+pub(crate) fn download_package(url: &str, expected_sha256: Option<&str>) -> CoreResult<Vec<u8>> {
     validate_http_url(url)?;
     let url_owned = url.to_string();
     let bytes = run_plugin_async(async move {
@@ -223,10 +218,14 @@ pub fn install_from_url(
         }
     }
 
-    install_zip_bytes(&bytes, plugins_dir)
+    Ok(bytes)
 }
 
-pub(crate) fn install_zip_bytes(bytes: &[u8], plugins_dir: &Path) -> CoreResult<PluginManifest> {
+pub(crate) fn with_zip_root<T>(
+    bytes: &[u8],
+    plugins_dir: &Path,
+    publish: impl FnOnce(&Path) -> CoreResult<T>,
+) -> CoreResult<T> {
     fs::create_dir_all(plugins_dir)?;
     let seq = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
     let staging = plugins_dir.join(format!(".zip-staging-{}-{seq}", std::process::id()));
@@ -235,29 +234,9 @@ pub(crate) fn install_zip_bytes(bytes: &[u8], plugins_dir: &Path) -> CoreResult<
     }
     fs::create_dir_all(&staging)?;
 
-    let res = (|| -> CoreResult<PluginManifest> {
+    let res = (|| {
         extract_zip_safely(bytes, &staging)?;
-        let root = locate_manifest_root(&staging)?;
-        let manifest = load_manifest(&root)?;
-        let dest = plugins_dir.join(&manifest.id);
-        let backup = plugins_dir.join(format!(".zip-backup-{}-{seq}", std::process::id()));
-        if backup.exists() {
-            let _ = fs::remove_dir_all(&backup);
-        }
-        let had_dest = dest.exists();
-        if had_dest {
-            fs::rename(&dest, &backup)?;
-        }
-        if let Err(err) = fs::rename(&root, &dest) {
-            if had_dest && backup.exists() {
-                let _ = fs::rename(&backup, &dest);
-            }
-            return Err(err.into());
-        }
-        if backup.exists() {
-            let _ = fs::remove_dir_all(&backup);
-        }
-        Ok(manifest)
+        publish(&locate_manifest_root(&staging)?)
     })();
 
     let _ = fs::remove_dir_all(&staging);

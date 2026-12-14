@@ -655,7 +655,8 @@ fn http_plugin_adapter_against_mock_json_server() {
 
 #[test]
 fn marketplace_registry_etag_cache_and_sha256_verification() {
-    let manifest = sample_js_manifest("zip-plugin", vec![], false);
+    let mut manifest = sample_js_manifest("zip-plugin", vec![], false);
+    manifest.session_only = true;
     let zip_bytes = Arc::new(build_plugin_zip(
         &manifest,
         r#"globalThis.plugin = { search() { return { items: [] }; } };"#,
@@ -726,6 +727,15 @@ fn marketplace_registry_etag_cache_and_sha256_verification() {
         .install_from_url(&first[0].download_url, Some(&first[0].sha256))
         .expect("install verified zip");
     assert_eq!(installed.manifest.id, "zip-plugin");
+    // Trust the extracted manifest, not the registry summary (no session flag).
+    assert!(!installed.enabled);
+    assert!(installed.manifest.session_only);
+    env.plugins.uninstall("zip-plugin").unwrap();
+    let direct = env
+        .plugins
+        .install_from_url(&first[0].download_url, None)
+        .unwrap();
+    assert!(!direct.enabled);
     assert_eq!(env.plugins.list_plugins().unwrap().len(), 1);
 
     // A crash leftover (or live install staging dir) carries a full manifest but
@@ -1336,6 +1346,7 @@ fn session_only_provider_keeps_local_and_durable_rows_but_never_saves_remote_con
         Arc::clone(&env.settings),
     ));
     plugins.install_from_dir(&src).unwrap();
+    plugins.set_enabled("temporary-fixture", true).unwrap();
     assert!(plugins
         .search("temporary-fixture", "fixture", "track", 1)
         .unwrap()
@@ -1528,6 +1539,7 @@ fn session_only_js_errors_use_exact_host_notices_without_formatting_exceptions()
         "#,
     );
     env.plugins.install_from_dir(&src).unwrap();
+    env.plugins.set_enabled(&manifest.id, true).unwrap();
     for (query, expected) in [
         ("rate", "La fuente recibió demasiadas solicitudes. Espera un momento antes de volver a intentar."),
         ("outage", "La fuente no está disponible temporalmente. Inténtalo más tarde."),
@@ -1577,6 +1589,7 @@ fn session_only_js_errors_use_exact_host_notices_without_formatting_exceptions()
     manifest.id = "closed-session-loader".into();
     write_test_plugin(&loader, &manifest, r#"throw new Error("not_available");"#);
     env.plugins.install_from_dir(&loader).unwrap();
+    env.plugins.set_enabled(&manifest.id, true).unwrap();
     assert!(matches!(
         env.plugins.search(&manifest.id, "fixture", "track", 1),
         Err(CoreError::Internal(message)) if message == "No se pudo completar la operación en esta fuente."
@@ -1620,6 +1633,7 @@ fn bundled_plugins_install_without_network_and_keep_state() {
         .install_bundled("internet-radio")
         .expect("install radio");
     assert_eq!(radio.manifest.id, "internet-radio");
+    assert!(radio.enabled && radio.matches_bundled);
     assert!(
         env.plugins
             .install_bundled("audius")
@@ -1628,6 +1642,27 @@ fn bundled_plugins_install_without_network_and_keep_state() {
             .session_only
     );
     assert!(env.plugins.session_only_sources().contains("audius"));
+    let pending = env.plugins.get_plugin("audius").unwrap();
+    assert!(!pending.enabled && pending.matches_bundled);
+    env.plugins.set_enabled("audius", true).unwrap();
+    assert!(env.plugins.install_bundled("audius").unwrap().enabled);
+    let replacement = env.root.join("replacement.zip");
+    fs::write(
+        &replacement,
+        build_plugin_zip(&pending.manifest, "globalThis.plugin = {};"),
+    )
+    .unwrap();
+    let replaced = env.plugins.install_from_path(&replacement).unwrap();
+    assert!(!replaced.enabled && !replaced.matches_bundled);
+    assert!(
+        !env.plugins
+            .list_plugins()
+            .unwrap()
+            .iter()
+            .find(|p| p.manifest.id == "audius")
+            .unwrap()
+            .matches_bundled
+    );
     assert!(env.plugins.install_bundled("missing").is_err());
 
     env.plugins
@@ -1664,4 +1699,63 @@ fn bundled_plugins_install_without_network_and_keep_state() {
     assert_eq!(local.manifest.id, "local-zip");
     env.plugins.uninstall("internet-radio").expect("uninstall");
     assert!(env.plugins.get_plugin("internet-radio").is_err());
+}
+
+#[test]
+fn session_activation_requires_review_and_survives_only_an_unchanged_reinstall() {
+    let env = TestEnv::new("session_review");
+    let src = env.root.join("review_fixture");
+    let mut manifest = sample_js_manifest("review-fixture", vec![], false);
+    manifest.capabilities = vec![PluginCapability::Search];
+    let id = &manifest.id;
+    let script = "globalThis.plugin = { search() { return { items: [] }; } };";
+    write_test_plugin(&src, &manifest, script);
+    assert!(env.plugins.install_from_dir(&src).unwrap().enabled);
+
+    // An enabled ordinary provider is not consent to a new session provider.
+    manifest.session_only = true;
+    write_test_plugin(&src, &manifest, script);
+    assert!(!env.plugins.install_from_dir(&src).unwrap().enabled);
+    assert!(
+        !env.plugins
+            .set_config(id, json!({"baseUrl":"fixture"}), None)
+            .unwrap()
+            .enabled
+    );
+    assert!(matches!(
+        env.plugins.search(id, "", "track", 1),
+        Err(CoreError::Conflict(_))
+    ));
+    let accepted = env.plugins.set_enabled(id, true).unwrap();
+    assert!(accepted.enabled);
+    assert_eq!(accepted.config["baseUrl"], "fixture");
+    assert!(env
+        .plugins
+        .search(id, "", "track", 1)
+        .unwrap()
+        .items
+        .is_empty());
+    let reboot = PluginManager::new(
+        env.paths.plugins_dir(),
+        env.paths.plugin_registry_cache_dir(),
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+    );
+    assert!(reboot.get_plugin(id).unwrap().enabled);
+    assert!(reboot.install_from_dir(&src).unwrap().enabled);
+    manifest.allowed_domains = vec!["example.invalid".into()];
+    write_test_plugin(&src, &manifest, script);
+    let changed = reboot.install_from_dir(&src).unwrap();
+    assert!(!changed.enabled);
+    assert_eq!(changed.config["baseUrl"], "fixture");
+
+    // A package on disk with no DB row is not an opt-in either.
+    env.db.delete_plugin_state(id).unwrap();
+    assert!(!reboot.get_plugin(id).unwrap().enabled);
+    assert!(!reboot.list_plugins().unwrap()[0].enabled);
+    assert!(matches!(
+        reboot.search(id, "", "track", 1),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(!reboot.set_config(id, json!({}), None).unwrap().enabled);
 }

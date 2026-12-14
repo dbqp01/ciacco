@@ -141,6 +141,9 @@ pub struct ResolvedStream {
 #[serde(rename_all = "camelCase")]
 pub struct PluginInfo {
     pub manifest: PluginManifest,
+    /// Whether both the manifest and the runnable source match this build.
+    #[serde(default)]
+    pub matches_bundled: bool,
     pub enabled: bool,
     pub config: Map<String, Value>,
     pub installed_at: i64,
@@ -181,6 +184,8 @@ pub struct PluginManager {
     // Sticky for this process. Uninstalling or replacing a provider does not
     // turn already loaded session-only rows into persistable content.
     session_only: Mutex<HashSet<String>>,
+    // Serialize publication and preference changes, never downloads or provider calls.
+    publication: Mutex<()>,
 }
 
 impl PluginManager {
@@ -196,6 +201,7 @@ impl PluginManager {
             db,
             settings,
             session_only: Mutex::new(HashSet::new()),
+            publication: Mutex::new(()),
         };
         manager.remember_installed_session_only();
         manager
@@ -274,12 +280,17 @@ impl PluginManager {
             let Ok(mut manifest) = load_manifest(&path) else {
                 continue;
             };
+            if path.file_name() != Some(std::ffi::OsStr::new(&manifest.id)) {
+                continue;
+            }
+            let matches_bundled = bundled::matches_install(&path, &manifest);
             manifest.session_only = self.effective_session_only(&manifest);
             let state = states.get(&manifest.id);
-            let enabled = state.map(|s| s.enabled).unwrap_or(true);
+            let enabled = state.map(|s| s.enabled).unwrap_or(!manifest.session_only);
             let config_raw = state.map(|s| s.config_json.as_str()).unwrap_or("{}");
             let installed_at = state.as_ref().map(|s| s.installed_at).unwrap_or(0);
             out.push(PluginInfo {
+                matches_bundled,
                 config: redact_config(&manifest, config_raw),
                 manifest,
                 enabled,
@@ -299,18 +310,26 @@ impl PluginManager {
             )));
         }
         let mut manifest = load_manifest(&dir)?;
+        if manifest.id != plugin_id {
+            return Err(CoreError::Conflict("Installed plugin ID mismatch".into()));
+        }
+        let matches_bundled = bundled::matches_install(&dir, &manifest);
         manifest.session_only = self.effective_session_only(&manifest);
         let state = self
             .db
             .get_plugin_state(&manifest.id)
             .map_err(CoreError::from)?;
-        let enabled = state.as_ref().map(|s| s.enabled).unwrap_or(true);
+        let enabled = state
+            .as_ref()
+            .map(|s| s.enabled)
+            .unwrap_or(!manifest.session_only);
         let config_raw = state
             .as_ref()
             .map(|s| s.config_json.as_str())
             .unwrap_or("{}");
         let installed_at = state.as_ref().map(|s| s.installed_at).unwrap_or(0);
         Ok(PluginInfo {
+            matches_bundled,
             config: redact_config(&manifest, config_raw),
             manifest,
             enabled,
@@ -320,10 +339,15 @@ impl PluginManager {
 
     pub fn install_from_dir(&self, source_dir: &Path) -> CoreResult<PluginInfo> {
         fs::create_dir_all(&self.plugins_dir)?;
-        let manifest = load_manifest(source_dir)?;
-        let dest = self.plugins_dir.join(&manifest.id);
-        copy_dir_atomic(source_dir, &dest, &self.plugins_dir, &manifest.id)?;
-        self.finish_install(&manifest)
+        load_manifest(source_dir)?;
+        let seq = COPY_STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let staging = self
+            .plugins_dir
+            .join(format!(".staging-{}-{seq}", std::process::id()));
+        fs::create_dir(&staging)?;
+        let result = copy_dir_recursive(source_dir, &staging).and_then(|_| self.publish(&staging));
+        let _ = fs::remove_dir_all(staging);
+        result
     }
 
     pub fn install_from_url(
@@ -331,25 +355,55 @@ impl PluginManager {
         url: &str,
         expected_sha256: Option<&str>,
     ) -> CoreResult<PluginInfo> {
-        let manifest = registry::install_from_url(url, expected_sha256, &self.plugins_dir)?;
-        self.finish_install(&manifest)
+        let bytes = registry::download_package(url, expected_sha256)?;
+        self.install_zip(&bytes)
     }
 
-    fn finish_install(&self, manifest: &PluginManifest) -> CoreResult<PluginInfo> {
-        self.remember_session_only(manifest);
-        let existing = self
-            .db
-            .get_plugin_state(&manifest.id)
-            .map_err(CoreError::from)?;
-        let enabled = existing.as_ref().map(|s| s.enabled).unwrap_or(true);
-        let config_json = existing
+    fn install_zip(&self, bytes: &[u8]) -> CoreResult<PluginInfo> {
+        registry::with_zip_root(bytes, &self.plugins_dir, |root| self.publish(root))
+    }
+
+    /// A new session source must be reviewed after installation, irrespective
+    /// of channel. Only an unchanged reinstall inherits an earlier opt-in.
+    fn publish(&self, staging: &Path) -> CoreResult<PluginInfo> {
+        let manifest = &load_manifest(staging)?;
+        let _guard = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+        let id = &manifest.id;
+        let dest = self.plugins_dir.join(id);
+        let existing = self.db.get_plugin_state(id).map_err(CoreError::from)?;
+        // Do not taint a working provider if publishing the new package fails.
+        let session_only = manifest.session_only
+            || self
+                .session_only
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(id);
+        let reviewed = !session_only
+            || (existing.as_ref().is_some_and(|row| row.enabled)
+                && load_manifest(&dest).is_ok_and(|previous| previous == *manifest)
+                && (manifest.runtime != PluginRuntimeKind::Js
+                    || same_entry(&dest.join(&manifest.entry), &staging.join(&manifest.entry))));
+        let enabled = reviewed && existing.as_ref().is_none_or(|row| row.enabled);
+        let config = existing
             .as_ref()
-            .map(|s| s.config_json.as_str())
-            .unwrap_or("{}");
+            .map_or("{}", |row| row.config_json.as_str());
+
+        // Record an inactive replacement before publication, not afterwards.
+        // A failed swap restores the old preference and keeps the old package.
         self.db
-            .upsert_plugin_state(&manifest.id, enabled, config_json)
+            .upsert_plugin_state(id, enabled, config)
             .map_err(CoreError::from)?;
-        self.get_plugin(&manifest.id)
+        if let Err(err) = publish_dir(staging, &dest, &self.plugins_dir, id) {
+            if let Some(previous) = existing {
+                self.db
+                    .upsert_plugin_state(id, previous.enabled, &previous.config_json)
+                    .map_err(CoreError::from)?;
+            } else {
+                self.db.delete_plugin_state(id).map_err(CoreError::from)?;
+            }
+            return Err(err);
+        }
+        self.get_plugin(id)
     }
 
     pub fn bundled_catalog(&self) -> CoreResult<Vec<PluginManifest>> {
@@ -379,7 +433,7 @@ impl PluginManager {
             }
             Ok(())
         })()
-        .and_then(|_| self.install_from_dir(&staging));
+        .and_then(|_| self.publish(&staging));
         let _ = fs::remove_dir_all(&staging);
         result
     }
@@ -400,11 +454,11 @@ impl PluginManager {
             ));
         }
         let bytes = fs::read(path)?;
-        let manifest = registry::install_zip_bytes(&bytes, &self.plugins_dir)?;
-        self.finish_install(&manifest)
+        self.install_zip(&bytes)
     }
 
     pub fn uninstall(&self, plugin_id: &str) -> CoreResult<()> {
+        let _guard = self.publication.lock().unwrap_or_else(|p| p.into_inner());
         validate_plugin_id(plugin_id)?;
         let dir = self.plugins_dir.join(plugin_id);
         if dir.exists() {
@@ -417,6 +471,7 @@ impl PluginManager {
     }
 
     pub fn set_enabled(&self, plugin_id: &str, enabled: bool) -> CoreResult<PluginInfo> {
+        let _guard = self.publication.lock().unwrap_or_else(|p| p.into_inner());
         let info = self.get_plugin(plugin_id)?;
         let existing = self
             .db
@@ -438,6 +493,7 @@ impl PluginManager {
         config: Value,
         enabled: Option<bool>,
     ) -> CoreResult<PluginInfo> {
+        let _guard = self.publication.lock().unwrap_or_else(|p| p.into_inner());
         if !config.is_object() {
             return Err(CoreError::InvalidArgument(
                 "Plugin config must be a JSON object".into(),
@@ -448,8 +504,7 @@ impl PluginManager {
             .db
             .get_plugin_state(&info.manifest.id)
             .map_err(CoreError::from)?;
-        let next_enabled =
-            enabled.unwrap_or_else(|| existing.as_ref().map(|s| s.enabled).unwrap_or(true));
+        let next_enabled = enabled.unwrap_or(info.enabled);
         let mut merged: Map<String, Value> = existing
             .as_ref()
             .and_then(|s| serde_json::from_str(&s.config_json).ok())
@@ -551,7 +606,10 @@ impl PluginManager {
             .db
             .get_plugin_state(plugin_id)
             .map_err(CoreError::from)?;
-        if state.as_ref().is_some_and(|row| !row.enabled) {
+        if !state
+            .as_ref()
+            .map_or(!manifest.session_only, |row| row.enabled)
+        {
             return Err(CoreError::Conflict(format!(
                 "Plugin '{plugin_id}' is disabled"
             )));
@@ -626,13 +684,27 @@ pub(crate) fn load_manifest(dir: &Path) -> CoreResult<PluginManifest> {
     Ok(manifest)
 }
 
-fn copy_dir_atomic(src: &Path, dest: &Path, plugins_dir: &Path, id: &str) -> CoreResult<()> {
-    let seq = COPY_STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let staging = plugins_dir.join(format!(".staging-{id}-{}-{seq}", std::process::id()));
-    if staging.exists() {
-        let _ = fs::remove_dir_all(&staging);
+fn same_entry(old: &Path, new: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(mut a), Ok(mut b)) = (fs::File::open(old), fs::File::open(new)) else {
+        return false;
+    };
+    let (mut left, mut right) = ([0; 8192], [0; 8192]);
+    loop {
+        let Ok(n) = a.read(&mut left) else {
+            return false;
+        };
+        if n == 0 {
+            return matches!(b.read(&mut right), Ok(0));
+        }
+        if b.read_exact(&mut right[..n]).is_err() || left[..n] != right[..n] {
+            return false;
+        }
     }
-    copy_dir_recursive(src, &staging)?;
+}
+
+fn publish_dir(staging: &Path, dest: &Path, plugins_dir: &Path, id: &str) -> CoreResult<()> {
+    let seq = COPY_STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
     let backup = plugins_dir.join(format!(".backup-{id}-{}-{seq}", std::process::id()));
     if backup.exists() {
         let _ = fs::remove_dir_all(&backup);
@@ -641,11 +713,10 @@ fn copy_dir_atomic(src: &Path, dest: &Path, plugins_dir: &Path, id: &str) -> Cor
     if had_dest {
         fs::rename(dest, &backup)?;
     }
-    if let Err(err) = fs::rename(&staging, dest) {
+    if let Err(err) = fs::rename(staging, dest) {
         if had_dest && backup.exists() {
             let _ = fs::rename(&backup, dest);
         }
-        let _ = fs::remove_dir_all(&staging);
         return Err(err.into());
     }
     if backup.exists() {

@@ -100,7 +100,10 @@ class AudiusTest(unittest.TestCase):
         manifest["allowedDomains"] = []
         (plugin / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         (plugin / "index.js").write_text(fixture_source(), encoding="utf-8")
-        cls.run_cli("install", str(plugin))
+        installed = cls.run_cli("install", str(plugin))
+        if installed["enabled"]:
+            raise AssertionError("Session-only source activated without review")
+        cls.run_cli("accept-session", "audius")
 
     @classmethod
     def run_cli(cls, *args, error=None, profile=None):
@@ -218,6 +221,7 @@ globalThis.plugin = {
 };
 """, encoding="utf-8")
         self.run_cli("install", str(sample), profile=profile)
+        self.run_cli("accept-session", "audius", profile=profile)
         for query in ("string", "object", "suffix", "space", "other"):
             with self.subTest(query=query):
                 self.run_cli("search", "audius", query, "--page", "0", error=GENERIC, profile=profile)

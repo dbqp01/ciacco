@@ -329,6 +329,8 @@ enum PluginCommand {
         #[arg(long)]
         sha256: Option<String>,
     },
+    /// Aceptar y activar una fuente externa tras revisar su manifiesto con --json plugin list
+    AcceptSession { id: String },
     /// Desinstalar un plugin por id
     Uninstall { id: String },
     /// Buscar catálogo usando un plugin instalado
@@ -1547,6 +1549,17 @@ fn plugin(agent: &Agent, command: PluginCommand, json: bool) -> Result<(), CliEr
             );
             Ok(())
         }
+        PluginCommand::AcceptSession { id } => {
+            let info = agent.post(
+                &format!("/v1/plugins/{}/config", api::encode(&id)),
+                json!({ "enabled": true }),
+            )?;
+            if json {
+                return print_json(&info);
+            }
+            println!("Fuente activada: {id}");
+            Ok(())
+        }
         PluginCommand::Uninstall { id } => {
             let res = agent.post(
                 &format!("/v1/plugins/{}/uninstall", api::encode(&id)),
@@ -1652,6 +1665,14 @@ fn headless_plugin(core: &CiaccoCore, command: PluginCommand, json: bool) -> Res
                 "Plugin instalado: {} ({})",
                 info.manifest.id, info.manifest.version
             );
+            Ok(())
+        }
+        PluginCommand::AcceptSession { id } => {
+            let info = to_json(&core.plugins.set_enabled(&id, true).map_err(cli_err)?)?;
+            if json {
+                return print_json(&info);
+            }
+            println!("Fuente activada: {id}");
             Ok(())
         }
         PluginCommand::Uninstall { id } => {
