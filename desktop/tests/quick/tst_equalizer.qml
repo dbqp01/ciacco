@@ -230,6 +230,69 @@ FolderCase {
         verify(!live.enabled)
     }
 
+    function test_advanced_focus() {
+        const next = clone(live)
+        next.parametricBands[0].frequency = 850.375
+        next.parametricBands[0].gainDb = 2.125
+        next.parametricBands[0].q = 1.125
+        next.multiband.lowCrossoverHz = 225.5
+        verify(win.store.saveEqualizer(next))
+        const before = eqState
+        changes.clear()
+        for (const name of ["eqLowFrequency", "eqHighFrequency", "eqThreshold-mid", "eqRatio-mid",
+                            "eqMakeup-low", "eqParamFrequency-0", "eqParamGain-0", "eqParamQ-0"]) {
+            const field = reveal(name)
+            field.forceActiveFocus(Qt.TabFocusReason)
+            verify(field.activeFocus)
+            keyClick(Qt.Key_Tab)
+        }
+        tryVerify(() => itemNamed("eqDrawer").item.draftEq === null)
+        compare(changes.count, 0)
+        compare(eqState, before)
+    }
+
+    function test_advanced_input_data() {
+        return [
+            {tag: "enter", field: "eqParamFrequency-0", input: "960", key: Qt.Key_Return},
+            {tag: "tab", field: "eqLowFrequency", input: "345,5", key: Qt.Key_Tab},
+            {tag: "escape", field: "eqLowFrequency", input: "345", key: Qt.Key_Escape},
+            {tag: "invalid", field: "eqParamFrequency-0", input: "45x", key: Qt.Key_Return},
+            {tag: "out-of-range", field: "eqLowFrequency", input: "99999", key: Qt.Key_Tab},
+            {tag: "same-field", field: "eqLowFrequency", input: "345", key: Qt.Key_Tab},
+            {tag: "same-field-parametric", field: "eqParamFrequency-0", input: "900", key: Qt.Key_Tab},
+            {tag: "new-profile-parametric", field: "eqParamFrequency-0", input: "900", key: Qt.Key_Return},
+            {tag: "new-profile", field: "eqLowFrequency", input: "345", key: Qt.Key_Return}
+        ]
+    }
+
+    function test_advanced_input(data) {
+        const editor = reveal(data.field)
+        editor.forceActiveFocus(Qt.TabFocusReason)
+        editor.selectAll()
+        for (const ch of data.input)
+            keyClick(ch === "," ? Qt.Key_Comma : ch.toUpperCase().charCodeAt(0))
+        compare(editor.text, data.input)
+        if (data.tag.startsWith("new-profile") || data.tag.startsWith("same-field")) {
+            const next = clone(live)
+            if (data.tag.startsWith("new-profile")) next.autoEq.name = "Auriculares B"
+            else if (data.tag === "same-field-parametric") next.parametricBands[0].frequency = 885.5
+            else next.multiband.lowCrossoverHz = 445.5
+            verify(win.store.saveEqualizer(next))
+        }
+        const expected = clone(live)
+        changes.clear()
+        keyClick(data.key)
+        verify(win.store.eqOpen)
+        if (data.tag === "enter") expected.parametricBands[0].frequency = 960
+        if (data.tag === "tab") expected.multiband.lowCrossoverHz = 345.5
+        const field = itemNamed(data.field)
+        compare(field.text, field.formatted)
+        itemNamed("eqResetBands").forceActiveFocus(Qt.TabFocusReason)
+        tryVerify(() => itemNamed("eqDrawer").item.draftEq === null)
+        compare(changes.count, data.tag === "enter" || data.tag === "tab" ? 1 : 0)
+        compare(eqState, JSON.stringify(expected))
+    }
+
     function test_reset_and_custom() {
         const saved = clone(live)
         saved.preset = "Mi perfil"

@@ -204,13 +204,60 @@ Item {
         editEq({ multiband: { [band]: { [key]: value } } });
     }
 
-    function toNumber(text, fallback, minimum, maximum) {
-        const match = String(text).replace(",", ".").match(/-?\d+(?:\.\d+)?/);
-        const value = match ? parseFloat(match[0]) : NaN;
-        if (isNaN(value)) {
-            return fallback;
+    // A formatted value is not an edit: focusing and leaving "850 Hz"
+    // must not quantize a stored 850.375 Hz or resurrect a replaced profile.
+    component EqNumberField: TextField {
+        id: input
+        required property real modelValue
+        required property real minimum
+        required property real maximum
+        property int decimals: 0
+        property string prefix: ""
+        property string suffix: ""
+        readonly property string formatted: prefix + modelValue.toFixed(decimals) + suffix
+        readonly property string profileKey: root.profileIdentity
+        property string editKey: ""
+        signal committed(real value)
+
+        text: formatted
+        color: Theme.text
+        selectionColor: Theme.accent
+        selectedTextColor: Theme.accentText
+        font.family: Theme.mono
+        font.pixelSize: height < 28 ? 10 : 11
+        background: Rectangle {
+            radius: Theme.radiusSm
+            color: Theme.searchBg
+            border.color: input.activeFocus ? Theme.focusRing : Theme.border
         }
-        return Math.max(minimum, Math.min(maximum, value));
+
+        function revert() {
+            editKey = "";
+            text = Qt.binding(() => input.formatted);
+        }
+
+        onTextEdited: editKey = text === formatted ? "" : profileKey
+        onProfileKeyChanged: if (editKey) revert()
+        onModelValueChanged: if (editKey) revert()
+        Keys.onShortcutOverride: event => {
+            if (event.key === Qt.Key_Escape && editKey && !inputMethodComposing)
+                event.accepted = true;
+        }
+        Keys.onEscapePressed: event => {
+            event.accepted = !!editKey && !inputMethodComposing;
+            if (event.accepted) revert();
+        }
+        onEditingFinished: {
+            if (!editKey || inputMethodComposing) return;
+            let raw = text.trim().replace(",", ".");
+            const unit = suffix.trim();
+            if (prefix && raw.startsWith(prefix)) raw = raw.slice(prefix.length).trim();
+            if (unit && raw.endsWith(unit)) raw = raw.slice(0, -unit.length).trim();
+            const value = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw) ? Number(raw) : NaN;
+            const valid = editKey === root.profileIdentity && value >= minimum && value <= maximum;
+            revert();
+            if (valid && value !== modelValue) committed(value);
+        }
     }
 
     Connections {
@@ -826,23 +873,15 @@ Item {
                             font.pixelSize: 11
                         }
 
-                        TextField {
+                        EqNumberField {
+                            objectName: "eqLowFrequency"
+                            Accessible.name: qsTr("Cruce grave/medio")
                             width: parent.width
                             height: 28
-                            text: (root.multiband.lowCrossoverHz || 220).toFixed(0) + " Hz"
-                            color: Theme.text
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.accentText
-                            font.family: Theme.mono
-                            font.pixelSize: 11
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: Theme.searchBg
-                                border.width: 1
-                                border.color: Theme.border
-                            }
-                            onEditingFinished: root.updateMultiband("lowCrossoverHz",
-                                                                    root.toNumber(text, 220, 40, 1200))
+                            minimum: 40; maximum: 1200
+                            modelValue: root.multiband.lowCrossoverHz ?? 220
+                            suffix: " Hz"
+                            onCommitted: value => root.updateMultiband("lowCrossoverHz", value)
                         }
                     }
 
@@ -857,23 +896,15 @@ Item {
                             font.pixelSize: 11
                         }
 
-                        TextField {
+                        EqNumberField {
+                            objectName: "eqHighFrequency"
+                            Accessible.name: qsTr("Cruce medio/agudo")
                             width: parent.width
                             height: 28
-                            text: (root.multiband.highCrossoverHz || 2800).toFixed(0) + " Hz"
-                            color: Theme.text
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.accentText
-                            font.family: Theme.mono
-                            font.pixelSize: 11
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: Theme.searchBg
-                                border.width: 1
-                                border.color: Theme.border
-                            }
-                            onEditingFinished: root.updateMultiband("highCrossoverHz",
-                                                                    root.toNumber(text, 2800, 800, 12000))
+                            minimum: 800; maximum: 12000
+                            modelValue: root.multiband.highCrossoverHz ?? 2800
+                            suffix: " Hz"
+                            onCommitted: value => root.updateMultiband("highCrossoverHz", value)
                         }
                     }
                 }
@@ -900,61 +931,40 @@ Item {
                             font.pixelSize: 12
                         }
 
-                        TextField {
+                        EqNumberField {
+                            objectName: "eqThreshold" + "-" + modelData.key
+                            Accessible.name: qsTr("Umbral") + " · " + modelData.label
                             width: (parent.width - 58 - 24) / 3
                             height: 28
-                            text: (bandConfig.thresholdDb !== undefined ? bandConfig.thresholdDb : -18).toFixed(1) + " dB"
-                            color: Theme.text
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.accentText
-                            font.family: Theme.mono
-                            font.pixelSize: 11
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: Theme.searchBg
-                                border.width: 1
-                                border.color: Theme.border
-                            }
-                            onEditingFinished: root.updateMultibandBand(modelData.key, "thresholdDb",
-                                                                        root.toNumber(text, -18, -60, 0))
+                            minimum: -60; maximum: 0
+                            modelValue: bandConfig.thresholdDb ?? -18
+                            decimals: 1
+                            suffix: " dB"
+                            onCommitted: value => root.updateMultibandBand(modelData.key, "thresholdDb", value)
                         }
 
-                        TextField {
+                        EqNumberField {
+                            objectName: "eqRatio" + "-" + modelData.key
+                            Accessible.name: qsTr("Relación") + " · " + modelData.label
                             width: (parent.width - 58 - 24) / 3
                             height: 28
-                            text: (bandConfig.ratio !== undefined ? bandConfig.ratio : 2).toFixed(1) + ":1"
-                            color: Theme.text
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.accentText
-                            font.family: Theme.mono
-                            font.pixelSize: 11
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: Theme.searchBg
-                                border.width: 1
-                                border.color: Theme.border
-                            }
-                            onEditingFinished: root.updateMultibandBand(modelData.key, "ratio",
-                                                                        root.toNumber(text, 2, 1, 20))
+                            minimum: 1; maximum: 20
+                            modelValue: bandConfig.ratio ?? 2
+                            decimals: 1
+                            suffix: ":1"
+                            onCommitted: value => root.updateMultibandBand(modelData.key, "ratio", value)
                         }
 
-                        TextField {
+                        EqNumberField {
+                            objectName: "eqMakeup" + "-" + modelData.key
+                            Accessible.name: qsTr("Compensación") + " · " + modelData.label
                             width: (parent.width - 58 - 24) / 3
                             height: 28
-                            text: (bandConfig.makeupDb !== undefined ? bandConfig.makeupDb : 0).toFixed(1) + " dB"
-                            color: Theme.text
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.accentText
-                            font.family: Theme.mono
-                            font.pixelSize: 11
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: Theme.searchBg
-                                border.width: 1
-                                border.color: Theme.border
-                            }
-                            onEditingFinished: root.updateMultibandBand(modelData.key, "makeupDb",
-                                                                        root.toNumber(text, 0, 0, 24))
+                            minimum: 0; maximum: 24
+                            modelValue: bandConfig.makeupDb ?? 0
+                            decimals: 1
+                            suffix: " dB"
+                            onCommitted: value => root.updateMultibandBand(modelData.key, "makeupDb", value)
                         }
                     }
                 }
@@ -1044,61 +1054,39 @@ Item {
                             }
                         }
 
-                        TextField {
+                        EqNumberField {
+                            objectName: "eqParamFrequency" + "-" + paramRow.index
+                            Accessible.name: qsTr("Frecuencia") + " " + (paramRow.index + 1)
                             width: (paramRow.width - 86 - 30 - 24) / 3
                             height: 26
-                            text: Math.round(paramRow.modelData.frequency) + " Hz"
-                            color: Theme.text
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.accentText
-                            font.family: Theme.mono
-                            font.pixelSize: 10
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: Theme.searchBg
-                                border.width: 1
-                                border.color: Theme.border
-                            }
-                            onEditingFinished: root.updateParametric(paramRow.index, "frequency",
-                                                                    root.toNumber(text, 1000, 20, 20000))
+                            minimum: 20; maximum: 20000
+                            modelValue: paramRow.modelData.frequency ?? 1000
+                            suffix: " Hz"
+                            onCommitted: value => root.updateParametric(paramRow.index, "frequency", value)
                         }
 
-                        TextField {
+                        EqNumberField {
+                            objectName: "eqParamGain" + "-" + paramRow.index
+                            Accessible.name: qsTr("Ganancia") + " " + (paramRow.index + 1)
                             width: (paramRow.width - 86 - 30 - 24) / 3
                             height: 26
-                            text: (paramRow.modelData.gainDb !== undefined ? paramRow.modelData.gainDb : 0).toFixed(1) + " dB"
-                            color: Theme.text
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.accentText
-                            font.family: Theme.mono
-                            font.pixelSize: 10
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: Theme.searchBg
-                                border.width: 1
-                                border.color: Theme.border
-                            }
-                            onEditingFinished: root.updateParametric(paramRow.index, "gainDb",
-                                                                    root.toNumber(text, 0, -24, 24))
+                            minimum: -24; maximum: 24
+                            modelValue: paramRow.modelData.gainDb ?? 0
+                            decimals: 1
+                            suffix: " dB"
+                            onCommitted: value => root.updateParametric(paramRow.index, "gainDb", value)
                         }
 
-                        TextField {
+                        EqNumberField {
+                            objectName: "eqParamQ" + "-" + paramRow.index
+                            Accessible.name: qsTr("Factor Q") + " " + (paramRow.index + 1)
                             width: (paramRow.width - 86 - 30 - 24) / 3
                             height: 26
-                            text: "Q " + (paramRow.modelData.q !== undefined ? paramRow.modelData.q : 1).toFixed(2)
-                            color: Theme.text
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.accentText
-                            font.family: Theme.mono
-                            font.pixelSize: 10
-                            background: Rectangle {
-                                radius: Theme.radiusSm
-                                color: Theme.searchBg
-                                border.width: 1
-                                border.color: Theme.border
-                            }
-                            onEditingFinished: root.updateParametric(paramRow.index, "q",
-                                                                    root.toNumber(text, 1, 0.1, 18))
+                            minimum: 0.1; maximum: 18
+                            modelValue: paramRow.modelData.q ?? 1
+                            decimals: 2
+                            prefix: "Q "
+                            onCommitted: value => root.updateParametric(paramRow.index, "q", value)
                         }
 
                         IconButton {
