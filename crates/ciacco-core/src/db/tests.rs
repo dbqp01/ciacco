@@ -445,6 +445,152 @@ fn custom_playlist_appends_are_serialized_and_do_not_revive_deleted_lists() {
 }
 
 #[test]
+fn custom_playlist_removal_only_drops_matching_lines_and_their_extinf() {
+    let tmp = unique_temp_dir("playlist-remove-lines");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    let list = db.create_custom_playlist("Mix", &[], None).unwrap();
+    let target = tmp.join("Music").join("Café.wav");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, b"synthetic target").unwrap();
+
+    let head = "\u{feff}#EXTM3U\r\n#CIACCO-CREATED:42\r\n#PLAYLIST:Keep\r\n";
+    let unaffected = "#Keep comment\r\n\r\n#EXTINF:30,Offline\n../missing.wav\n\
+        #EXTINF:31,Similar basename\r\n../../Music/Café Overture.wav\r\n\
+        #EXTINF:32,Sibling folder\r\n../../Music2/Café.wav\r\n";
+    let suffix = "#EXTINF:33,Repeated offline\r\n../missing.wav\r\n\
+        #EXTINF:34,Remote\r\nplugin://provider/Track\r\n\
+        #EXTINF:35,Unpaired at EOF";
+    let original = format!(
+        "{head}#extinf:20,Target one\r\n#Keep comment\r\n\r\n  ../../Music/./Café.wav  \r\n{}\
+         #EXTINF:21,Target two\r\n{}\r\n{suffix}",
+        unaffected.strip_prefix("#Keep comment\r\n\r\n").unwrap(),
+        target.display(),
+    );
+    fs::write(&list.path, original.as_bytes()).unwrap();
+    assert!(db
+        .remove_custom_playlist_track(&list.path, target.to_str().unwrap())
+        .unwrap());
+    let expected = format!("{head}{unaffected}{suffix}").into_bytes();
+    assert_eq!(fs::read(&list.path).unwrap(), expected);
+    let entries = db.get_playlist_entries(&list.path).unwrap();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(entries[0], entries[3]);
+    assert_eq!(entries[4], "plugin://provider/Track");
+    assert!(!db
+        .remove_custom_playlist_track(&list.path, target.to_str().unwrap())
+        .unwrap());
+    assert_eq!(
+        fs::read(&list.path).unwrap(),
+        expected,
+        "a no-op must not rewrite"
+    );
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn custom_playlist_removal_does_not_reencode_ansi_lines() {
+    let tmp = unique_temp_dir("playlist-remove-ansi");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    let list = db.create_custom_playlist("ANSI", &[], None).unwrap();
+    let original = b"#EXTM3U\r\n#EXTINF:1,Caf\xe9\r\nCaf\xe9.wav\r\n#ESP:ma\xf1ana\r\nMu\xf1oz.wav";
+    fs::write(&list.path, original).unwrap();
+    assert!(db
+        .remove_custom_playlist_track(&list.path, "Café.wav")
+        .unwrap());
+    assert_eq!(
+        fs::read(&list.path).unwrap(),
+        b"#EXTM3U\r\n#ESP:ma\xf1ana\r\nMu\xf1oz.wav",
+    );
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn custom_playlist_removal_respects_distinct_case_and_unicode_files() {
+    let tmp = unique_temp_dir("playlist-remove-spelling");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    let list = db.create_custom_playlist("Exact", &[], None).unwrap();
+    let music = tmp.join("Music");
+    fs::create_dir_all(&music).unwrap();
+    let target = music.join("Café.wav");
+    let variant_paths = [music.join("CAFÉ.WAV"), music.join("Cafe\u{301}.wav")];
+    fs::write(&target, b"target").unwrap();
+    let mut expected = String::from("#EXTM3U\n");
+    let mut original = format!("#EXTM3U\n{}\n", target.display());
+    for path in variant_paths {
+        // A case- or normalization-sensitive volume may store both names.
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => panic!("{err}"),
+        }
+        original.push_str(&format!("{}\n", path.display()));
+        if fs::canonicalize(&path).unwrap() != fs::canonicalize(&target).unwrap() {
+            expected.push_str(&format!("{}\n", path.display()));
+        }
+    }
+    // Even v4's equal spelling key cannot prove identity for offline aliases.
+    let offline = music.join("cafE\u{301}.WAV");
+    if !offline.is_file() {
+        original.push_str(&format!("{}\n", offline.display()));
+        expected.push_str(&format!("{}\n", offline.display()));
+    }
+    fs::write(&list.path, original).unwrap();
+    assert!(db
+        .remove_custom_playlist_track(&list.path, target.to_str().unwrap())
+        .unwrap());
+    assert_eq!(fs::read_to_string(&list.path).unwrap(), expected);
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn custom_playlist_removal_serializes_with_append_and_rejects_external_lists() {
+    let tmp = unique_temp_dir("playlist-remove-serialized");
+    let playlists = tmp.join("Playlists");
+    let db = Database::open_in_memory(tmp.clone(), playlists.clone()).unwrap();
+    let list = db.create_custom_playlist("Mix", &[], None).unwrap();
+    let external = playlists.join(Path::new(&list.path).file_name().unwrap());
+    let initial = "#EXTM3U\n#EXTINF:1,A\nTarget.wav\nKeep.wav\n./Target.wav\n";
+    fs::write(&external, initial).unwrap();
+    fs::write(&list.path, initial).unwrap();
+    assert!(db
+        .remove_custom_playlist_track(external.to_str().unwrap(), "Target.wav")
+        .is_err());
+    assert_eq!(fs::read_to_string(&external).unwrap(), initial);
+    assert_eq!(fs::read_to_string(&list.path).unwrap(), initial);
+    let not_file = db.custom_playlists_dir().join("Directory.m3u8");
+    fs::create_dir(&not_file).unwrap();
+    assert!(db
+        .remove_custom_playlist_track(not_file.to_str().unwrap(), "Target.wav")
+        .is_err());
+
+    std::thread::scope(|scope| {
+        let remove = scope.spawn(|| db.remove_custom_playlist_track(&list.path, "Target.wav"));
+        let append = scope.spawn(|| db.add_custom_playlist_track(&list.path, "Other.wav"));
+        assert!(remove.join().unwrap().unwrap());
+        assert!(append.join().unwrap().unwrap());
+    });
+    assert_eq!(
+        fs::read_to_string(&list.path).unwrap(),
+        "#EXTM3U\nKeep.wav\nOther.wav\n"
+    );
+    db.delete_custom_playlist(&list.path).unwrap();
+    assert!(db
+        .remove_custom_playlist_track(&list.path, "Other.wav")
+        .is_err());
+    assert!(!Path::new(&list.path).exists());
+    assert_eq!(fs::read_to_string(external).unwrap(), initial);
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn rewriting_a_custom_playlist_preserves_extinf_and_header_comments() {
     let tmp = unique_temp_dir("custom_playlist_rewrite");
     let playlists_dir = tmp.join("Playlists");

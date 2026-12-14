@@ -1824,6 +1824,16 @@ impl Database {
         playlists::add_custom_playlist_track(&self.paths.playlists, path, track)
     }
 
+    /// Removes only matching occurrences from a managed playlist on disk.
+    /// Returns false without rewriting the file if the track is absent.
+    pub fn remove_custom_playlist_track(&self, path: &str, track: &str) -> DbResult<bool> {
+        // Reject external or vanished files before opening a write lock or
+        // creating the managed directory. Validate again once serialized.
+        playlists::existing_custom_playlist_for_removal(&self.paths.playlists, path)?;
+        let _guard = self.lock_playlist_writes()?;
+        playlists::remove_custom_playlist_track(&self.paths.playlists, path, track)
+    }
+
     pub fn set_custom_playlist_tracks(&self, path: &str, track_paths: &[String]) -> DbResult<()> {
         let _guard = self.lock_playlist_writes()?;
         playlists::set_custom_playlist_tracks(&self.paths.playlists, path, track_paths)

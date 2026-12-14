@@ -145,6 +145,12 @@ mod ffi {
             playlist_path: &str,
             track_id: i64,
         ) -> String;
+        fn remove_playlist_track_json(
+            core: &DesktopCore,
+            playlist_path: &str,
+            track_id: i64,
+            expected_track_path: &str,
+        ) -> String;
         fn set_playlist_tracks_json(
             core: &DesktopCore,
             playlist_path: &str,
@@ -1254,6 +1260,37 @@ pub fn add_playlist_track_json(core: &DesktopCore, playlist_path: &str, track_id
     }
 }
 
+pub fn remove_playlist_track_json(
+    core: &DesktopCore,
+    playlist_path: &str,
+    track_id: i64,
+    expected_track_path: &str,
+) -> String {
+    let path = match playlist_track_path(core, track_id) {
+        Ok(path) => path,
+        Err(err) => return err_json(err),
+    };
+    // The row might come from an old snapshot. IDs can be reused after a
+    // library rescan; the current row must still have the path the user saw.
+    if path != expected_track_path {
+        return err_json("La pista cambió. Vuelve a abrir la lista antes de quitarla.");
+    }
+    match core
+        .inner
+        .db
+        .remove_custom_playlist_track(playlist_path, &path)
+    {
+        Ok(removed) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(serde_json::json!({
+                "removed": removed,
+                "library": snapshot,
+            })),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
 pub fn set_playlist_tracks_json(core: &DesktopCore, playlist_path: &str, ids_json: &str) -> String {
     let paths = match playlist_paths(core, ids_json) {
         Ok(paths) => paths,
@@ -2069,6 +2106,70 @@ mod tests {
         assert_eq!(entries["tracks"].as_array().unwrap().len(), 1);
         ok_envelope(&set_playlist_tracks_json(&core, path, "[]"));
         assert!(core.inner.db.get_playlist_entries(path).unwrap().is_empty());
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn playlist_remove_keeps_other_rows_and_rejects_obsolete_identity() {
+        let root = temp_root("playlist-remove");
+        let music = root.join("Música");
+        fs::create_dir_all(&music).unwrap();
+        write_test_wav(&music, "First.wav");
+        write_test_wav(&music, "Second.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        core.inner.indexer.index_all_sync(&core.inner.db).unwrap();
+        let tracks = core.inner.db.get_tracks(None).unwrap();
+        let (target, keep) = (&tracks[0], &tracks[1]);
+        let created = ok_envelope(&create_playlist_json(&core, "Mix", "[]"));
+        let path = created["playlist"]["id"].as_str().unwrap();
+        let retained = format!(
+            "#EXTINF:20,Keep\r\n{}\r\n#Comentario\r\n../offline.wav\r\n{}",
+            keep.path, keep.path
+        );
+        let original = format!(
+            "\u{feff}#EXTM3U\r\n#EXTINF:1,Remove\r\n{}\r\n{}\r\n{retained}",
+            target.path, target.path
+        );
+        fs::write(path, original.as_bytes()).unwrap();
+        let external = core.inner.paths.playlists.join("Mix.m3u8");
+        fs::write(&external, original.as_bytes()).unwrap();
+
+        for reply in [
+            remove_playlist_track_json(&core, path, i64::MAX, &target.path),
+            remove_playlist_track_json(&core, path, keep.id, &target.path),
+            remove_playlist_track_json(&core, external.to_str().unwrap(), target.id, &target.path),
+        ] {
+            let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(reply["ok"], false, "{reply}");
+        }
+        assert_eq!(fs::read(path).unwrap(), original.as_bytes());
+        assert_eq!(fs::read(&external).unwrap(), original.as_bytes());
+
+        let reply = ok_envelope(&remove_playlist_track_json(
+            &core,
+            path,
+            target.id,
+            &target.path,
+        ));
+        assert_eq!(reply["removed"], true);
+        assert_eq!(reply["library"]["customPlaylists"][0]["id"], path);
+        let entries = ok_envelope(&playlist_entries_json(&core, path));
+        assert_eq!(entries["paths"].as_array().unwrap().len(), 3);
+        assert_eq!(entries["tracks"].as_array().unwrap().len(), 2);
+        assert_eq!(entries["tracks"][0]["id"], keep.id);
+        assert_eq!(entries["tracks"][1]["id"], keep.id);
+        let expected = format!("\u{feff}#EXTM3U\r\n{retained}");
+        let repeat = ok_envelope(&remove_playlist_track_json(
+            &core,
+            path,
+            target.id,
+            &target.path,
+        ));
+        assert_eq!(repeat["removed"], false);
+        assert_eq!(fs::read(path).unwrap(), expected.as_bytes());
+        assert_eq!(fs::read(&external).unwrap(), original.as_bytes());
         drop(core);
         let _ = fs::remove_dir_all(root);
     }

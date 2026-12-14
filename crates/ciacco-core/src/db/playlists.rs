@@ -2,10 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use walkdir::WalkDir;
 
 use crate::db::schema::{is_path_under_folder, safe_path, trim_trailing_path_separators};
@@ -252,8 +253,126 @@ pub(crate) fn add_custom_playlist_track(
     }
     updated.push_str(track);
     updated.push_str(newline);
+    write_playlist_atomic(&file, updated.as_bytes())?;
+    Ok(true)
+}
+
+/// Removes every matching occurrence without reparsing and rewriting the
+/// surviving entries. The caller holds the per-profile playlist write lock.
+pub(crate) fn remove_custom_playlist_track(
+    playlists_dir: &Path,
+    path: &str,
+    track: &str,
+) -> DbResult<bool> {
+    let file = existing_custom_playlist_for_removal(playlists_dir, path)?;
+    if track.trim().is_empty() || track.starts_with('#') || track.contains(['\n', '\r', '\0']) {
+        return Err(DbError::Message("Invalid playlist track".into()));
+    }
+    let bytes = fs::read(&file)?;
+    // Resolve relative entries as the library reader does, against the
+    // playlist's declared parent, not the verbatim path used for the write.
+    let parent = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
+    let Some(updated) = without_playlist_track(&bytes, parent, track) else {
+        return Ok(false);
+    };
     write_playlist_atomic(&file, &updated)?;
     Ok(true)
+}
+
+fn without_playlist_track(bytes: &[u8], parent: &Path, track: &str) -> Option<Vec<u8>> {
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let utf8 = std::str::from_utf8(body).is_ok();
+    let nfc = ComposingNormalizerBorrowed::new_nfc();
+    let target = resolve_playlist_track(parent, track);
+    let target_key = safe_path(&nfc.normalize(&target));
+    let target_spelling = lexical_path(Path::new(&target));
+    let mut canonical_target = None;
+
+    let mut offset = bytes.len() - body.len();
+    let mut pending_extinf = Vec::new();
+    let mut remove = Vec::new();
+    for raw in body.split_inclusive(|byte| *byte == b'\n') {
+        let end = offset + raw.len();
+        let span = offset..end;
+        offset = end;
+        let decoded = if utf8 {
+            decode_playlist_content(raw)
+        } else {
+            // Match the reader's whole-file encoding decision. Write the raw
+            // bytes back, not re-encoded text, for every line that stays.
+            std::borrow::Cow::Owned(raw.iter().map(|&b| decode_cp1252(b)).collect())
+        };
+        let line = decoded.trim().trim_start_matches('\u{feff}');
+        if line
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("#EXTINF:"))
+        {
+            pending_extinf.push(span);
+        } else if !line.is_empty() && !line.starts_with('#') {
+            let resolved = resolve_playlist_track(parent, line);
+            let matches = if resolved == target {
+                true
+            } else if is_plugin_uri(line)
+                || is_plugin_uri(track)
+                || safe_path(&nfc.normalize(&resolved)) != target_key
+            {
+                false
+            } else {
+                let candidate = Path::new(&resolved);
+                // v4 folded case and NFC unconditionally. Be conservative:
+                // different spellings on a sensitive volume can name different
+                // songs. Only remove those aliases if the filesystem agrees.
+                match (
+                    canonical_target
+                        .get_or_insert_with(|| fs::canonicalize(&target).ok())
+                        .as_ref(),
+                    fs::canonicalize(candidate).ok(),
+                ) {
+                    (Some(expected), Some(actual)) => expected == &actual,
+                    _ => lexical_path(candidate) == target_spelling,
+                }
+            };
+            if matches {
+                remove.append(&mut pending_extinf);
+                remove.push(span);
+            } else {
+                pending_extinf.clear();
+            }
+        }
+    }
+    if remove.is_empty() {
+        return None;
+    }
+    let mut updated =
+        Vec::with_capacity(bytes.len() - remove.iter().map(|range| range.len()).sum::<usize>());
+    let mut offset = 0;
+    for range in remove {
+        updated.extend_from_slice(&bytes[offset..range.start]);
+        offset = range.end;
+    }
+    updated.extend_from_slice(&bytes[offset..]);
+    Some(updated)
+}
+
+/// Lexical comparison for offline tracks retains case, Unicode spelling and
+/// the drive/root. Only separators and dot segments can be aliases here.
+fn lexical_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                ) =>
+            {
+                normalized.pop();
+            }
+            part => normalized.push(part.as_os_str()),
+        }
+    }
+    normalized
 }
 
 pub fn set_custom_playlist_tracks(
@@ -324,6 +443,33 @@ fn validate_custom_playlist_path(playlists_dir: &Path, path: &str) -> DbResult<P
         == Some(safe_path(&dir.to_string_lossy()));
     if !direct_child || !is_playlist_file(&file) {
         return Err(DbError::Message(format!("Not a custom playlist: {path}")));
+    }
+    Ok(file)
+}
+
+/// The lexical managed-folder check also needs to hold on disk for edits.
+/// Do not follow a linked playlist or a redirected managed directory.
+pub(crate) fn existing_custom_playlist_for_removal(
+    playlists_dir: &Path,
+    path: &str,
+) -> DbResult<PathBuf> {
+    let file = validate_custom_playlist_path(playlists_dir, path)?;
+    let not_managed = || DbError::Message(format!("Not a custom playlist: {path}"));
+    let root = fs::canonicalize(playlists_dir)?;
+    let managed = fs::canonicalize(custom_playlists_dir(playlists_dir))?;
+    let parent = fs::canonicalize(file.parent().ok_or_else(not_managed)?)?;
+    if managed.parent() != Some(root.as_path())
+        || !managed
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(CUSTOM_PLAYLIST_DIR))
+        || parent != managed
+    {
+        return Err(not_managed());
+    }
+    let file = managed.join(file.file_name().ok_or_else(not_managed)?);
+    if !fs::symlink_metadata(&file)?.file_type().is_file() {
+        return Err(not_managed());
     }
     Ok(file)
 }
@@ -426,11 +572,11 @@ fn write_playlist_file(
         content.push('\n');
     }
 
-    write_playlist_atomic(path, &content)
+    write_playlist_atomic(path, content.as_bytes())
 }
 
-/// Same-directory replacement shared by full rewrites and single-row appends.
-fn write_playlist_atomic(path: &Path, content: &str) -> DbResult<()> {
+/// Same-directory replacement shared by full rewrites and targeted edits.
+fn write_playlist_atomic(path: &Path, content: &[u8]) -> DbResult<()> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -440,7 +586,7 @@ fn write_playlist_atomic(path: &Path, content: &str) -> DbResult<()> {
         std::process::id(),
         TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    if let Err(err) = fs::write(&tmp, content.as_bytes()).and_then(|()| fs::rename(&tmp, path)) {
+    if let Err(err) = fs::write(&tmp, content).and_then(|()| fs::rename(&tmp, path)) {
         let _ = fs::remove_file(&tmp);
         return Err(err.into());
     }
