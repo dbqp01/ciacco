@@ -41,6 +41,7 @@ set(CIACCO_QML_FILES
         qml/components/IconButton.qml
         qml/components/NavItem.qml
         qml/components/SeekBar.qml
+        qml/components/SyncedLyrics.qml
         qml/components/AlbumCard.qml
         qml/components/TrackRow.qml
         qml/components/ToggleSwitch.qml

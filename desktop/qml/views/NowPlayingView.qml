@@ -479,114 +479,36 @@ Item {
                     }
                 }
 
-                ListView {
-                    id: lyricsList
+                Text {
+                    id: lyricsFeedback
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: lyricsActions.bottom
-                    anchors.topMargin: 16
-                    anchors.bottom: parent.bottom
-                    clip: true
-                    model: root.store.lyricLines
-                    boundsBehavior: Flickable.StopAtBounds
-                    spacing: 6
-
-                    delegate: Item {
-                        required property int index
-                        required property var modelData
-                        width: lyricsList.width - 8
-                        height: lineText.implicitHeight + 16
-
-                        readonly property bool active: index === root.store.activeLyricIndex
-                        readonly property int distance: root.store.activeLyricIndex >= 0
-                                                        ? Math.abs(index - root.store.activeLyricIndex) : 0
-
-                        Text {
-                            id: lineText
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width
-                            text: modelData.text
-                            color: parent.active ? Theme.text : Theme.textSecondary
-                            opacity: {
-                                if (parent.active || linePointer.containsMouse) return 1.0;
-                                if (root.store.activeLyricIndex < 0 || parent.distance === 1) return 0.94;
-                                return 0.78;
-                            }
-                            scale: parent.active ? 1.02 : 1.0
-                            transformOrigin: Item.Left
-                            Behavior on opacity { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
-                            Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
-                            Behavior on color { ColorAnimation { duration: Theme.durMed } }
-                            font.family: Theme.display
-                            font.pixelSize: Math.round(Math.min(34, Math.max(22, body.width * 0.025)))
-                            font.weight: parent.active ? 700 : 600
-                            font.letterSpacing: -0.45
-                            wrapMode: Text.Wrap
-                            lineHeight: 1.28
-                        }
-
-                        MouseArea {
-                            id: linePointer
-                            hoverEnabled: true
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.store.seekTo(modelData.timeMs)
-                        }
-
-                    }
-
-                    Connections {
-                        target: root.store
-                        function onActiveLyricIndexChanged() {
-                            if (root.store.activeLyricIndex >= 0) {
-                                lyricsList.positionViewAtIndex(root.store.activeLyricIndex, ListView.Center);
-                            }
-                        }
-                    }
+                    anchors.topMargin: visible ? 8 : 0
+                    height: visible ? implicitHeight : 0
+                    visible: text.length > 0
+                    text: root.store.lyricsError
+                    textFormat: Text.PlainText
+                    font.family: Theme.font
+                    font.pixelSize: 13
+                    color: Theme.warning
+                    wrapMode: Text.Wrap
                 }
 
-                Column {
-                    anchors.centerIn: parent
-                    width: Math.min(parent.width - 40, 320)
-                    spacing: 10
-                    visible: root.store.lyricLines.length === 0
-                    opacity: visible ? 1 : 0
-
-                    AppIcon {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: 28
-                        height: 28
-                        name: root.store.lyricsLoading ? "clock" : "lyrics"
-                        color: Theme.faint
-                    }
-
-                    Text {
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        text: root.store.lyricsLoading
-                              ? qsTr("Cargando letra…")
-                              : (root.store.lyricsError.length > 0
-                                 ? root.store.lyricsError
-                                 : (root.track ? qsTr("Sin letra para esta pista.")
-                                               : qsTr("Reproduce una pista para ver su letra.")))
-                        color: root.store.lyricsError.length > 0 ? Theme.warning : Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 13
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Text {
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        visible: root.store.lyricsLoading
-                              && (root.store.lyricsData.source === undefined
-                                  || root.store.lyricsData.source === "local")
-                        text: qsTr("Si falta el .lrc se puede alinear en local desde el Estudio.")
-                        color: Theme.muted
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                    }
+                SyncedLyrics {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: lyricsFeedback.bottom
+                    anchors.topMargin: 16
+                    anchors.bottom: parent.bottom
+                    trackKey: root.track ? root.store.playbackInteractionKey : ""
+                    lyrics: root.track ? root.store.lyricsData : null
+                    loading: root.store.lyricsLoading
+                    positionMs: root.store.positionMs
+                    playing: root.store.playing && !root.store.studioOpen
+                    heuristic: root.store.settings.karaokeHeuristic !== false
+                    onSeekRequested: function(ms) { root.store.seekTo(ms); }
+                    onRefreshRequested: root.store.requestLyrics()
                 }
             }
 

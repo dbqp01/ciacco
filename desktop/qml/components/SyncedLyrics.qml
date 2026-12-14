@@ -1,0 +1,586 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Effects
+import Ciacco.Desktop
+
+// The playback clock belongs to the player. This local clock only interpolates
+// its samples while a timed lyric is on screen (SyncedLyrics.svelte, 4.6.2).
+Item {
+    id: root
+    property var lyrics: null
+    property string trackKey: ""
+    property bool playing: false
+    property bool loading: false
+    property bool heuristic: true
+    property bool motion: Theme.motion
+    property real positionMs: 0
+    signal seekRequested(real milliseconds)
+    signal refreshRequested()
+
+    readonly property var lines: lyrics && lyrics.lines ? lyrics.lines : []
+    readonly property bool synced: !!lyrics && lyrics.isSynced === true && lines.length > 0
+    readonly property string plain: lyrics && lyrics.text ? lyrics.text : ""
+    readonly property bool hasText: synced || plain.trim().length > 0
+    readonly property bool clockActive: visible && synced && playing && Window.window !== null
+                                       && Window.window.visible && Window.window.visibility !== Window.Minimized
+    readonly property bool manualScrollPaused: resumeTimer.running
+    readonly property int activeLineIndex: synced ? atTime(lines, smoothMs) : -1
+    readonly property var activeWords: activeLineIndex >= 0 ? wordsByLine[activeLineIndex] || [] : []
+    readonly property int activeWordIndex: atTime(activeWords, smoothMs)
+    readonly property real activeWordProgress: {
+        const i = activeWordIndex;
+        if (i < 0 || i >= activeWords.length) return 0;
+        const word = activeWords[i];
+        const next = activeWords[i + 1];
+        const nextLine = lines[activeLineIndex + 1];
+        const fallback = next ? next.timeMs : Math.min(nextLine ? nextLine.timeMs : Infinity, word.timeMs + 600);
+        const end = word.endMs ?? fallback;
+        const span = Math.max(1, Math.min(end - word.timeMs, word.synthetic ? 600 : 4000));
+        return Math.max(0, Math.min(1, (smoothMs - word.timeMs) / span));
+    }
+    readonly property var wordsByLine: synced ? lines.map((line, i) => displayWords(line, i)) : []
+    readonly property string sourceLabel: {
+        if (!lyrics || !hasText) return "";
+        const source = lyrics.createdLyrics ? qsTr("Letra generada")
+                       : lyrics.source === "embedded" ? qsTr("Letra incrustada")
+                       : lyrics.source === "lrclib" ? "LRCLIB" : qsTr("Letra local");
+        if (!synced) return source + qsTr(" · sin sincronizar");
+        if (lyrics.hasWordTiming) return source + qsTr(" · por palabra");
+        const estimated = wordsByLine.some(words => words.length && words.every(word => word.synthetic));
+        return source + qsTr(" · por línea") + (estimated ? qsTr(" · heurística") : "");
+    }
+
+    property real smoothMs: 0
+    property real anchorMs: 0
+    property real anchorAt: 0
+    property bool positioned: false
+
+    function sample(snap) {
+        const now = Date.now();
+        const predicted = anchorMs + (now - anchorAt);
+        const error = positionMs - predicted;
+        if (snap || !clockActive || Math.abs(error) > 400) {
+            anchorMs = smoothMs = positionMs;
+        } else {
+            anchorMs = predicted + error * 0.12;
+            smoothMs = Math.max(smoothMs, anchorMs);
+        }
+        anchorAt = now;
+    }
+
+    function atTime(items, ms) {
+        let low = 0;
+        let high = items.length;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            if (items[mid].timeMs <= ms) low = mid + 1;
+            else high = mid;
+        }
+        return low - 1;
+    }
+
+    function cjk(char) {
+        return /[⺀-鿿豈-﫿︰-﹏＀-￯]/.test(char);
+    }
+
+    function needsGap(left, right) {
+        return !!left && !!right && !cjk(left[left.length - 1]) && !cjk(right[0])
+               && !/^[,.;:!?%)\]}>»”’…、。，！？」』】]/.test(right);
+    }
+
+    // Word timestamps from the aligner always win. The optional weighted
+    // fallback is visual only: it must never invent word-level seek targets.
+    function displayWords(line, index) {
+        const words = line.words || [];
+        if (words.length) {
+            return !heuristic && words.every(word => word.synthetic) ? [] : words;
+        }
+        if (!heuristic) return [];
+        const tokens = [];
+        let token = "";
+        for (const char of line.text || "") {
+            if (/\s/.test(char) || cjk(char)) {
+                if (token) tokens.push(token);
+                token = "";
+                if (cjk(char)) tokens.push(char);
+            } else if (/[　-〿！-･]/.test(char) && tokens.length) {
+                tokens[tokens.length - 1] += char;
+            } else token += char;
+        }
+        if (token) tokens.push(token);
+        if (tokens.length < 2) return [];
+        const start = line.timeMs;
+        const next = lines[index + 1];
+        const span = Math.min(10000, next ? next.timeMs - start : 4000);
+        if (span <= 0) return [];
+        const weights = tokens.map(text => Array.from(text).length);
+        const total = weights.reduce((sum, value) => sum + value, 0);
+        let passed = 0;
+        return tokens.map((text, i) => {
+            const timeMs = start + Math.floor(span * passed / total);
+            passed += weights[i];
+            return { text, timeMs, endMs: start + Math.floor(span * passed / total), synthetic: true };
+        });
+    }
+
+    Timer {
+        interval: 33
+        running: root.clockActive
+        repeat: true
+        onTriggered: root.smoothMs = Math.max(root.smoothMs, root.anchorMs + Date.now() - root.anchorAt)
+    }
+
+    function resetPresentation() {
+        sample(true);
+        resumeTimer.stop();
+        scroll.stop();
+        positioned = false;
+        Qt.callLater(positionInstantly);
+    }
+
+    function positionInstantly() {
+        if (!visible || manualScrollPaused) return;
+        plainView.contentY = 0;
+        if (!synced) return;
+        list.forceLayout();
+        if (activeLineIndex < 0) {
+            list.positionViewAtBeginning();
+            return;
+        }
+        list.positionViewAtIndex(activeLineIndex, ListView.Center);
+        positioned = true;
+        // An offscreen delegate is positioned before Flow has measured all
+        // wrapped rows. Correct the estimate after its first layout.
+        Qt.callLater(settlePosition);
+    }
+
+    function settlePosition() {
+        if (!visible || !synced || manualScrollPaused || scroll.running) return;
+        const line = list.itemAtIndex(activeLineIndex);
+        if (line) list.contentY = Math.max(list.originY, line.y + (line.height - list.height) / 2);
+    }
+
+    function follow() {
+        if (!visible || !synced || manualScrollPaused) return;
+        scroll.stop();
+        const line = list.itemAtIndex(activeLineIndex);
+        if (!positioned || !motion || !line) {
+            positionInstantly();
+            return;
+        }
+        // No leading half-height spacer. Only the final lines may scroll past
+        // their natural bottom edge, so line one starts at the top.
+        const center = line.y + (line.height - list.height) / 2;
+        scroll.to = Math.max(list.originY, center);
+        scroll.start();
+    }
+
+    function pauseFollow() {
+        scroll.stop();
+        resumeTimer.restart();
+    }
+
+    function seek(ms) {
+        resumeTimer.stop();
+        seekRequested(ms);
+        Qt.callLater(follow);
+    }
+
+    Timer {
+        id: resumeTimer
+        interval: 3000
+        onTriggered: Qt.callLater(root.follow)
+    }
+    NumberAnimation {
+        id: scroll
+        target: list
+        property: "contentY"
+        duration: 360
+        easing.type: Easing.OutCubic
+    }
+    onPositionMsChanged: sample(false)
+    onClockActiveChanged: sample(true)
+    onActiveLineIndexChanged: Qt.callLater(follow)
+    onLyricsChanged: resetPresentation()
+    onTrackKeyChanged: resetPresentation()
+    onVisibleChanged: resetPresentation()
+    onWidthChanged: Qt.callLater(positionInstantly)
+    onHeightChanged: Qt.callLater(positionInstantly)
+    Component.onCompleted: resetPresentation()
+
+    FontMetrics {
+        id: metrics
+        // WebView's medium variable face resolves differently in Qt/Windows.
+        // Match its measured advance and line height, not just its CSS weight.
+        font.family: "Segoe UI"
+        font.pixelSize: 24
+        font.weight: 700
+        font.letterSpacing: -1
+    }
+
+    // Fade the stage, not every word. Software rendering has no shader masks:
+    // fade by line position there and reveal the current word with a clip.
+    readonly property bool canMask: GraphicsInfo.api !== GraphicsInfo.Software
+                                    && GraphicsInfo.api !== GraphicsInfo.Unknown
+    Rectangle {
+        id: stageMask
+        anchors.fill: parent
+        visible: false
+        layer.enabled: root.canMask && root.visible && root.hasText
+        gradient: Gradient {
+            GradientStop { position: 0; color: "transparent" }
+            GradientStop { position: Math.min(0.5, (root.synced ? 24 : 20) / Math.max(1, root.height)); color: "black" }
+            GradientStop { position: root.synced ? 0.7 : 0.84; color: "black" }
+            GradientStop { position: 0.86; color: "#e6000000" }
+            GradientStop { position: 1; color: "transparent" }
+        }
+    }
+    Item {
+        id: stage
+        anchors.fill: parent
+        clip: true
+        visible: root.hasText
+        layer.enabled: visible && root.canMask
+        layer.effect: MultiEffect { maskEnabled: true; maskSource: stageMask }
+
+        ListView {
+            id: list
+            objectName: "syncedViewport"
+            anchors.fill: parent
+            visible: root.synced
+            clip: true
+            model: visible ? root.lines : []
+            spacing: 16
+            boundsBehavior: Flickable.StopAtBounds
+            header: Item { width: list.width; height: 24 }
+            footer: Item { width: list.width; height: list.height / 2 }
+            Accessible.name: qsTr("Letra alineada")
+            onDraggingChanged: if (dragging) root.pauseFollow()
+            onMovementEnded: if (root.manualScrollPaused) resumeTimer.restart()
+            WheelHandler {
+                target: null
+                blocking: false
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onWheel: function(event) {
+                    root.pauseFollow();
+                    event.accepted = false;
+                }
+            }
+
+            delegate: Item {
+                id: line
+                required property int index
+                required property var modelData
+                objectName: "lyricLine-" + index
+                readonly property var words: root.wordsByLine[index] || []
+                readonly property bool active: index === root.activeLineIndex
+                readonly property bool near: Math.abs(index - root.activeLineIndex) === 1
+                readonly property bool past: index < root.activeLineIndex
+                readonly property bool rtl: /^[^A-Za-zÀ-ɏ⺀-鿿]*[\u0590-\u08ff]/.test(modelData.text)
+                readonly property real emphasis: {
+                    if (active) return 1;
+                    if (pointer.containsMouse || activeFocus) return 0.78;
+                    if (past) return near ? 0.44 : 0.30;
+                    return near ? 0.56 : 0.38;
+                }
+                readonly property real edge: {
+                    if (root.canMask) return 1;
+                    const center = y + height / 2 - list.contentY;
+                    return Math.max(0, Math.min(1, center / 24, (list.height - center) / (list.height * 0.14)));
+                }
+                width: list.width
+                height: Math.max(32, words.length ? flow.implicitHeight : unbroken.implicitHeight) + 8
+                onHeightChanged: if (active) Qt.callLater(root.settlePosition)
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: modelData.text || "♪"
+                Accessible.onPressAction: root.seek(line.modelData.timeMs)
+                Keys.onReturnPressed: root.seek(line.modelData.timeMs)
+                Keys.onSpacePressed: root.seek(line.modelData.timeMs)
+
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.leftMargin: 18
+                    anchors.rightMargin: 18
+                    radius: 5
+                    color: "transparent"
+                    border.width: 1
+                    border.color: Theme.focusRing
+                    visible: line.activeFocus
+                }
+
+                Item {
+                    anchors.fill: parent
+                    anchors.leftMargin: 24
+                    anchors.rightMargin: 24
+                    anchors.topMargin: 4
+                    anchors.bottomMargin: 4
+                    scale: line.active ? 1.015 : 1
+                    transformOrigin: line.rtl ? Item.Right : Item.Left
+                    property real ink: line.emphasis
+                    opacity: ink * line.edge
+                    Behavior on ink { NumberAnimation { duration: root.motion ? 360 : 0; easing.type: Easing.OutQuart } }
+                    Behavior on scale { NumberAnimation { duration: root.motion ? 380 : 0; easing.type: Easing.OutQuart } }
+
+                    Text {
+                        id: unbroken
+                        visible: !line.words.length
+                        width: parent.width
+                        font: metrics.font
+                        color: Theme.text
+                        text: visible ? (line.modelData.text || "♪") : ""
+                        textFormat: Text.PlainText
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: 32
+                        wrapMode: Text.Wrap
+                    }
+
+                    Flow {
+                        id: flow
+                        width: parent.width
+                        layoutDirection: line.rtl ? Qt.RightToLeft : Qt.LeftToRight
+                        Repeater {
+                            model: line.words
+                            delegate: Item {
+                                id: token
+                                required property var modelData
+                                required property int index
+                                readonly property var next: line.words[index + 1]
+                                readonly property bool current: line.active && index === root.activeWordIndex
+                                readonly property bool dim: line.active && index >= root.activeWordIndex
+                                                            && !(current && !root.motion)
+                                readonly property real gap: next && root.needsGap(modelData.text, next.text)
+                                                             ? metrics.advanceWidth(" ") : 0
+                                width: Math.min(flow.width, base.implicitWidth + gap)
+                                height: Math.max(32, base.implicitHeight)
+                                objectName: "lyricWord-" + line.index + "-" + index
+
+                                Text {
+                                    id: base
+                                    x: line.rtl ? token.gap : 0
+                                    width: Math.max(1, token.width - token.gap)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: token.modelData.text
+                                    textFormat: Text.PlainText
+                                    font: metrics.font
+                                    wrapMode: Text.WrapAnywhere
+                                    color: Theme.text
+                                    opacity: token.dim ? (Theme.dark ? 0.44 : 0.61) : 1
+                                }
+
+                                // Only the sung word has a moving layer, not every
+                                // glyph of every row kept in the ListView cache.
+                                Loader {
+                                    active: token.current && root.motion
+                                    x: base.x
+                                    width: base.width
+                                    height: token.height
+                                    sourceComponent: Component {
+                                        WordSweep {
+                                            word: token.modelData
+                                            rtl: line.rtl
+                                            nextMs: token.next ? token.next.timeMs
+                                                    : (root.lines[line.index + 1]?.timeMs ?? word.timeMs + 600)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    MouseArea {
+                        id: pointer
+                        anchors.fill: parent
+                        anchors.topMargin: -4
+                        anchors.bottomMargin: -4
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: root.pauseFollow()
+                        onClicked: function(mouse) {
+                            const p = mapToItem(flow, mouse.x, mouse.y);
+                            const token = flow.childAt(p.x, p.y);
+                            const word = token && token.modelData;
+                            const onText = word && (line.rtl ? p.x >= token.x + token.gap
+                                                             : p.x < token.x + token.width - token.gap);
+                            root.seek(onText && !word.synthetic ? word.timeMs : line.modelData.timeMs);
+                        }
+                    }
+                }
+            }
+        }
+        Flickable {
+            id: plainView
+            objectName: "plainViewport"
+            anchors.fill: parent
+            visible: !root.synced && root.hasText
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: width
+            contentHeight: plainText.implicitHeight + 60
+            Text {
+                id: plainText
+                objectName: "plainLyrics"
+                x: 24
+                y: 20
+                width: Math.max(1, plainView.width - 48)
+                text: plainView.visible ? root.plain : ""
+                textFormat: Text.PlainText
+                font.family: Theme.font
+                font.pixelSize: 17
+                color: Theme.text
+                lineHeight: 1.8
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+
+    component WordSweep: Item {
+        id: sweep
+        objectName: "lyricSweep"
+        required property var word
+        required property bool rtl
+        required property real nextMs
+        readonly property real elapsed: root.smoothMs - word.timeMs
+        readonly property real span: Math.min(600, Math.max(1, nextMs - word.timeMs))
+        readonly property real progress: root.activeWordProgress
+        property bool animateLetters: false
+        readonly property var glyphs: animateLetters ? Array.from(word.text) : []
+        // Keep joined scripts and combining sequences intact. A seek into
+        // the middle of a word must not replay its opening wave.
+        Component.onCompleted: {
+            animateLetters = root.playing && elapsed >= -120 && elapsed <= 160 && span >= 140
+                             && !rtl && !/[\u0300-\u036f\u0900-\u0dff\u200d]/.test(word.text)
+                             && height <= 36;
+        }
+        Item {
+            id: mask
+            width: sweep.width
+            height: sweep.height
+            visible: false
+            layer.enabled: root.canMask
+            transform: Scale { origin.x: mask.width / 2; xScale: sweep.rtl ? -1 : 1 }
+            Rectangle {
+                // 16 px feather, travelling from fully outside the left edge
+                // to fully outside the right edge of the token.
+                readonly property real edge: sweep.progress * (sweep.width + 16) - 8
+                width: 2 * sweep.width + 32
+                height: mask.height
+                x: edge - width / 2
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.5 - 8 / (2 * sweep.width + 32); color: "black" }
+                    GradientStop { position: 0.5 + 8 / (2 * sweep.width + 32); color: "transparent" }
+                }
+            }
+        }
+
+        Item {
+            id: reveal
+            width: root.canMask ? sweep.width : sweep.width * sweep.progress
+            x: sweep.rtl ? sweep.width - width : 0
+            height: sweep.height
+            clip: !root.canMask
+            layer.enabled: root.canMask
+            layer.effect: MultiEffect { maskEnabled: true; maskSource: mask }
+            Text {
+                visible: !sweep.animateLetters
+                x: -reveal.x
+                width: sweep.width
+                anchors.verticalCenter: parent.verticalCenter
+                font: metrics.font
+                text: sweep.word.text
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                color: Theme.text
+            }
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                Repeater {
+                    model: sweep.glyphs
+                    delegate: Text {
+                        id: glyph
+                        required property string modelData
+                        required property int index
+                        text: modelData
+                        textFormat: Text.PlainText
+                        font: metrics.font
+                        color: Theme.text
+                        transform: Translate {
+                            // Damped vertical spring (k=150, c=16, v0=-50).
+                            y: {
+                                if (!root.playing) return 0;
+                                const t = (sweep.elapsed - glyph.index * sweep.span / sweep.glyphs.length) / 1000;
+                                if (t <= 0 || t >= 0.48) return 0;
+                                return -50 / Math.sqrt(86) * Math.exp(-8 * t) * Math.sin(Math.sqrt(86) * t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        id: label
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: root.manualScrollPaused ? 20 : 16
+        anchors.bottomMargin: root.manualScrollPaused ? 12 : 8
+        visible: root.hasText
+        width: Math.min(root.width * (root.manualScrollPaused ? 0.9 : 0.72), caption.implicitWidth + 14)
+        height: root.manualScrollPaused ? 26 : 21
+        radius: root.manualScrollPaused ? 8 : 5
+        color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, root.manualScrollPaused ? 0.88 : 0.62)
+        Text {
+            id: caption
+            objectName: "lyricsSource"
+            anchors.centerIn: parent
+            width: Math.max(0, parent.width - 14)
+            text: root.manualScrollPaused ? qsTr("Desplazamiento automático en pausa") : root.sourceLabel
+            color: root.manualScrollPaused ? Theme.text : Theme.textSecondary
+            font.pixelSize: root.manualScrollPaused ? 12 : 11
+            font.weight: root.manualScrollPaused ? 600 : 500
+            font.family: "Segoe UI"
+            elide: Text.ElideRight
+        }
+        HoverHandler { id: sourceHover }
+        ToolTip.visible: sourceHover.hovered && !root.manualScrollPaused
+        ToolTip.text: root.sourceLabel + (root.lyrics && root.lyrics.alignmentQuality != null
+                        ? qsTr(" · confianza %1%").arg(Math.round(root.lyrics.alignmentQuality * 100)) : "")
+    }
+
+    Column {
+        anchors.centerIn: parent
+        width: Math.max(1, parent.width - 40)
+        visible: !root.hasText
+        spacing: 12
+        BusyIndicator {
+            visible: running
+            running: root.loading && !root.hasText && root.visible
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 24
+            height: 24
+        }
+        Text {
+            width: parent.width
+            text: root.loading ? qsTr("Buscando la letra…")
+                               : !root.trackKey ? qsTr("Reproduce una pista para ver su letra.")
+                                                : qsTr("No encontramos la letra de esta canción.")
+            font.family: Theme.font
+            font.pixelSize: 13
+            color: Theme.textSecondary
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+        }
+        ActionButton {
+            objectName: "retryLyrics"
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("Buscar de nuevo")
+            small: true
+            visible: !root.loading && !!root.trackKey
+            icon: "refresh"
+            onClicked: root.refreshRequested()
+        }
+    }
+}
