@@ -21,8 +21,8 @@ Button {
     ToolTip.visible: (compact || caption.truncated) && (hovered || visualFocus)
     ToolTip.text: Accessible.name
     ToolTip.delay: 420
-    scale: Theme.motion && down ? 0.97 : 1
-    Behavior on scale { NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutBack } }
+    ControlPress { id: press; control: root; held: root.down }
+    onClicked: press.tap()
 
     // Space on a focused destination belongs to the button, not global playback.
     Keys.onShortcutOverride: function(event) {
@@ -33,7 +33,7 @@ Button {
 
     // Titlebar.svelte: each destination has its own small gesture.
     readonly property var pose: {
-        if (Theme.motion && (active || hovered)) {
+        if (Theme.controlMotion && (active || hovered)) {
             switch (glyph) {
             case "album": return [0, 0, 180, 1.1];
             case "home": return [0, -2, 0, 1.1];
@@ -49,19 +49,21 @@ Button {
     }
 
     component Gesture: NumberAnimation {
-        duration: Theme.motion ? 340 : 0
+        duration: Theme.controlMotion ? 340 : 0
         easing.type: Easing.OutBack
     }
 
     background: Rectangle {
+        scale: press.scaleFor(0.97)
         radius: 8
         color: root.hovered && !root.active ? Theme.hover : "transparent"
         border.width: root.visualFocus ? 2 : 0
         border.color: Theme.focusRing
-        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+        Behavior on color { ColorAnimation { duration: Theme.controlFade } }
     }
 
     contentItem: Item {
+        scale: press.scaleFor(0.97)
         AppIcon {
             visible: root.glyphVisible
             width: 18
@@ -81,7 +83,7 @@ Button {
             }
             Behavior on scale { Gesture {} }
             Behavior on rotation { Gesture {} }
-            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
         }
 
         Text {

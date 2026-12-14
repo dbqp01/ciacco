@@ -17,15 +17,17 @@ Item {
     width: implicitWidth
     height: implicitHeight
     activeFocusOnTab: true
-    scale: !Theme.motion ? 1 : pointer.pressed ? 0.97 : 1
-    Behavior on scale { NumberAnimation { duration: pointer.pressed ? Theme.durPress : Theme.durFast; easing.type: Easing.OutCubic } }
+    readonly property real visualScale: press.scaleFor()
+    ControlPress { id: press; control: root; held: pointer.pressed && pointer.containsMouse }
     opacity: enabled ? 1 : 0.4
     Accessible.role: Accessible.Button
     Accessible.name: text
     Accessible.onPressAction: root.triggerAction()
 
     function triggerAction() {
-        if (root.enabled) root.clicked();
+        if (!root.enabled) return;
+        press.tap();
+        root.clicked();
     }
 
     readonly property color primarySurface: pointer.containsMouse ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
@@ -34,6 +36,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusSm
+        scale: root.visualScale
         color: {
             if (root.primary) {
                 return root.primarySurface;
@@ -47,7 +50,7 @@ Item {
         border.color: root.primary ? Theme.glassHighlightSoft
                                    : (root.destructive ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.45) : Theme.glassBorderStrong)
 
-        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+        Behavior on color { ColorAnimation { duration: Theme.controlFade; easing.type: Easing.OutQuart } }
     }
 
     Rectangle {
@@ -62,6 +65,7 @@ Item {
 
     Row {
         id: contentRow
+        scale: root.visualScale
         anchors.centerIn: parent
         spacing: 6
 

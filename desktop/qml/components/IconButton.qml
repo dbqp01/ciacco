@@ -15,16 +15,32 @@ Item {
     property real iconSize: 18
     property real iconStrokeWidth: 2.15
     property color baseColor: Theme.textSecondary
-    // Characteristic click motion: "pop" | "heart" | "nudge-left" | "nudge-right" | "shuffle" | "repeat" | "timer" | "eq" | "queue" | "moon" | "volume"
-    property string motion: "pop"
+    // The dock can override these (e.g. a rotated arrow). A repeated symbol
+    // elsewhere, such as Next on the floating player, keeps its vocabulary.
+    property string motion: {
+        switch (icon) {
+        case "prev": case "arrow-left": case "chevron-left": return "nudge-left";
+        case "next": case "chevron-right": return "nudge-right";
+        case "volume-low": case "volume-mute": return "volume";
+        case "repeat-one": return "repeat";
+        case "settings": case "refresh": case "sync": return "turn";
+        case "heart": case "shuffle": case "repeat": case "timer":
+        case "eq": case "queue": case "moon": case "volume":
+        case "more": case "plus": case "chevron-down": return icon;
+        default: return "pop";
+        }
+    }
 
     signal clicked()
 
     implicitWidth: buttonSize
     implicitHeight: buttonSize
     activeFocusOnTab: true
-    scale: !Theme.motion ? 1 : pointer.pressed ? 0.91 : pointer.containsMouse ? 1.04 : 1
-    Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+    // Only the painted plate and glyph move. Keep the full target, focus
+    // outline, and popup anchor still, including while the button is down.
+    property real hoverAmount: press.available && pointer.containsMouse ? 1 : 0
+    Behavior on hoverAmount { enabled: press.available; NumberAnimation { duration: 120; easing.type: Easing.OutQuart } }
+    readonly property real visualScale: press.scaleFor(0.92, 1 + 0.04 * hoverAmount)
     opacity: enabled ? 1 : 0.38
     Accessible.role: Accessible.Button
     Accessible.name: tooltip.length > 0 ? tooltip : icon
@@ -36,50 +52,44 @@ Item {
         root.clicked();
     }
 
+    ControlPress {
+        id: press
+        control: root
+        held: pointer.pressed && pointer.containsMouse
+        onAvailableChanged: if (!available && impulse) root.cancelMotion()
+    }
+
+    function cancelMotion() {
+        press.reset();
+        impulse.stop();
+        impulse.phase = 1;
+    }
+
     function playMotion() {
-        if (!Theme.motion) return;
-        switch (motion) {
-        case "heart":
-            heartAnim.restart();
-            if (!root.filledIcon) {
-                heartBurstAnim.restart();
-            }
-            break;
-        case "nudge-left":
-            nudgeLeftAnim.restart();
-            break;
-        case "nudge-right":
-            nudgeRightAnim.restart();
-            break;
-        case "shuffle":
-            shuffleAnim.restart();
-            break;
-        case "repeat":
-            repeatAnim.restart();
-            break;
-        case "timer":
-            timerAnim.restart();
-            break;
-        case "eq":
-            eqAnim.restart();
-            break;
-        case "queue":
-            queueAnim.restart();
-            break;
-        case "moon":
-            moonAnim.restart();
-            break;
-        case "volume":
-            volumeAnim.restart();
-            break;
-        default:
-            popAnim.restart();
-            break;
-        }
+        if (!press.available) return;
+        press.tap();
+        impulse.burst = motion === "heart" && !filledIcon;
+        impulse.restart();
+    }
+
+    // One finite impulse instead of instantiating every possible animation
+    // graph in every delegate. No clock, input handler or timer runs at rest.
+    NumberAnimation {
+        id: impulse
+        property real phase: 1
+        property bool burst: false
+        readonly property real pulse: 4 * phase * (1 - phase)
+        readonly property real swing: pulse * (1 - 2 * phase)
+        target: impulse
+        property: "phase"
+        from: 0
+        to: 1
+        duration: root.motion === "heart" ? 260 : root.motion === "pop" ? 160 : 210
     }
 
     Rectangle {
         anchors.fill: parent
+        scale: root.visualScale
         radius: root.circular ? width / 2 : Theme.radiusSm
         color: (root.active && root.activeStyle === "pill")
                ? Theme.accentSoft
@@ -91,7 +101,7 @@ Item {
                                                                      : (pointer.containsMouse ? Theme.glassBorder : "transparent"))
 
         Behavior on color {
-            ColorAnimation { duration: Theme.durFast }
+            ColorAnimation { duration: Theme.controlFade }
         }
     }
 
@@ -105,8 +115,8 @@ Item {
         color: "transparent"
         border.width: 1.5
         border.color: Theme.love
-        opacity: 0
-        scale: 0.7
+        opacity: impulse.burst && impulse.running ? 0.6 * (1 - impulse.phase) : 0
+        scale: 0.75 + impulse.phase
         visible: opacity > 0.01
     }
 
@@ -114,20 +124,31 @@ Item {
         id: iconWrap
         width: root.iconSize
         height: root.iconSize
+        readonly property real pulse: impulse.pulse
+        // Preserve the pixel-aligned resting position for odd-sized glyphs.
         anchors.centerIn: parent
-        transformOrigin: Item.Center
-
-        property real offsetX: 0
-        property real offsetY: 0
-        property real sx: 1
-        property real sy: 1
-        property real rot: 0
-
-        transform: [
-            Translate { x: iconWrap.offsetX; y: iconWrap.offsetY },
-            Scale { origin.x: iconWrap.width / 2; origin.y: iconWrap.height / 2; xScale: iconWrap.sx; yScale: iconWrap.sy },
-            Rotation { origin.x: iconWrap.width / 2; origin.y: iconWrap.height / 2; angle: iconWrap.rot }
-        ]
+        anchors.horizontalCenterOffset: root.motion === "nudge-left" ? -3 * pulse
+            : root.motion === "nudge-right" ? 3 * pulse : root.motion === "volume" ? 4 * impulse.swing : 0
+        anchors.verticalCenterOffset: root.motion === "queue" ? -2.5 * pulse
+            : root.motion === "chevron-down" ? 2.5 * pulse : root.motion === "more" ? -1.5 * pulse : 0
+        rotation: {
+            switch (root.motion) {
+            case "shuffle": return -22 * impulse.swing;
+            case "repeat": return 30 * pulse;
+            case "timer": return -32 * impulse.swing;
+            case "moon": return -15 * pulse;
+            case "turn": return 18 * pulse;
+            case "plus": return 12 * pulse;
+            default: return 0;
+            }
+        }
+        scale: root.visualScale * (1 + (root.motion === "heart" ? 0.20
+            : root.motion === "plus" ? 0.11 : root.motion === "pop" ? 0.06 : 0) * pulse)
+        transform: Scale {
+            origin.x: iconWrap.width / 2; origin.y: iconWrap.height / 2
+            xScale: root.motion === "shuffle" ? 1 - 0.1 * iconWrap.pulse : 1
+            yScale: root.motion === "eq" ? 1 - 0.44 * impulse.swing : 1
+        }
 
         AppIcon {
             anchors.fill: parent
@@ -135,7 +156,7 @@ Item {
             filled: root.filledIcon
             strokeWidth: root.iconStrokeWidth
             color: root.active ? Theme.accent : (pointer.containsMouse ? Theme.text : root.baseColor)
-            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
         }
     }
 
@@ -155,9 +176,9 @@ Item {
             origin.x: underlineBar.width / 2
             origin.y: underlineBar.height / 2
             xScale: root.active ? 1 : 0
-            Behavior on xScale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+            Behavior on xScale { NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutCubic } }
         }
-        Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+        Behavior on opacity { NumberAnimation { duration: Theme.controlFade } }
     }
 
     Rectangle {
@@ -168,110 +189,6 @@ Item {
         border.width: 1
         border.color: Theme.focusRing
         visible: root.activeFocus
-    }
-
-    // ----- Characteristic animations -----
-    SequentialAnimation {
-        id: popAnim
-        NumberAnimation { target: iconWrap; property: "sx"; from: 1; to: 1.16; duration: 90; easing.type: Easing.OutQuad }
-        NumberAnimation { target: iconWrap; property: "sx"; to: 1; duration: 150; easing.type: Easing.OutBack }
-    }
-
-    SequentialAnimation {
-        id: heartAnim
-        ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 1.34; duration: 110; easing.type: Easing.OutCubic }
-            NumberAnimation { target: iconWrap; property: "sy"; to: 1.34; duration: 110; easing.type: Easing.OutCubic }
-        }
-        ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 0.90; duration: 95; easing.type: Easing.InOutQuad }
-            NumberAnimation { target: iconWrap; property: "sy"; to: 0.90; duration: 95; easing.type: Easing.InOutQuad }
-        }
-        ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 1.0; duration: 140; easing.type: Easing.OutBack }
-            NumberAnimation { target: iconWrap; property: "sy"; to: 1.0; duration: 140; easing.type: Easing.OutBack }
-        }
-    }
-
-    ParallelAnimation {
-        id: heartBurstAnim
-        NumberAnimation { target: heartBurst; property: "scale"; from: 0.7; to: 1.85; duration: 340; easing.type: Easing.OutCubic }
-        SequentialAnimation {
-            NumberAnimation { target: heartBurst; property: "opacity"; from: 0.85; to: 0.85; duration: 70 }
-            NumberAnimation { target: heartBurst; property: "opacity"; to: 0; duration: 270; easing.type: Easing.OutQuad }
-        }
-    }
-
-    SequentialAnimation {
-        id: nudgeLeftAnim
-        NumberAnimation { target: iconWrap; property: "offsetX"; from: 0; to: -4.5; duration: 95; easing.type: Easing.OutCubic }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: 1.0; duration: 95; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: 0; duration: 110; easing.type: Easing.OutQuad }
-    }
-
-    SequentialAnimation {
-        id: nudgeRightAnim
-        NumberAnimation { target: iconWrap; property: "offsetX"; from: 0; to: 4.5; duration: 95; easing.type: Easing.OutCubic }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: -1.0; duration: 95; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: 0; duration: 110; easing.type: Easing.OutQuad }
-    }
-
-    SequentialAnimation {
-        id: shuffleAnim
-        ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 0.74; duration: 90; easing.type: Easing.OutQuad }
-            NumberAnimation { target: iconWrap; property: "rot"; to: -10; duration: 90; easing.type: Easing.OutQuad }
-        }
-        ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 1.12; duration: 110; easing.type: Easing.OutQuad }
-            NumberAnimation { target: iconWrap; property: "rot"; to: 6; duration: 110; easing.type: Easing.OutQuad }
-        }
-        ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 1.0; duration: 120; easing.type: Easing.OutCubic }
-            NumberAnimation { target: iconWrap; property: "rot"; to: 0; duration: 120; easing.type: Easing.OutCubic }
-        }
-    }
-
-    SequentialAnimation {
-        id: repeatAnim
-        NumberAnimation { target: iconWrap; property: "rot"; from: 0; to: 180; duration: 280; easing.type: Easing.OutBack }
-        PropertyAction { target: iconWrap; property: "rot"; value: 0 }
-    }
-
-    SequentialAnimation {
-        id: timerAnim
-        NumberAnimation { target: iconWrap; property: "rot"; from: 0; to: -16; duration: 75; easing.type: Easing.OutQuad }
-        NumberAnimation { target: iconWrap; property: "rot"; to: 14; duration: 95; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "rot"; to: -7; duration: 85; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "rot"; to: 0; duration: 90; easing.type: Easing.OutQuad }
-    }
-
-    SequentialAnimation {
-        id: eqAnim
-        NumberAnimation { target: iconWrap; property: "sy"; from: 1; to: 0.70; duration: 85; easing.type: Easing.OutQuad }
-        NumberAnimation { target: iconWrap; property: "sy"; to: 1.18; duration: 110; easing.type: Easing.OutCubic }
-        NumberAnimation { target: iconWrap; property: "sy"; to: 1.0; duration: 120; easing.type: Easing.OutBack }
-    }
-
-    SequentialAnimation {
-        id: queueAnim
-        NumberAnimation { target: iconWrap; property: "offsetY"; from: 0; to: -3.5; duration: 100; easing.type: Easing.OutCubic }
-        NumberAnimation { target: iconWrap; property: "offsetY"; to: 0; duration: 150; easing.type: Easing.OutBack }
-    }
-
-    SequentialAnimation {
-        id: moonAnim
-        NumberAnimation { target: iconWrap; property: "rot"; from: 0; to: -24; duration: 130; easing.type: Easing.OutCubic }
-        NumberAnimation { target: iconWrap; property: "rot"; to: 6; duration: 110; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "rot"; to: 0; duration: 120; easing.type: Easing.OutQuad }
-    }
-
-    SequentialAnimation {
-        id: volumeAnim
-        NumberAnimation { target: iconWrap; property: "offsetX"; from: 0; to: -2.5; duration: 55; easing.type: Easing.OutQuad }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: 2.5; duration: 65; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: -1.2; duration: 55; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: 0; duration: 60; easing.type: Easing.OutQuad }
     }
 
     MouseArea {

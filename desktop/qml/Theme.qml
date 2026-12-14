@@ -109,6 +109,10 @@ QtObject {
     readonly property color scrim: Qt.rgba(0, 0, 0, dark ? 0.68 : 0.28)
 
     property bool motion: true
+    // Interaction feedback is separate from playback, lyrics and ambient art.
+    // Store already folds reducedMotion and liteMode into motion.
+    readonly property bool controlMotion: motion && Application.styleHints.accessibility?.motionPreference !== Qt.ReducedMotion
+    readonly property int controlFade: controlMotion ? 120 : 0
     readonly property int durPress: motion ? 90 : 0
     readonly property int durFast: motion ? 150 : 0
     readonly property int durMed: motion ? 220 : 0

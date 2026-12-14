@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
@@ -28,12 +29,17 @@ Item {
         || ((artistDetail || songList) && (actionHover.hovered || loveAction.activeFocus
                                            || moreAction.activeFocus || addAction.activeFocus
                                            || removeAction.activeFocus))
-    // A live re-sort may recycle this delegate for a different song. Do not
-    // leave an open menu bound to the new occupant of the same row.
-    readonly property int menuSongId: songList || folderDetail ? track?.id ?? -1 : -1
-    onMenuSongIdChanged: {
+    // A re-sort can reassign any detail row, not only the songs list.
+    // Close the old song's surfaces and drop its draft and feedback together.
+    readonly property var gestureIdentity: track?.id ?? track?.path ?? null
+    onGestureIdentityChanged: {
         if (rowMenu?.visible) rowMenu.close();
         if (playlistPicker?.visible) playlistPicker.close();
+        if (playlistPicker) playlistPicker.draftName = "";
+        rowPress?.reset();
+        loveAction?.cancelMotion();
+        moreAction?.cancelMotion();
+        (addAction?.item as IconButton)?.cancelMotion();
     }
     readonly property int number: detailRow && !folderDetail && track?.trackNumber > 0 ? track.trackNumber : index + 1
     readonly property string artistLine: {
@@ -63,6 +69,7 @@ Item {
 
     function play() {
         if (!enabled || !track) return;
+        rowPress.tap();
         if (externalPlayback) {
             playRequested();
         } else if (store) {
@@ -75,15 +82,20 @@ Item {
         radius: Theme.radiusSm
         border.color: root.activeFocus ? Theme.focusRing : "transparent"
         color: (root.artistDetail || root.songList) && root.current ? root.currentBackground
-            : root.songList && rowPointer.pressed ? Theme.active
+            : rowPointer.pressed && (rowPointer.pressedButtons & Qt.LeftButton) !== 0 ? Theme.active
             : root.songList && actionHover.hovered ? Theme.hover
             : rowPointer.containsMouse ? Theme.hover : (root.current ? root.currentBackground : "transparent")
 
         Behavior on color {
-            ColorAnimation { duration: Theme.durFast }
+            ColorAnimation { duration: Theme.controlFade }
         }
     }
 
+    ControlPress {
+        id: rowPress
+        control: root
+        held: rowPointer.pressed && rowPointer.containsMouse && (rowPointer.pressedButtons & Qt.LeftButton) !== 0
+    }
     HoverHandler { id: actionHover; enabled: root.artistDetail || root.songList }
     MouseArea {
         id: rowPointer
@@ -94,13 +106,14 @@ Item {
         onClicked: function (mouse) {
             if (root.songList && mouse.button === Qt.LeftButton && mouse.x >= root.width - 108) return;
             root.forceActiveFocus();
-            if (mouse.button === Qt.RightButton) rowMenu.popup();
+            if (mouse.button === Qt.RightButton) root.openRowMenu();
             else root.play();
         }
     }
 
     Item {
         id: marker
+        scale: !root.songList && !root.current ? 1 - 0.12 * rowPress.amount : 1
         anchors.left: parent.left
         anchors.leftMargin: root.songList ? 12 : root.artistDetail ? 8 : 10
         anchors.verticalCenter: parent.verticalCenter
@@ -139,6 +152,7 @@ Item {
             Repeater {
                 model: root.artistDetail || root.songList ? 3 : 4
                 Rectangle {
+                    required property int index
                     width: 2
                     height: 3 + 10 * (root.playing && Theme.motion && root.visible && root.store
                                       ? (index === 0 ? root.store.meters.low
@@ -187,10 +201,11 @@ Item {
         visible: opacity > 0
         color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.55)
         opacity: root.songList && (actionHover.hovered || root.activeFocus) ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+        Behavior on opacity { NumberAnimation { duration: Theme.controlFade } }
         AppIcon {
             anchors.centerIn: parent
             width: 16; height: 16; name: "play"; filled: true; color: Theme.text
+            scale: 1 - 0.15 * rowPress.amount
         }
     }
 
@@ -305,7 +320,7 @@ Item {
             height: 24
             visible: !root.songList && root.width > 680
             opacity: (root.revealActions || root.ratingStars > 0) ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+            Behavior on opacity { NumberAnimation { duration: Theme.controlFade } }
 
             Row {
                 anchors.centerIn: parent
@@ -315,6 +330,8 @@ Item {
                     model: 5
 
                     Item {
+                        id: ratingStar
+                        required property int index
                         width: 11
                         height: 14
 
@@ -323,15 +340,19 @@ Item {
                             width: 9
                             height: 9
                             name: "star"
-                            filled: index < root.ratingStars
-                            color: index < root.ratingStars ? Theme.textSecondary : Theme.faint
+                            scale: !Theme.controlMotion ? 1 : ratingPointer.pressed ? 0.9 : ratingPointer.containsMouse ? 1.16 : 1
+                            Behavior on scale { NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutQuart } }
+                            filled: ratingStar.index < root.ratingStars
+                            color: ratingStar.index < root.ratingStars ? Theme.textSecondary : Theme.faint
                         }
 
                         MouseArea {
+                            id: ratingPointer
                             anchors.fill: parent
+                            hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: if (root.store && root.track) {
-                                root.store.setTrackRating(root.track, index + 1);
+                                root.store.setTrackRating(root.track, ratingStar.index + 1);
                             }
                         }
                     }
@@ -359,7 +380,7 @@ Item {
             buttonSize: root.songList ? 30 : 28
             iconSize: 15
             opacity: (root.revealActions || root.loved) ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+            Behavior on opacity { NumberAnimation { duration: Theme.controlFade } }
             onClicked: if (root.store && root.track) {
                 root.store.toggleLove(root.track);
             }
@@ -377,7 +398,7 @@ Item {
                 buttonSize: 30
                 iconSize: 16
                 opacity: root.revealActions ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+                Behavior on opacity { NumberAnimation { duration: Theme.controlFade } }
                 onClicked: playlistPicker.open()
             }
         }
@@ -391,8 +412,8 @@ Item {
             buttonSize: root.songList ? 30 : 28
             iconSize: 16
             opacity: root.revealActions ? 1 : root.artistDetail || root.songList ? 0 : 0.35
-            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
-            onClicked: rowMenu.popup()
+            Behavior on opacity { NumberAnimation { duration: Theme.controlFade } }
+            onClicked: root.openRowMenu()
         }
     }
 
@@ -423,7 +444,7 @@ Item {
         if ((root.songList || root.playlistAction) && !root.activeFocus) return;
         if (root.songList && (event.key === Qt.Key_Menu ||
                 (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier))) {
-            rowMenu.popup();
+            root.openRowMenu();
             event.accepted = true;
         } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             root.play();
@@ -431,8 +452,17 @@ Item {
         }
     }
 
-    Menu {
-        id: rowMenu
+    // Do not construct 16 menu items and their bindings for every row during
+    // a jump. Create synchronously on first use; ownership stays with this row.
+    property Menu rowMenu: null
+    function openRowMenu() {
+        if (!enabled || !track) return;
+        if (!rowMenu) rowMenu = menuFactory.createObject(root) as Menu;
+        rowMenu?.popup();
+    }
+
+    readonly property Component menuFactory: Menu {
+        parent: root
         objectName: root.albumDetail ? "albumTrackMenu" : root.playlistDetail ? "playlistTrackMenu"
             : root.folderDetail ? "folderTrackMenu"
             : root.artistDetail ? "artistTrackMenu"
@@ -562,37 +592,52 @@ Item {
             border.color: Theme.borderStrong
         }
 
-        contentItem: Column {
-            spacing: 8
+        // Defer the editor and choices until this specific song needs them.
+        // Keep a cancelled draft local to the same song across openings.
+        property string draftName: ""
+        contentItem: Loader {
+            active: playlistPicker.visible
+            sourceComponent: Column {
+                width: playlistPicker.width - 2 * playlistPicker.padding
+                spacing: 8
 
-            SectionLabel { caption: qsTr("Añadir a una lista") }
+                SectionLabel { caption: qsTr("Añadir a una lista") }
 
-            Repeater {
-                model: root.store ? root.store.customPlaylists : []
+                Repeater {
+                    model: root.store ? root.store.customPlaylists : []
 
-                Rectangle {
-                    width: playlistPicker.width - 24
-                    height: 30
-                    radius: Theme.radiusSm
-                    color: playlistPointer.containsMouse ? Theme.hover : "transparent"
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 6
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: modelData.name
-                        color: Theme.text
-                        font.family: Theme.font
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
-                    }
-
-                    MouseArea {
-                        id: playlistPointer
-                        anchors.fill: parent
+                    Button {
+                        id: choice
+                        required property var modelData
+                        width: playlistPicker.width - 24
+                        height: 30
+                        padding: 0
+                        horizontalPadding: 6
+                        focusPolicy: Qt.StrongFocus
                         hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
+                        text: modelData.name
+                        Accessible.name: text
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        ControlPress { id: choicePress; control: choice; held: choice.down }
+                        background: Rectangle {
+                            radius: Theme.radiusSm
+                            color: choice.down ? Theme.active : choice.hovered ? Theme.hover : "transparent"
+                            border.width: choice.visualFocus ? 2 : 0
+                            border.color: Theme.focusRing
+                            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
+                        }
+                        contentItem: Text {
+                            text: choice.text
+                            textFormat: Text.PlainText
+                            color: Theme.text
+                            font.family: Theme.font
+                            font.pixelSize: 13
+                            elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                            transform: Translate { x: 2 * choicePress.amount }
+                        }
+                        Keys.onReturnPressed: clicked()
+                        Keys.onEnterPressed: clicked()
                         onClicked: {
                             // Updating the library can destroy this delegate synchronously.
                             const store = root.store;
@@ -603,71 +648,63 @@ Item {
                         }
                     }
                 }
-            }
 
-            Text {
-                visible: !root.store || root.store.customPlaylists.length === 0
-                text: qsTr("Todavía no hay listas propias.")
-                color: Theme.muted
-                font.family: Theme.font
-                font.pixelSize: 12
-            }
-
-            Rectangle {
-                width: parent.width
-                height: 1
-                color: Theme.border
-            }
-
-            Row {
-                spacing: 8
-                width: parent.width
-
-                TextField {
-                    id: newPlaylistName
-                    width: parent.width - createButton.width - 8
-                    height: 30
-                    placeholderText: qsTr("Nueva lista")
-                    color: Theme.text
-                    placeholderTextColor: Theme.muted
-                    selectionColor: Theme.accent
-                    selectedTextColor: Theme.accentText
+                Text {
+                    visible: !root.store || root.store.customPlaylists.length === 0
+                    text: qsTr("Todavía no hay listas propias.")
+                    color: Theme.muted
                     font.family: Theme.font
-                    font.pixelSize: 13
-                    background: Rectangle {
-                        radius: Theme.radiusSm
-                        color: Theme.searchBg
-                        border.width: 1
-                        border.color: newPlaylistName.activeFocus ? Theme.accentRing : Theme.border
-                    }
+                    font.pixelSize: 12
                 }
 
                 Rectangle {
-                    id: createButton
-                    width: 68
-                    height: 30
-                    radius: Theme.radiusSm
-                    color: createPointer.containsMouse ? Qt.lighter(Theme.accent, 1.08) : Theme.accent
+                    width: parent.width
+                    height: 1
+                    color: Theme.border
+                }
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("Crear")
-                        color: Theme.accentText
+                Row {
+                    spacing: 8
+                    width: parent.width
+
+                    TextField {
+                        id: newPlaylistName
+                        objectName: "trackPlaylistName"
+                        text: playlistPicker.draftName
+                        onTextEdited: playlistPicker.draftName = text
+                        width: parent.width - createButton.width - 8
+                        height: 30
+                        placeholderText: qsTr("Nueva lista")
+                        color: Theme.text
+                        placeholderTextColor: Theme.muted
+                        selectionColor: Theme.accent
+                        selectedTextColor: Theme.accentText
                         font.family: Theme.font
-                        font.pixelSize: 12
-                        font.weight: 600
+                        font.pixelSize: 13
+                        background: Rectangle {
+                            radius: Theme.radiusSm
+                            color: Theme.searchBg
+                            border.width: 1
+                            border.color: newPlaylistName.activeFocus ? Theme.accentRing : Theme.border
+                        }
                     }
 
-                    MouseArea {
-                        id: createPointer
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
+                    ActionButton {
+                        id: createButton
+                        objectName: "trackPlaylistCreate"
+                        width: 68
+                        height: 30
+                        primary: true
+                        small: true
+                        text: qsTr("Crear")
                         onClicked: {
-                            if (root.store && newPlaylistName.text.trim().length > 0) {
-                                root.store.createPlaylistWithTracks(newPlaylistName.text.trim(), [root.track]);
-                                newPlaylistName.text = "";
+                            const name = newPlaylistName.text.trim();
+                            if (root.store && name.length > 0) {
+                                const store = root.store;
+                                const song = root.track;
+                                playlistPicker.draftName = "";
                                 playlistPicker.close();
+                                store.createPlaylistWithTracks(name, [song]);
                             }
                         }
                     }

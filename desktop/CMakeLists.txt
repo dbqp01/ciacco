@@ -38,6 +38,7 @@ set(CIACCO_QML_FILES
         qml/components/AppIcon.qml
         qml/components/BrandMark.qml
         qml/components/PlayGlyph.qml
+        qml/components/ControlPress.qml
         qml/components/IconButton.qml
         qml/components/NavItem.qml
         qml/components/SeekBar.qml

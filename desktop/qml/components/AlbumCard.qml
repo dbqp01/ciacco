@@ -21,8 +21,11 @@ Item {
     width: cardWidth
     height: cardWidth + (albumBrowser ? 48 : 54)
     activeFocusOnTab: true
-    scale: !Theme.motion ? 1 : pointer.pressed ? 0.985 : 1
-    Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+    ControlPress { id: press; control: root; held: pointer.pressed && pointer.containsMouse }
+    property real hoverScale: press.available && hover.hovered ? 1.035 : 1
+    Behavior on hoverScale { enabled: press.available; NumberAnimation { duration: 200; easing.type: Easing.OutQuart } }
+    // Animate the sleeve, never the button placed over it or the card target.
+    readonly property real sleeveScale: press.scaleFor(0.97, hoverScale)
     Accessible.role: Accessible.Button
     Accessible.name: album ? (album.title + " — " + credit) : ""
     Accessible.onPressAction: activate()
@@ -34,6 +37,8 @@ Item {
     }
 
     function activate() {
+        if (!enabled) return;
+        press.tap();
         if (openOnClick) {
             root.activated();
         } else {
@@ -50,10 +55,10 @@ Item {
         border.color: hover.hovered ? Theme.glassBorder : "transparent"
 
         Behavior on color {
-            ColorAnimation { duration: Theme.durFast }
+            ColorAnimation { duration: Theme.controlFade }
         }
         Behavior on border.color {
-            ColorAnimation { duration: Theme.durFast }
+            ColorAnimation { duration: Theme.controlFade }
         }
     }
 
@@ -68,11 +73,7 @@ Item {
         visible: !root.blankSleeve
         radius: root.albumBrowser ? 5 : Theme.coverRadius
         masked: root.rounded
-        scale: Theme.motion && hover.hovered ? 1.015 : 1
-
-        Behavior on scale {
-            NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
-        }
+        scale: root.sleeveScale
 
         // Optional editorial italic numeral badge (01, 02, ...)
         Rectangle {
@@ -101,6 +102,7 @@ Item {
     Rectangle {
         anchors.fill: cover
         visible: root.blankSleeve
+        scale: root.sleeveScale
         radius: 5
         color: Theme.coverBg
         AppIcon {
@@ -210,9 +212,9 @@ Item {
         readonly property bool revealed: hover.hovered || hovered || root.activeFocus || activeFocus
         opacity: revealed ? 1 : 0
         // Animate paint only; the play target stays 38 px even on the first frame.
-        property real visualScale: !Theme.motion ? 1 : down ? 0.92 : hovered ? 1.08 : revealed ? 1 : 0.86
-        Behavior on opacity { NumberAnimation { duration: Theme.motion ? 160 : 0 } }
-        Behavior on visualScale { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack } }
+        property real visualScale: !Theme.controlMotion ? 1 : down ? 0.92 : hovered ? 1.08 : revealed ? 1 : 0.86
+        Behavior on opacity { NumberAnimation { duration: Theme.controlMotion ? 160 : 0 } }
+        Behavior on visualScale { NumberAnimation { duration: Theme.controlMotion ? 240 : 0; easing.type: Easing.OutBack } }
         background: Rectangle {
             scale: playButton.visualScale
             radius: width / 2

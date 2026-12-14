@@ -20,11 +20,14 @@ Item {
     Accessible.checkable: true
     Accessible.checked: checked
     Accessible.onToggleAction: root.activate()
+    opacity: enabled ? 1 : 0.4
+    ControlPress { id: press; control: root; held: pointer.pressed && pointer.containsMouse }
 
     function activate() {
         if (!enabled) {
             return;
         }
+        press.tap();
         const requested = !checked;
         localChecked = requested;
         root.toggled(requested);
@@ -42,7 +45,7 @@ Item {
                       : (root.checked ? "transparent" : Theme.borderStrong)
 
         Behavior on color {
-            ColorAnimation { duration: Theme.durFast }
+            ColorAnimation { duration: Theme.controlFade }
         }
     }
 
@@ -50,12 +53,19 @@ Item {
         width: 14
         height: 14
         radius: 2
+        // Lean into the new position without stretching the clickable track.
+        transform: Scale {
+            origin.x: root.checked ? 14 : 0
+            origin.y: 7
+            xScale: 1 + 0.14 * press.amount
+            yScale: 1 - 0.07 * press.amount
+        }
         y: 4
         x: root.checked ? root.width - width - 4 : 4
         color: root.checked ? Theme.accentText : Theme.textSecondary
 
         Behavior on x {
-            NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutQuart }
         }
     }
 
