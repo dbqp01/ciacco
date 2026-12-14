@@ -932,7 +932,7 @@ impl Player {
         if promoted.is_some_and(|st| st.current_track.is_none()) {
             return Ok(self.snapshot());
         }
-        let (track_id, plan, count_as_play) = {
+        let (track_id, track_path, plan, count_as_play) = {
             let state = self.lock_state();
             let Some((idx, current)) = state.queue_index.zip(state.current_item()) else {
                 return Ok(state.snapshot_with_position(None));
@@ -958,14 +958,28 @@ impl Player {
             } else {
                 (duration as f64 * 0.3) as u64
             };
-            (current.track_id, plan, !manual || position >= threshold)
+            (
+                current.track_id,
+                current.path.clone(),
+                plan,
+                !manual || position >= threshold,
+            )
         };
 
         if track_id > 0 {
-            if count_as_play {
-                let _ = self.inner.db.record_track_play(track_id);
-            } else {
-                let _ = self.inner.db.record_track_skip(track_id);
+            match self
+                .inner
+                .db
+                .record_playback_outcome(track_id, Some(&track_path), count_as_play)
+            {
+                Ok(true) => self
+                    .inner
+                    .sink
+                    .emit(CoreEvent::TrackStatisticsChanged { track_id }),
+                Ok(false) => {}
+                Err(err) => {
+                    log::warn!("[Player] Could not record statistics for track {track_id}: {err}")
+                }
             }
         }
 
@@ -1848,6 +1862,48 @@ mod tests {
         let updated_first = env.db.get_track_by_id(tracks[0].id).unwrap().unwrap();
         assert_eq!(updated_first.play_count, 1);
         assert!(!env.sink.playback_events().is_empty());
+        let events = env.sink.events.lock().unwrap();
+        let changed: Vec<_> = events
+            .iter()
+            .filter_map(|event| {
+                if let CoreEvent::TrackStatisticsChanged { track_id } = event {
+                    Some(*track_id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(changed, vec![tracks[0].id]);
+        assert!(events
+            .iter()
+            .all(|event| !matches!(event, CoreEvent::LibraryUpdated)));
+    }
+
+    #[test]
+    fn skipping_a_removed_queue_row_does_not_count_against_its_recycled_id() {
+        let env = setup_env("stats-reused-id");
+        let old = insert_db_tracks(&env, 1).remove(0);
+        env.player.play_queue(vec![old.clone()], 0).unwrap();
+        let folder = env.db.get_folders().unwrap().remove(0);
+        env.db.remove_folder(folder.id).unwrap();
+        fs::remove_file(&old.path).unwrap();
+        write_test_wav(Path::new(&folder.path), "Replacement.wav", 0.2);
+        env.db.add_folder(&folder.path).unwrap();
+        crate::db::Indexer::new().index_all_sync(&env.db).unwrap();
+        let replacement = env.db.get_tracks(None).unwrap().remove(0);
+        assert_eq!(replacement.id, old.id);
+        assert_ne!(replacement.path, old.path);
+        env.player.dispatch(PlayerCommand::Next).unwrap();
+
+        let current = env.db.get_track_by_id(replacement.id).unwrap().unwrap();
+        assert_eq!(current.skip_count, 0);
+        assert!(env
+            .sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|event| { !matches!(event, CoreEvent::TrackStatisticsChanged { .. }) }));
     }
 
     #[test]

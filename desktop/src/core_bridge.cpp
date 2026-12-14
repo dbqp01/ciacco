@@ -328,6 +328,8 @@ void CoreBridge::handleEvent(const QVariantMap &event)
                       m_player.value(QStringLiteral("positionMs")).toLongLong());
     } else if (name == QStringLiteral("library_updated")) {
         refreshLibrary();
+    } else if (name == QStringLiteral("track_statistics_changed")) {
+        updateTrackInLibrary(event.value(QStringLiteral("track")).toMap());
     } else if (name == QStringLiteral("job_progress")) {
         refreshJobs();
     } else if (name == QStringLiteral("sync_progress")) {
@@ -513,20 +515,32 @@ void CoreBridge::applyLibraryPayload(const QJsonValue &data)
 void CoreBridge::updateTrackInLibrary(const QVariantMap &track)
 {
     const qint64 trackId = track.value(QStringLiteral("id")).toLongLong();
-    if (trackId <= 0) {
+    const QString path = track.value(QStringLiteral("path")).toString();
+    if (trackId <= 0 || path.isEmpty()) {
         return;
     }
-    QVariantMap library = m_library;
-    QVariantList tracks = library.value(QStringLiteral("tracks")).toList();
+    const QString tracksKey = QStringLiteral("tracks");
+    QVariantList tracks = m_library.value(tracksKey).toList();
     for (int i = 0; i < tracks.size(); ++i) {
-        QVariantMap row = tracks.at(i).toMap();
-        if (row.value(QStringLiteral("id")).toLongLong() == trackId) {
-            tracks[i] = track;
-            library.insert(QStringLiteral("tracks"), tracks);
-            m_library = library;
-            emit libraryChanged();
+        const QVariantMap previous = tracks.at(i).toMap();
+        if (previous.value(QStringLiteral("id")).toLongLong() != trackId) {
+            continue;
+        }
+        // A delayed statistics update must not replace another song if
+        // SQLite has reused the ID since the library snapshot.
+        if (previous.value(QStringLiteral("path")).toString() != path) {
             return;
         }
+        QVariantMap updated = previous;
+        for (auto it = track.constBegin(); it != track.constEnd(); ++it) {
+            updated.insert(it.key(), it.value());
+        }
+        if (updated != previous) {
+            tracks[i] = updated;
+            m_library.insert(tracksKey, tracks);
+            emit libraryChanged();
+        }
+        return;
     }
 }
 

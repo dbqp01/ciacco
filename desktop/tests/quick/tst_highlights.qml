@@ -172,6 +172,8 @@ FolderCase {
         const folder = fixture.createHighlightsFixture()
         verify(String(folder).length > 0 && store.addFolder(folder))
         tryCompare(store, "trackCount", 2, 10000)
+        tryVerify(() => store.scanJob?.state === "done", 10000)
+        const order = store.tracks.map(t => t.id).join(",")
         compare(store.albums.length, 1)
         const album = store.albums[0]
         verify(album.albumKey.length > 0)
@@ -201,14 +203,38 @@ FolderCase {
         tryCompare(first, "current", true)
         capture("highlights-indexed")
 
-        // Count an actual play on transition, not the button press. Validate
-        // the persisted snapshot separately from the bridge's live events.
+        // A counted play must reach both pages through the bridge itself,
+        // before a reload, new scan or extra click can repair a stale snapshot.
+        compare(page.totalPlays, 0)
+        compare(store.recentTracks.length, 0)
+        compare(store.mostPlayedTracks.length, 0)
         store.seekTo(3200)
         store.next()
         tryCompare(store, "currentId", tracks[1].id)
-        core.refreshAll()
-        tryCompare(page, "totalPlays", 1)
+        tryCompare(page, "totalPlays", 1, 3000)
         compare(first.plays, 1)
+        compare(store.recentTracks[0].id, tracks[0].id)
+        compare(store.mostPlayedTracks[0].id, tracks[0].id)
+        compare(store.tracks.map(t => t.id).join(","), order)
+        compare(store.albumTracks(album.albumKey)[1].playCount, 0)
+
+        capture("highlights-counted")
+
+        // A skip updates only that track. It must not count as an album play.
+        store.next()
+        tryVerify(() => store.albumTracks(album.albumKey)[1].skipCount === 1, 3000)
+        compare(store.albumTracks(album.albumKey)[1].playCount, 0)
+        compare(store.recentTracks.length, 1)
+        compare(store.recentTracks[0].id, tracks[0].id)
+        compare(store.mostPlayedTracks.length, 1)
+        compare(store.mostPlayedTracks[0].id, tracks[0].id)
+        compare(page.totalPlays, 1)
+        compare(store.tracks.map(t => t.id).join(","), order)
+
+        // The separately reloaded DB must agree without incrementing twice.
+        core.refreshAll()
         compare(store.albumTracks(album.albumKey)[0].playCount, 1)
+        compare(store.albumTracks(album.albumKey)[1].skipCount, 1)
+        compare(page.totalPlays, 1)
     }
 }

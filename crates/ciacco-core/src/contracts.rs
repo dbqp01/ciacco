@@ -259,6 +259,10 @@ pub enum CoreEvent {
     PlaybackChanged(PlayerSnapshot),
     SettingsChanged,
     LibraryUpdated,
+    /// Invalidate one row's listening history, not the library structure.
+    TrackStatisticsChanged {
+        track_id: i64,
+    },
     SyncProgress {
         stage: String,
         current: u64,

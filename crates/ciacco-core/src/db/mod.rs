@@ -1243,45 +1243,72 @@ impl Database {
     }
 
     pub fn record_track_play(&self, track_id: i64) -> DbResult<()> {
-        let now = now_millis();
-        let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
-        ensure_track_statistic(&tx, track_id)?;
-        tx.execute(
-            "UPDATE Track
-             SET PlayCount = COALESCE(PlayCount, 0) + 1, DateLastPlayed = ?1
-             WHERE TrackID = ?2",
-            params![now, track_id],
-        )?;
-        tx.execute(
-            "UPDATE TrackStatistic
-             SET PlayCount = COALESCE(PlayCount, 0) + 1, DateLastPlayed = ?1
-             WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?2)",
-            params![now, track_id],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.record_playback_outcome(track_id, None, true)
+            .map(|_| ())
     }
 
     pub fn record_track_skip(&self, track_id: i64) -> DbResult<()> {
-        let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
-        ensure_track_statistic(&tx, track_id)?;
-        tx.execute(
-            "UPDATE Track SET SkipCount = COALESCE(SkipCount, 0) + 1 WHERE TrackID = ?1",
-            params![track_id],
-        )?;
-        tx.execute(
-            "UPDATE TrackStatistic
-             SET SkipCount = COALESCE(SkipCount, 0) + 1
-             WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?1)",
-            params![track_id],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.record_playback_outcome(track_id, None, false)
+            .map(|_| ())
     }
 
-    /// Snapshots non-default track stats keyed by `SafePath` for LAN sync manifests.
+    /// Returns true only for an existing track whose counters were committed.
+    /// Queued items also carry the original path because SQLite can reuse an ID
+    /// after a folder is removed while its tracks are still playing.
+    pub(crate) fn record_playback_outcome(
+        &self,
+        track_id: i64,
+        expected_path: Option<&str>,
+        played: bool,
+    ) -> DbResult<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        if let Some(path) = expected_path {
+            let existing = tx
+                .query_row(
+                    "SELECT COALESCE(Path, '') FROM Track WHERE TrackID = ?1",
+                    params![track_id],
+                    |row| col_string(row, 0),
+                )
+                .optional()?;
+            if !existing.is_some_and(|current| safe_path(&current) == safe_path(path)) {
+                return Ok(false);
+            }
+        }
+
+        ensure_track_statistic(&tx, track_id)?;
+        let changed = if played {
+            let now = now_millis();
+            let changed = tx.execute(
+                "UPDATE Track
+                 SET PlayCount = COALESCE(PlayCount, 0) + 1, DateLastPlayed = ?1
+                 WHERE TrackID = ?2",
+                params![now, track_id],
+            )?;
+            tx.execute(
+                "UPDATE TrackStatistic
+                 SET PlayCount = COALESCE(PlayCount, 0) + 1, DateLastPlayed = ?1
+                 WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?2)",
+                params![now, track_id],
+            )?;
+            changed
+        } else {
+            let changed = tx.execute(
+                "UPDATE Track SET SkipCount = COALESCE(SkipCount, 0) + 1 WHERE TrackID = ?1",
+                params![track_id],
+            )?;
+            tx.execute(
+                "UPDATE TrackStatistic
+                 SET SkipCount = COALESCE(SkipCount, 0) + 1
+                 WHERE SafePath = (SELECT SafePath FROM Track WHERE TrackID = ?1)",
+                params![track_id],
+            )?;
+            changed
+        };
+        tx.commit()?;
+        Ok(changed != 0)
+    }
+
     pub fn get_sync_track_stats(&self) -> DbResult<HashMap<String, SyncTrackStats>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(

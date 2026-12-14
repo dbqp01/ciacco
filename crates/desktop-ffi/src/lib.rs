@@ -8,7 +8,7 @@ pub mod media_controls;
 pub mod studio_sidecar;
 mod updater;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -767,11 +767,41 @@ pub fn open_paths_json(core: &DesktopCore, paths_json: &str) -> String {
 
 pub fn poll_events_json(core: &DesktopCore) -> String {
     let drained = core.events.drain();
+    let mut updated_tracks = HashSet::new();
     let values: Vec<serde_json::Value> = drained
         .into_iter()
-        .filter_map(serialize_core_event)
+        .filter_map(|event| match event {
+            CoreEvent::TrackStatisticsChanged { track_id } => updated_tracks
+                .insert(track_id)
+                .then(|| track_statistics_event(core, track_id))
+                .flatten(),
+            other => serialize_core_event(other),
+        })
         .collect();
     serde_json::to_string(&values).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn track_statistics_event(core: &DesktopCore, track_id: i64) -> Option<serde_json::Value> {
+    // Read the latest row once per poll, not the state at the time of the
+    // event. The track may have played again or been removed in the meantime.
+    let track = match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => track,
+        Ok(None) => return None,
+        Err(err) => {
+            log::warn!("[DesktopFFI] Failed to read statistics for track {track_id}: {err}");
+            return None;
+        }
+    };
+    Some(serde_json::json!({
+        "event": "track_statistics_changed",
+        "track": {
+            "id": track.id,
+            "path": track.path,
+            "playCount": track.play_count,
+            "skipCount": track.skip_count,
+            "dateLastPlayed": track.date_last_played,
+        },
+    }))
 }
 
 fn serialize_core_event(event: CoreEvent) -> Option<serde_json::Value> {
@@ -2085,6 +2115,87 @@ mod tests {
                 .unwrap()
                 .has_lyrics
         );
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn playback_statistics_publish_current_rows_without_an_index_refresh() {
+        let root = temp_root("playback-statistics");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        write_test_wav(&music, "First.wav");
+        write_test_wav(&music, "Second.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let folder = core.inner.db.add_folder(music.to_str().unwrap()).unwrap();
+        assert_eq!(
+            core.inner.indexer.index_all_sync(&core.inner.db).unwrap(),
+            2
+        );
+        let tracks = core.inner.db.get_tracks(None).unwrap();
+        let (first, second) = (&tracks[0], &tracks[1]);
+        ok_envelope(&play_tracks_json(
+            &core,
+            &format!("[{},{},{}]", first.id, second.id, first.id),
+            0,
+        ));
+        let _ = poll_events_json(&core);
+        assert_eq!(
+            core.inner.player.handle_eof().unwrap().track_id,
+            Some(second.id)
+        );
+        let after_skip = ok_envelope(&dispatch_command_json(&core, r#"{"kind":"next"}"#));
+        assert_eq!(after_skip["trackId"], first.id);
+        core.inner.player.handle_eof().unwrap();
+
+        let db = &core.inner.db;
+        assert_eq!(db.get_track_by_id(first.id).unwrap().unwrap().play_count, 2);
+        assert_eq!(
+            db.get_track_by_id(second.id).unwrap().unwrap().skip_count,
+            1
+        );
+        // A consumed notification must use the latest committed stats, not a
+        // stale copy of the track captured before the next write.
+        db.record_track_play(first.id).unwrap();
+        let events: Vec<serde_json::Value> =
+            serde_json::from_str(&poll_events_json(&core)).unwrap();
+        assert!(events
+            .iter()
+            .all(|event| event["event"] != "library_updated"));
+        let rows: Vec<_> = events
+            .iter()
+            .filter(|event| event["event"] == "track_statistics_changed")
+            .map(|event| &event["track"])
+            .collect();
+        assert_eq!(rows.len(), 2, "{events:?}");
+        let played = db.get_track_by_id(first.id).unwrap().unwrap();
+        assert!(played.date_last_played > 0);
+        assert_eq!(
+            *rows[0],
+            serde_json::json!({
+                "id": first.id, "path": first.path, "playCount": 3,
+                "skipCount": 0, "dateLastPlayed": played.date_last_played,
+            })
+        );
+        assert_eq!(
+            *rows[1],
+            serde_json::json!({
+                "id": second.id, "path": second.path, "playCount": 0,
+                "skipCount": 1, "dateLastPlayed": 0,
+            })
+        );
+
+        // If the track vanishes before the polling tick, the delayed event
+        // must not reinsert a cached copy of the deleted row.
+        ok_envelope(&play_tracks_json(&core, &format!("[{}]", first.id), 0));
+        core.inner.player.handle_eof().unwrap();
+        db.remove_folder(folder.id).unwrap();
+        assert!(db.get_track_by_id(first.id).unwrap().is_none());
+        let events: Vec<serde_json::Value> =
+            serde_json::from_str(&poll_events_json(&core)).unwrap();
+        assert!(events
+            .iter()
+            .all(|event| event["event"] != "track_statistics_changed"));
         drop(core);
         let _ = fs::remove_dir_all(root);
     }
