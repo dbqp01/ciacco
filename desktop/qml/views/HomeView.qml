@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
@@ -8,6 +9,7 @@ Item {
     required property var store
 
     component ShelfHeading: Item {
+        id: sectionHeading
         property string number: ""
         required property string title
         property string link: ""
@@ -23,8 +25,8 @@ Item {
             spacing: 8
 
             Text {
-                visible: parent.parent.number.length > 0
-                text: parent.parent.number
+                visible: sectionHeading.number.length > 0
+                text: sectionHeading.number
                 color: Theme.muted
                 font.family: Theme.editorial
                 font.italic: true
@@ -34,7 +36,7 @@ Item {
 
             Text {
                 id: headingText
-                text: parent.parent.title
+                text: sectionHeading.title
                 color: Theme.text
                 font.family: Theme.display
                 font.pixelSize: 18
@@ -66,31 +68,170 @@ Item {
                 anchors.bottomMargin: -6
                 cursorShape: Qt.PointingHandCursor
                 hoverEnabled: true
-                onClicked: more.parent.activated()
+                onClicked: sectionHeading.activated()
             }
         }
     }
 
-    component MetricBlock: Column {
-        property string value: "0"
-        property string label: ""
-        spacing: 2
+    readonly property real windowWidth: width + Theme.sidebarWidth
+    readonly property color detail: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
+    readonly property color hairline: Theme.dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(0, 0, 0, 0.08)
+    readonly property var recent: store.recentTracks.length ? store.recentTracks : store.recentlyAdded
+    readonly property var lead: store.currentTrack || recent[0] || null
+    readonly property var leadArtists: lead && lead.artists?.length ? lead.artists : (lead?.albumArtists || [])
 
-        Text {
-            text: parent.value
-            color: Theme.text
-            font.family: Theme.editorial
-            font.pixelSize: 22
-            font.weight: 400
+    function openSearch(host) {
+        // Main restores keyboard focus on Escape; embedded views may not own a sidebar.
+        if (host && typeof host.focusSearch === "function") host.focusSearch();
+        else store.openSearch();
+    }
+
+    function playLead() {
+        if (store.currentTrack) store.togglePlay();
+        else if (recent.length) store.playTracksList(recent, 0);
+    }
+
+    function showArtists() {
+        store.selectedArtist = "";
+        store.go("artists");
+    }
+
+    // Keep the original collection destinations, including when returning
+    // from a drilled-down album, playlist or artist.
+    component MetricBlock: Button {
+        id: metric
+        required property string value
+        required property string label
+        property bool first: false
+        hoverEnabled: enabled
+        focusPolicy: enabled ? Qt.StrongFocus : Qt.NoFocus
+        padding: 0
+        width: labels.implicitWidth + (first ? 18 : 37)
+        height: 44
+        Accessible.role: enabled ? Accessible.Button : Accessible.StaticText
+        Accessible.name: value + " " + label
+        Keys.onReturnPressed: if (enabled) clicked()
+        background: Rectangle {
+            radius: 4
+            color: metric.hovered && metric.enabled ? Theme.hover : "transparent"
+            border.color: metric.visualFocus ? Theme.focusRing : "transparent"
+            Rectangle {
+                width: 1
+                height: parent.height
+                visible: !metric.first
+                color: root.hairline
+            }
         }
+        contentItem: Item {
+            Column {
+                id: labels
+                x: metric.first ? 0 : 19
+                spacing: 2
+                Text {
+                    height: 27
+                    text: metric.value
+                    color: metric.enabled ? Theme.text : Theme.textSecondary
+                    font.family: "Palatino Linotype"
+                    font.pixelSize: 27
+                    font.letterSpacing: -0.54
+                    verticalAlignment: Text.AlignVCenter
+                }
+                Text {
+                    height: 15
+                    text: metric.label.toUpperCase()
+                    color: root.detail
+                    font.family: "Segoe UI"
+                    font.pixelSize: 10
+                    font.weight: 600
+                    font.letterSpacing: 1
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+    }
 
-        Text {
-            text: parent.label
-            color: Theme.muted
-            font.family: Theme.font
-            font.pixelSize: 10
-            font.weight: 600
-            font.letterSpacing: 1.0
+    component LeadButton: Button {
+        id: button
+        required property string glyph
+        property string caption: ""
+        property bool filled: false
+        property bool primary: false
+        readonly property bool loved: glyph === "heart" && filled && !caption
+        readonly property color ink: primary ? Theme.accentText : loved ? Theme.love : Theme.text
+        padding: 0
+        hoverEnabled: true
+        height: 48
+        width: caption ? content.implicitWidth + 34 : primary ? 48 : 40
+        Accessible.name: text
+        Keys.onReturnPressed: if (enabled) clicked()
+        scale: !Theme.motion ? 1 : down ? 0.94 : hovered ? (primary ? 1.07 : 1.03) : 1
+        Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+        background: Item {
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width
+                height: button.primary ? 48 : 40
+                radius: height / 2
+                color: button.primary ? Theme.accent : button.hovered ? Theme.hover
+                     : Theme.dark ? Qt.rgba(0, 0, 0, 0.3) : Qt.rgba(1, 1, 1, 0.72)
+                border.width: button.visualFocus ? 2 : button.primary ? 0 : 1
+                border.color: button.visualFocus ? Theme.focusRing : button.loved ? Theme.love
+                            : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.15)
+            }
+        }
+        contentItem: Item {
+            Row {
+                id: content
+                anchors.centerIn: parent
+                spacing: 8
+                AppIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: button.caption ? 15 : 18
+                    height: width
+                    name: button.glyph
+                    filled: button.filled
+                    color: button.ink
+                }
+                Text {
+                    visible: button.caption.length > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: button.caption
+                    font.family: "Segoe UI"
+                    font.pixelSize: 14
+                    font.weight: 600
+                    color: button.ink
+                }
+            }
+        }
+        ToolTip.visible: hovered && !caption
+        ToolTip.text: text
+        ToolTip.delay: 520
+    }
+
+    component LeadLink: Text {
+        id: link
+        signal activated()
+        height: 23
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        font.family: "Segoe UI"
+        font.pixelSize: 16
+        font.underline: enabled && (hover.containsMouse || activeFocus)
+        color: activeFocus || hover.containsMouse ? Theme.text : Theme.dark ? "#b8b8b8" : Theme.textSecondary
+        verticalAlignment: Text.AlignVCenter
+        activeFocusOnTab: enabled
+        Accessible.role: enabled ? Accessible.Link : Accessible.StaticText
+        Accessible.name: text
+        Accessible.onPressAction: if (enabled) activated()
+        Keys.onReturnPressed: if (enabled) activated()
+        Keys.onSpacePressed: if (enabled) activated()
+        MouseArea {
+            id: hover
+            anchors.fill: parent
+            enabled: link.enabled
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: link.activated()
         }
     }
 
@@ -171,6 +312,7 @@ Item {
     // Main content when library has music
     Flickable {
         id: scroller
+        objectName: "homeScroll"
         visible: root.store.trackCount > 0
         anchors.fill: parent
         contentWidth: width
@@ -181,77 +323,136 @@ Item {
 
         Column {
             id: pageColumn
-            x: Theme.pagePadding
-            y: 10
-            width: parent.width - Theme.pagePadding * 2
+            x: (parent.width - width) / 2
+            y: 12
+            width: Math.max(0, Math.min(1360, parent.width - 64))
             spacing: 24
 
-            // Personal masthead. The cover carries the visual identity below.
+            // Home owns the 4.6.2 masthead below the native draggable strip.
             Item {
+                id: masthead
+                objectName: "homeMasthead"
                 width: parent.width
-                height: 71
-
+                height: Math.max(heading.height, metrics.height) + 19
                 Column {
-                    anchors.left: parent.left
-                    anchors.right: libraryMetrics.visible ? libraryMetrics.left : parent.right
-                    anchors.rightMargin: libraryMetrics.visible ? 24 : 0
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 4
-
+                    id: heading
+                    width: Math.max(0, parent.width - (metrics.visible ? metrics.width + 32 : 0))
+                    spacing: 6
                     Text {
+                        text: qsTr("Ciacco · biblioteca").toUpperCase()
+                        font.family: "Segoe UI"
+                        font.pixelSize: 11
+                        font.weight: 600
+                        font.letterSpacing: 1.6
+                        color: Theme.text
+                        height: 15
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    Text {
+                        objectName: "homeGreeting"
                         width: parent.width
                         text: root.store.greeting
                         color: Theme.text
-                        font.family: Theme.display
-                        font.pixelSize: 36
-                        font.weight: 650
-                        font.letterSpacing: -0.9
-                        elide: Text.ElideRight
+                        font.family: "Segoe UI"
+                        readonly property int px: Math.round(Math.min(46, Math.max(32, root.windowWidth * 0.038)))
+                        font.pixelSize: px
+                        font.weight: 700
+                        font.letterSpacing: -0.035 * px
+                        wrapMode: Text.WordWrap
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: px * 1.04
+                        height: lineCount * lineHeight
+                        verticalAlignment: Text.AlignVCenter
                     }
-
                     Text {
                         width: parent.width
-                        text: root.store.todayLabel
-                        color: Theme.textSecondary
-                        font.family: Theme.font
+                        height: 17
+                        text: root.store.todayLabel.toUpperCase()
+                        color: root.detail
+                        font.family: "Segoe UI"
                         font.pixelSize: 12
+                        font.weight: 600
+                        font.letterSpacing: 0.9
+                        verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
                     }
                 }
 
-                // Editorial serif metrics on the right
                 Row {
+                    id: metrics
+                    visible: root.store.trackCount > 0 && width + 190 <= masthead.width
                     anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    id: libraryMetrics
-                    visible: parent.width >= 720
-                    spacing: 18
-
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 19
+                    Item {
+                        visible: root.windowWidth <= 1000
+                        width: 110
+                        height: 44
+                        Row {
+                            spacing: 6
+                            Repeater {
+                                model: 2
+                                Rectangle {
+                                    width: 44
+                                    height: 44
+                                    radius: 22
+                                    color: Theme.glassCard
+                                    border.color: Theme.glassBorder
+                                }
+                            }
+                        }
+                        Row {
+                            spacing: 6
+                            IconButton {
+                                objectName: "homeSearch"
+                                circular: true
+                                buttonSize: 44
+                                iconSize: 20
+                                icon: "search"
+                                tooltip: qsTr("Buscar")
+                                onClicked: root.openSearch(root.Window.window)
+                            }
+                            IconButton {
+                                objectName: "homeSettings"
+                                circular: true
+                                buttonSize: 44
+                                iconSize: 20
+                                icon: "settings"
+                                tooltip: qsTr("Ajustes")
+                                onClicked: root.store.openSettings(0)
+                            }
+                        }
+                    }
                     MetricBlock {
+                        first: true
+                        objectName: "homeSongs"
                         value: String(root.store.trackCount)
-                        label: qsTr("Canciones")
+                        label: root.store.trackCount === 1 ? qsTr("canción") : qsTr("canciones")
+                        onClicked: root.store.setLibraryTab("songs")
                     }
-
-                    Rectangle { width: 1; height: 30; anchors.verticalCenter: parent.verticalCenter; color: Theme.border }
-
                     MetricBlock {
+                        objectName: "homeAlbums"
                         value: String(root.store.albums.length)
-                        label: qsTr("Álbumes")
+                        label: root.store.albums.length === 1 ? qsTr("álbum") : qsTr("álbumes")
+                        onClicked: root.store.setLibraryTab("albums")
                     }
-
-                    Rectangle { width: 1; height: 30; anchors.verticalCenter: parent.verticalCenter; color: Theme.border }
-
                     MetricBlock {
+                        objectName: "homeArtists"
                         value: String(root.store.artists.length)
-                        label: qsTr("Artistas")
+                        label: root.store.artists.length === 1 ? qsTr("artista") : qsTr("artistas")
+                        onClicked: root.showArtists()
                     }
-
-                    Rectangle { width: 1; height: 30; anchors.verticalCenter: parent.verticalCenter; color: Theme.border }
-
                     MetricBlock {
-                        value: (root.store.totalHours || 0).toFixed(1)
-                        label: qsTr("Horas")
+                        value: String(Math.round((root.store.totalHours || 0) * 10) / 10)
+                        label: qsTr("horas")
+                        enabled: false
                     }
+                }
+                Rectangle {
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    height: 1
+                    color: root.hairline
                 }
             }
 
@@ -259,297 +460,297 @@ Item {
             Item {
                 id: body
                 width: parent.width
-                readonly property bool alongside: width >= 960 && rightColumn.visible
+                readonly property bool alongside: root.windowWidth > 1080 && rightColumn.visible
                 height: rightColumn.visible
                         ? Math.max(shelves.height, rightColumn.y + rightColumn.height)
                         : shelves.height
 
                 Column {
                     id: shelves
-                    width: body.alongside ? body.width - rightColumn.width - 28 : body.width
+                    width: body.alongside ? body.width - 310 : body.width
                     readonly property int columns: Math.max(2, Math.min(5, Math.floor((width + 18) / 172)))
                     readonly property real tile: (width - (columns - 1) * 18) / columns
                     spacing: 28
 
-                    // ----- Hero Card (Text left, Stacked Cover right) -----
+                    // In 4.6.2 the lead is a track, not the first album
+                    // alphabetically. Its surface opens the player; the
+                    // circular control toggles playback independently.
                     Rectangle {
                         id: hero
+                        objectName: "homeLead"
+                        readonly property real inset: Math.min(38, Math.max(20, root.windowWidth * 0.026)) + 1
+                        readonly property real gap: Math.min(44, Math.max(18, root.windowWidth * 0.03))
+                        readonly property bool live: !!root.store.currentTrack && root.store.playing
+                        readonly property bool loved: (root.lead?.love || 0) === 1
+                        readonly property bool lifted: Theme.motion && surface.containsMouse
                         width: parent.width
-                        height: heroCoverWrap.visible ? 276 : 224
-                        radius: Theme.radiusXl
-                        clip: true
+                        height: Math.max(292, 2 * inset + Math.max(copyBlock.height, sleeve.height + 6))
+                        radius: Math.min(28, Math.max(18, root.windowWidth * 0.022))
                         gradient: Gradient {
                             orientation: Gradient.Horizontal
-                            GradientStop { position: 0.0; color: Theme.glassCard }
+                            GradientStop { position: 0; color: Theme.dark ? "#151515" : Theme.elevated }
+                            GradientStop { position: 0.55; color: Theme.dark ? "#0a0a0a" : Theme.elevated }
                             GradientStop {
-                                position: 1.0
-                                color: Theme.hasAmbientColor
-                                       ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b, Theme.dark ? 0.08 : 0.10)
-                                       : Theme.glassCard
+                                position: 1
+                                color: Theme.hasAmbientColor ? Qt.tint(Theme.hero, Theme.accentSoft) : Theme.hero
                             }
                         }
-                        border.width: 1
-                        border.color: Theme.glassBorder
+                        border.width: activeFocus ? 2 : 1
+                        border.color: activeFocus ? Theme.focusRing : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.14)
+                        activeFocusOnTab: !!root.lead
+                        Accessible.role: Accessible.Button
+                        Accessible.name: root.store.currentTrack ? qsTr("Abrir reproducción actual") : qsTr("Reproducir pista destacada")
+                        Accessible.onPressAction: openLead()
+                        Keys.onReturnPressed: openLead()
+                        Keys.onSpacePressed: openLead()
 
-                        // Specular top glass edge
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.leftMargin: Theme.radiusXl
-                            anchors.rightMargin: Theme.radiusXl
-                            height: 1
-                            color: Theme.glassHighlightSoft
+                        function openLead() {
+                            if (root.store.currentTrack) root.store.openNowPlaying();
+                            else root.playLead();
                         }
 
-                        // Left: Track details + progress + pill controls
+                        MouseArea {
+                            id: surface
+                            anchors.fill: parent
+                            enabled: !!root.lead
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: hero.openLead()
+                        }
+
                         Column {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 30
-                            anchors.right: heroCoverWrap.visible ? heroCoverWrap.left : parent.right
-                            anchors.rightMargin: 28
+                            id: copyBlock
+                            x: hero.inset
                             anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(0, sleeve.x - x - hero.gap)
                             spacing: 8
-
                             Row {
-                                spacing: 6
-                                height: 16
-
+                                height: 15
+                                spacing: 7
                                 Row {
-                                    visible: root.store.currentTrack !== null
+                                    visible: hero.live
                                     anchors.verticalCenter: parent.verticalCenter
                                     spacing: 2
                                     height: 11
-
-                                    Rectangle {
-                                        width: 2
-                                        height: 3 + (Theme.motion && root.store.playing ? 8 * root.store.meters.low : 3)
-                                        anchors.bottom: parent.bottom
-                                        color: Theme.accent
-                                    }
-                                    Rectangle {
-                                        width: 2
-                                        height: 3 + (Theme.motion && root.store.playing ? 8 * root.store.meters.mid : 5)
-                                        anchors.bottom: parent.bottom
-                                        color: Theme.accent
-                                    }
-                                    Rectangle {
-                                        width: 2
-                                        height: 3 + (Theme.motion && root.store.playing ? 8 * root.store.meters.high : 2)
-                                        anchors.bottom: parent.bottom
-                                        color: Theme.accent
-                                    }
-                                }
-
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: root.store.currentTrack
-                                          ? (root.store.playing ? qsTr("En reproducción") : qsTr("En pausa"))
-                                          : qsTr("De tu colección")
-                                    color: Theme.textSecondary
-                                    font.family: Theme.font
-                                    font.pixelSize: 10
-                                    font.weight: 700
-                                    font.letterSpacing: 1.3
-                                }
-                            }
-
-                            Text {
-                                width: parent.width
-                                text: root.store.currentTrack
-                                      ? root.store.currentTrack.title
-                                      : (root.store.sortedAlbums.length > 0 ? root.store.sortedAlbums[0].title : qsTr("Tu colección"))
-                                color: Theme.text
-                                font.family: Theme.display
-                                font.pixelSize: Math.min(34, Math.max(24, parent.width / 13))
-                                font.weight: 800
-                                font.letterSpacing: -0.75
-                                elide: Text.ElideRight
-                            }
-
-                            Text {
-                                width: parent.width
-                                text: {
-                                    if (root.store.currentTrack) {
-                                        const artists = (root.store.currentTrack.artists || []).join(", ");
-                                        const album = root.store.currentTrack.albumTitle || "";
-                                        return album.length > 0 ? artists + "  ·  " + album : artists;
-                                    }
-                                    if (root.store.sortedAlbums.length > 0) {
-                                        return (root.store.sortedAlbums[0].artists || []).join(", ");
-                                    }
-                                    return root.store.librarySummary;
-                                }
-                                color: Theme.textSecondary
-                                font.family: Theme.font
-                                font.pixelSize: 14
-                                elide: Text.ElideRight
-                            }
-
-                            // Slim progress bar when a track is loaded
-                            Item {
-                                visible: root.store.currentTrack !== null
-                                width: Math.min(340, parent.width)
-                                height: 28
-
-                                SeekBar {
-                                    id: heroSeek
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.top: parent.top
-                                    height: 16
-                                    value: root.store.progressFraction
-                                    interactionKey: root.store.playbackInteractionKey
-                                    stepFraction: root.store.durationMs > 0 ? 5000 / root.store.durationMs : 0.02
-                                    wavy: true
-                                    playing: root.store.playing
-                                    level: root.store.meters.level
-                                    onSeeked: function (fraction) { root.store.seekFraction(fraction); }
-                                }
-
-                                Text {
-                                    anchors.left: parent.left
-                                    anchors.top: heroSeek.bottom
-                                    text: root.store.formatTime(root.store.positionMs)
-                                    color: Theme.muted
-                                    font.family: Theme.mono
-                                    font.pixelSize: 11
-                                }
-
-                                Text {
-                                    anchors.right: parent.right
-                                    anchors.top: heroSeek.bottom
-                                    text: root.store.formatTime(root.store.durationMs)
-                                    color: Theme.muted
-                                    font.family: Theme.mono
-                                    font.pixelSize: 11
-                                }
-                            }
-
-                            Item { width: 1; height: 2 }
-
-                            Row {
-                                spacing: 10
-
-                                ActionButton {
-                                    primary: true
-                                    text: root.store.currentTrack && root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
-                                    icon: root.store.currentTrack && root.store.playing ? "pause" : "play"
-                                    onClicked: {
-                                        if (root.store.currentTrack) {
-                                            root.store.togglePlay();
-                                        } else if (root.store.sortedAlbums.length > 0) {
-                                            root.store.playAlbum(root.store.sortedAlbums[0]);
-                                        } else {
-                                            root.store.playTracksList(root.store.sortedTracks, 0);
+                                    Repeater {
+                                        model: ["low", "mid", "high"]
+                                        Rectangle {
+                                            required property string modelData
+                                            width: 2
+                                            anchors.bottom: parent.bottom
+                                            color: Theme.text
+                                            height: 3 + (Theme.motion && hero.live ? 8 * root.store.meters[modelData] : 3)
                                         }
                                     }
                                 }
-
-                                ActionButton {
-                                    text: qsTr("Aleatorio")
-                                    icon: "shuffle"
-                                    onClicked: root.store.shuffleAll()
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: (root.store.currentTrack ? qsTr("En reproducción") : qsTr("Última reproducción")).toUpperCase()
+                                    color: Theme.text
+                                    font.family: "Segoe UI"
+                                    font.pixelSize: 11
+                                    font.weight: 600
+                                    font.letterSpacing: 1.6
                                 }
+                            }
+                            Item {
+                                width: parent.width
+                                height: leadTitle.lineCount * leadTitle.lineHeight
+                                Text {
+                                    id: leadTitle
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    objectName: "homeLeadTitle"
+                                    width: parent.width
+                                    text: root.lead?.title || root.lead?.fileName || ""
+                                    textFormat: Text.PlainText
+                                    color: Theme.text
+                                    font.family: "Segoe UI"
+                                    readonly property int px: Math.round(Math.min(48, Math.max(30, root.windowWidth * 0.038)))
+                                    font.pixelSize: px
+                                    font.weight: 700
+                                    font.letterSpacing: -0.04 * px
+                                    lineHeightMode: Text.FixedHeight
+                                    lineHeight: px * 1.05
+                                    maximumLineCount: 3
+                                    wrapMode: Text.WordWrap
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            Row {
+                                width: parent.width
+                                height: 23
+                                spacing: 12
+                                Item {
+                                    id: artistClip
+                                    visible: root.leadArtists.length > 0
+                                    width: Math.min(artistLinks.implicitWidth, parent.width * (albumName.visible ? 0.65 : 1))
+                                    height: parent.height
+                                    clip: true
+                                    Row {
+                                        id: artistLinks
+                                        Repeater {
+                                            model: root.leadArtists
+                                            LeadLink {
+                                                required property int index
+                                                required property string modelData
+                                                objectName: "homeLeadArtist" + index
+                                                width: Math.min(implicitWidth, copyBlock.width * (albumName.visible ? 0.65 : 1))
+                                                activeFocusOnTab: x < artistClip.width
+                                                text: modelData + (index + 1 < root.leadArtists.length ? ", " : "")
+                                                onActivated: root.store.openArtist(modelData)
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    visible: albumName.visible && root.leadArtists.length > 0
+                                    text: "·"
+                                    color: root.detail
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                LeadLink {
+                                    id: albumName
+                                    objectName: "homeLeadAlbum"
+                                    visible: text.length > 0
+                                    enabled: !!root.lead?.albumKey
+                                    width: Math.min(implicitWidth, Math.max(0, parent.width - x))
+                                    text: root.lead?.albumTitle || ""
+                                    opacity: activeFocus || Theme.light ? 1 : 0.8
+                                    onActivated: root.store.openAlbum(root.lead.albumKey)
+                                }
+                            }
 
-                                IconButton {
-                                    visible: root.store.currentTrack !== null
-                                    icon: "heart"
-                                    filledIcon: root.store.currentTrack !== null && root.store.currentTrack.love > 0
-                                    baseColor: root.store.currentTrack !== null && root.store.currentTrack.love > 0
-                                               ? Theme.love : Theme.textSecondary
-                                    tooltip: qsTr("Favorita")
-                                    buttonSize: 36
-                                    iconSize: 17
-                                    onClicked: root.store.toggleLove(root.store.currentTrack)
+                            Item {
+                                visible: !!root.store.currentTrack && root.store.durationMs > 0
+                                width: Math.min(340, parent.width)
+                                height: 32
+                                SeekBar {
+                                    objectName: "homeLeadSeek"
+                                    x: -2
+                                    y: 2
+                                    width: parent.width + 4
+                                    height: 18
+                                    trackThickness: 2
+                                    alwaysShowThumb: false
+                                    value: root.store.progressFraction
+                                    interactionKey: root.store.playbackInteractionKey
+                                    stepFraction: root.store.durationMs > 0 ? 5000 / root.store.durationMs : 0.02
+                                    onSeeked: function (fraction) { root.store.seekFraction(fraction); }
+                                }
+                                Text {
+                                    anchors.bottom: parent.bottom
+                                    text: root.store.formatTime(root.store.positionMs)
+                                    color: root.detail
+                                    font.family: Theme.mono
+                                    font.pixelSize: 10
+                                }
+                                Text {
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    text: root.store.formatTime(root.store.durationMs)
+                                    color: root.detail
+                                    font.family: Theme.mono
+                                    font.pixelSize: 10
+                                }
+                            }
+                            Item {
+                                width: parent.width
+                                height: actions.height + 18
+                                Flow {
+                                    id: actions
+                                    y: 18
+                                    width: parent.width
+                                    spacing: 10
+                                    LeadButton {
+                                        objectName: "homeShuffle"
+                                        glyph: "shuffle"
+                                        text: qsTr("Aleatorio")
+                                        caption: text
+                                        onClicked: root.store.shuffleAll()
+                                    }
+                                    LeadButton {
+                                        objectName: "homePlayFavorites"
+                                        visible: root.store.favoriteTracks.length > 0
+                                        glyph: "heart"
+                                        filled: true
+                                        caption: String(root.store.favoriteTracks.length)
+                                        text: qsTr("Reproducir Me gusta")
+                                        onClicked: root.store.playTracksList(root.store.favoriteTracks, 0)
+                                    }
+                                    LeadButton {
+                                        objectName: "homeLove"
+                                        visible: !!root.lead
+                                        glyph: "heart"
+                                        filled: hero.loved
+                                        text: hero.loved ? qsTr("Quitar de Me gusta") : qsTr("Me gusta")
+                                        onClicked: root.store.toggleLove(root.lead)
+                                    }
+                                    LeadButton {
+                                        objectName: "homePlay"
+                                        visible: !!root.lead
+                                        glyph: hero.live ? "pause" : "play"
+                                        filled: true
+                                        primary: true
+                                        text: hero.live ? qsTr("Pausar") : qsTr("Reproducir")
+                                        onClicked: root.playLead()
+                                    }
                                 }
                             }
                         }
 
-                        // Right: Stacked album cover card
                         Item {
-                            id: heroCoverWrap
-                            visible: hero.width >= 560
-                            anchors.right: parent.right
-                            anchors.rightMargin: 32
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(224, Math.max(156, hero.width * 0.32))
+                            id: sleeve
+                            objectName: "homeSleeve"
+                            width: Math.min(250, Math.max(176, root.windowWidth * 0.19))
                             height: width
-
-                            function openContext() {
-                                if (root.store.currentTrack) {
-                                    root.store.openNowPlaying();
-                                } else if (root.store.sortedAlbums.length > 0) {
-                                    root.store.openAlbum(root.store.sortedAlbums[0].albumKey);
-                                }
-                            }
-                            activeFocusOnTab: visible
-                            Accessible.role: Accessible.Button
-                            Accessible.name: root.store.currentTrack ? qsTr("Abrir En reproducción") : qsTr("Ver álbum")
-                            Accessible.onPressAction: openContext()
-                            Keys.onPressed: function (event) {
-                                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                    openContext();
-                                    event.accepted = true;
-                                }
-                            }
-
-                            // Offset sleeve behind the cover, isolated from the controls.
+                            anchors.right: parent.right
+                            anchors.rightMargin: hero.inset
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.verticalCenterOffset: -3
                             Rectangle {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.topMargin: 8
-                                anchors.rightMargin: -8
-                                anchors.bottomMargin: -8
-                                radius: Theme.radiusLg
-                                rotation: 2.5
-                                color: Theme.hasAmbientColor
-                                       ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b, 0.24)
-                                       : Theme.glassCardHover
-                                border.width: 1
-                                border.color: Theme.glassBorder
+                                width: parent.width
+                                height: width
+                                x: hero.lifted ? 20 : 14
+                                y: x
+                                radius: 14
+                                rotation: hero.lifted ? 3 : 2.2
+                                color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.26)
+                                Behavior on x { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
+                                Behavior on rotation { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
                             }
-
                             Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: -4
-                                radius: Theme.radiusLg + 4
+                                width: parent.width
+                                height: width
+                                x: hero.lifted ? -13 : -9
+                                y: hero.lifted ? 23 : 17
+                                radius: 14
+                                rotation: hero.lifted ? -2.8 : -2
                                 color: "transparent"
-                                border.width: 2
-                                border.color: Theme.text
-                                visible: heroCoverWrap.activeFocus
+                                border.color: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.14)
+                                Behavior on x { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
+                                Behavior on y { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
+                                Behavior on rotation { NumberAnimation { duration: Theme.motion ? 520 : 0; easing.type: Easing.OutQuart } }
                             }
-
+                            Rectangle {
+                                objectName: "homeBareSleeve"
+                                anchors.fill: parent
+                                visible: !root.lead?.artworkId
+                                radius: 14
+                                color: Theme.elevated
+                                BrandMark { anchors.centerIn: parent; size: 48 }
+                            }
                             CoverArt {
                                 anchors.fill: parent
-                                radius: Theme.radiusLg
+                                visible: !!root.lead?.artworkId
+                                radius: 14
                                 masked: true
                                 animateReveal: true
-                                title: root.store.currentTrack
-                                       ? root.store.currentTrack.albumTitle
-                                       : (root.store.sortedAlbums.length > 0 ? root.store.sortedAlbums[0].title : "")
-                                source: {
-                                    if (root.store.currentTrack && root.store.currentTrack.artworkId) {
-                                        return root.store.fileUrl(root.store.currentTrack.artworkId);
-                                    }
-                                    if (!root.store.currentTrack && root.store.sortedAlbums.length > 0 && root.store.sortedAlbums[0].artworkId) {
-                                        return root.store.fileUrl(root.store.sortedAlbums[0].artworkId);
-                                    }
-                                    return "";
-                                }
-                                scale: heroCoverMouse.containsMouse ? 1.025 : 1.0
-                                Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
-
-                                MouseArea {
-                                    id: heroCoverMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        heroCoverWrap.forceActiveFocus();
-                                        heroCoverWrap.openContext();
-                                    }
-                                }
+                                title: root.lead?.albumTitle || root.lead?.title || ""
+                                source: root.lead?.artworkId ? root.store.fileUrl(root.lead.artworkId) : ""
+                                scale: !Theme.motion ? 1 : surface.pressed ? 0.99 : hero.lifted ? 1.025 : 1
+                                rotation: hero.lifted ? -0.4 : 0
+                                Behavior on scale { NumberAnimation { duration: Theme.motion ? 600 : 0; easing.type: Easing.OutQuart } }
+                                Behavior on rotation { NumberAnimation { duration: Theme.motion ? 600 : 0; easing.type: Easing.OutQuart } }
                             }
                         }
                     }
@@ -611,6 +812,7 @@ Item {
                                 model: root.store.homeAlbums.slice(0, shelves.columns)
 
                                 AlbumCard {
+                                    required property var modelData
                                     store: root.store
                                     album: modelData
                                     cardWidth: shelves.tile
@@ -625,9 +827,9 @@ Item {
                 Column {
                     id: rightColumn
                     visible: root.store.homeArtists.length > 0 || !!root.store.currentTrack
-                    x: body.alongside ? shelves.width + 28 : 0
+                    x: body.alongside ? shelves.width + 43 : 0
                     y: body.alongside ? 0 : shelves.height + 28
-                    width: body.alongside ? Math.min(288, Math.round(body.width * 0.245)) : body.width
+                    width: body.alongside ? 267 : body.width
                     spacing: 18
 
                     Column {
@@ -649,6 +851,7 @@ Item {
                                 model: root.store.homeArtists.slice(0, 4)
 
                                 Rectangle {
+                                    id: artistEntry
                                     required property int index
                                     required property var modelData
                                     width: parent.width
@@ -661,13 +864,13 @@ Item {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.store.openArtist(modelData.name)
+                                        onClicked: root.store.openArtist(artistEntry.modelData.name)
                                     }
 
                                     Text {
                                         x: 4
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: String(index + 1).padStart(2, "0")
+                                        text: String(artistEntry.index + 1).padStart(2, "0")
                                         color: Theme.muted
                                         font.family: Theme.editorial
                                         font.italic: true
@@ -681,8 +884,8 @@ Item {
                                         radius: 8
                                         masked: true
                                         anchors.verticalCenter: parent.verticalCenter
-                                        title: modelData.name
-                                        source: modelData.artworkId ? root.store.fileUrl(modelData.artworkId) : ""
+                                        title: artistEntry.modelData.name
+                                        source: artistEntry.modelData.artworkId ? root.store.fileUrl(artistEntry.modelData.artworkId) : ""
                                     }
 
                                     Column {
@@ -693,7 +896,7 @@ Item {
 
                                         Text {
                                             width: parent.width
-                                            text: modelData.name
+                                            text: artistEntry.modelData.name
                                             color: Theme.text
                                             font.family: Theme.font
                                             font.pixelSize: 13
@@ -703,7 +906,7 @@ Item {
 
                                         Text {
                                             width: parent.width
-                                            text: modelData.trackCount + (modelData.trackCount === 1 ? qsTr(" canción") : qsTr(" canciones"))
+                                            text: artistEntry.modelData.trackCount + (artistEntry.modelData.trackCount === 1 ? qsTr(" canción") : qsTr(" canciones"))
                                             color: Theme.muted
                                             font.family: Theme.font
                                             font.pixelSize: 11
