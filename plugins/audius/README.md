@@ -1,6 +1,6 @@
 # Audius para Ciacco · piloto voluntario de Windows Desktop
 
-Solo para una compilación de desarrollo de **Ciacco v5 para Windows** y por instalación manual. No se activa por defecto, no se publica en el Marketplace y no está habilitado para Android en este piloto.
+La compilación de desarrollo de **Ciacco v5 para Windows** incluye la fuente como opción. No se activa por defecto, no se publica en el Marketplace y no está habilitado para Android en este piloto.
 
 Consulta el catálogo público de Audius desde **Buscar** y reproduce en línea los temas que Audius autoriza para acceso anónimo. No importa canciones, no descarga archivos y no inicia sesión. No es una integración de YouTube Music ni un reproductor oficial de Audius.
 
@@ -11,7 +11,13 @@ Consulta el catálogo público de Audius desde **Buscar** y reproduce en línea 
 - Los controles multimedia de Windows pueden mostrar título, artista y álbum durante la sesión. No se ha verificado qué conserva Windows por su cuenta tras cerrarla. El ensayo de desarrollo no consulta el historial de reproducción del dispositivo.
 - En las pruebas de los endpoints públicos no fue necesario autenticarse. El código no incluye ni solicita una clave, cuenta, cookies o credenciales. Si el servicio requiere autorización, se detiene; si limita las peticiones (429), espera y vuelve a intentarlo más tarde. No se habilitan pistas privadas, restringidas a aplicaciones o de pago.
 
-## Instalación en desarrollo
+## Desde Ciacco
+
+Abre **Fuentes → Incluidas en Ciacco → Audius**. Revisa los permisos y los enlaces de términos, privacidad y licencia. Si estás de acuerdo, marca **Acepto usar Audius** y pulsa **Instalar y activar**. También puedes revisar las condiciones durante el recorrido inicial. Estos pasos no realizan búsquedas ni inician la reproducción.
+
+Un paquete instalado por ZIP, URL o catálogo no se activa por ser de Audius. Si reemplaza el contenido incluido, búscalo en **Otras fuentes instaladas** y revisa el manifiesto real antes de aceptar. La preferencia de activación se conserva; las pistas de la sesión, no.
+
+## Instalación manual en desarrollo
 
 Usa un perfil de pruebas. Verifica primero la compilación compatible, la procedencia del ZIP y su SHA-256 por un canal independiente. Cierra la instancia que esté usando ese perfil.
 
@@ -23,7 +29,14 @@ $null = New-Item -ItemType Directory -Path $perfil
 $opciones = @('--app-data', $perfil, '--agent', (Join-Path $perfil 'qa-agent.json'), '--no-launch')
 ciacco @opciones plugin install .\plugins\audius
 if ($LASTEXITCODE -ne 0) { throw "No se instaló el piloto" }
-ciacco @opciones plugin list
+ciacco @opciones --json plugin list
+```
+
+Comprueba que la fuente coincide con el código esperado, declara `sessionOnly: true`, y solo permite `api.audius.co`. Si aceptas usar ese catálogo:
+
+```powershell
+ciacco @opciones plugin accept-session audius
+if ($LASTEXITCODE -ne 0) { throw "No se activó el piloto" }
 ciacco_desktop --app-data $perfil --no-agent-api --no-sync
 ```
 

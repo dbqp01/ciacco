@@ -79,6 +79,33 @@ no hay un segundo pipeline de audio.
   consentimiento explícito antes de activar fuentes `sessionOnly` como Audius.
 - Instalación local desde carpeta o `.zip` (`install_from_path`) además de URL/SHA-256.
 
+### Instalar no equivale a activar
+
+1. **Incluida:** por ejemplo, en Fuentes revisa los permisos de Audius y marca
+   la aceptación para instalar y activar. En el recorrido inicial, **Ver** abre
+   las condiciones. El permiso de ese clic no se reutiliza tras un error ni sirve
+   para activar otro paquete con el mismo ID.
+2. **ZIP local, URL directa de ZIP o catálogo:** Ciacco usa el manifiesto del
+   paquete, no el resumen del índice. Una fuente `sessionOnly` nueva queda
+   desactivada. En **Fuentes**, comprueba sus dominios, capacidades y versión;
+   marca la aceptación y activa su interruptor. Desactivarla requiere volver a
+   aceptar antes de reactivarla. No se admite un `manifest.json` suelto por URL.
+3. **Sustitución:** `PluginInfo.matchesBundled` compara el manifiesto interpretado
+   y los archivos ejecutables con los de esta compilación. No identifica el
+   canal de descarga ni certifica la autoría. Si difieren, se muestra el paquete
+   real en **Otras fuentes instaladas**, no los permisos de la copia incluida.
+4. **Preferencias:** no se resetean instalaciones existentes al arrancar. Una
+   reinstalación idéntica conserva la elección y la configuración. Cambiar el
+   manifiesto o la entrada JS de una fuente de sesión exige otra activación.
+   Si no hay fila en `PluginState`, una fuente de sesión no puede ejecutarse.
+   «Solo esta sesión» se refiere al contenido, no a la preferencia de activación.
+
+**CLI y API.** Para una integración de confianza, revisa `ciacco --json plugin list`
+antes de solicitar `ciacco plugin accept-session <id>` (equivalente a la acción
+explícita `POST /v1/plugins/<id>/config` con `{"enabled":true}`). Una actualización
+de configuración sin `enabled` no activa la fuente. Las restricciones de sesión
+siguen vigentes incluso tras la activación.
+
 ## Seguridad y sesión
 
 - Instalación por URL o ZIP con SHA-256 cuando el catálogo lo provee; el índice se
@@ -106,14 +133,14 @@ no hay un segundo pipeline de audio.
   - **Fuentes** (`desktop/qml/views/SourcesView.qml`, ruta lateral `sources`): hub
     único con las fuentes incluidas (Internet Radio y Audius con consentimiento
     opt-in), estado, permisos en lenguaje llano, licencia, activar/desactivar,
-    configuración, buscar, importar Me gustos y desinstalar con confirmación armada.
-  - **Avanzado** dentro de Fuentes: instalar `.zip` local, URL + SHA-256 y registros
+    configuración, buscar, importar Me gusta y desinstalar con confirmación armada.
+  - **Avanzado** dentro de Fuentes: instalar `.zip` local, URL de ZIP + SHA-256 y registros
     comunitarios con catálogo cacheado.
   - Ajustes → Integraciones apunta a Fuentes; Buscar sugiere Fuentes si no hay
     fuente activa; la barra lateral conserva Streaming para lo instalado.
   - El onboarding (paso «Letras e integraciones») ofrece instalar las fuentes
-    incluidas en un clic.
-- CLI: `ciacco plugin list|marketplace|install|uninstall|search|resolve|download|import-playlist|import-likes`.
+    incluidas y revisar condiciones antes de activar Audius.
+- CLI: `ciacco plugin list|marketplace|install|accept-session|uninstall|search|resolve|download|import-playlist|import-likes`.
 - Esquema SQLite: `PluginState` y `PluginTrackMap`.
 
 ## UX objetivo para que sea intuitivo
