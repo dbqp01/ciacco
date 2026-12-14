@@ -60,9 +60,11 @@ Window {
         if (app.nowPlayingOpen) return qsTr("En reproducción");
         if (app.searchOpen || app.section === "search") return qsTr("Buscar");
         switch (app.section) {
+        case "highlights": return qsTr("Destacados");
         case "library": return qsTr("Biblioteca");
         case "artists": return qsTr("Artistas");
         case "genres": return qsTr("Géneros");
+        case "lyrics": return qsTr("Letras");
         case "settings": return qsTr("Ajustes");
         default: return qsTr("Inicio");
         }
@@ -669,6 +671,10 @@ Window {
     // Inline components pass the required `store` before instantiation;
     // Loader.onLoaded would assign it too late for required properties.
     Component { id: homeViewComponent; HomeView { store: app; windowWidth: win.width } }
+    Component {
+        id: highlightsViewComponent
+        HighlightsView { store: app; windowWidth: win.width; windowHeight: win.height }
+    }
     Component { id: searchViewComponent; SearchView { store: app } }
     Component { id: libraryViewComponent; LibraryView { store: app } }
     Component { id: artistsViewComponent; ArtistsView { store: app } }
@@ -693,6 +699,7 @@ Window {
                 return searchViewComponent;
             }
             switch (app.section) {
+            case "highlights": return highlightsViewComponent;
             case "library": return libraryViewComponent;
             case "artists": return artistsViewComponent;
             case "genres": return genresViewComponent;

@@ -59,6 +59,7 @@ set(CIACCO_QML_FILES
         qml/components/JobProgress.qml
         qml/effects/EffectCanvas.qml
         qml/views/HomeView.qml
+        qml/views/HighlightsView.qml
         qml/views/LibraryView.qml
         qml/views/ArtistsView.qml
         qml/views/GenresView.qml

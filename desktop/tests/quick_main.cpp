@@ -30,6 +30,57 @@ public:
                                                 : QString();
     }
 
+    // Only the Highlights journey needs album tags. Copy the silent WAV to
+    // its own folder with RIFF INFO tags; leave the original fixture untouched.
+    Q_INVOKABLE QUrl createHighlightsFixture() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        const QDir album(root.filePath(QStringLiteral("Par de estudio")));
+        QFile source(m_silentWav);
+        if (!source.open(QIODevice::ReadOnly) || !root.mkpath(album.absolutePath()))
+            return {};
+        const QByteArray pcm = source.readAll();
+        if (!pcm.startsWith("RIFF") || pcm.size() < 44)
+            return {};
+
+        for (int track : {1, 2}) {
+            QByteArray info;
+            QDataStream tags(&info, QIODevice::WriteOnly);
+            tags.setByteOrder(QDataStream::LittleEndian);
+            tags.writeRawData("INFO", 4);
+            const auto field = [&](const char *id, QByteArray value) {
+                value.append('\0');
+                tags.writeRawData(id, 4);
+                tags << quint32(value.size());
+                if (value.size() % 2)
+                    value.append('\0'); // RIFF padding is not part of the declared size.
+                tags.writeRawData(value.constData(), value.size());
+            };
+            field("IART", "Darsena");
+            field("IPRD", "Par de estudio");
+            field("INAM", track == 1 ? "Umbral" : "Amanecer");
+            field("IPRT", QByteArray::number(track));
+
+            // Deliberately invert filename order, so index order can't replace track order.
+            QFile file(album.filePath(track == 1 ? QStringLiteral("B.wav") : QStringLiteral("A.wav")));
+            if (!file.open(QIODevice::WriteOnly) || tags.status() != QDataStream::Ok)
+                return {};
+            QDataStream out(&file);
+            out.setByteOrder(QDataStream::LittleEndian);
+            out.writeRawData("RIFF", 4);
+            out << quint32(pcm.size() + info.size()); // LIST header offsets the 8-byte RIFF header.
+            out.writeRawData(pcm.constData() + 8, pcm.size() - 8);
+            out.writeRawData("LIST", 4);
+            out << quint32(info.size());
+            out.writeRawData(info.constData(), info.size());
+            if (out.status() != QDataStream::Ok || !file.flush())
+                return {};
+        }
+        return QUrl::fromLocalFile(album.absolutePath());
+    }
+
 signals:
     void openedFolderChanged();
 
@@ -77,6 +128,7 @@ public slots:
         if (audio.write(QByteArray(size, 0)) != size || wav.status() != QDataStream::Ok)
             qFatal("Cannot write WAV fixture");
         audio.close();
+        m_silentWav = audio.fileName();
 
         auto *bridge = new CoreBridge(root.path(), root.filePath(QStringLiteral("Playlists")),
                                       false, false, false, true, engine);
@@ -104,6 +156,7 @@ private:
     int m_run = 0;
     QUrl m_openedFolder;
     QString m_studioSidecar;
+    QString m_silentWav;
 };
 
 QUICK_TEST_MAIN_WITH_SETUP(ciacco_ui, UiSetup)

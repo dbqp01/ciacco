@@ -387,10 +387,10 @@ Item {
             }
 
             Destination {
-                route: "favorites"
-                text: qsTr("Favoritas")
-                glyph: "heart"
-                onClicked: root.store.setLibraryTab("favorites")
+                route: "highlights"
+                text: qsTr("Destacados")
+                glyph: "sparkle"
+                onClicked: root.store.go("highlights")
             }
 
             Heading { text: qsTr("Tu música") }
@@ -450,6 +450,13 @@ Item {
                 badge: "IA"
                 showDot: root.store.lyricsAligning || root.store.analyzing || root.store.installingMood
                 onClicked: root.store.go("lyrics")
+            }
+
+            Destination {
+                route: "favorites"
+                text: qsTr("Favoritas")
+                glyph: "heart"
+                onClicked: root.store.setLibraryTab("favorites")
             }
 
             Heading {

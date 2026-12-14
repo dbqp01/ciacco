@@ -59,12 +59,14 @@ FolderCase {
         compare(!!itemNamed("railSearchButton"), compact)
         compare(!!itemNamed("railSearchField"), !compact)
         const home = itemNamed("rail-home")
+        const highlights = itemNamed("rail-highlights")
         const album = itemNamed("rail-albums")
         const lyrics = itemNamed("rail-lyrics")
         compare(home.width, compact ? 44 : 191)
         compare(home.height, compact ? 44 : 38)
         fuzzyCompare(point(home).y, compact ? 112 : 143.4, 1)
-        verify(point(album).y > point(home).y + home.height)
+        fuzzyCompare(point(highlights).y, point(home).y + home.height + 2, 0.5)
+        verify(point(album).y > point(highlights).y + highlights.height)
         verify(point(lyrics).y + lyrics.height <= rail.height + 0.5)
         verify(lyrics.glyphVisible)
         // At minimum height, Ajustes is below the fold, not over the footer art.
@@ -77,7 +79,7 @@ FolderCase {
     }
 
     function test_routes_data() {
-        return ["home", "favorites", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "settings"]
+        return ["home", "highlights", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "favorites", "settings"]
             .map(route => ({ tag: route, route: route }))
     }
 
@@ -89,6 +91,11 @@ FolderCase {
         const tab = ["favorites", "albums", "songs", "folders", "playlists"].includes(data.route)
         compare(store.section, tab ? "library" : data.route)
         if (tab) compare(store.libraryTab, data.route)
+        if (data.route === "highlights") {
+            compare(win.sectionLabel, "Destacados")
+            verify(itemNamed("highlightsView") !== null)
+        }
+        if (data.route === "lyrics") compare(win.sectionLabel, "Letras")
         tryCompare(button, "active", true)
         tryVerify(() => Math.abs(point(itemNamed("railIndicator")).y - point(button).y) < 0.5)
         verify(!store.searchOpen && !store.nowPlayingOpen)
@@ -101,7 +108,7 @@ FolderCase {
         const home = itemNamed("rail-home")
         home.forceActiveFocus(Qt.TabFocusReason)
         tryCompare(home, "activeFocus", true)
-        for (const route of ["favorites", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "settings"]) {
+        for (const route of ["highlights", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "favorites", "settings"]) {
             keyClick(Qt.Key_Tab)
             const button = itemNamed("rail-" + route)
             tryCompare(button, "activeFocus", true)
@@ -111,6 +118,8 @@ FolderCase {
         }
         keyClick(Qt.Key_Return)
         compare(win.store.section, "settings")
+        keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+        tryCompare(itemNamed("rail-favorites"), "activeFocus", true)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
         tryCompare(itemNamed("rail-lyrics"), "activeFocus", true)
         keyClick(Qt.Key_Space)
