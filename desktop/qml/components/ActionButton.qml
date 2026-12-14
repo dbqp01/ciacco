@@ -18,18 +18,25 @@ Item {
     height: implicitHeight
     activeFocusOnTab: true
     scale: !Theme.motion ? 1 : pointer.pressed ? 0.97 : 1
-    Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+    Behavior on scale { NumberAnimation { duration: pointer.pressed ? Theme.durPress : Theme.durFast; easing.type: Easing.OutCubic } }
     opacity: enabled ? 1 : 0.4
     Accessible.role: Accessible.Button
     Accessible.name: text
-    Accessible.onPressAction: root.clicked()
+    Accessible.onPressAction: root.triggerAction()
+
+    function triggerAction() {
+        if (root.enabled) root.clicked();
+    }
+
+    readonly property color primarySurface: pointer.containsMouse ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
+    readonly property color contentInk: primary ? Theme.readableInk(primarySurface) : (destructive ? Theme.danger : Theme.text)
 
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusSm
         color: {
             if (root.primary) {
-                return pointer.containsMouse ? Qt.lighter(Theme.accent, 1.07) : Theme.accent;
+                return root.primarySurface;
             }
             if (root.destructive) {
                 return pointer.containsMouse ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.18) : Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.08);
@@ -37,10 +44,20 @@ Item {
             return pointer.containsMouse ? Theme.glassCardHover : Theme.glassCard;
         }
         border.width: 1
-        border.color: root.activeFocus ? Theme.text : root.primary ? Theme.glassHighlightSoft
+        border.color: root.primary ? Theme.glassHighlightSoft
                                    : (root.destructive ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.45) : Theme.glassBorderStrong)
 
         Behavior on color { ColorAnimation { duration: Theme.durFast } }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -2
+        radius: Theme.radiusSm + 2
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.focusRing
+        visible: root.activeFocus
     }
 
     Row {
@@ -54,13 +71,13 @@ Item {
             height: width
             anchors.verticalCenter: parent.verticalCenter
             name: root.icon
-            color: root.primary ? Theme.accentText : (root.destructive ? Theme.danger : Theme.text)
+            color: root.contentInk
         }
 
         Text {
             anchors.verticalCenter: parent.verticalCenter
             text: root.text
-            color: root.primary ? Theme.accentText : (root.destructive ? Theme.danger : Theme.text)
+            color: root.contentInk
             font.family: Theme.font
             font.pixelSize: root.small ? 12 : 13
             font.weight: 600
@@ -75,13 +92,13 @@ Item {
         cursorShape: Qt.PointingHandCursor
         onClicked: {
             root.forceActiveFocus();
-            root.clicked();
+            root.triggerAction();
         }
     }
 
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            root.clicked();
+            root.triggerAction();
             event.accepted = true;
         }
     }

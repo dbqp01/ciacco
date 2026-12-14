@@ -86,7 +86,7 @@ Item {
                : (pointer.containsMouse ? Theme.glassCardHover : "transparent")
         border.width: root.activeFocus ? 2 : ((root.active && root.activeStyle === "pill") || pointer.containsMouse ? 1 : 0)
         border.color: root.activeFocus
-                      ? Theme.accent
+                      ? Theme.focusRing
                       : ((root.active && root.activeStyle === "pill") ? Theme.navActiveBorder
                                                                      : (pointer.containsMouse ? Theme.glassBorder : "transparent"))
 
@@ -166,7 +166,7 @@ Item {
         radius: root.circular ? width / 2 : Theme.radiusSm + 2
         color: "transparent"
         border.width: 1
-        border.color: Theme.accent
+        border.color: Theme.focusRing
         visible: root.activeFocus
     }
 

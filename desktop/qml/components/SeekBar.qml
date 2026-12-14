@@ -1,9 +1,7 @@
 import QtQuick
 import Ciacco.Desktop
 
-// Audio-reactive wavy progress bar ported from v4.6.1 WavyProgressBar.svelte.
-// When `wavy` and `playing` are true, draws a live undulating sine wave that
-// swells with the audio RMS level and smoothly flattens when paused.
+// A drag changes only the visible preview unless this is a live control (volume).
 Item {
     id: root
 
@@ -15,6 +13,9 @@ Item {
     property real level: 0
     property bool alwaysShowThumb: true
     property real trackThickness: 2.2
+    property bool continuous: false
+    property real stepFraction: 0.02
+    property var interactionKey: null
 
     signal seeked(real fraction)
 
@@ -22,118 +23,159 @@ Item {
     activeFocusOnTab: enabled
     Accessible.role: Accessible.Slider
     Accessible.name: qsTr("Posición")
-    Accessible.onIncreaseAction: root.seeked(Math.min(1, root.clamped + 0.02))
-    Accessible.onDecreaseAction: root.seeked(Math.max(0, root.clamped - 0.02))
+    Accessible.onIncreaseAction: root.requestSeek(root.clamped + root.stepFraction)
+    Accessible.onDecreaseAction: root.requestSeek(root.clamped - root.stepFraction)
 
-    readonly property real clamped: Math.max(0, Math.min(1, value))
-    readonly property bool highlighted: pointer.containsMouse || pointer.pressed || activeFocus
-    readonly property bool waveActive: wavy && playing && Theme.motion && visible
+    readonly property real clamped: clamp(value)
+    readonly property real displayFraction: dragging ? previewFraction : clamped
+    readonly property bool highlighted: pointer.containsMouse || dragging || activeFocus
+    readonly property bool drawable: visible && Window.window !== null
+                                         && Window.window.visible
+                                         && Window.window.visibility !== Window.Minimized
+    readonly property bool canWave: wavy && Theme.motion && drawable
+    readonly property bool waveActive: canWave && playing
+    readonly property bool paintWave: canWave && smoothAmp >= 0.08
+    readonly property real lineWidth: highlighted ? trackThickness + 1 : trackThickness
+    readonly property real pad: Math.max(2, Math.ceil((lineWidth + 1.2) / 2))
+    readonly property real run: Math.max(0, width - 2 * pad)
+    readonly property real thumbX: pad + run * displayFraction
+    readonly property real thumbRadius: dragging ? 5.4 : (highlighted ? 4.4 : 3.2)
 
+    property bool dragging: false
+    property real previewFraction: 0
+    property real lastContinuousFraction: -1
     property real phase: 0
     property real smoothAmp: 0
     property real smoothLevel: 0
 
-    Timer {
-        id: waveTimer
-        interval: 24
-        repeat: true
-        running: root.waveActive || root.smoothAmp > 0.08
-        onTriggered: {
-            const dt = 0.024;
-            const raw = root.waveActive ? Math.max(0, Math.min(1, root.level * 2.2)) : 0;
-            root.smoothLevel += (raw - root.smoothLevel) * (raw > root.smoothLevel ? 0.34 : 0.14);
-            const targetAmp = root.waveActive ? (1.8 + root.smoothLevel * 3.4) : 0;
-            root.smoothAmp += (targetAmp - root.smoothAmp) * 0.22;
-            if (!root.waveActive && root.smoothAmp < 0.08) {
-                root.smoothAmp = 0;
-            }
-            root.phase += dt * (4.6 + root.smoothLevel * 2.4);
-            waveCanvas.requestPaint();
+    function clamp(fraction) {
+        return Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
+    }
+
+    function requestSeek(fraction) {
+        if (enabled && Number.isFinite(fraction)) {
+            seeked(clamp(fraction));
         }
     }
 
-    onClampedChanged: waveCanvas.requestPaint()
-    onHighlightedChanged: waveCanvas.requestPaint()
-    onFillColorChanged: waveCanvas.requestPaint()
-    onTrackColorChanged: waveCanvas.requestPaint()
-    onWidthChanged: waveCanvas.requestPaint()
+    function pointerFraction(x) {
+        return clamp(x / Math.max(1, width));
+    }
+
+    function setPreview(x) {
+        previewFraction = pointerFraction(x);
+        if (continuous && previewFraction !== lastContinuousFraction) {
+            lastContinuousFraction = previewFraction;
+            requestSeek(previewFraction);
+        }
+    }
+
+    onInteractionKeyChanged: dragging = false
+    onEnabledChanged: if (!enabled) dragging = false
+    onDrawableChanged: if (!drawable) dragging = false
+    onCanWaveChanged: {
+        if (!canWave) {
+            smoothAmp = 0;
+            smoothLevel = 0;
+        }
+    }
+
+    function redrawWave() {
+        if (paintWave) waveCanvas.requestPaint();
+    }
+
+    onDisplayFractionChanged: redrawWave()
+    onHighlightedChanged: redrawWave()
+    onFillColorChanged: redrawWave()
+    onWidthChanged: redrawWave()
+    onHeightChanged: redrawWave()
+
+    Timer {
+        interval: 32
+        repeat: true
+        running: root.canWave && (root.playing || root.smoothAmp > 0.08)
+        onTriggered: {
+            const raw = root.waveActive ? root.clamp(root.level * 2.2) : 0;
+            root.smoothLevel += (raw - root.smoothLevel) * (raw > root.smoothLevel ? 0.34 : 0.14);
+            const targetAmp = root.waveActive ? (1.5 + root.smoothLevel * 3.2) : 0;
+            root.smoothAmp += (targetAmp - root.smoothAmp) * 0.24;
+            if (!root.waveActive && root.smoothAmp < 0.08) root.smoothAmp = 0;
+            root.phase += 0.032 * (4.6 + root.smoothLevel * 2.4);
+            root.redrawWave();
+        }
+    }
+
+    Rectangle {
+        x: root.pad - height / 2
+        anchors.verticalCenter: parent.verticalCenter
+        width: root.run + height
+        height: root.lineWidth
+        radius: height / 2
+        color: root.trackColor
+    }
+
+    Rectangle {
+        x: root.pad - height / 2
+        anchors.verticalCenter: parent.verticalCenter
+        width: root.run * root.displayFraction + height
+        height: root.lineWidth
+        radius: height / 2
+        color: root.enabled ? root.fillColor : Theme.faint
+        visible: root.displayFraction > 0 && !root.paintWave
+    }
 
     Canvas {
         id: waveCanvas
         anchors.fill: parent
+        visible: root.paintWave
         antialiasing: true
         renderStrategy: Canvas.Cooperative
+        onVisibleChanged: if (visible) requestPaint()
 
         onPaint: {
             const ctx = getContext("2d");
             ctx.reset();
-            const w = width;
-            const h = height;
-            if (w <= 0 || h <= 0) return;
+            if (width <= 0 || height <= 0 || !root.paintWave || root.displayFraction <= 0) return;
 
-            const midY = h / 2;
-            const lw = root.highlighted ? root.trackThickness + 1.0 : root.trackThickness;
-            const pad = Math.max(2, Math.ceil((lw + 1.2) / 2));
-            const usableW = Math.max(1, w - pad * 2);
-            const px = pad + usableW * root.clamped;
-
-            // Remaining flat rail (full pill behind for clean rounded caps on both ends)
+            const midY = height / 2;
+            const wavelength = 24;
+            const span = root.run * root.displayFraction;
+            const stride = Math.max(2.5, span / 220);
             ctx.beginPath();
-            ctx.strokeStyle = root.trackColor;
-            ctx.lineWidth = lw;
+            ctx.lineWidth = root.lineWidth + 0.4;
             ctx.lineCap = "round";
-            ctx.moveTo(root.wavy ? px : pad, midY);
-            ctx.lineTo(w - pad, midY);
+            ctx.strokeStyle = root.enabled ? root.fillColor : Theme.faint;
+            ctx.moveTo(root.pad, midY);
+            for (let x = stride; x < span; x += stride) {
+                const taper = Math.min(1, Math.min(x, span - x) / 14);
+                const ripple = 1 + 0.20 * root.smoothLevel * Math.sin(x / (wavelength * 2.2) * Math.PI * 2 - root.phase * 1.55);
+                const dy = Math.sin(x / wavelength * Math.PI * 2 - root.phase) * root.smoothAmp * taper * ripple;
+                ctx.lineTo(root.pad + x, midY + dy);
+            }
+            ctx.lineTo(root.pad + span, midY);
             ctx.stroke();
-
-            // Played segment: wavy when playing, crisp pill line otherwise
-            if (px > pad + 0.5) {
-                ctx.beginPath();
-                ctx.strokeStyle = root.enabled ? root.fillColor : Theme.faint;
-                ctx.lineWidth = root.highlighted ? root.trackThickness + 1.0 : (root.wavy ? root.trackThickness + 0.4 : root.trackThickness);
-                ctx.lineCap = "round";
-
-                const amp = root.smoothAmp;
-                if (amp > 0.15 && (px - pad) > 4) {
-                    const wavelength = 24;
-                    const rippleLen = wavelength * 2.2;
-                    const rippleDepth = 0.2 * root.smoothLevel;
-                    for (let x = pad; x <= px; x += 2.5) {
-                        const dist = Math.min(x - pad, px - x);
-                        const taper = Math.min(1, dist / 14);
-                        const env = rippleDepth > 0.01
-                                    ? 1 + rippleDepth * Math.sin(((x - pad) / rippleLen) * Math.PI * 2 - root.phase * 1.55)
-                                    : 1;
-                        const y = midY + Math.sin(((x - pad) / wavelength) * Math.PI * 2 - root.phase) * amp * taper * env;
-                        if (x === pad) ctx.moveTo(x, y);
-                        else ctx.lineTo(x, y);
-                    }
-                } else {
-                    ctx.moveTo(pad, midY);
-                    ctx.lineTo(px, midY);
-                }
-                ctx.stroke();
-            }
-
-            // Thumb with translucent halo on hover/drag
-            if (root.enabled && (root.highlighted || (root.alwaysShowThumb && root.clamped > 0))) {
-                const r = pointer.pressed ? 5.4 : (root.highlighted ? 4.4 : 3.2);
-                const tx = Math.max(r + 1, Math.min(w - r - 1, px));
-                if (root.highlighted) {
-                    ctx.save();
-                    ctx.globalAlpha = 0.24;
-                    ctx.beginPath();
-                    ctx.fillStyle = root.fillColor;
-                    ctx.arc(tx, midY, r + 3.0, 0, Math.PI * 2);
-                    ctx.fill();
-                    ctx.restore();
-                }
-                ctx.beginPath();
-                ctx.fillStyle = root.fillColor;
-                ctx.arc(tx, midY, r, 0, Math.PI * 2);
-                ctx.fill();
-            }
         }
+    }
+
+    Rectangle {
+        width: 2 * root.thumbRadius + 6
+        height: width
+        radius: width / 2
+        x: root.thumbX - width / 2
+        anchors.verticalCenter: parent.verticalCenter
+        color: root.fillColor
+        opacity: 0.24
+        visible: root.enabled && root.highlighted
+    }
+
+    Rectangle {
+        width: 2 * root.thumbRadius
+        height: width
+        radius: width / 2
+        x: Math.max(1, Math.min(root.width - width - 1, root.thumbX - width / 2))
+        anchors.verticalCenter: parent.verticalCenter
+        color: root.fillColor
+        visible: root.enabled && (root.highlighted || (root.alwaysShowThumb && root.displayFraction > 0))
     }
 
     Rectangle {
@@ -142,7 +184,7 @@ Item {
         anchors.bottomMargin: 3
         color: "transparent"
         border.width: 1
-        border.color: Theme.accentRing
+        border.color: Theme.focusRing
         radius: height / 2
         visible: root.activeFocus
     }
@@ -155,35 +197,37 @@ Item {
         cursorShape: Qt.PointingHandCursor
         preventStealing: true
 
-        function seekAt(px) {
-            const fraction = Math.max(0, Math.min(1, px / Math.max(1, root.width)));
-            root.seeked(fraction);
-        }
-
         onPressed: function (mouse) {
             root.forceActiveFocus();
-            seekAt(mouse.x);
+            root.lastContinuousFraction = -1;
+            root.dragging = true;
+            root.setPreview(mouse.x);
         }
         onPositionChanged: function (mouse) {
-            if (pressed) {
-                seekAt(mouse.x);
-            }
+            if (pressed && root.dragging) root.setPreview(mouse.x);
         }
+        onReleased: function (mouse) {
+            if (!root.dragging) return;
+            root.setPreview(mouse.x);
+            root.dragging = false;
+            if (!root.continuous) root.requestSeek(root.previewFraction);
+        }
+        onCanceled: root.dragging = false
     }
 
     Keys.onPressed: function (event) {
-        if (event.key === Qt.Key_Right) {
-            root.seeked(Math.min(1, root.clamped + 0.02));
-            event.accepted = true;
-        } else if (event.key === Qt.Key_Left) {
-            root.seeked(Math.max(0, root.clamped - 0.02));
-            event.accepted = true;
+        if (!root.enabled) return;
+        if (event.key === Qt.Key_Right || event.key === Qt.Key_Up) {
+            root.requestSeek(root.clamped + root.stepFraction);
+        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Down) {
+            root.requestSeek(root.clamped - root.stepFraction);
         } else if (event.key === Qt.Key_Home) {
-            root.seeked(0);
-            event.accepted = true;
+            root.requestSeek(0);
         } else if (event.key === Qt.Key_End) {
-            root.seeked(1);
-            event.accepted = true;
+            root.requestSeek(1);
+        } else {
+            return;
         }
+        event.accepted = true;
     }
 }

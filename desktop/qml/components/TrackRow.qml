@@ -9,6 +9,8 @@ Item {
     property var track
     property int index: 0
     property bool showAlbum: true
+    property bool externalPlayback: false
+    signal playRequested()
 
     readonly property bool current: store && track && store.player.trackId === track.id
     readonly property bool playing: current && store && store.playing
@@ -22,7 +24,10 @@ Item {
     Accessible.onPressAction: play()
 
     function play() {
-        if (store && track) {
+        if (!enabled || !track) return;
+        if (externalPlayback) {
+            playRequested();
+        } else if (store) {
             store.playTrack(track);
         }
     }
@@ -30,7 +35,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: Theme.radiusSm
-        border.color: root.activeFocus ? Theme.accent : "transparent"
+        border.color: root.activeFocus ? Theme.focusRing : "transparent"
         color: rowPointer.containsMouse ? Theme.hover : (root.current ? Theme.accentSoft : "transparent")
 
         Behavior on color {
@@ -86,7 +91,7 @@ Item {
                 model: 4
                 Rectangle {
                     width: 2
-                    height: 3 + 10 * (root.store
+                    height: 3 + 10 * (root.playing && Theme.motion && root.visible && root.store
                                       ? (index === 0 ? root.store.meters.low
                                          : index === 1 ? root.store.meters.mid
                                          : index === 2 ? root.store.meters.high
@@ -383,10 +388,9 @@ Item {
         MenuSeparator {}
 
         MenuItem {
-            text: qsTr("Abrir letra")
-            onTriggered: if (root.store && root.track) {
-                root.store.openNowPlaying();
-            }
+            text: root.current ? qsTr("Abrir reproducción") : qsTr("Reproduce esta pista para ver su letra")
+            enabled: root.current
+            onTriggered: if (root.current) root.store.openNowPlaying()
         }
         MenuItem {
             text: qsTr("Copiar ruta")

@@ -26,7 +26,25 @@ QtObject {
     readonly property color muted: dark ? "#7c7d87" : "#6b6c75"
     readonly property color faint: muted
     readonly property color accent: accentColor
-    readonly property color accentText: accentTextColor
+    // Solid roles must remain legible even when the artwork changes the accent.
+    readonly property color accentText: readableInk(accent)
+    readonly property color focusRing: dark ? "#f5f5f7" : "#20222b"
+
+    function linearChannel(value) {
+        return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    }
+
+    function luminance(color) {
+        return 0.2126 * linearChannel(color.r)
+             + 0.7152 * linearChannel(color.g)
+             + 0.0722 * linearChannel(color.b);
+    }
+
+    function readableInk(surface) {
+        const l = luminance(surface);
+        // Pick the stronger of the two contrast ratios for an opaque surface.
+        return 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 ? "#ffffff" : "#000000";
+    }
     readonly property color accentSoft: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.14 : 0.10)
     readonly property color accentGlow: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.24 : 0.18)
     readonly property color accentRing: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.48 : 0.40)
@@ -58,13 +76,14 @@ QtObject {
     readonly property color footerBg: glassBar
     readonly property color cardBg: glassCard
     readonly property color coverBg: dark ? "#141416" : "#e5e7ef"
-    readonly property color love: "#f43f5e"
-    readonly property color success: "#10b981"
-    readonly property color warning: "#f59e0b"
-    readonly property color danger: "#ef4444"
+    readonly property color love: dark ? "#fb7185" : "#be123c"
+    readonly property color success: dark ? "#34d399" : "#047857"
+    readonly property color warning: dark ? "#fbbf24" : "#854d0e"
+    readonly property color danger: dark ? "#f87171" : "#b91c1c"
     readonly property color scrim: Qt.rgba(0, 0, 0, dark ? 0.68 : 0.28)
 
     property bool motion: true
+    readonly property int durPress: motion ? 90 : 0
     readonly property int durFast: motion ? 150 : 0
     readonly property int durMed: motion ? 220 : 0
     readonly property int durSlow: motion ? 300 : 0

@@ -14,7 +14,10 @@ Item {
     width: size
     height: size
 
-    readonly property real energy: Number.isFinite(level) ? Math.max(0, Math.min(1, level * 2.4)) : 0
+    readonly property bool canAnimate: Theme.motion && visible && Window.window !== null
+                                       && Window.window.visible && Window.window.visibility !== Window.Minimized
+    readonly property real energy: canAnimate && live && Number.isFinite(level)
+                                   ? Math.max(0, Math.min(1, level * 2.4)) : 0
     readonly property color outerColor: {
         if (!Theme.hasAmbientColor) return Theme.text;
         const base = Theme.ambientColor;
@@ -27,14 +30,17 @@ Item {
         const h = (base.hsvHue >= 0 ? base.hsvHue : 0.02);
         return Qt.hsla((h + 0.96) % 1.0, 0.72, Theme.dark ? 0.72 : 0.48, 1.0);
     }
-    readonly property color dotColor: Theme.hasAmbientColor ? Theme.accent : Theme.accent
+    readonly property color dotColor: Theme.accent
 
     property real rotorAngle: 0
     property bool settling: false
 
-    onLiveChanged: {
+    onLiveChanged: syncMotion()
+    onCanAnimateChanged: syncMotion()
+
+    function syncMotion() {
         markCanvas.requestPaint();
-        if (!Theme.motion) {
+        if (!canAnimate) {
             spinAnim.stop();
             settleAnim.stop();
             rotorAngle = 0;
@@ -141,10 +147,10 @@ Item {
         height: width
         radius: width / 2
         color: root.dotColor
-        scale: Theme.motion ? (1.0 + root.energy * 0.55) : 1.0
+        scale: 1 + root.energy * 0.38
 
         Behavior on scale {
-            NumberAnimation { duration: 110; easing.type: Easing.OutQuad }
+            NumberAnimation { duration: root.canAnimate ? Theme.durPress : 0; easing.type: Easing.OutQuad }
         }
         Behavior on color {
             ColorAnimation { duration: Theme.durMed }

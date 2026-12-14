@@ -18,7 +18,7 @@ Item {
     Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
     Accessible.role: Accessible.Button
     Accessible.name: label
-    Accessible.onPressAction: root.activated()
+    Accessible.onPressAction: if (root.enabled) root.activated()
 
     Rectangle {
         id: pill
@@ -29,8 +29,8 @@ Item {
         color: root.active
                ? Theme.navActive
                : (pointer.containsMouse ? Theme.hover : "transparent")
-        border.width: root.active ? 1 : 0
-        border.color: root.active ? Theme.navActiveBorder : "transparent"
+        border.width: root.activeFocus ? 2 : (root.active ? 1 : 0)
+        border.color: root.activeFocus ? Theme.focusRing : (root.active ? Theme.navActiveBorder : "transparent")
 
         Behavior on color {
             ColorAnimation { duration: Theme.durFast }
@@ -55,8 +55,8 @@ Item {
     AppIcon {
         id: glyph
         x: 22
-        scale: root.active ? 1.06 : 1
-        Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutBack } }
+        scale: Theme.motion && root.active ? 1.04 : 1
+        Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
         anchors.verticalCenter: parent.verticalCenter
         width: 18
         height: 18

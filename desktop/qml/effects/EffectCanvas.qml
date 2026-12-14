@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Effects
+import QtQuick.Shapes
 import Ciacco.Desktop
 
-// Real audio-reactive synesthesia (Bokeh, Lava, Rorschach) inspired by v4.6.1 BloomCanvas.
-// Strictly driven by live audio energy & transients: dissolves to 0 in silence (no permanent blobs).
+// Audio-reactive light: static gradient meshes, transformed by a single envelope.
+// The foreground never needs a layer or a blur pass for each illuminated shape.
 Item {
     id: root
 
@@ -14,64 +15,68 @@ Item {
 
     readonly property bool isLava: style === "lava" || style === "aurora"
     readonly property bool isRorschach: style === "rorschach"
-    readonly property bool isBokeh: !isLava && !isRorschach
+    readonly property bool canRun: synOn && Theme.motion && store !== null
+                                  && store.effectsVisible && parent !== null && parent.visible
+                                  && Window.window !== null && Window.window.visible
+                                  && Window.window.visibility !== Window.Minimized
+    readonly property bool audible: canRun && store.playing
+                                    && Math.max(rawLow, rawMid, rawHigh, rawKick) > 0.012
+    readonly property bool settling: Math.max(low, mid, high, kick) > 0.008
 
-    readonly property bool animated: synOn && store !== null && store.effectsVisible
-                                     && store.playing && Window.window !== null
-                                     && Window.window.visible
+    function meter(value, gain) {
+        return Math.sqrt(Math.max(0, Math.min(1, (Number(value) || 0) * gain)));
+    }
 
-    // Raw core meters (strictly 0 when silent -> zero permanent blobs)
-    readonly property real rawLow: store ? Math.sqrt(Math.min(1, (store.meters.low || 0) * 2.8)) : 0
-    readonly property real rawMid: store ? Math.sqrt(Math.min(1, (store.meters.mid || 0) * 3.4)) : 0
-    readonly property real rawHigh: store ? Math.sqrt(Math.min(1, (store.meters.high || 0) * 4.6)) : 0
-    readonly property real rawKick: store ? Math.min(1, (store.meters.kick || 0) * 2.4) : 0
-    readonly property real pan: store ? Math.max(-1, Math.min(1, store.meters.pan || 0)) : 0
+    readonly property real rawLow: canRun ? meter(store.meters.low, 2.8) : 0
+    readonly property real rawMid: canRun ? meter(store.meters.mid, 3.4) : 0
+    readonly property real rawHigh: canRun ? meter(store.meters.high, 4.6) : 0
+    readonly property real rawKick: canRun ? Math.max(0, Math.min(1, (store.meters.kick || 0) * 2.4)) : 0
+    readonly property real pan: canRun ? Math.max(-1, Math.min(1, store.meters.pan || 0)) : 0
+    readonly property real energy: low * 0.50 + mid * 0.32 + high * 0.18
+    readonly property real levelScale: intensity * (store && store.settings.bloomIntensity === "subtle" ? 0.43 : 0.86)
 
-    // Smoothed audio envelopes (attack fast, decay organically like BloomCanvas)
     property real low: 0
     property real mid: 0
     property real high: 0
     property real kick: 0
-    property real bassDuck: 0
-    readonly property real energy: low * 0.50 + mid * 0.32 + high * 0.18
-    readonly property real levelScale: intensity * (store && store.settings.bloomIntensity === "subtle" ? 0.45 : 0.88)
+    property real phase: 0
 
-    visible: (animated && energy > 0.008) || opacity > 0.008
-    opacity: (animated && energy > 0.008) ? Math.min(1, energy * 1.45) * levelScale : 0
-    Behavior on opacity {
-        NumberAnimation { duration: Theme.durSlow; easing.type: Easing.OutCubic }
-    }
+    visible: canRun && (audible || settling)
+    opacity: canRun ? Math.min(1, Math.max(0, energy - 0.008) * 1.65 + kick * 0.2) * levelScale : 0
     clip: true
 
-    property real phase: 0
+    onCanRunChanged: {
+        if (!canRun) {
+            low = 0;
+            mid = 0;
+            high = 0;
+            kick = 0;
+            phase = 0;
+        }
+    }
+
     Timer {
-        interval: 28
+        interval: 32
         repeat: true
-        running: root.animated || root.energy > 0.005
+        running: root.canRun && (root.audible || root.settling)
         onTriggered: {
-            const targetLow = root.animated ? root.rawLow : 0;
-            const targetMid = root.animated ? root.rawMid : 0;
-            const targetHigh = root.animated ? root.rawHigh : 0;
-            const targetKick = root.animated ? root.rawKick : 0;
-
-            root.low += (targetLow - root.low) * (targetLow > root.low ? 0.36 : 0.09);
-            root.mid += (targetMid - root.mid) * (targetMid > root.mid ? 0.32 : 0.11);
-            root.high += (targetHigh - root.high) * (targetHigh > root.high ? 0.42 : 0.14);
-            root.kick += (targetKick - root.kick) * (targetKick > root.kick ? 0.55 : 0.16);
-            root.bassDuck += (Math.min(1, root.kick * 1.2) - root.bassDuck) * 0.25;
-
-            if (root.energy > 0.005) {
-                root.phase += 0.018 + root.energy * 0.026;
-            }
+            const l = root.audible ? root.rawLow : 0;
+            const m = root.audible ? root.rawMid : 0;
+            const h = root.audible ? root.rawHigh : 0;
+            const k = root.audible ? root.rawKick : 0;
+            root.low += (l - root.low) * (l > root.low ? 0.43 : 0.17);
+            root.mid += (m - root.mid) * (m > root.mid ? 0.39 : 0.19);
+            root.high += (h - root.high) * (h > root.high ? 0.48 : 0.22);
+            root.kick += (k - root.kick) * (k > root.kick ? 0.63 : 0.23);
+            if (root.settling) root.phase = (root.phase + 0.02 + root.energy * 0.035) % 6283.185;
         }
     }
 
     readonly property color baseColor: {
         if (Theme.hasAmbientColor) return Theme.ambientColor;
-        if (store && store.currentTrack && store.currentTrack.artworkId
-            && store.coverPaletteCache[store.currentTrack.artworkId]
-            && store.coverPaletteCache[store.currentTrack.artworkId].accent) {
-            return store.coverPaletteCache[store.currentTrack.artworkId].accent;
+        if (store && store.currentTrack && store.currentTrack.artworkId) {
+            const palette = store.coverPaletteCache[store.currentTrack.artworkId];
+            if (palette && palette.accent) return palette.accent;
         }
         return Theme.accentColor;
     }
@@ -79,154 +84,80 @@ Item {
     readonly property color colorMid: variant(baseColor, 0.11, 1.0, 0.60)
     readonly property color colorHigh: variant(baseColor, -0.09, 0.92, 0.72)
 
-    function variant(base, hueShift, saturationScale, lightness) {
-        let hue = base.hsvHue;
-        if (hue < 0) {
-            return Qt.hsla(0.0, 0.0, Theme.dark ? lightness * 0.44 : 0.72, 1);
-        }
-        hue = (hue + hueShift + 1) % 1;
-        const saturation = Math.min(0.90, Math.max(0.28, base.hsvSaturation * saturationScale + 0.12));
-        return Qt.hsla(hue, saturation, Theme.dark ? lightness * 0.64 : lightness * 0.84, 1);
+    function variant(base, shift, strength, lightness) {
+        if (base.hsvHue < 0) return Qt.hsla(0, 0, Theme.dark ? lightness * 0.55 : 0.72, 1);
+        const hue = (base.hsvHue + shift + 1) % 1;
+        const saturation = Math.min(0.9, Math.max(0.28, base.hsvSaturation * strength + 0.12));
+        return Qt.hsla(hue, saturation, Theme.dark ? lightness * 0.79 : lightness * 0.84, 1);
     }
 
-    // ----- Bokeh: bass swells & ducks mid/high sparks -----
-    Item {
+    Loader {
         anchors.fill: parent
-        visible: root.isBokeh
+        active: root.visible
+        sourceComponent: Item {
+            Repeater {
+                model: root.isLava ? 5 : 8
 
-        Repeater {
-            model: 8
+                Item {
+                    id: glow
+                    required property int index
+                    readonly property int pair: Math.floor(index / 2)
+                    readonly property real side: index % 2 === 0 ? -1 : 1
+                    readonly property int band: (root.isRorschach ? pair : index) % 3
+                    readonly property real bandLevel: band === 0 ? root.low : (band === 1 ? root.mid : root.high)
+                    readonly property color tint: band === 0 ? root.colorLow : (band === 1 ? root.colorMid : root.colorHigh)
+                    readonly property real drift: Math.sin(root.phase * (0.19 + (root.isRorschach ? pair : index) * 0.04)
+                                                         + (root.isRorschach ? pair : index) * 1.73)
 
-            Rectangle {
-                id: orb
-                required property int index
-                readonly property int band: index % 3
-                readonly property real bandLevel: band === 0 ? root.low : (band === 1 ? root.mid : root.high)
-                readonly property real duck: band === 0 ? (1.0 + root.bassDuck * 0.35) : (1.0 - root.bassDuck * 0.42)
-                readonly property real seed: index * 1.71
-                width: baseSize * (0.55 + bandLevel * 0.75) + root.kick * kickLift
-                height: width
-                radius: width / 2
-                x: root.width * baseX + Math.sin(root.phase * speed + seed) * drift
-                   + (band === 0 ? 0 : root.pan * root.width * 0.07 * (band === 2 ? -1 : 1)) - width / 2
-                y: root.height * baseY + Math.cos(root.phase * speed * 0.82 + seed) * drift * 0.7 - height / 2
-                color: band === 0 ? root.colorLow : (band === 1 ? root.colorMid : root.colorHigh)
-                opacity: Math.max(0, Math.min(0.72, bandLevel * 0.62 * duck))
+                    width: root.isLava
+                           ? root.height * (0.95 + bandLevel * 0.65)
+                           : Math.min(root.width, root.height) * ((root.isRorschach ? 0.34 : 0.32)
+                                                                + (2 - band) * 0.105 + bandLevel * 0.32)
+                    height: width * (root.isLava ? 0.38 : (root.isRorschach ? 0.62 : 1))
+                    x: root.isRorschach
+                       ? root.width * 0.5 + side * (root.width * (0.045 + pair * 0.021) + drift * root.width * 0.018) - width / 2
+                       : root.width * ([0.16, 0.62, 0.82, 0.33, 0.73, 0.52, 0.13, 0.91][index]
+                                     + drift * (root.isLava ? 0.12 : 0.048) + root.pan * 0.045) - width / 2
+                    y: root.isRorschach
+                       ? root.height * (0.23 + pair * 0.16 + drift * 0.02) - height / 2
+                       : root.height * ([0.76, 0.56, 0.23, 0.32, 0.82, 0.13, 0.42, 0.57][index]
+                                      + Math.cos(root.phase * 0.19 + index) * 0.045) - height / 2
+                    rotation: root.isRorschach ? side * (12 + drift * 20) : (root.isLava ? -18 + drift * 22 : 0)
+                    opacity: Math.min(0.81, bandLevel * 0.73 + (band === 0 ? root.kick * 0.18 : 0))
 
-                readonly property real baseSize: [root.height * 0.40, root.height * 0.28, root.height * 0.18,
-                                                  root.height * 0.34, root.height * 0.24, root.height * 0.16,
-                                                  root.height * 0.26, root.height * 0.20][index]
-                readonly property real baseX: [0.16, 0.50, 0.82, 0.34, 0.68, 0.88, 0.10, 0.56][index]
-                readonly property real baseY: [0.78, 0.56, 0.32, 0.24, 0.82, 0.72, 0.38, 0.20][index]
-                readonly property real kickLift: band === 0 ? root.height * 0.08 : root.height * 0.015
-                readonly property real speed: 0.22 + index * 0.04
-                readonly property real drift: root.height * (0.025 + index * 0.006)
+                    // Leave path and gradient coordinates fixed so a frame transforms
+                    // the existing mesh rather than recomputing a new shape.
+                    Shape {
+                        width: 100
+                        height: 100
+                        transform: Scale {
+                            xScale: glow.width / 100
+                            yScale: glow.height / 100
+                        }
 
-                layer.enabled: Theme.glassBlur
-                layer.effect: MultiEffect {
-                    blurEnabled: true
-                    blur: 0.90
-                    blurMax: 76
-                    saturation: 0.26
+                        ShapePath {
+                            strokeWidth: -1
+                            startX: 0
+                            startY: 0
+                            fillGradient: RadialGradient {
+                                centerX: 50
+                                centerY: 50
+                                focalX: centerX
+                                focalY: centerY
+                                centerRadius: 50
+                                GradientStop { position: 0.0; color: glow.tint }
+                                GradientStop { position: 0.36; color: Qt.rgba(glow.tint.r, glow.tint.g, glow.tint.b, 0.65) }
+                                GradientStop { position: 0.72; color: Qt.rgba(glow.tint.r, glow.tint.g, glow.tint.b, 0.19) }
+                                GradientStop { position: 1.0; color: Qt.rgba(glow.tint.r, glow.tint.g, glow.tint.b, 0) }
+                            }
+                            PathLine { x: 100; y: 0 }
+                            PathLine { x: 100; y: 100 }
+                            PathLine { x: 0; y: 100 }
+                            PathLine { x: 0; y: 0 }
+                        }
+                    }
                 }
             }
-        }
-
-        // High-frequency optical sparks (only appear on crisp highs)
-        Repeater {
-            model: 4
-            Rectangle {
-                required property int index
-                width: root.height * (0.032 + index * 0.01) * (0.6 + root.high * 0.8)
-                height: width
-                radius: width / 2
-                x: root.width * (0.22 + index * 0.19) + Math.sin(root.phase * (0.28 + index * 0.06) + index) * root.width * 0.06
-                y: root.height * (0.28 + index * 0.15) + Math.cos(root.phase * 0.21 + index) * root.height * 0.05
-                color: root.colorHigh
-                opacity: Math.max(0, (root.high - 0.12) * 0.65)
-                layer.enabled: Theme.glassBlur
-                layer.effect: MultiEffect {
-                    blurEnabled: true
-                    blur: 0.44
-                    blurMax: 24
-                }
-            }
-        }
-    }
-
-    // ----- Lava: slow liquid cover-tinted ribbons -----
-    Item {
-        anchors.fill: parent
-        visible: root.isLava
-
-        Repeater {
-            model: 5
-            Rectangle {
-                required property int index
-                readonly property real level: index % 3 === 0 ? root.low : (index % 3 === 1 ? root.mid : root.high)
-                width: root.height * (0.85 + (index % 3) * 0.18) * (0.65 + level * 0.55)
-                height: width * (0.50 + (index % 2) * 0.12)
-                radius: height * 0.5
-                x: root.width * [0.16, 0.72, 0.38, 0.84, 0.52][index]
-                   + Math.sin(root.phase * (0.08 + index * 0.015) + index * 2.1) * root.width * 0.16 - width / 2
-                y: root.height * [0.74, 0.36, 0.88, 0.68, 0.24][index]
-                   + Math.cos(root.phase * (0.06 + index * 0.012) + index) * root.height * 0.14 - height / 2
-                rotation: Math.sin(root.phase * 0.07 + index) * 18
-                color: index % 3 === 0 ? root.colorLow : (index % 3 === 1 ? root.colorMid : root.colorHigh)
-                opacity: Math.min(0.62, level * 0.52 + (index === 3 ? root.kick * 0.18 : 0))
-
-                layer.enabled: Theme.glassBlur
-                layer.effect: MultiEffect {
-                    blurEnabled: true
-                    blur: 0.96
-                    blurMax: 96
-                    saturation: 0.14
-                }
-            }
-        }
-    }
-
-    // ----- Rorschach: bilateral mirrored inkblots driven by spectrum -----
-    Item {
-        anchors.fill: parent
-        visible: root.isRorschach
-
-        Repeater {
-            model: 12
-            Rectangle {
-                required property int index
-                readonly property int pair: Math.floor(index / 2)
-                readonly property bool mirrored: index % 2 === 1
-                readonly property real bandLevel: pair % 3 === 0 ? root.low : (pair % 3 === 1 ? root.mid : root.high)
-                readonly property real baseW: root.width * (0.08 + (pair % 4) * 0.03)
-                readonly property real baseH: root.height * (0.16 + (pair % 3) * 0.11)
-                width: baseW * (0.5 + bandLevel * 0.85)
-                height: baseH * (0.5 + bandLevel * 0.9)
-                radius: height * (pair % 2 === 0 ? 0.44 : 0.26)
-                x: root.width * 0.5 + (mirrored ? 1 : -1) * (width * 0.36 + root.width * 0.015) - width / 2
-                y: root.height * (0.18 + pair * 0.105)
-                   + Math.sin(root.phase * (0.13 + pair * 0.022) + pair) * root.height * 0.04 - height / 2
-                rotation: (mirrored ? 1 : -1) * (10 + Math.sin(root.phase * 0.11 + pair) * 9)
-                color: pair % 3 === 0 ? root.colorLow : (pair % 3 === 1 ? root.colorMid : root.colorHigh)
-                opacity: Math.min(0.58, bandLevel * 0.55)
-
-                layer.enabled: Theme.glassBlur
-                layer.effect: MultiEffect {
-                    blurEnabled: true
-                    blur: 0.72
-                    blurMax: 60
-                    saturation: 0.20
-                }
-            }
-        }
-
-        Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            width: 1
-            color: root.colorHigh
-            opacity: root.kick * 0.28
         }
     }
 }

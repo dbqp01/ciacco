@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Effects
 import Ciacco.Desktop
@@ -9,6 +10,8 @@ Item {
     property string title: ""
     property real radius: Theme.coverRadius
     property bool masked: false
+    // Opt in only for a focal cover, not every recycled grid or list cell.
+    property bool animateReveal: false
     property color fallbackColor: Theme.coverBg
 
     implicitWidth: 60
@@ -21,7 +24,7 @@ Item {
         }
         const words = text.split(/\s+/).filter(function (word) { return word.length > 0; });
         if (words.length > 1) {
-            return (words[0].charAt(0) + words[1].charAt(0)).toUpperCase();
+            return (String(words[0]).charAt(0) + String(words[1]).charAt(0)).toUpperCase();
         }
         return text.substring(0, 2).toUpperCase();
     }
@@ -87,44 +90,33 @@ Item {
 
         Image {
             id: cover
-            onStatusChanged: if (status === Image.Ready && Theme.motion && root.width >= 56) reveal.restart()
+            onStatusChanged: {
+                if (status === Image.Ready && Theme.motion && root.animateReveal && root.visible) reveal.restart();
+            }
             anchors.fill: parent
             source: root.source
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
-            visible: !root.useMask && status === Image.Ready
-        }
-    }
-
-    Item {
-        id: mask
-        z: -1
-        anchors.fill: parent
-        visible: root.useMask
-        layer.enabled: root.useMask
-
-        Rectangle {
-            anchors.fill: parent
-            radius: root.radius
-            color: "black"
-        }
-    }
-
-    Item {
-        anchors.fill: parent
-        visible: root.useMask
-
-        Image {
-            anchors.fill: parent
-            source: root.useMask ? root.source : ""
-            fillMode: Image.PreserveAspectCrop
-            asynchronous: true
-            cache: true
+            visible: status === Image.Ready
             layer.enabled: root.useMask
             layer.effect: MultiEffect {
                 maskEnabled: true
                 maskSource: mask
+            }
+        }
+
+        Item {
+            id: mask
+            z: -1
+            anchors.fill: parent
+            visible: root.useMask
+            layer.enabled: root.useMask
+
+            Rectangle {
+                anchors.fill: parent
+                radius: root.radius
+                color: "black"
             }
         }
     }
