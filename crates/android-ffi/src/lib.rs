@@ -17,6 +17,9 @@ use ciacco_core::{
 };
 use serde::Serialize;
 
+#[cfg(target_os = "android")]
+mod android_context;
+
 uniffi::setup_scaffolding!();
 
 #[uniffi::export]
@@ -142,6 +145,11 @@ impl CoreHandle {
         enable_audio: bool,
         sink: Box<dyn AndroidEventSink>,
     ) -> Result<Arc<Self>, FfiError> {
+        #[cfg(target_os = "android")]
+        if enable_audio && !android_context::ready() {
+            return Err(to_ffi_err("Android audio context was not initialized"));
+        }
+
         let paths = AppPaths {
             app_data: PathBuf::from(app_data),
             cache: PathBuf::from(cache),

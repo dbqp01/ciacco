@@ -72,6 +72,8 @@ name = "android-ffi"
 version = "5.0.0-alpha.0"
 dependencies = [
  "ciacco-core",
+ "jni",
+ "ndk-context",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

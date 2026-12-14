@@ -35,7 +35,11 @@ def check_apk(apk, readelf, zipalign):
                 exports = {line.split()[-1] for line in symbols.splitlines() if ' GLOBAL ' in line and ' UND ' not in line}
                 if not expected or expected - exports:
                     raise ValueError(f'{lib.filename}: Kotlin/UniFFI mismatch, missing {sorted(expected - exports)}')
-                print(f'{lib.filename}: {len(expected)} UniFFI exports OK')
+                # The CPAL bootstrap uses plain JNI, outside the generated UniFFI bindings.
+                bootstrap = 'Java_io_ciacco_app_ffi_AndroidAudioContext_install'
+                if bootstrap not in exports:
+                    raise ValueError(f'{lib.filename}: missing Android audio bootstrap {bootstrap}')
+                print(f'{lib.filename}: {len(expected)} UniFFI exports + Android audio JNI OK')
             print(f'{lib.filename}: 16 KB OK')
 
 

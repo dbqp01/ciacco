@@ -1,6 +1,7 @@
 package io.ciacco.app.core
 
 import android.content.Context
+import io.ciacco.app.ffi.AndroidAudioContext
 import io.ciacco.app.ffi.AndroidEventSink
 import io.ciacco.app.ffi.CoreHandle
 import io.ciacco.app.sync.SyncScheduler
@@ -123,6 +124,7 @@ class CoreRepository(context: Context) : AndroidEventSink {
     private suspend fun bootCore() {
         try {
             val dir = File(appContext.filesDir, "core")
+            AndroidAudioContext.prepare(appContext)
             val handle = CoreHandle.boot(
                 appData = dir.absolutePath,
                 cache = File(appContext.cacheDir, "core").absolutePath,
