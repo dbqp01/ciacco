@@ -255,6 +255,14 @@ Rectangle {
         return findSource(pluginId, true) !== null;
     }
 
+    // A local package can share an ID with a bundled source. Never present
+    // its permissions as those of the copy embedded in this build.
+    function reviewInSources(pluginId) {
+        const info = findSource(pluginId, true);
+        return !!info && (info.matchesBundled !== true
+                || (pluginId === "internet-radio" && info.manifest.sessionOnly === true));
+    }
+
     function sourceEnabled(pluginId) {
         const info = findSource(pluginId, true);
         return !!info && info.enabled === true;
@@ -1129,7 +1137,7 @@ Rectangle {
 
                             Rectangle {
                                 width: parent.width
-                                height: radioRow.implicitHeight + 16
+                                height: radioRow.height + 16
                                 radius: Theme.radiusMd
                                 color: Theme.glassCard
                                 border.width: 1
@@ -1171,14 +1179,17 @@ Rectangle {
 
                                     ActionButton {
                                         id: radioButton
+                                        objectName: "onboardingRadio"
                                         anchors.right: parent.right
                                         anchors.verticalCenter: parent.verticalCenter
                                         small: true
                                         primary: !root.sourceInstalled("internet-radio")
-                                        text: root.sourceInstalled("internet-radio")
+                                        text: root.reviewInSources("internet-radio") ? qsTr("Revisar en Fuentes")
+                                              : root.sourceInstalled("internet-radio")
                                               ? (root.sourceEnabled("internet-radio") ? qsTr("Lista") : qsTr("Activar"))
                                               : qsTr("Instalar")
-                                        enabled: !root.store.pluginInstalling
+                                        enabled: !root.store.pluginInstalling && !root.sourceEnabled("internet-radio")
+                                                 && !root.reviewInSources("internet-radio")
                                         onClicked: {
                                             if (!root.sourceInstalled("internet-radio")) {
                                                 root.store.installBundledPlugin("internet-radio");
@@ -1238,32 +1249,61 @@ Rectangle {
 
                                         ActionButton {
                                             id: audiusButton
+                                            objectName: "onboardingAudius"
                                             anchors.right: parent.right
                                             anchors.verticalCenter: parent.verticalCenter
                                             small: true
                                             visible: !audiusConsent.visible
                                             primary: !root.sourceInstalled("audius")
-                                            text: root.sourceInstalled("audius")
+                                            text: root.reviewInSources("audius") ? qsTr("Revisar en Fuentes")
+                                                  : root.sourceInstalled("audius")
                                                   ? (root.sourceEnabled("audius") ? qsTr("Listo") : qsTr("Activar"))
                                                   : qsTr("Ver")
-                                            enabled: !root.store.pluginInstalling
-                                            onClicked: {
-                                                if (!root.sourceInstalled("audius")) audiusConsent.visible = true;
-                                                else if (typeof root.store.setPluginEnabled === "function")
-                                                    root.store.setPluginEnabled("audius", true);
-                                            }
+                                            enabled: !root.store.pluginInstalling && !root.sourceEnabled("audius")
+                                                     && !root.reviewInSources("audius")
+                                            onClicked: audiusConsent.requested = true
                                         }
                                     }
 
                                     Column {
                                         id: audiusConsent
-                                        visible: false
+                                        property bool requested: false
+                                        visible: requested && root.step === 4 && !root.reviewInSources("audius")
+                                                 && !root.sourceEnabled("audius")
+                                        onVisibleChanged: if (!visible) requested = false
                                         width: parent.width
                                         spacing: 6
 
                                         Text {
                                             width: parent.width
-                                            text: qsTr("Audius es un catálogo externo: las búsquedas consultan api.audius.co y nada se guarda al cerrar Ciacco.")
+                                            text: qsTr("Las búsquedas consultan api.audius.co. Las pistas no se descargan, importan ni guardan al cerrar.")
+                                            color: Theme.textSecondary
+                                            font.family: Theme.font
+                                            font.pixelSize: 11
+                                            wrapMode: Text.WordWrap
+                                        }
+                                        Flow {
+                                            width: parent.width
+                                            spacing: 6
+                                            ActionButton {
+                                                small: true
+                                                text: qsTr("Términos")
+                                                onClicked: shell.openExternal("https://audius.co/documents/ApiTerms.pdf")
+                                            }
+                                            ActionButton {
+                                                small: true
+                                                text: qsTr("Privacidad")
+                                                onClicked: shell.openExternal("https://audius.co/documents/PrivacyPolicy.pdf")
+                                            }
+                                            ActionButton {
+                                                small: true
+                                                text: qsTr("Licencia OML")
+                                                onClicked: shell.openExternal("https://openaudiofoundation.org/open-music-license.pdf")
+                                            }
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            text: qsTr("¿Aceptas usar este catálogo externo?")
                                             color: Theme.textSecondary
                                             font.family: Theme.font
                                             font.pixelSize: 11
@@ -1276,17 +1316,22 @@ Rectangle {
                                             ActionButton {
                                                 small: true
                                                 primary: true
-                                                text: qsTr("Activar Audius")
+                                                objectName: "onboardingConfirmAudius"
+                                                text: qsTr("Aceptar y activar")
                                                 enabled: !root.store.pluginInstalling
                                                 onClicked: {
-                                                    audiusConsent.visible = false;
-                                                    root.store.installBundledPlugin("audius");
+                                                    if (root.reviewInSources("audius")) return;
+                                                    audiusConsent.requested = false;
+                                                    if (root.sourceInstalled("audius"))
+                                                        root.store.setPluginEnabled("audius", true, true);
+                                                    else
+                                                        root.store.installBundledPlugin("audius", true);
                                                 }
                                             }
                                             ActionButton {
                                                 small: true
                                                 text: qsTr("Cancelar")
-                                                onClicked: audiusConsent.visible = false
+                                                onClicked: audiusConsent.requested = false
                                             }
                                         }
                                     }
