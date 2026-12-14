@@ -87,6 +87,44 @@ TestCase {
         fail("Icon surface not found")
     }
 
+    Component {
+        id: destinationSample
+        NavItem {
+            x: 32; y: 32; width: 180
+            glyph: "home"
+            text: "Inicio"
+            property int clicks: 0
+            onClicked: clicks++
+        }
+    }
+
+    function test_navigation_keeps_the_target() {
+        const nav = create(destinationSample)
+        const still = [0,0,0,1]
+        nav.active = true
+        const gestures = new Set()
+        for (const name of ["album", "home", "artists", "music", "genres", "folder", "list",
+                            "lyrics", "sparkle", "heart", "radio", "download", "settings"]) {
+            nav.glyph = name
+            if (Theme.controlMotion) {
+                verify(nav.pose[3] > 1, name)
+                gestures.add(nav.pose.join(":"))
+            } else compare(nav.pose, still)
+        }
+        if (Theme.controlMotion) compare(gestures.size, 13)
+        nav.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        compare(nav.clicks, 1)
+        verify(nav.activeFocus)
+        compare(nav.mapToItem(test, 0, 0).x, 32)
+        Theme.motion = false
+        compare(nav.pose, still)
+        compare(nav.contentItem.scale, 1)
+        compare(nav.background.scale, 1)
+        keyClick(Qt.Key_Return)
+        compare(nav.clicks, 2)
+    }
+
     function test_edge_and_activation_data() {
         return [{ tag: "action", source: actionSample, low: 0.975 },
                 { tag: "icon", source: iconSample, low: 0.92 }]

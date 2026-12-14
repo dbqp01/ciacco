@@ -207,34 +207,38 @@ Item {
             }
         }
 
-        CoverArt {
+        Item {
             id: cover
             visible: root.store.currentTrack !== null
             width: 60
             height: 60
-            radius: 5
-            masked: true
             anchors.verticalCenter: parent.verticalCenter
-            title: root.store.currentTrack ? (root.store.currentTrack.albumTitle || root.store.currentTrack.title || "") : ""
-            source: (root.store.currentTrack && root.store.currentTrack.artworkId)
-                    ? root.store.fileUrl(root.store.currentTrack.artworkId) : ""
-            scale: !Theme.motion ? 1 : (coverPointer.pressed ? 0.95 : (coverPointer.containsMouse ? 1.045 : 1))
+            ControlPress { id: sleevePress; control: cover; held: coverPointer.pressed && coverPointer.containsMouse }
+            property real restScale: sleevePress.available && coverPointer.containsMouse ? 1.045 : 1
+            Behavior on restScale { enabled: sleevePress.available; NumberAnimation { duration: 160; easing.type: Easing.OutQuart } }
 
-            Behavior on scale {
-                NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic }
-            }
-
-            BlankCover {
-                objectName: "dock-empty-cover"
+            CoverArt {
+                objectName: "dock-cover-art"
                 anchors.fill: parent
-                visible: !root.store.currentTrack?.artworkId
+                radius: 5
+                masked: true
+                title: root.store.currentTrack ? (root.store.currentTrack.albumTitle || root.store.currentTrack.title || "") : ""
+                source: (root.store.currentTrack && root.store.currentTrack.artworkId)
+                        ? root.store.fileUrl(root.store.currentTrack.artworkId) : ""
+                scale: sleevePress.scaleFor(0.95, cover.restScale)
+
+                BlankCover {
+                    objectName: "dock-empty-cover"
+                    anchors.fill: parent
+                    visible: !root.store.currentTrack?.artworkId
+                }
             }
 
             DockLink {
                 id: coverPointer
                 objectName: "dockCover"
                 label: qsTr("Abrir reproducción")
-                onFollow: root.store.openNowPlaying()
+                onFollow: { sleevePress.tap(); root.store.openNowPlaying(); }
             }
 
             ToolTip.visible: coverPointer.containsMouse
@@ -254,7 +258,7 @@ Item {
 
             // Subtle vertical rise when the track changes (v4.6.2 .meta-swap)
             property int trackedId: root.store.currentId
-            onTrackedIdChanged: if (Theme.motion && trackedId >= 0) metaSwapAnim.restart()
+            onTrackedIdChanged: if (Theme.controlMotion && trackedId >= 0) metaSwapAnim.restart()
 
             ParallelAnimation {
                 id: metaSwapAnim
@@ -467,7 +471,7 @@ Item {
                     }
                 }
 
-                // Expanding pulse ring while playing (.play-btn.playing::after)
+                // One downbeat on playback start; the live RMS layer carries the rest.
                 Rectangle {
                     id: playPulseRing
                     z: -1
@@ -480,21 +484,18 @@ Item {
                     border.color: Theme.accent
                     opacity: 0
                     scale: 1.0
-                    visible: root.store.playing && Theme.motion
+                    visible: root.store.playing && Theme.controlMotion
 
-                    SequentialAnimation {
+                    ParallelAnimation {
                         running: playPulseRing.visible
-                        loops: Animation.Infinite
-                        ParallelAnimation {
-                            NumberAnimation { target: playPulseRing; property: "scale"; from: 1.0; to: 1.38; duration: 1900; easing.type: Easing.OutCubic }
-                            NumberAnimation { target: playPulseRing; property: "opacity"; from: 0.42; to: 0.0; duration: 1900; easing.type: Easing.OutQuad }
-                        }
-                        PauseAnimation { duration: 950 }
+                        NumberAnimation { target: playPulseRing; property: "scale"; from: 1.0; to: 1.38; duration: 480; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: playPulseRing; property: "opacity"; from: 0.42; to: 0.0; duration: 480; easing.type: Easing.OutQuad }
                     }
                 }
 
                 SoftShadow {
                     anchors.fill: playButton
+                    scale: playButton.visualScale
                     radius: width / 2
                     color: Theme.shadowColor
                     fillColor: Theme.accent
@@ -503,35 +504,62 @@ Item {
                     blurMax: 24
                 }
 
-                Rectangle {
+                Item {
                     id: playButton
+                    objectName: "dockPlayToggle"
                     anchors.fill: parent
-                    radius: width / 2
                     enabled: root.store.currentTrack !== null
                     opacity: enabled ? 1 : 0.45
                     activeFocusOnTab: true
                     Accessible.role: Accessible.Button
                     Accessible.name: root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
-                    Accessible.onPressAction: root.store.togglePlay()
-                    Keys.onReturnPressed: root.store.togglePlay()
-                    Keys.onSpacePressed: root.store.togglePlay()
-                    border.width: activeFocus ? 2 : 1
-                    border.color: activeFocus ? Theme.text : Qt.rgba(1, 1, 1, 0.20)
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: playPointer.containsMouse ? Qt.lighter(Theme.accent, 1.10) : Qt.lighter(Theme.accent, 1.04) }
-                        GradientStop { position: 1.0; color: playPointer.containsMouse ? Theme.accent : Qt.darker(Theme.accent, 1.06) }
+                    Accessible.onPressAction: activate()
+                    Keys.onShortcutOverride: function(event) {
+                        if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
                     }
-                    scale: !Theme.motion ? 1 : (playPointer.pressed ? 0.91 : (playPointer.containsMouse ? 1.06 : 1))
+                    Keys.onPressed: function(event) {
+                        if (event.key !== Qt.Key_Space && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return;
+                        event.accepted = true;
+                        if (!event.isAutoRepeat) activate();
+                    }
+                    function activate() {
+                        if (!enabled) return;
+                        transportPress.tap();
+                        root.store.togglePlay();
+                    }
+                    ControlPress { id: transportPress; control: playButton; held: playPointer.pressed && playPointer.containsMouse }
+                    property real restScale: transportPress.available && playPointer.containsMouse ? 1.06 : 1
+                    Behavior on restScale { enabled: transportPress.available; NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
+                    readonly property real visualScale: transportPress.scaleFor(0.91, restScale)
 
-                    Behavior on scale {
-                        NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutBack }
+                    Rectangle {
+                        objectName: "dock-play-plate"
+                        anchors.fill: parent
+                        radius: width / 2
+                        scale: playButton.visualScale
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.20)
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: playPointer.containsMouse ? Qt.lighter(Theme.accent, 1.10) : Qt.lighter(Theme.accent, 1.04) }
+                            GradientStop { position: 1.0; color: playPointer.containsMouse ? Theme.accent : Qt.darker(Theme.accent, 1.06) }
+                        }
+
+                        PlayGlyph {
+                            anchors.centerIn: parent
+                            size: 18
+                            playing: root.store.playing
+                            color: Theme.accentText
+                        }
                     }
 
-                    PlayGlyph {
-                        anchors.centerIn: parent
-                        size: 18
-                        playing: root.store.playing
-                        color: Theme.accentText
+                    Rectangle {
+                        visible: playButton.activeFocus
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        radius: width / 2
+                        color: "transparent"
+                        border.width: 2
+                        border.color: Theme.focusRing
                     }
 
                     MouseArea {
@@ -540,7 +568,7 @@ Item {
                         enabled: playButton.enabled
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.store.togglePlay()
+                        onClicked: playButton.activate()
                     }
 
                     ToolTip.visible: playPointer.containsMouse

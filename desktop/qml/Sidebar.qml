@@ -90,10 +90,10 @@ Item {
             size: 30
             live: root.store.playing
             level: root.store.meters.level
-            scale: Theme.motion && brandHover.hovered ? 1.08 : 1
-            rotation: Theme.motion && brandHover.hovered ? -8 : 0
-            Behavior on scale { NumberAnimation { duration: Theme.motion ? 260 : 0; easing.type: Easing.OutBack } }
-            Behavior on rotation { NumberAnimation { duration: Theme.motion ? 260 : 0; easing.type: Easing.OutBack } }
+            scale: Theme.controlMotion && brandHover.hovered ? 1.08 : 1
+            rotation: Theme.controlMotion && brandHover.hovered ? -8 : 0
+            Behavior on scale { NumberAnimation { duration: Theme.controlMotion ? 260 : 0; easing.type: Easing.OutBack } }
+            Behavior on rotation { NumberAnimation { duration: Theme.controlMotion ? 260 : 0; easing.type: Easing.OutBack } }
         }
         HoverHandler { id: brandHover }
 
@@ -159,8 +159,8 @@ Item {
         radius: Theme.radiusSm
         color: searchField.activeFocus || searchHover.hovered ? Theme.glassCardHover : Theme.glassInput
         border.color: searchField.activeFocus ? Theme.accentRing : Theme.glassBorder
-        Behavior on color { ColorAnimation { duration: Theme.durFast } }
-        Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
+        Behavior on color { ColorAnimation { duration: Theme.controlFade } }
+        Behavior on border.color { ColorAnimation { duration: Theme.controlFade } }
 
         HoverHandler { id: searchHover }
         AppIcon {
@@ -371,10 +371,10 @@ Item {
             border.color: Theme.navPillBorder
 
             Behavior on y {
-                enabled: Theme.motion && pill.selected
+                enabled: Theme.controlMotion && pill.selected
                 NumberAnimation { duration: 380; easing.type: Easing.OutQuart }
             }
-            Behavior on opacity { NumberAnimation { duration: Theme.motion ? 160 : 0 } }
+            Behavior on opacity { NumberAnimation { duration: Theme.controlMotion ? 160 : 0 } }
 
             Rectangle {
                 x: 4

@@ -43,6 +43,11 @@ Button {
             case "folder": return [1, -1.5, -8, 1.12];
             case "list": return [2.5, 0, 0, 1.11];
             case "lyrics": return [0, -1, 0, 1.15];
+            case "sparkle": return [0, -1, 18, 1.11];
+            case "heart": return [0, -0.5, 0, 1.16];
+            case "radio": return [0, 0, -5, 1.12];
+            case "download": return [0, 2, 0, 1.06];
+            case "settings": return [0, 0, 22, 1.04];
             }
         }
         return [0, 0, 0, 1];
@@ -54,7 +59,7 @@ Button {
     }
 
     background: Rectangle {
-        scale: press.scaleFor(0.97)
+        scale: root.visualFocus ? 1 : press.scaleFor(0.97)
         radius: 8
         color: root.hovered && !root.active ? Theme.hover : "transparent"
         border.width: root.visualFocus ? 2 : 0

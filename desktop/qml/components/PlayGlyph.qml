@@ -23,8 +23,8 @@ Item {
         opacity: root.playing ? 0 : 1
         scale: root.playing ? 0.68 : 1.0
 
-        Behavior on opacity { NumberAnimation { duration: Theme.motion ? 120 : 0; easing.type: Easing.OutCubic } }
-        Behavior on scale { NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: Theme.controlMotion ? 120 : 0; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: Theme.controlMotion ? 200 : 0; easing.type: Easing.OutCubic } }
     }
 
     AppIcon {
@@ -37,7 +37,7 @@ Item {
         opacity: root.playing ? 1 : 0
         scale: root.playing ? 1.0 : 0.68
 
-        Behavior on opacity { NumberAnimation { duration: Theme.motion ? 120 : 0; easing.type: Easing.OutCubic } }
-        Behavior on scale { NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: Theme.controlMotion ? 120 : 0; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: Theme.controlMotion ? 200 : 0; easing.type: Easing.OutCubic } }
     }
 }

@@ -85,6 +85,54 @@ FolderCase {
         keyClick(key)
     }
 
+    function test_transport_targets_data() {
+        return [
+            { tag: "compact-play", width:960, button:"dockPlayToggle", art:"dock-play-plate", low:0.91, command:"toggle" },
+            { tag: "wide-play", width:1400, button:"dockPlayToggle", art:"dock-play-plate", low:0.91, command:"toggle" },
+            { tag: "compact-cover", width:960, button:"dockCover", art:"dock-cover-art", low:0.95, command:"now" },
+            { tag: "wide-cover", width:1400, button:"dockCover", art:"dock-cover-art", low:0.95, command:"now" }
+        ]
+    }
+
+    function test_transport_targets(data) {
+        const old = win.store.settings.reducedMotion
+        try {
+            // The real Store owns Theme.motion and may reapply it after resize.
+            verify(win.store.setSetting("reducedMotion", false))
+            tryCompare(Theme, "motion", true)
+            const bar = createDock(data.width)
+            const node = link(bar, data.button)
+            const art = findChild(bar, data.art)
+            verify(art)
+            const edge = node.mapToItem(bar, 0, 0)
+            const y = edge.y + node.height / 2
+            // Keep the cursor stationary in dock coordinates. Scaling the
+            // target, instead of the plate, would lose the click near its rim.
+            mouseMove(bar, edge.x + 1, y)
+            mousePress(bar, edge.x + 1, y)
+            tryCompare(art, "scale", Theme.controlMotion ? data.low : 1)
+            compare(node.mapToItem(bar, 0, 0), edge)
+            compare(bar.store.count, 0)
+            mouseRelease(bar, edge.x + 1, y)
+            compare(bar.store.count, 1)
+            compare(bar.store.command, data.command)
+            mouseMove(bar, 1, 1)
+            activate(node, Qt.Key_Space)
+            keyClick(Qt.Key_Enter)
+            keyClick(Qt.Key_Return)
+            compare(bar.store.count, 4)
+            verify(node.activeFocus)
+            verify(win.store.setSetting("reducedMotion", true))
+            tryCompare(Theme, "motion", false)
+            compare(art.scale, 1)
+            mouseClick(node)
+            compare(art.scale, 1)
+            compare(bar.store.count, 5)
+        } finally {
+            if (win.store.settings.reducedMotion !== old) verify(win.store.setSetting("reducedMotion", old))
+        }
+    }
+
     function test_credits() {
         const bar = createDock(1400)
         const store = bar.store
