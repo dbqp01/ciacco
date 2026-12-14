@@ -275,6 +275,8 @@ FolderCase {
         compare(submit.text, "Agregar")
         verify(!submit.enabled)
         verify(field.x + field.width < submit.x)
+        const accented = shell.localFolderPath(musicFolder)
+        compare(shell.localFolderPath(store.manualFolderUrl(accented)), accented)
         capture("folders-manual")
         keyClick(Qt.Key_Space)
         compare(field.text, " ")
@@ -285,7 +287,9 @@ FolderCase {
         if (Qt.platform.os === "windows")
             invalid.push("C:relativa", "\\directorio", "\\\\NAS\\no-probar")
         const before = store.selectedFolderPath
+        const prior = store.folderError
         for (const path of invalid) {
+            compare(store.folderError, prior)
             field.text = path
             verify(submit.enabled)
             mouseClick(submit)
@@ -293,12 +297,27 @@ FolderCase {
             compare(store.selectedFolderPath, before)
             verify(!store.scanning)
             compare(field.text, path)
-            compare(store.folderError, "Escribe la ruta completa de una carpeta local que exista.")
+            compare(store.folderError, prior)
+            compare(itemNamed("folderPathError").text, "Escribe la ruta completa de una carpeta local que exista.")
+            field.text += "x"
+            compare(itemNamed("folderPathError"), null)
         }
+        // Local validation cannot replace or clear an outstanding scan error.
+        const scanError = "No se pudo iniciar el escaneo. Vuelve a intentarlo."
+        store.folderError = scanError
+        mouseClick(submit)
+        verify(itemNamed("folderPathError") !== null)
+        compare(store.folderFeedback, scanError)
         field.forceActiveFocus()
         keyClick(Qt.Key_Escape)
         tryCompare(toggle, "activeFocus", true)
         compare(itemNamed("folderPathInput"), null)
+        compare(store.folderFeedback, scanError)
+        mouseClick(toggle)
+        compare(itemNamed("folderPathError"), null)
+        compare(store.folderFeedback, scanError)
+        mouseClick(toggle)
+        store.folderError = prior
         compare(store.folders.length, 0)
     }
 
@@ -390,7 +409,7 @@ FolderCase {
         const selected = store.selectedFolderPath
         cancelPicker(openPicker(itemNamed("libraryAddFolder")))
         compare(store.selectedFolderPath, selected)
-        verify(!store.addManualFolder(shell.localFolderPath(missingFolder)))
+        verify(!store.addFolder(missingFolder))
         compare(store.selectedFolderPath, selected)
         compare(store.folders.length, 1)
         choose(itemNamed("libraryAddFolder"), musicFolder)

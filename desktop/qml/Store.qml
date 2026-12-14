@@ -1028,14 +1028,8 @@ Item {
         return true;
     }
 
-    function addManualFolder(path) {
-        if (!isReady || scanning) return false;
-        const url = shell.localFolderUrl(path);
-        if (!String(url)) {
-            folderError = qsTr("Escribe la ruta completa de una carpeta local que exista.");
-            return false;
-        }
-        return addFolder(url);
+    function manualFolderUrl(path) {
+        return shell.localFolderUrl(path);
     }
 
     function addFolder(url) {

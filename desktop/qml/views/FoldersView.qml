@@ -58,8 +58,11 @@ Item {
     }
     function submitPath() {
         if (!add.enabled) return;
+        const url = store.manualFolderUrl(pathInput.text);
+        pathInput.invalidPath = !String(url);
+        if (pathInput.invalidPath) return;
         pendingAddition = true;
-        if (!store.addManualFolder(pathInput.text)) pendingAddition = false;
+        if (!store.addFolder(url)) pendingAddition = false;
     }
     Connections {
         target: root.store
@@ -362,6 +365,10 @@ Item {
             TextField {
                 id: pathInput
                 objectName: "folderPathInput"
+                property bool invalidPath: false
+                onTextChanged: invalidPath = false
+                onVisibleChanged: if (!visible) invalidPath = false
+                Accessible.description: invalidPath ? pathError.text : ""
                 width: form.width - 6 - add.width; height: 30
                 leftPadding: 9; rightPadding: 9
                 placeholderText: Qt.platform.os === "windows" ? qsTr("C:\\Música") : qsTr("/home/usuario/Música")
@@ -371,7 +378,7 @@ Item {
                 font.family: "Segoe UI"; font.pixelSize: 12
                 background: Rectangle {
                     radius: 4; color: Theme.bg
-                    border.color: pathInput.activeFocus ? root.ink : Theme.border
+                    border.color: pathInput.invalidPath ? Theme.danger : pathInput.activeFocus ? root.ink : Theme.border
                 }
                 Keys.onShortcutOverride: function(event) {
                     if (event.key === Qt.Key_Escape || event.key === Qt.Key_Space
@@ -404,6 +411,14 @@ Item {
             }
         }
 
+        LabelText {
+            id: pathError
+            objectName: "folderPathError"
+            visible: form.visible && pathInput.invalidPath
+            x: form.x; y: form.y + form.height + 5; width: form.width
+            color: Theme.danger; font.pixelSize: 12
+            text: qsTr("Escribe la ruta completa de una carpeta local que exista.")
+        }
         Column {
             id: empty
             visible: !root.activeRoot
