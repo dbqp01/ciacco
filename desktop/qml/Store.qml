@@ -82,6 +82,7 @@ Item {
         return {
             id: entry.trackId,
             path: entry.path,
+            sessionOnly: entry.sessionOnly === true,
             title: entry.title,
             artists: entry.artist ? entry.artist.split(", ") : [],
             albumTitle: entry.album || "",

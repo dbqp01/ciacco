@@ -1457,6 +1457,7 @@ Item {
                         text: qsTr("Actualizar artista actual")
                         icon: "refresh"
                         enabled: root.store.currentTrack !== null
+                                 && root.store.currentTrack.sessionOnly !== true
                                  && root.store.currentTrack.artists
                                  && root.store.currentTrack.artists.length > 0
                         onClicked: {

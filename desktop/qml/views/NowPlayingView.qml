@@ -13,7 +13,11 @@ Item {
     readonly property var track: store.currentTrack
     readonly property string artistName: track && track.artists && track.artists.length > 0
                                          ? track.artists[0] : ""
-    readonly property var artistInfo: artistName.length > 0 ? store.artistInfoFor(artistName) : null
+    // The host projects this bit on queue entries even if the source was
+    // uninstalled. Do not send this credit to a biography or image provider.
+    readonly property bool temporarySource: track?.sessionOnly === true
+    readonly property var artistInfo: !temporarySource && artistName.length > 0
+                                      ? store.artistInfoFor(artistName) : null
     readonly property var upcoming: {
         const list = store.queue || [];
         const start = store.currentQueueIndex + 1;
@@ -22,7 +26,7 @@ Item {
 
     function openArtistTab() {
         tab = 2;
-        if (artistName.length > 0) {
+        if (!temporarySource && artistName.length > 0) {
             store.loadArtistInfo(artistName, false);
         }
     }
@@ -314,13 +318,14 @@ Item {
                                     required property string modelData
                                     required property int index
                                     objectName: "nowArtist" + index
+                                    navigable: !root.temporarySource
                                     width: Math.min(implicitWidth, artistRow.width)
                                     height: 20
                                     font.pixelSize: 15
                                     color: Theme.text
                                     opacity: 0.82
                                     text: modelData + (index + 1 < artists.count ? "," : "")
-                                    onActivated: root.store.openArtist(modelData)
+                                    onActivated: if (navigable) root.store.openArtist(modelData)
                                 }
                             }
                             Text {
@@ -1076,6 +1081,7 @@ Item {
 
                             Text {
                                 text: root.artistName.length > 0 ? root.artistName : qsTr("Artista")
+                                textFormat: Text.PlainText
                                 color: Theme.text
                                 font.family: Theme.display
                                 font.pixelSize: 22
@@ -1083,6 +1089,7 @@ Item {
                             }
 
                             Text {
+                                visible: !root.temporarySource
                                 text: root.store.artistInfoLoading === root.artistName
                                       ? qsTr("Cargando biografía…")
                                       : (root.artistInfo ? qsTr("Biografía local") : qsTr("Sin biografía descargada"))
@@ -1095,7 +1102,8 @@ Item {
                                 text: qsTr("Actualizar")
                                 icon: "refresh"
                                 small: true
-                                enabled: root.artistName.length > 0
+                                visible: !root.temporarySource
+                                enabled: !root.temporarySource && root.artistName.length > 0
                                 onClicked: root.store.loadArtistInfo(root.artistName, true)
                             }
                         }
@@ -1103,7 +1111,10 @@ Item {
 
                     Text {
                         width: parent.width
-                        text: root.artistInfo && root.artistInfo.biography
+                        objectName: "nowArtistBiography"
+                        text: root.temporarySource
+                              ? qsTr("Para esta fuente, Ciacco no consulta biografías en otros servicios.")
+                              : root.artistInfo && root.artistInfo.biography
                               ? root.artistInfo.biography
                               : qsTr("Descarga la información del artista desde Ajustes o con el botón Actualizar.")
                         color: Theme.textSecondary

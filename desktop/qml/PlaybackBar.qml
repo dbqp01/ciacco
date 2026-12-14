@@ -328,12 +328,14 @@ Item {
                                 DockLink {
                                     id: artistPointer
                                     objectName: "dockArtist-" + credit.index
+                                    enabled: root.store.currentTrack?.sessionOnly !== true
+                                    visible: enabled
                                     label: credit.modelData
                                     onActiveFocusChanged: {
                                         if (activeFocus) artistLine.focusedCredit = credit;
                                         else if (artistLine.focusedCredit === credit) artistLine.focusedCredit = null;
                                     }
-                                    onFollow: root.store.openArtist(credit.modelData)
+                                    onFollow: if (enabled) root.store.openArtist(credit.modelData)
                                 }
 
                                 ToolTip.visible: (truncated || credits.x + credit.x < 0

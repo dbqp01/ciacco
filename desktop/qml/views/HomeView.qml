@@ -664,9 +664,10 @@ Item {
                                                 required property string modelData
                                                 objectName: "homeLeadArtist" + index
                                                 width: Math.min(implicitWidth, copyBlock.width * (albumName.visible ? 0.65 : 1))
-                                                activeFocusOnTab: x < artistClip.width
+                                                enabled: root.lead?.sessionOnly !== true
+                                                activeFocusOnTab: enabled && x < artistClip.width
                                                 text: modelData + (index + 1 < root.leadArtists.length ? ", " : "")
-                                                onActivated: root.store.openArtist(modelData)
+                                                onActivated: if (enabled) root.store.openArtist(modelData)
                                             }
                                         }
                                     }
