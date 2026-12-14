@@ -65,349 +65,623 @@ Item {
         }
     }
 
-    // ----- Top bar -----
-    Item {
-        id: topBar
-        anchors.left: parent.left
-        anchors.right: parent.right
+    // Main owns the native titlebar. Keep Back in the left gutter below its
+    // drag surface without reserving another full toolbar across the window.
+    IconButton {
+        objectName: "nowBack"
         anchors.top: parent.top
         anchors.topMargin: Theme.titlebarHeight
-        height: 48
+        x: Math.max(2, (body.gutter - width) / 2)
+        icon: "chevron-left"
+        tooltip: qsTr("Volver (Esc)")
+        buttonSize: 34
+        iconSize: 18
+        onClicked: root.store.nowPlayingOpen = false
+    }
 
-        IconButton {
-            x: 14
-            anchors.verticalCenter: parent.verticalCenter
-            icon: "chevron-down"
-            tooltip: qsTr("Cerrar reproducción")
-            buttonSize: 30
-            iconSize: 15
-            onClicked: root.store.nowPlayingOpen = false
-        }
+    readonly property color secondary: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
+    readonly property color detail: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
+    readonly property string qualityLabel: {
+        if (!track) return "";
+        const name = track.fileName || "";
+        const extension = name.lastIndexOf(".");
+        const sample = track.sampleRate || 0;
+        const rate = track.bitRate || 0;
+        return [extension >= 0 ? name.slice(extension + 1).toUpperCase() : "",
+                sample ? (sample / 1000).toFixed(sample % 1000 === 0 ? 0 : 1) + " kHz" : "",
+                rate ? Math.round(rate) + " kbps" : ""].filter(Boolean).join(" · ");
+    }
 
-        Text {
-            anchors.left: parent.left
-            anchors.leftMargin: 52
-            anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("Volver")
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.store.nowPlayingOpen = false
-            }
-            color: Theme.textSecondary
-            font.family: Theme.font
-            font.pixelSize: 13
-            font.weight: 600
-            font.letterSpacing: 0
-        }
-
-        Row {
-            anchors.right: parent.right
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
-
-            IconButton {
-                icon: root.track && root.track.love > 0 ? "heart" : "heart"
-                filledIcon: root.track && root.track.love > 0
-                active: root.track && root.track.love > 0
-                tooltip: qsTr("Favorita")
-                baseColor: root.track && root.track.love > 0 ? Theme.love : Theme.textSecondary
-                onClicked: if (root.track) { root.store.toggleLove(root.track); }
-            }
-
-            IconButton {
-                icon: "queue"
-                active: root.store.queueOpen
-                tooltip: qsTr("Cola")
-                onClicked: root.store.queueOpen = !root.store.queueOpen
-            }
-
-            IconButton {
-                icon: "sleep"
-                tooltip: qsTr("Temporizador")
-                onClicked: sleepMenu.popup()
-
-                Menu {
-                    id: sleepMenu
-                    width: 200
-
-                    MenuItem {
-                        text: qsTr("Desactivar")
-                        onTriggered: root.store.sleepOff()
-                    }
-                    MenuItem {
-                        text: qsTr("Al final de la pista")
-                        onTriggered: root.store.sleepEndOfTrack()
-                    }
-                    MenuSeparator {}
-                    MenuItem { text: qsTr("15 minutos"); onTriggered: root.store.sleepMinutes(15) }
-                    MenuItem { text: qsTr("30 minutos"); onTriggered: root.store.sleepMinutes(30) }
-                    MenuItem { text: qsTr("45 minutos"); onTriggered: root.store.sleepMinutes(45) }
-                    MenuItem { text: qsTr("60 minutos"); onTriggered: root.store.sleepMinutes(60) }
-                }
-            }
-
-            IconButton {
-                icon: "floating"
-                tooltip: qsTr("Reproductor flotante")
-                active: root.store.settings.floatingPlayerEnabled === true
-                onClicked: {
-                    const next = root.store.settings.floatingPlayerEnabled !== true;
-                    root.store.setSetting("floatingPlayerEnabled", next);
-                    root.store.floatingOpen = next;
-                }
-            }
+    component MetadataLink: Text {
+        id: link
+        property bool navigable: true
+        signal activated()
+        elide: Text.ElideRight
+        font.family: "Segoe UI"
+        font.underline: navigable && (hover.containsMouse || activeFocus)
+        textFormat: Text.PlainText
+        activeFocusOnTab: navigable
+        Accessible.role: navigable ? Accessible.Link : Accessible.StaticText
+        Accessible.name: text
+        Accessible.onPressAction: if (navigable) activated()
+        Keys.onReturnPressed: if (navigable) activated()
+        MouseArea {
+            id: hover
+            anchors.fill: parent
+            enabled: link.navigable
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: link.activated()
         }
     }
 
-    // ----- Body -----
+    Column {
+        anchors.centerIn: parent
+        visible: !root.track
+        spacing: 12
+        AppIcon {
+            anchors.horizontalCenter: parent.horizontalCenter
+            name: "album"
+            width: 64
+            height: width
+            color: Theme.muted
+        }
+        Text {
+            text: qsTr("No se está reproduciendo nada")
+            color: Theme.text
+            font.family: "Segoe UI"
+            font.pixelSize: 24
+        }
+        ActionButton {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("Volver")
+            onClicked: root.store.nowPlayingOpen = false
+        }
+    }
+
+    // 4.6.2 wide stage: 1 : 1.1 columns, fluid gutters and a bounded art
+    // size. Only the left column scrolls when long metadata needs more room.
     Item {
         id: body
-        anchors.left: parent.left
-        anchors.leftMargin: Math.max(36, (root.width - 1380) / 2)
-        anchors.right: parent.right
-        anchors.rightMargin: anchors.leftMargin
-        anchors.top: topBar.bottom
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 24
+        visible: !!root.track
+        readonly property real gutter: Math.max(28, Math.min(72, root.width * 0.04))
+        readonly property real gap: Math.max(32, gutter)
+        readonly property real inset: Math.max(20, Math.min(40, root.width * 0.025))
+        anchors.fill: parent
+        anchors.topMargin: Math.max(46, Theme.titlebarHeight) + 4
+        anchors.bottomMargin: 28
+        anchors.leftMargin: gutter
+        anchors.rightMargin: gutter
 
-        // Left: cover + transport
-        Item {
-            id: left
-            anchors.left: parent.left
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            width: Math.min(540, parent.width * 0.44)
-
-            readonly property real coverSize: Math.floor(Math.min(width - 32, height - 220, 480))
-
-            CoverArt {
-                id: cover
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.top: parent.top
-                anchors.topMargin: Math.max(0, (parent.height - height - 220) / 2)
-                width: parent.coverSize
-                height: parent.coverSize
-                animateReveal: true
-                radius: Theme.radiusLg
-                masked: true
-                title: root.track ? root.track.title : ""
-                source: root.track && root.track.artworkId ? root.store.fileUrl(root.track.artworkId) : ""
-                scale: 1 + (Theme.motion && root.store.playing ? 0.012 * Math.min(1, root.store.meters.low * 2) : 0)
-            }
-
-            Text {
-                id: titleText
-                anchors.top: cover.bottom
-                anchors.left: cover.left
-                anchors.right: cover.right
-                anchors.topMargin: 16
-                horizontalAlignment: Text.AlignLeft
-                text: root.track ? root.track.title : qsTr("Nada en reproducción")
-                color: Theme.text
-                font.family: Theme.display
-                font.pixelSize: left.coverSize > 320 ? 29 : 23
-                font.letterSpacing: -0.65
-                font.weight: 700
-                elide: Text.ElideRight
-            }
-
-            Text {
-                anchors.left: cover.left
-                anchors.right: cover.right
-                anchors.top: titleText.bottom
-                anchors.topMargin: 1
-                horizontalAlignment: Text.AlignLeft
-                text: root.track
-                      ? (root.track.artists || []).join(", ")
-                        + (root.track.albumTitle ? "  ·  " + root.track.albumTitle : "")
-                      : ""
-                color: Theme.textSecondary
-                font.family: Theme.font
-                font.pixelSize: 15
-                elide: Text.ElideRight
-            }
-
-            Row {
-                id: transport
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.top: titleText.bottom
-                anchors.topMargin: 44
-                spacing: left.coverSize > 300 ? 14 : 8
-
-                IconButton {
-                    icon: "shuffle"
-                    buttonSize: 38
-                    iconSize: 22
-                    active: root.store.shuffle
-                    tooltip: qsTr("Aleatorio")
-                    anchors.verticalCenter: parent.verticalCenter
-                    onClicked: root.store.toggleShuffle()
-                }
-
-                IconButton {
-                    icon: "prev"
-                    buttonSize: 38
-                    iconSize: 22
-                    tooltip: qsTr("Anterior")
-                    anchors.verticalCenter: parent.verticalCenter
-                    onClicked: root.store.previous()
-                }
-
-                Item {
-                    width: 56
-                    height: 56
-                    activeFocusOnTab: true
-                    Accessible.role: Accessible.Button
-                    Accessible.name: root.store.playing ? qsTr("Pausa") : qsTr("Reproducir")
-                    Accessible.onPressAction: root.store.togglePlay()
-                    Keys.onReturnPressed: root.store.togglePlay()
-                    Keys.onSpacePressed: root.store.togglePlay()
-                    scale: playArea.pressed ? 0.9 : playArea.containsMouse ? 1.08 : 1
-                    Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: width / 2
-                        color: Theme.accent
-                        border.width: parent.activeFocus ? 3 : 0
-                        border.color: Theme.accentText
-                    }
-                    PlayGlyph {
-                        anchors.centerIn: parent
-                        size: 24
-                        playing: root.store.playing
-                        color: Theme.accentText
-                    }
-                    MouseArea {
-                        id: playArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.store.togglePlay()
-                    }
-                }
-
-                IconButton {
-                    icon: "next"
-                    buttonSize: 38
-                    iconSize: 22
-                    tooltip: qsTr("Siguiente")
-                    anchors.verticalCenter: parent.verticalCenter
-                    onClicked: root.store.next()
-                }
-
-                IconButton {
-                    icon: root.store.loopMode === "one" ? "repeat-one" : "repeat"
-                    buttonSize: 38
-                    iconSize: 22
-                    active: root.store.loopMode !== "off"
-                    tooltip: qsTr("Repetir")
-                    anchors.verticalCenter: parent.verticalCenter
-                    onClicked: root.store.cycleLoop()
-                }
-            }
+        Flickable {
+            id: hero
+            objectName: "nowHero"
+            width: Math.max(0, (parent.width - body.gap) / 2.1)
+            height: parent.height
+            readonly property real coverSize: Math.max(200, Math.min(400, root.width * 0.28, root.height * 0.38))
+            contentWidth: width
+            contentHeight: Math.max(height, heroInner.height + 16)
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            flickableDirection: Flickable.VerticalFlick
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             Column {
-                anchors.left: cover.left
-                anchors.right: cover.right
-                anchors.top: transport.bottom
-                anchors.topMargin: 18
-                spacing: 4
-
-                SeekBar {
-                    width: parent.width
-                    value: root.store.progressFraction
-                    interactionKey: root.store.playbackInteractionKey
-                    stepFraction: root.store.durationMs > 0 ? 5000 / root.store.durationMs : 0.02
-                    wavy: true
-                    playing: root.store.playing
-                    level: root.store.meters.level
-                    onSeeked: function (fraction) { root.store.seekFraction(fraction); }
-                }
+                id: heroInner
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.max(8, (hero.height - height) / 2)
+                width: Math.min(hero.width, Math.max(320, hero.coverSize))
+                spacing: 14
 
                 Item {
                     width: parent.width
-                    height: 14
+                    height: hero.coverSize * 1.1
 
-                    Text {
-                        anchors.left: parent.left
-                        text: root.store.formatTime(root.store.positionMs)
-                        color: Theme.textSecondary
-                        font.family: Theme.mono
-                        font.pixelSize: 11
+                    Item {
+                        id: stage
+                        objectName: "nowCover"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: root.store.playing ? 0 : 5
+                        width: hero.coverSize
+                        height: width
+                        // The web view nested a 95% stage and 96% cover on pause.
+                        scale: root.store.playing ? 1 : 0.95 * 0.96
+                        Behavior on scale { NumberAnimation { duration: Theme.motion ? 360 : 0; easing.type: Easing.OutCubic } }
+                        Behavior on y { NumberAnimation { duration: Theme.motion ? 360 : 0; easing.type: Easing.OutCubic } }
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
+                        Accessible.onPressAction: root.store.togglePlay()
+                        Keys.onReturnPressed: root.store.togglePlay()
+                        Keys.onSpacePressed: root.store.togglePlay()
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: !cover.visible
+                            radius: 14
+                            color: Theme.dark ? "#121212" : Theme.coverBg
+                            AppIcon {
+                                anchors.centerIn: parent
+                                width: 36
+                                height: width
+                                name: "album"
+                                color: Theme.muted
+                                strokeWidth: 1.35
+                            }
+                        }
+                        CoverArt {
+                            id: cover
+                            anchors.fill: parent
+                            visible: !!root.track && !!root.track.artworkId
+                            animateReveal: true
+                            radius: 14
+                            masked: true
+                            title: root.track ? root.track.title : ""
+                            source: root.track && root.track.artworkId ? root.store.fileUrl(root.track.artworkId) : ""
+                            scale: 1 + (Theme.motion && root.store.playing ? 0.012 * Math.min(1, root.store.meters.low * 2) : 0)
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 14
+                            color: Qt.rgba(0, 0, 0, 0.56)
+                            opacity: root.store.playing ? 0 : 1
+                            Behavior on opacity { NumberAnimation { duration: Theme.motion ? 140 : 0 } }
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 62
+                                height: width
+                                radius: width / 2
+                                color: Theme.accent
+                                scale: root.store.playing ? 0.7 : 1
+                                Behavior on scale { NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutBack } }
+                                PlayGlyph {
+                                    anchors.centerIn: parent
+                                    size: 28
+                                    color: Theme.accentText
+                                }
+                            }
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 14
+                            color: "transparent"
+                            border.width: stage.activeFocus ? 2 : 1
+                            border.color: stage.activeFocus ? Theme.focusRing : Theme.border
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.store.togglePlay()
+                        }
                     }
+                }
 
-                    Text {
+                Item {
+                    id: meta
+                    objectName: "nowMetadata"
+                    width: parent.width
+                    height: Math.max(hero.height < 560 ? 110 : 120, details.implicitHeight)
+
+                    Column {
+                        id: details
+                        width: Math.max(0, parent.width - love.width - 10)
+                        spacing: 6
+                        Text {
+                            objectName: "nowTrackTitle"
+                            width: parent.width
+                            text: root.track ? root.track.title || root.track.fileName || "" : ""
+                            textFormat: Text.PlainText
+                            color: Theme.text
+                            font.family: "Segoe UI"
+                            font.pixelSize: 30
+                            font.letterSpacing: -0.36
+                            font.weight: 600
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 3
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: 39
+                            elide: Text.ElideRight
+                        }
+
+                        Flow {
+                            id: artistRow
+                            width: parent.width
+                            spacing: 4
+                            Row {
+                                spacing: 2.5
+                                width: 21
+                                height: 20
+                                Repeater {
+                                    model: 3
+                                    delegate: Rectangle {
+                                        required property int index
+                                        width: 3
+                                        radius: 1.5
+                                        anchors.bottom: parent.bottom
+                                        anchors.bottomMargin: 3
+                                        color: Theme.accent
+                                        opacity: root.store.playing ? 0.85 : 0.65
+                                        height: !Theme.motion || !root.store.playing ? 4
+                                                : 4 + 11 * Math.min(1, (root.store.meters[["low", "mid", "high"][index]] || 0) * 2)
+                                        Behavior on height { NumberAnimation { duration: Theme.motion ? 120 : 0 } }
+                                    }
+                                }
+                            }
+                            Repeater {
+                                id: artists
+                                model: !root.track ? [] : root.track.artists?.length ? root.track.artists
+                                                       : root.track.albumArtists || []
+                                delegate: MetadataLink {
+                                    required property string modelData
+                                    required property int index
+                                    objectName: "nowArtist" + index
+                                    width: Math.min(implicitWidth, artistRow.width)
+                                    height: 20
+                                    font.pixelSize: 15
+                                    color: Theme.text
+                                    opacity: 0.82
+                                    text: modelData + (index + 1 < artists.count ? "," : "")
+                                    onActivated: root.store.openArtist(modelData)
+                                }
+                            }
+                            Text {
+                                visible: artists.count === 0
+                                text: qsTr("Artista desconocido")
+                                color: root.secondary
+                                font.family: "Segoe UI"
+                                font.pixelSize: 15
+                            }
+                        }
+
+                        Flow {
+                            id: albumRow
+                            width: parent.width
+                            spacing: 14
+                            MetadataLink {
+                                objectName: "nowAlbum"
+                                width: Math.min(implicitWidth, albumRow.width)
+                                text: root.track && root.track.albumTitle ? root.track.albumTitle : qsTr("Álbum desconocido")
+                                navigable: !!root.track && !!root.track.albumKey
+                                font.pixelSize: 13
+                                color: root.secondary
+                                onActivated: root.store.openAlbum(root.track.albumKey)
+                            }
+                            Text {
+                                visible: !!text
+                                text: root.track && root.track.year > 0 ? String(root.track.year) : ""
+                                color: root.secondary
+                                font.family: "Segoe UI"
+                                font.pixelSize: 13
+                            }
+                            Text {
+                                objectName: "nowQuality"
+                                width: Math.min(implicitWidth, albumRow.width)
+                                visible: !!text
+                                text: root.qualityLabel
+                                textFormat: Text.PlainText
+                                color: root.detail
+                                font.family: "Segoe UI"
+                                font.pixelSize: 13
+                                elide: Text.ElideRight
+                            }
+                        }
+                        Text {
+                            width: parent.width
+                            visible: !!text
+                            text: root.store.sleepRemainingSec > 0
+                                  ? qsTr("Duerme en ") + root.store.formatTime(root.store.sleepRemainingSec * 1000)
+                                  : (root.track?.moodLabel || "")
+                            color: root.store.sleepRemainingSec > 0 ? Theme.warning : root.secondary
+                            textFormat: Text.PlainText
+                            font.family: "Segoe UI"
+                            font.pixelSize: 13
+                            elide: Text.ElideRight
+                        }
+                    }
+                    IconButton {
+                        id: love
+                        objectName: "nowLove"
                         anchors.right: parent.right
-                        text: root.store.formatTime(root.store.durationMs)
-                        color: Theme.textSecondary
-                        font.family: Theme.mono
-                        font.pixelSize: 11
+                        buttonSize: 48
+                        iconSize: 22
+                        icon: "heart"
+                        circular: true
+                        motion: "heart"
+                        filledIcon: !!root.track && root.track.love > 0
+                        tooltip: qsTr("Me gusta")
+                        baseColor: filledIcon ? Theme.love : root.secondary
+                        onClicked: if (root.track) root.store.toggleLove(root.track)
+                    }
+                }
+
+                Item {
+                    id: controls
+                    width: Math.min(360, parent.width)
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    height: 135
+                    readonly property real volume: root.store.player?.volume ?? 0.75
+                    Row {
+                        id: transport
+                        objectName: "nowTransport"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 14
+
+                        IconButton {
+                            icon: "shuffle"
+                            objectName: "nowShuffle"
+                            buttonSize: 44
+                            iconSize: 23
+                            active: root.store.shuffle
+                            tooltip: qsTr("Aleatorio")
+                            anchors.verticalCenter: parent.verticalCenter
+                            onClicked: root.store.toggleShuffle()
+                        }
+
+                        IconButton {
+                            icon: "prev"
+                            objectName: "nowPrevious"
+                            filledIcon: true
+                            buttonSize: 44
+                            iconSize: 30
+                            tooltip: qsTr("Anterior")
+                            anchors.verticalCenter: parent.verticalCenter
+                            onClicked: root.store.previous()
+                        }
+
+                        Item {
+                            objectName: "nowPlay"
+                            width: 64
+                            height: 64
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: root.store.playing ? qsTr("Pausa") : qsTr("Reproducir")
+                            Accessible.onPressAction: root.store.togglePlay()
+                            Keys.onReturnPressed: root.store.togglePlay()
+                            Keys.onSpacePressed: root.store.togglePlay()
+                            scale: !Theme.motion ? 1 : playArea.pressed ? 0.9 : playArea.containsMouse ? 1.08 : 1
+                            Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: width / 2
+                                color: Theme.accent
+                                border.width: parent.activeFocus ? 3 : 0
+                                border.color: Theme.accentText
+                            }
+                            PlayGlyph {
+                                anchors.centerIn: parent
+                                size: 31
+                                playing: root.store.playing
+                                color: Theme.accentText
+                            }
+                            MouseArea {
+                                id: playArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.store.togglePlay()
+                            }
+                        }
+
+                        IconButton {
+                            icon: "next"
+                            objectName: "nowNext"
+                            filledIcon: true
+                            buttonSize: 44
+                            iconSize: 30
+                            tooltip: qsTr("Siguiente")
+                            anchors.verticalCenter: parent.verticalCenter
+                            onClicked: root.store.next()
+                        }
+
+                        IconButton {
+                            objectName: "nowRepeat"
+                            icon: root.store.loopMode === "one" ? "repeat-one" : "repeat"
+                            buttonSize: 44
+                            iconSize: 23
+                            active: root.store.loopMode !== "off"
+                            tooltip: qsTr("Repetir")
+                            anchors.verticalCenter: parent.verticalCenter
+                            onClicked: root.store.cycleLoop()
+                        }
                     }
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: root.store.sleepRemainingSec > 0
-                              ? qsTr("Duerme en ") + root.store.formatTime(root.store.sleepRemainingSec * 1000)
-                              : ""
-                        color: Theme.warning
-                        font.family: Theme.mono
-                        font.pixelSize: 10
+                    Item {
+                        anchors.top: transport.bottom
+                        anchors.topMargin: 2
+                        width: parent.width
+                        height: 20
+                        Text {
+                            id: elapsed
+                            width: Math.max(42, implicitWidth)
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontalAlignment: Text.AlignRight
+                            text: root.store.formatTime(root.store.positionMs)
+                            color: root.secondary
+                            font.family: "Segoe UI"
+                            font.pixelSize: 11
+                        }
+                        SeekBar {
+                            objectName: "nowSeek"
+                            anchors.left: elapsed.right
+                            anchors.leftMargin: 8
+                            anchors.right: duration.left
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            value: root.store.progressFraction
+                            interactionKey: root.store.playbackInteractionKey
+                            stepFraction: root.store.durationMs > 0 ? 5000 / root.store.durationMs : 0.02
+                            wavy: true
+                            playing: root.store.playing
+                            level: root.store.meters.level
+                            onSeeked: function(fraction) { root.store.seekFraction(fraction); }
+                        }
+                        Text {
+                            id: duration
+                            width: Math.max(42, implicitWidth)
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.store.formatTime(root.store.durationMs)
+                            color: root.detail
+                            font.family: "Segoe UI"
+                            font.pixelSize: 11
+                        }
+                    }
+                    Row {
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 6
+                        IconButton {
+                            id: timerButton
+                            objectName: "nowSleep"
+                            icon: "timer"
+                            buttonSize: 36
+                            iconSize: 17
+                            tooltip: qsTr("Temporizador")
+                            active: (root.store.sleepMode?.kind || "off") !== "off"
+                            onClicked: sleepMenu.popup(timerButton, 0, -sleepMenu.height - 6)
+
+                            Menu {
+                                id: sleepMenu
+                                width: 200
+
+                                MenuItem {
+                                    text: qsTr("Desactivar")
+                                    onTriggered: root.store.sleepOff()
+                                }
+                                MenuItem {
+                                    text: qsTr("Al final de la pista")
+                                    onTriggered: root.store.sleepEndOfTrack()
+                                }
+                                MenuSeparator {}
+                                MenuItem { text: qsTr("15 minutos"); onTriggered: root.store.sleepMinutes(15) }
+                                MenuItem { text: qsTr("30 minutos"); onTriggered: root.store.sleepMinutes(30) }
+                                MenuItem { text: qsTr("45 minutos"); onTriggered: root.store.sleepMinutes(45) }
+                                MenuItem { text: qsTr("60 minutos"); onTriggered: root.store.sleepMinutes(60) }
+                            }
+                        }
+                        IconButton {
+                            objectName: "nowEq"
+                            icon: "eq"
+                            buttonSize: 36
+                            iconSize: 17
+                            tooltip: qsTr("Ecualizador")
+                            active: root.store.settings.eqEnabled === true
+                            // The window's EQ sheet lives below this full-screen view.
+                            onClicked: {
+                                root.store.queueOpen = false;
+                                root.store.nowPlayingOpen = false;
+                                root.store.eqOpen = true;
+                            }
+                        }
+                        IconButton {
+                            objectName: "nowAmbient"
+                            icon: "moon"
+                            buttonSize: 36
+                            iconSize: 17
+                            tooltip: active ? qsTr("Desactivar modo ambiente") : qsTr("Modo ambiente")
+                            active: root.store.settings.ambientMode === true
+                            onClicked: root.store.setAmbientMode(!active)
+                        }
+                        Item {
+                            width: 128
+                            height: 36
+                            WheelHandler {
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                onWheel: function(event) {
+                                    if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier)) return;
+                                    const delta = event.angleDelta.y || event.angleDelta.x;
+                                    if (!delta) return;
+                                    const step = event.modifiers & Qt.ShiftModifier ? 0.005 : 0.025;
+                                    root.store.setVolume(controls.volume + delta / 120 * step);
+                                    event.accepted = true;
+                                }
+                            }
+                            IconButton {
+                                objectName: "nowMute"
+                                icon: controls.volume <= 0.005 ? "volume-mute" : controls.volume < 0.5 ? "volume-low" : "volume"
+                                buttonSize: 36
+                                iconSize: 17
+                                tooltip: controls.volume <= 0.005 ? qsTr("Activar sonido")
+                                         : qsTr("Volumen %1 %").arg(Math.round(controls.volume * 100))
+                                onClicked: root.store.toggleMute()
+                            }
+                            SeekBar {
+                                objectName: "nowVolume"
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 84
+                                height: 20
+                                continuous: true
+                                alwaysShowThumb: false
+                                stepFraction: 0.05
+                                trackThickness: 4
+                                value: controls.volume
+                                Accessible.name: qsTr("Volumen")
+                                onSeeked: function(fraction) { root.store.setVolume(fraction); }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Right: lyrics / queue / artist
         Item {
-            id: right
-            anchors.left: left.right
-            anchors.leftMargin: Math.round(body.width * 0.055)
+            id: pane
+            objectName: "nowPane"
+            anchors.left: hero.right
+            anchors.leftMargin: body.gap + body.inset + 1
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
 
             Rectangle {
-                x: -Math.round(body.width * 0.03)
+                id: divider
+                objectName: "nowDivider"
+                x: -body.inset - 1
                 height: parent.height
                 width: 1
-                color: Theme.borderStrong
+                color: Theme.border
             }
 
             Row {
                 id: tabs
-                spacing: 24
+                width: Math.max(0, Math.min(360, parent.width - 132))
+                height: 44
+                readonly property real middle: Math.max(112, width / 3)
 
                 Repeater {
                     id: tabRepeater
                     model: [qsTr("Letra"), qsTr("A continuación"), qsTr("Artista")]
 
-                    Item {
-                        width: tabLabel.implicitWidth
-                        height: 34
-
-                        Text {
-                            id: tabLabel
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: modelData
-                            color: root.tab === index ? Theme.text : Theme.textSecondary
-                            opacity: root.tab === index ? 1 : 0.68
-                            font.family: Theme.font
-                            font.pixelSize: 15
-                            font.weight: root.tab === index ? 600 : 500
+                    delegate: Button {
+                        id: panelTab
+                        required property int index
+                        required property string modelData
+                        objectName: "nowTab" + index
+                        width: index === 1 ? tabs.middle : Math.max(0, (tabs.width - tabs.middle) / 2)
+                        height: tabs.height
+                        padding: 0
+                        text: modelData
+                        hoverEnabled: true
+                        Accessible.role: Accessible.PageTab
+                        Accessible.selected: root.tab === index
+                        onClicked: {
+                            if (index === 2) root.openArtistTab();
+                            else root.tab = index;
                         }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (index === 2) {
-                                    root.openArtistTab();
-                                } else {
-                                    root.tab = index;
-                                }
-                            }
+                        background: Rectangle {
+                            radius: 6
+                            color: "transparent"
+                            border.color: panelTab.visualFocus ? Theme.focusRing : "transparent"
+                        }
+                        contentItem: Text {
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            text: panelTab.text
+                            color: root.tab === panelTab.index || panelTab.hovered ? Theme.text : root.secondary
+                            font.family: "Segoe UI"
+                            font.pixelSize: 15
+                            font.weight: 600
+                            elide: Text.ElideRight
                         }
                     }
                 }
@@ -415,18 +689,16 @@ Item {
 
             Rectangle {
                 id: tabUnderline
-                y: tabs.y + tabs.height - 1.5
+                y: tabs.y + tabs.height - height
                 height: 3
-                radius: 1
+                radius: 1.5
                 color: Theme.ink
                 readonly property Item activeTab: root.tab >= 0 && root.tab < tabRepeater.count
                                                   ? tabRepeater.itemAt(root.tab) : null
-                x: activeTab ? activeTab.x : 0
-                width: activeTab ? activeTab.width : 0
+                x: activeTab ? activeTab.x + (activeTab.width - width) / 2 : 0
+                width: activeTab ? Math.min(56, activeTab.width * 0.7) : 0
                 visible: activeTab !== null
-
-                Behavior on x { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
-                Behavior on width { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
+                Behavior on x { NumberAnimation { duration: Theme.motion ? 340 : 0; easing.type: Easing.OutBack; easing.overshoot: 0.72 } }
             }
 
             Rectangle {
@@ -435,6 +707,41 @@ Item {
                 anchors.top: tabs.bottom
                 height: 1
                 color: Theme.border
+            }
+
+            // Keep the native floating player accessible without duplicating
+            // the window's controls. The queue drawer also sits below this view.
+            IconButton {
+                objectName: "nowFloat"
+                anchors.right: parent.right
+                anchors.rightMargin: root.tab === 0 ? 86 : root.tab === 1 ? 38 : 0
+                anchors.verticalCenter: tabs.verticalCenter
+                icon: "floating"
+                buttonSize: 30
+                iconSize: 15
+                tooltip: qsTr("Reproductor flotante")
+                active: root.store.settings.floatingPlayerEnabled === true
+                onClicked: {
+                    const next = root.store.settings.floatingPlayerEnabled !== true;
+                    root.store.setSetting("floatingPlayerEnabled", next);
+                    root.store.floatingOpen = next;
+                }
+            }
+
+            IconButton {
+                visible: root.tab === 1
+                objectName: "nowFullQueue"
+                anchors.right: parent.right
+                anchors.verticalCenter: tabs.verticalCenter
+                icon: "queue"
+                buttonSize: 30
+                iconSize: 17
+                tooltip: qsTr("Abrir cola completa")
+                onClicked: {
+                    root.store.eqOpen = false;
+                    root.store.nowPlayingOpen = false;
+                    root.store.queueOpen = true;
+                }
             }
 
             // Lyrics
