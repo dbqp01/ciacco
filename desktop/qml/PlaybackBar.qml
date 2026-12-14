@@ -10,7 +10,8 @@ Item {
     property Item backdropSource: null
     height: Theme.footerHeight
 
-    readonly property bool compactDock: width < 1120
+    readonly property bool compactDock: width <= 1080
+    readonly property int zoneGap: compactDock ? 14 : 20
     readonly property real currentVolume: root.store.player.volume !== undefined ? root.store.player.volume : 0.75
     readonly property real playEnergy: {
         if (!root.store.playing) return 0;
@@ -127,62 +128,68 @@ Item {
         }
     }
 
+    component BlankCover: Rectangle {
+        radius: 5
+        color: Theme.coverBg
+        AppIcon {
+            anchors.centerIn: parent
+            name: "album"
+            width: Math.round(parent.width * 0.42)
+            height: width
+            strokeWidth: 1.35
+            color: Theme.muted
+        }
+    }
+
     // ----- Left zone: Cover + Track meta + Heart -----
     Item {
         id: left
+        objectName: "dock-left"
         anchors.left: parent.left
-        anchors.leftMargin: 16
+        anchors.leftMargin: 10
         anchors.verticalCenter: parent.verticalCenter
-        width: Math.min(320, Math.max(220, root.width * (root.compactDock ? 0.24 : 0.265)))
+        width: Math.max(0, center.x - root.zoneGap - x)
         height: 60
 
-        // Dedicated empty state (never truncates)
         Row {
             anchors.left: parent.left
+            anchors.leftMargin: 4
             anchors.right: parent.right
+            anchors.rightMargin: 4
             anchors.verticalCenter: parent.verticalCenter
             spacing: 12
             visible: root.store.currentTrack === null
+            opacity: 0.72
 
-            Rectangle {
-                width: 50
-                height: 50
-                radius: Theme.radiusSm
-                color: Theme.elevated
-                border.width: 1
-                border.color: Theme.border
+            BlankCover {
+                objectName: "dock-idle"
+                width: 52
+                height: 52
                 anchors.verticalCenter: parent.verticalCenter
-
-                AppIcon {
-                    anchors.centerIn: parent
-                    width: 20
-                    height: 20
-                    name: "music"
-                    color: Theme.muted
-                }
             }
 
             Column {
-                width: parent.width - 62
+                width: Math.max(0, parent.width - 64)
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
 
                 Text {
                     width: parent.width
-                    text: root.store.trackCount > 0 ? qsTr("Listo para sonar") : qsTr("Sin música aún")
+                    text: qsTr("Nada en reproducción")
                     color: Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 14
-                    font.weight: 600
+                    font.family: "Segoe UI"
+                    font.pixelSize: 15
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                 }
 
                 Text {
                     width: parent.width
-                    text: root.store.trackCount > 0 ? qsTr("Elige una canción") : qsTr("Añade una carpeta")
-                    color: Theme.muted
-                    font.family: Theme.font
-                    font.pixelSize: 12
+                    text: qsTr("Elige una canción")
+                    color: Theme.textSecondary
+                    font.family: "Segoe UI"
+                    font.pixelSize: 13
                     elide: Text.ElideRight
                 }
             }
@@ -191,9 +198,9 @@ Item {
         CoverArt {
             id: cover
             visible: root.store.currentTrack !== null
-            width: 58
-            height: 58
-            radius: Theme.radiusSm
+            width: 60
+            height: 60
+            radius: 5
             masked: true
             anchors.verticalCenter: parent.verticalCenter
             title: root.store.currentTrack ? (root.store.currentTrack.albumTitle || root.store.currentTrack.title || "") : ""
@@ -203,6 +210,12 @@ Item {
 
             Behavior on scale {
                 NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic }
+            }
+
+            BlankCover {
+                objectName: "dock-empty-cover"
+                anchors.fill: parent
+                visible: !root.store.currentTrack?.artworkId
             }
 
             DockLink {
@@ -223,9 +236,9 @@ Item {
             anchors.left: cover.right
             anchors.leftMargin: 12
             anchors.right: heartButton.left
-            anchors.rightMargin: 8
+            anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            height: 40
+            height: 44
 
             // Subtle vertical rise when the track changes (v4.6.2 .meta-swap)
             property int trackedId: root.store.currentId
@@ -239,13 +252,15 @@ Item {
 
             Text {
                 id: title
+                height: 22
+                verticalAlignment: Text.AlignVCenter
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
                 text: root.store.currentTrack?.title || root.store.currentTrack?.fileName || ""
                 textFormat: Text.PlainText
                 color: Theme.text
-                font.family: Theme.font
+                font.family: "Segoe UI"
                 font.pixelSize: 15
                 font.weight: 600
                 font.underline: titlePointer.containsMouse
@@ -267,7 +282,7 @@ Item {
                 anchors.topMargin: 2
                 height: unknown.implicitHeight
                 implicitWidth: names.length ? Math.ceil(metrics.advanceWidth(names.join(", "))) : unknown.implicitWidth
-                clip: credits.implicitWidth > width
+                clip: implicitWidth > width || credits.implicitWidth > width
                 property Item focusedCredit: null
 
                 readonly property var names: root.store.currentTrack?.artists?.length
@@ -279,7 +294,7 @@ Item {
                     width: parent.width
                     text: qsTr("Artista desconocido")
                     color: Theme.textSecondary
-                    font.family: Theme.font
+                    font.family: "Segoe UI"
                     font.pixelSize: 13
                     elide: Text.ElideRight
                 }
@@ -300,7 +315,9 @@ Item {
                                 id: artist
                                 text: credit.modelData
                                 textFormat: Text.PlainText
-                                width: Math.min(implicitWidth, artistLine.width)
+                                readonly property real remaining: artistLine.width - credit.x
+                                width: Math.min(implicitWidth, artistLine.focusedCredit || remaining <= 0
+                                               ? artistLine.width : remaining)
                                 font.family: unknown.font.family
                                 font.pixelSize: unknown.font.pixelSize
                                 font.underline: artistPointer.containsMouse
@@ -338,8 +355,9 @@ Item {
 
         IconButton {
             id: heartButton
+            objectName: "dock-love"
             visible: root.store.currentTrack !== null
-            x: Math.min(parent.width - width, cover.width + 12 + Math.max(title.implicitWidth, artistLine.implicitWidth) + 10)
+            x: Math.min(parent.width - width, cover.width + 12 + Math.max(title.implicitWidth, artistLine.implicitWidth) + 12)
             anchors.verticalCenter: parent.verticalCenter
             icon: "heart"
             motion: "heart"
@@ -349,7 +367,7 @@ Item {
                        ? Theme.love : (Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary)
             tooltip: (root.store.currentTrack !== null && root.store.currentTrack.love > 0)
                      ? qsTr("Quitar de Me gusta") : qsTr("Me gusta")
-            buttonSize: 34
+            buttonSize: 36
             iconSize: 18
             iconStrokeWidth: 2.2
             onClicked: root.store.toggleLove(root.store.currentTrack)
@@ -359,12 +377,14 @@ Item {
     // ----- Center zone: Transport + Wavy SeekBar -----
     Item {
         id: center
+        objectName: "dock-center"
         anchors.verticalCenter: parent.verticalCenter
-        readonly property real start: left.x + left.width + 16
-        readonly property real end: right.x - 16
-        width: Math.max(0, Math.min(560, end - start))
-        x: start + Math.max(0, (end - start - width) / 2)
-        height: 64
+        // The old dock has two equal side columns, except below 1081 where
+        // the right column takes only the space needed by the visible controls.
+        // At the minimum window width the left column needs 202 px.
+        width: root.compactDock ? Math.max(260, Math.min(420, right.x - 2 * root.zoneGap - left.x - 202)) : 560
+        x: root.compactDock ? right.x - root.zoneGap - width : (root.width - width - 8) / 2
+        height: 62
 
         Row {
             id: transport
@@ -407,6 +427,7 @@ Item {
             // Protagonist Play/Pause button with live RMS halo & refined pulse ring (v4.6.2)
             Item {
                 id: playSlot
+                objectName: "dock-play"
                 width: 40
                 height: 40
                 anchors.verticalCenter: parent.verticalCenter
@@ -545,24 +566,26 @@ Item {
             anchors.right: parent.right
             anchors.top: transport.bottom
             anchors.topMargin: 4
-            height: 20
+            height: 18
             spacing: 10
 
             Text {
-                width: 42
-                height: 20
+                width: 40
+                height: parent.height
                 text: root.store.formatTime(root.store.positionMs)
                 color: Theme.textSecondary
-                font.family: Theme.mono
-                font.pixelSize: 11
+                font.family: "Segoe UI"
+                font.pixelSize: 12
                 horizontalAlignment: Text.AlignRight
                 verticalAlignment: Text.AlignVCenter
             }
 
             SeekBar {
                 id: seek
-                width: parent.width - 104
+                objectName: "dock-seek"
+                width: parent.width - 100
                 height: 20
+                anchors.verticalCenter: parent.verticalCenter
                 enabled: root.store.currentTrack !== null
                 value: root.store.progressFraction
                 interactionKey: root.store.playbackInteractionKey
@@ -577,12 +600,12 @@ Item {
             }
 
             Text {
-                width: 42
-                height: 20
+                width: 40
+                height: parent.height
                 text: root.store.formatTime(root.store.durationMs)
                 color: Theme.muted
-                font.family: Theme.mono
-                font.pixelSize: 11
+                font.family: "Segoe UI"
+                font.pixelSize: 12
                 verticalAlignment: Text.AlignVCenter
             }
         }
@@ -591,10 +614,18 @@ Item {
     // ----- Right zone: Sleep Timer / EQ / Queue / Ambient Mode / Volume -----
     Row {
         id: right
+        objectName: "dock-right"
         anchors.right: parent.right
         anchors.rightMargin: 18
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 6
+        // Match flexible v4 buttons near the breakpoint without overlapping
+        // the time label or shrinking the slider. Keep a 24 px hit target.
+        readonly property int actions: 1 + Number(sleepButton.visible) + Number(eqButton.visible) + Number(queueButton.visible)
+        readonly property real budget: root.compactDock ? 42
+                                       : (root.width - anchors.rightMargin - center.x - center.width
+                                          - (volumeCluster.visible ? volumeCluster.width : 0)) / actions
+        readonly property real buttonWidth: Math.min(36, Math.max(24, Math.floor(budget) - 6))
+        spacing: Math.min(6, Math.max(0, Math.floor(budget) - buttonWidth))
 
         IconButton {
             id: sleepButton
@@ -608,6 +639,7 @@ Item {
                                                             : qsTr("Parar al terminar la pista"))
             active: root.store.sleepMode.kind !== "off"
             buttonSize: 36
+            width: right.buttonWidth
             iconSize: 17
             iconStrokeWidth: 1.95
             baseColor: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
@@ -650,6 +682,7 @@ Item {
         }
 
         IconButton {
+            id: eqButton
             icon: "eq"
             motion: "eq"
             visible: root.store.hasControl("eq")
@@ -657,6 +690,7 @@ Item {
             tooltip: qsTr("Ecualizador (E)")
             active: root.store.eqOpen || root.store.settings.eqEnabled === true
             buttonSize: 36
+            width: right.buttonWidth
             iconSize: 17
             iconStrokeWidth: 1.95
             baseColor: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
@@ -667,6 +701,7 @@ Item {
         }
 
         IconButton {
+            id: queueButton
             icon: "queue"
             motion: "queue"
             visible: root.store.hasControl("queue")
@@ -674,6 +709,7 @@ Item {
             tooltip: qsTr("A continuación")
             active: root.store.queueOpen
             buttonSize: 36
+            width: right.buttonWidth
             iconSize: 17
             iconStrokeWidth: 1.95
             baseColor: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
@@ -695,6 +731,7 @@ Item {
                      ? qsTr("Desactivar modo ambiente") : qsTr("Modo ambiente")
             active: root.store.settings.ambientMode === true
             buttonSize: 36
+            width: right.buttonWidth
             iconSize: 17
             iconStrokeWidth: 1.95
             baseColor: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
@@ -703,28 +740,43 @@ Item {
 
         Item {
             id: volumeCluster
-            width: root.compactDock ? 100 : 142
+            width: 36 + 6 + volumeBar.width
             height: 36
             anchors.verticalCenter: parent.verticalCenter
             visible: root.store.hasControl("volume")
 
             WheelHandler {
+                target: null
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                onWheel: function (event) {
-                    const step = (event.modifiers & Qt.ShiftModifier) ? 0.01 : 0.05;
-                    const delta = event.angleDelta.y > 0 ? step : -step;
-                    root.store.setVolume(root.currentVolume + delta);
+                property real accumulated: 0
+                onWheel: function(event) {
+                    const fine = event.modifiers & Qt.ShiftModifier;
+                    // Shift+wheel may arrive as horizontal motion on Windows.
+                    const pixels = event.pixelDelta.y || (fine ? event.pixelDelta.x : 0);
+                    const angle = event.angleDelta.y || (fine ? event.angleDelta.x : 0);
+                    const delta = pixels || angle * 100 / 120;
+                    if (!delta || (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier))) {
+                        event.accepted = false;
+                        return;
+                    }
+                    event.accepted = true;
+                    if (accumulated * delta < 0) accumulated = 0;
+                    accumulated += delta;
+                    const steps = Math.trunc(accumulated / 50);
+                    if (!steps) return;
+                    accumulated -= steps * 50;
+                    root.store.setVolume(root.currentVolume + steps * (fine ? 0.005 : 0.025));
                     root.volumeBadgeVisible = true;
                     volumeBadgeTimer.restart();
-                    event.accepted = true;
                 }
             }
 
             Row {
                 anchors.fill: parent
-                spacing: 10
+                spacing: 6
 
                 IconButton {
+                    objectName: "dock-mute"
                     icon: root.currentVolume <= 0.005 ? "volume-mute"
                           : (root.currentVolume < 0.5 ? "volume-low" : "volume")
                     motion: "volume"
@@ -741,10 +793,11 @@ Item {
 
                 SeekBar {
                     id: volumeBar
-                    width: root.compactDock ? 54 : 96
+                    objectName: "dock-volume"
+                    width: root.compactDock ? 72 : 96
                     height: 20
                     continuous: true
-                    stepFraction: 0.05
+                    stepFraction: 0.01
                     anchors.verticalCenter: parent.verticalCenter
                     value: root.currentVolume
                     alwaysShowThumb: false
@@ -753,7 +806,7 @@ Item {
                     fillColor: Theme.accent
                     Accessible.name: qsTr("Volumen")
                     onSeeked: function (fraction) {
-                        root.store.setVolume(fraction);
+                        root.store.setVolume(Math.round(fraction * 100) / 100);
                     }
                 }
             }
@@ -762,11 +815,11 @@ Item {
             Rectangle {
                 visible: root.volumeBadgeVisible
                 anchors.bottom: parent.top
-                anchors.bottomMargin: 8
+                anchors.bottomMargin: 10
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: volBadgeText.implicitWidth + 16
+                width: volBadgeText.implicitWidth + 20
                 height: 24
-                radius: 6
+                radius: Theme.radiusSm
                 color: Theme.elevated
                 border.width: 1
                 border.color: Theme.glassBorderStrong

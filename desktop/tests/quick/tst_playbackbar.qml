@@ -155,6 +155,119 @@ FolderCase {
         compare(first.mapToItem(bar, 0, 0).x, limits.x)
     }
 
+    function test_geometry_data() {
+        return [
+            {tag:"960", width:960, center:226, wave:320, volume:72},
+            {tag:"1080", width:1080, center:346, wave:320, volume:72},
+            {tag:"1081", width:1081, center:256.5, wave:460, volume:96},
+            {tag:"1400", width:1400, center:416, wave:460, volume:96}
+        ]
+    }
+
+    function test_geometry(data) {
+        const bar = createDock(data.width)
+        const store = bar.store
+        const part = name => visibleItem(item => item.objectName === "dock-" + name, bar)
+        const left = part("left")
+        const center = part("center")
+        const right = part("right")
+        const x = item => item.mapToItem(bar, 0, 0).x
+        const noOverlap = () => {
+            verify(left.width >= 202)
+            verify(x(left) + left.width <= x(center) - 14)
+            verify(x(center) + center.width <= x(right))
+            compare(x(right) + right.width, bar.width - 18)
+            let edge = x(right)
+            for (const button of right.children) {
+                if (!button.visible) continue
+                verify(x(button) >= edge && button.width >= 24)
+                edge = x(button) + button.width
+            }
+        }
+        compare(bar.height, 88)
+        compare(x(link(bar, "dockCover")), 10)
+        compare(link(bar, "dockCover").width, 60)
+        compare(x(link(bar, "dockTitle")), 82)
+        compare(part("love").width, 36)
+        compare(x(center), data.center)
+        compare(x(part("play")), data.center + center.width / 2 - 20)
+        compare(x(part("seek")), data.center + 50)
+        compare(part("seek").width, data.wave)
+        compare(part("volume").width, data.volume)
+        compare(x(part("volume")) + data.volume, bar.width - 18)
+        noOverlap()
+        verify(!!part("empty-cover"))
+        mouseClick(visibleItem(i => i.icon === "eq", bar))
+        verify(store.eqOpen && !store.queueOpen)
+        mouseClick(visibleItem(i => i.icon === "queue", bar))
+        verify(store.queueOpen && !store.eqOpen)
+        mouseClick(part("mute"))
+        compare(store.command, "mute")
+        compare(store.count, 1)
+        store.currentTrack = null
+        waitForPolish(win)
+        compare(part("idle").width, 52)
+        const idle = visibleItem(i => i.text === "Nada en reproducción", bar)
+        verify(idle && !idle.truncated)
+        verify(!!visibleItem(i => i.text === "Elige una canción", bar))
+        verify(!part("seek").enabled)
+        noOverlap()
+        store.hidden = ["sleep", "queue", "eq", "shuffle", "volume"]
+        tryVerify(() => !part("volume"))
+        waitForPolish(win)
+        compare(right.width, 36)
+        noOverlap()
+        store.hidden = []
+        tryVerify(() => !!part("volume"))
+        waitForPolish(win)
+        compare(x(center), data.center)
+        noOverlap()
+    }
+
+    function test_volume_wheel() {
+        const bar = createDock(960)
+        const store = bar.store
+        const control = visibleItem(i => i.objectName === "dock-volume", bar)
+        verify(!!control)
+        compare(control.Accessible.name, "Volumen")
+        function wheel(x, y, modifiers = Qt.NoModifier) {
+            mouseWheel(control, control.width/2, control.height/2, x, y, Qt.NoButton, modifiers)
+        }
+        wheel(0, 120, Qt.ControlModifier)
+        wheel(0, -120, Qt.MetaModifier)
+        wheel(120, 0)
+        compare(store.count, 0)
+        compare(bar.volumeBadgeVisible, false)
+        wheel(0, 120)
+        fuzzyCompare(store.player.volume, 0.70, 0.0001)
+        compare(bar.volumeBadgeVisible, true)
+        wheel(0, -120)
+        fuzzyCompare(store.player.volume, 0.65, 0.0001)
+        wheel(120, 0, Qt.ShiftModifier)
+        fuzzyCompare(store.player.volume, 0.66, 0.0001)
+        wheel(0, -120, Qt.ShiftModifier)
+        fuzzyCompare(store.player.volume, 0.65, 0.0001)
+        compare(store.count, 4)
+        wheel(0, -40)
+        wheel(0, 30)
+        compare(store.count, 4)
+        wheel(0, 30)
+        fuzzyCompare(store.player.volume, 0.675, 0.0001)
+        compare(store.count, 5)
+        wheel(0, 240)
+        fuzzyCompare(store.player.volume, 0.775, 0.0001)
+        mouseClick(control, control.width / 2, control.height / 2)
+        fuzzyCompare(store.player.volume, 0.5, 0.0001)
+        activate(control, Qt.Key_Right)
+        fuzzyCompare(store.player.volume, 0.51, 0.0001)
+        activate(control, Qt.Key_Home)
+        wheel(0, -120)
+        compare(store.player.volume, 0)
+        activate(control, Qt.Key_End)
+        wheel(0, 120)
+        compare(store.player.volume, 1)
+    }
+
     function test_indexed_dock() {
         win.width = 1400
         const store = win.store
