@@ -166,9 +166,37 @@ fn tools() -> Value {
                 "properties": {
                     "name": { "type": "string" },
                     "path": { "type": "string" },
+                    "id": { "type": "string", "description": "Playlist id/path returned by list_playlists" },
                     "newName": { "type": "string" },
                     "trackIds": { "type": "array", "items": { "type": "integer" } }
                 }
+            }
+        },
+        {
+            "name": "delete_playlist",
+            "description": "Delete an app-owned .m3u8 playlist by name or path. Scanned playlists from the user's folders are never touched.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "path": { "type": "string" },
+                    "id": { "type": "string", "description": "Playlist id/path returned by list_playlists" }
+                }
+            }
+        },
+        {
+            "name": "edit_playlist_tracks",
+            "description": "Add or remove tracks without replacing the rest: op is 'add' or 'remove'. Identify the playlist by name or path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "path": { "type": "string" },
+                    "id": { "type": "string", "description": "Playlist id/path returned by list_playlists" },
+                    "op": { "type": "string", "enum": ["add", "remove"] },
+                    "trackIds": { "type": "array", "items": { "type": "integer" }, "minItems": 1 }
+                },
+                "required": ["op", "trackIds"]
             }
         },
         {
@@ -178,15 +206,25 @@ fn tools() -> Value {
         },
         {
             "name": "playback_control",
-            "description": "Control playback: play (needs trackId or path), pause, resume, stop, toggle, next, previous, seek (positionMs), volume (0..1).",
+            "description": "Control playback: play (needs trackId or path), pause, resume, stop, toggle, next, previous, seek (positionMs), volume (0..1), shuffle (enabled), loop (loopMode) or sleep (sleepTimer).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["play", "pause", "resume", "stop", "toggle", "next", "previous", "seek", "volume"] },
+                    "action": { "type": "string", "enum": ["play", "pause", "resume", "stop", "toggle", "next", "previous", "seek", "volume", "shuffle", "loop", "sleep"] },
                     "trackId": { "type": "integer" },
                     "path": { "type": "string" },
                     "positionMs": { "type": "integer", "minimum": 0 },
-                    "volume": { "type": "number", "minimum": 0, "maximum": 1 }
+                    "volume": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "enabled": { "type": "boolean", "description": "shuffle: true/false; omitted toggles" },
+                    "loopMode": { "type": "string", "enum": ["off", "all", "one"] },
+                    "sleepTimer": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["off", "end_of_track", "minutes"] },
+                            "minutes": { "type": "integer", "minimum": 1 }
+                        },
+                        "required": ["kind"]
+                    }
                 },
                 "required": ["action"]
             }
@@ -243,12 +281,17 @@ fn tools() -> Value {
         },
         {
             "name": "get_analysis",
-            "description": "Cached DSP analysis for one track (mood label, BPM, key, energy/valence/arousal, confidence).",
+            "description": "Cached DSP analysis for one track (mood label and source, BPM, key, energy/valence/arousal, confidence, and the 512-d CLAP embedding when present).",
             "inputSchema": {
                 "type": "object",
                 "properties": { "trackId": { "type": "integer" } },
                 "required": ["trackId"]
             }
+        },
+        {
+            "name": "list_jobs",
+            "description": "In-memory jobs with state, progress and errors.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "get_job",
@@ -271,6 +314,11 @@ fn tools() -> Value {
         {
             "name": "index_library",
             "description": "Re-scan the library folders; returns a job id.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "compute_peers",
+            "description": "Paired remote-compute peers (read-only; pairing is not implemented yet).",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }
     ])
@@ -299,6 +347,8 @@ fn call(agent: &Agent, name: &str, args: &Value) -> Result<Value, CliError> {
         "list_playlists" => agent.get("/v1/library/playlists"),
         "create_playlist" => agent.post("/v1/library/playlists", args.clone()),
         "update_playlist" => agent.post("/v1/library/playlists/update", args.clone()),
+        "delete_playlist" => agent.post("/v1/library/playlists/delete", args.clone()),
+        "edit_playlist_tracks" => agent.post("/v1/library/playlists/tracks", args.clone()),
         "playback_status" => agent.get("/v1/playback"),
         "playback_control" => {
             let action = args["action"]
@@ -334,6 +384,7 @@ fn call(agent: &Agent, name: &str, args: &Value) -> Result<Value, CliError> {
             }),
         ),
         "get_analysis" => agent.get(&format!("/v1/analysis/{}", int_arg(args, "trackId")?)),
+        "list_jobs" => agent.get("/v1/jobs"),
         "get_job" => {
             let job_id = args["jobId"]
                 .as_str()
@@ -347,6 +398,7 @@ fn call(agent: &Agent, name: &str, args: &Value) -> Result<Value, CliError> {
             agent.post_empty(&format!("/v1/jobs/{job_id}/cancel"))
         }
         "index_library" => agent.post_empty("/v1/library/index"),
+        "compute_peers" => agent.get("/v1/compute/peers"),
         other => Err(CliError::Usage(format!("Unknown tool '{other}'"))),
     }
 }
@@ -362,7 +414,9 @@ fn read_only(name: &str) -> bool {
             | "playback_status"
             | "get_lyrics"
             | "get_analysis"
+            | "list_jobs"
             | "get_job"
+            | "compute_peers"
     )
 }
 
@@ -370,4 +424,32 @@ fn int_arg(args: &Value, key: &str) -> Result<i64, CliError> {
     args[key]
         .as_i64()
         .ok_or_else(|| CliError::Usage(format!("Missing integer argument '{key}'")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_cover_playlist_editing_jobs_and_compute_peers() {
+        let listing = tools();
+        let tools = listing.as_array().expect("tools array");
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        for expected in [
+            "delete_playlist",
+            "edit_playlist_tracks",
+            "list_jobs",
+            "compute_peers",
+        ] {
+            assert!(names.contains(&expected), "missing tool {expected}");
+        }
+        assert!(read_only("list_jobs"));
+        assert!(read_only("compute_peers"));
+        assert!(read_only("get_analysis"));
+        assert!(!read_only("edit_playlist_tracks"));
+        assert!(!read_only("delete_playlist"));
+    }
 }

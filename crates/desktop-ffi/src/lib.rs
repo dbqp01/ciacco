@@ -1,12 +1,1880 @@
 //! Windows desktop FFI crate (`cxx` bridge + `souvlaki`/Discord/updater host).
+//!
+//! The Qt shell talks to the real `ciacco-core` through JSON envelopes so the
+//! C++ side never re-implements library, playback, settings or sync logic.
 
-#[cxx::bridge]
-mod ffi {
-    extern "Rust" {
-        fn core_version() -> String;
+pub mod discord;
+pub mod media_controls;
+pub mod updater;
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use ciacco_core::models::{AppSettings, EqSettings, Track};
+use ciacco_core::{
+    AppPaths, CiaccoCore, CoreBootConfig, CoreEvent, EventSink, PlayerCommand, PlayerSnapshot,
+    SettingsPatch,
+};
+use discord::DiscordPresence;
+use media_controls::OsMediaControls;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+const MAX_BUFFERED_EVENTS: usize = 1024;
+const MAX_LRC_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct BufferedEventSink {
+    events: Mutex<VecDeque<CoreEvent>>,
+}
+
+impl EventSink for BufferedEventSink {
+    fn emit(&self, event: CoreEvent) {
+        let mut guard = self.events.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= MAX_BUFFERED_EVENTS {
+            guard.pop_front();
+        }
+        guard.push_back(event);
     }
 }
 
-fn core_version() -> String {
+impl BufferedEventSink {
+    fn drain(&self) -> Vec<CoreEvent> {
+        let mut guard = self.events.lock().unwrap_or_else(|p| p.into_inner());
+        guard.drain(..).collect()
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AsyncResponse {
+    id: u64,
+    kind: String,
+    data: Option<serde_json::Value>,
+    error: Option<String>,
+}
+
+/// Opaque desktop FFI handle owning `ciacco-core` plus Windows shell integrations.
+pub struct DesktopCore {
+    inner: Arc<CiaccoCore>,
+    events: Arc<BufferedEventSink>,
+    responses: Arc<Mutex<VecDeque<AsyncResponse>>>,
+    requests: AtomicU64,
+    http: reqwest::Client,
+    media_controls: Mutex<Option<OsMediaControls>>,
+    discord: Arc<DiscordPresence>,
+}
+
+impl Drop for DesktopCore {
+    fn drop(&mut self) {
+        let _ = self.discord.clear();
+        let mut guard = self
+            .media_controls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = None;
+        self.inner.shutdown();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cxx::bridge]
+mod ffi {
+    extern "Rust" {
+        type DesktopCore;
+
+        fn core_version() -> String;
+        fn default_app_data_dir() -> String;
+        fn default_playlists_dir(app_data: &str) -> String;
+        fn boot_core(
+            app_data: &str,
+            playlists: &str,
+            enable_audio: bool,
+            enable_agent_api: bool,
+            enable_sync: bool,
+        ) -> Result<Box<DesktopCore>>;
+        fn shutdown_core(core: &mut DesktopCore);
+        fn dispatch_command_json(core: &DesktopCore, cmd_json: &str) -> String;
+        fn player_snapshot_json(core: &DesktopCore) -> String;
+        fn player_queue_json(core: &DesktopCore) -> String;
+        fn playback_progress_json(core: &DesktopCore) -> String;
+        fn patch_settings_json(core: &DesktopCore, patch_json: &str) -> String;
+        fn replace_settings_json(core: &DesktopCore, settings_json: &str) -> String;
+        fn settings_json(core: &DesktopCore) -> String;
+        fn library_snapshot_json(core: &DesktopCore) -> String;
+        fn library_add_folder_json(core: &DesktopCore, path: &str) -> String;
+        fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String;
+        fn start_library_scan(core: &DesktopCore, full: bool) -> String;
+        fn analyze_library_json(core: &DesktopCore, force: bool) -> String;
+        fn start_mood_install(core: &DesktopCore) -> String;
+        fn set_track_rating_json(core: &DesktopCore, track_id: i64, rating: i32) -> String;
+        fn set_track_love_json(core: &DesktopCore, track_id: i64, love: i32) -> String;
+        fn track_eq_override_json(core: &DesktopCore, track_id: i64) -> String;
+        fn save_track_eq_override_json(core: &DesktopCore, track_id: i64, eq_json: &str) -> String;
+        fn delete_track_eq_override_json(core: &DesktopCore, track_id: i64) -> String;
+        fn play_tracks_json(core: &DesktopCore, ids_json: &str, start_index: usize) -> String;
+        fn enqueue_tracks_json(core: &DesktopCore, ids_json: &str) -> String;
+        fn queue_remove_json(core: &DesktopCore, index: usize) -> String;
+        fn queue_move_json(core: &DesktopCore, from: usize, to: usize) -> String;
+        fn queue_clear_json(core: &DesktopCore) -> String;
+        fn play_path_json(core: &DesktopCore, path: &str) -> String;
+        fn open_paths_json(core: &DesktopCore, paths_json: &str) -> String;
+        fn poll_events_json(core: &DesktopCore) -> String;
+        fn poll_responses_json(core: &DesktopCore) -> String;
+        fn jobs_json(core: &DesktopCore) -> String;
+        fn cancel_job_json(core: &DesktopCore, job_id: &str) -> String;
+        fn output_devices_json() -> String;
+        fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String;
+        fn similar_tracks_json(core: &DesktopCore, track_id: i64, limit: usize) -> String;
+        fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String;
+        fn align_lyrics_request(core: &DesktopCore, track_id: i64) -> String;
+        fn save_lyrics_json(
+            core: &DesktopCore,
+            track_id: i64,
+            lrc: &str,
+            save_sidecar: bool,
+        ) -> String;
+        fn artist_info_request(core: &DesktopCore, artist: &str, refresh_days: i32) -> String;
+        fn autoeq_search_request(core: &DesktopCore, query: &str) -> String;
+        fn autoeq_profile_request(core: &DesktopCore, model_path: &str) -> String;
+        fn start_sync_server_json(core: &DesktopCore) -> String;
+        fn stop_sync_server_json(core: &DesktopCore) -> String;
+        fn sync_status_json(core: &DesktopCore) -> String;
+        fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> String;
+        fn set_playlist_tracks_json(
+            core: &DesktopCore,
+            playlist_path: &str,
+            ids_json: &str,
+        ) -> String;
+        fn rename_playlist_json(core: &DesktopCore, playlist_path: &str, name: &str) -> String;
+        fn delete_playlist_json(core: &DesktopCore, playlist_path: &str) -> String;
+        fn playlist_entries_json(core: &DesktopCore, playlist_path: &str) -> String;
+        fn init_media_controls_json(core: &DesktopCore, hwnd: usize) -> String;
+        fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms: u64);
+        fn check_for_updates_shell_json(current_version: &str) -> String;
+        fn verify_update_signature_json(pubkey_b64: &str, message: &str, signature: &str)
+            -> String;
+        fn plugins_list_json(core: &DesktopCore) -> String;
+        fn plugin_set_config_json(
+            core: &DesktopCore,
+            plugin_id: &str,
+            enabled: bool,
+            config_json: &str,
+        ) -> String;
+        fn plugin_uninstall_json(core: &DesktopCore, plugin_id: &str) -> String;
+        fn play_plugin_track_json(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+            title: &str,
+            artist: &str,
+            album: &str,
+            duration_ms: i64,
+            artwork_url: &str,
+        ) -> String;
+        fn plugins_marketplace_request(core: &DesktopCore) -> String;
+        fn plugin_install_request(core: &DesktopCore, url: &str, sha256: &str) -> String;
+        fn plugin_search_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            query: &str,
+            kind: &str,
+            page: u32,
+        ) -> String;
+        fn plugin_download_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+            title: &str,
+            artist: &str,
+            album: &str,
+            duration_ms: i64,
+            artwork_url: &str,
+        ) -> String;
+        fn plugin_import_playlist_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            remote_id: &str,
+        ) -> String;
+        fn plugin_import_likes_request(core: &DesktopCore, plugin_id: &str) -> String;
+    }
+}
+
+fn ok_json<T: Serialize>(data: T) -> String {
+    serde_json::json!({ "ok": true, "data": data }).to_string()
+}
+
+fn err_json(error: impl std::fmt::Display) -> String {
+    serde_json::json!({ "ok": false, "error": error.to_string() }).to_string()
+}
+
+pub fn core_version() -> String {
     ciacco_core::core_version().to_string()
+}
+
+/// Same default the CLI and `Database::open_at` use, so both shells share one profile.
+pub fn default_app_data_dir() -> String {
+    ciacco_core::db::default_app_data_dir()
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn default_playlists_dir(app_data: &str) -> String {
+    ciacco_core::db::playlists::default_playlists_dir(Path::new(app_data))
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn boot_core(
+    app_data: &str,
+    playlists: &str,
+    enable_audio: bool,
+    enable_agent_api: bool,
+    enable_sync: bool,
+) -> Result<Box<DesktopCore>, String> {
+    let app_data_trimmed = app_data.trim();
+    if app_data_trimmed.is_empty() {
+        return Err("app_data path must not be empty".to_string());
+    }
+    let app_data_path = PathBuf::from(app_data_trimmed);
+    let playlists_path = if playlists.trim().is_empty() {
+        app_data_path.join("Playlists")
+    } else {
+        PathBuf::from(playlists.trim())
+    };
+    let paths = AppPaths::from_root(app_data_path, playlists_path);
+    let config = CoreBootConfig {
+        enable_audio,
+        enable_agent_api,
+        enable_sync,
+    };
+    let events = Arc::new(BufferedEventSink::default());
+    let sink: Arc<dyn EventSink> = events.clone();
+    let inner = CiaccoCore::boot(paths, config, sink).map_err(|e| e.to_string())?;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    Ok(Box::new(DesktopCore {
+        inner,
+        events,
+        responses: Arc::new(Mutex::new(VecDeque::new())),
+        requests: AtomicU64::new(0),
+        http,
+        media_controls: Mutex::new(None),
+        discord: Arc::new(DiscordPresence::new()),
+    }))
+}
+
+pub fn shutdown_core(core: &mut DesktopCore) {
+    let _ = core.discord.clear();
+    let mut guard = core
+        .media_controls
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    *guard = None;
+    core.inner.shutdown();
+}
+
+pub fn dispatch_command_json(core: &DesktopCore, cmd_json: &str) -> String {
+    let cmd = match serde_json::from_str::<PlayerCommand>(cmd_json) {
+        Ok(cmd) => cmd,
+        Err(err) => return err_json(format!("Invalid player command JSON: {err}")),
+    };
+    match core.inner.dispatch(cmd) {
+        Ok(snapshot) => {
+            sync_media_controls(core, &snapshot);
+            ok_json(snapshot)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn player_snapshot_json(core: &DesktopCore) -> String {
+    let snapshot = core.inner.snapshot();
+    serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn player_queue_json(core: &DesktopCore) -> String {
+    serde_json::to_string(&core.inner.player.queue()).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn playback_progress_json(core: &DesktopCore) -> String {
+    match core.inner.audio.get_progress() {
+        Ok(progress) => serde_json::to_string(&progress).unwrap_or_else(|_| "{}".to_string()),
+        Err(err) => {
+            log::warn!("[DesktopFFI] Failed to read playback progress: {err}");
+            "{}".to_string()
+        }
+    }
+}
+
+pub fn patch_settings_json(core: &DesktopCore, patch_json: &str) -> String {
+    let patch: SettingsPatch = match serde_json::from_str(patch_json) {
+        Ok(patch) => patch,
+        Err(err) => return err_json(format!("Invalid settings patch JSON: {err}")),
+    };
+    match core.inner.patch_settings(patch) {
+        Ok(updated) => {
+            if !updated.enable_discord_rich_presence {
+                let _ = core.discord.clear();
+            }
+            ok_json(updated)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn replace_settings_json(core: &DesktopCore, settings_json: &str) -> String {
+    let next: AppSettings = match serde_json::from_str(settings_json) {
+        Ok(settings) => settings,
+        Err(err) => return err_json(format!("Invalid settings JSON: {err}")),
+    };
+    match core.inner.settings.replace(next) {
+        Ok(updated) => {
+            // `Player::sync_settings` applies the output device and its EQ fallback.
+            core.inner.player.sync_settings();
+            if !updated.enable_discord_rich_presence {
+                let _ = core.discord.clear();
+            }
+            ok_json(updated)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn settings_json(core: &DesktopCore) -> String {
+    let settings = core.inner.settings.get();
+    serde_json::to_string(&settings).unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn library_snapshot_json(core: &DesktopCore) -> String {
+    match core.inner.db.get_library_snapshot() {
+        Ok(snapshot) => serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string()),
+        Err(err) => {
+            log::warn!("[DesktopFFI] Failed to load library snapshot: {err}");
+            "{}".to_string()
+        }
+    }
+}
+
+pub fn library_add_folder_json(core: &DesktopCore, path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return err_json("La carpeta no puede estar vacía");
+    }
+    if !Path::new(trimmed).is_dir() {
+        return err_json(format!("La carpeta no existe: {trimmed}"));
+    }
+    match core.inner.db.add_folder(trimmed) {
+        Ok(folder) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(serde_json::json!({
+                "folder": folder,
+                "library": snapshot,
+            })),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String {
+    match core.inner.db.remove_folder(folder_id) {
+        Ok(()) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(snapshot),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn start_library_scan(core: &DesktopCore, full: bool) -> String {
+    // shortcut: full reuses the incremental indexer, switch when the core exposes a force-reindex API.
+    let (job_id, token) = core.inner.jobs.create("library-scan", None, None);
+    let db = Arc::clone(&core.inner.db);
+    let indexer = Arc::clone(&core.inner.indexer);
+    let jobs = Arc::clone(&core.inner.jobs);
+    let sink = Arc::clone(&core.inner.sink);
+    let inner = Arc::clone(&core.inner);
+    let worker_job_id = job_id.clone();
+    let message = if full {
+        "Rescatando metadatos"
+    } else {
+        "Buscando cambios"
+    };
+    let spawn = std::thread::Builder::new()
+        .name("ciacco-library-scan".to_string())
+        .spawn(move || {
+            jobs.start(&worker_job_id);
+            jobs.progress(&worker_job_id, 0.05, message);
+            if token.is_cancelled() {
+                jobs.cancel(&worker_job_id);
+                return;
+            }
+            match indexer.index_all_sync(&db) {
+                Ok(count) => {
+                    if token.is_cancelled() {
+                        jobs.cancel(&worker_job_id);
+                        return;
+                    }
+                    jobs.progress(
+                        &worker_job_id,
+                        0.95,
+                        &format!("{count} pistas indexadas o actualizadas"),
+                    );
+                    match inner.analyze_library(false) {
+                        Ok(analysis_job) => {
+                            log::info!("[DesktopFFI] Library analysis queued as {analysis_job}");
+                        }
+                        Err(err) => {
+                            log::warn!("[DesktopFFI] Failed to queue library analysis: {err}");
+                        }
+                    }
+                    sink.emit(CoreEvent::LibraryUpdated);
+                    jobs.complete(&worker_job_id);
+                }
+                Err(err) => {
+                    jobs.fail(&worker_job_id, &err.to_string());
+                }
+            }
+        });
+    match spawn {
+        Ok(_) => ok_json(serde_json::json!({ "jobId": job_id })),
+        Err(err) => {
+            core.inner.jobs.fail(&job_id, &err.to_string());
+            err_json(format!("No se pudo iniciar el escaneo: {err}"))
+        }
+    }
+}
+
+pub fn analyze_library_json(core: &DesktopCore, force: bool) -> String {
+    match core.inner.analyze_library(force) {
+        Ok(job_id) => ok_json(job_id),
+        Err(err) => err_json(err),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn install_mood_model(inner: &CiaccoCore) -> Result<(), String> {
+    inner.install_mood_model().map_err(|err| err.to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_mood_model(_inner: &CiaccoCore) -> Result<(), String> {
+    Err("Mood CLAP solo está disponible en Windows".to_string())
+}
+
+pub fn start_mood_install(core: &DesktopCore) -> String {
+    let request_id = core.requests.fetch_add(1, Ordering::Relaxed) + 1;
+    let inner = Arc::clone(&core.inner);
+    let responses = Arc::clone(&core.responses);
+    let (job_id, token) = core.inner.jobs.create("mood-install", None, None);
+    let worker_job_id = job_id.clone();
+    let worker_responses = Arc::clone(&responses);
+
+    let spawn = std::thread::Builder::new()
+        .name("ciacco-mood-install".to_string())
+        .spawn(move || {
+            let jobs = Arc::clone(&inner.jobs);
+            jobs.start(&worker_job_id);
+            jobs.progress(&worker_job_id, 0.03, "Descargando modelo Mood CLAP");
+            let outcome = (|| -> Result<String, String> {
+                install_mood_model(&inner)?;
+                if token.is_cancelled() {
+                    return Err("Instalación cancelada".to_string());
+                }
+                jobs.progress(&worker_job_id, 0.95, "Modelo listo; análisis en cola");
+                inner.analyze_library(true).map_err(|err| err.to_string())
+            })();
+
+            let response = match outcome {
+                Ok(analysis_job_id) => {
+                    jobs.complete(&worker_job_id);
+                    AsyncResponse {
+                        id: request_id,
+                        kind: "moodInstall".to_string(),
+                        data: Some(serde_json::json!({
+                            "analysisJobId": analysis_job_id,
+                        })),
+                        error: None,
+                    }
+                }
+                Err(error) => {
+                    if token.is_cancelled() {
+                        jobs.cancel(&worker_job_id);
+                    } else {
+                        jobs.fail(&worker_job_id, &error);
+                    }
+                    AsyncResponse {
+                        id: request_id,
+                        kind: "moodInstall".to_string(),
+                        data: None,
+                        error: Some(error),
+                    }
+                }
+            };
+            if let Ok(mut guard) = worker_responses.lock() {
+                guard.push_back(response);
+            }
+        });
+
+    match spawn {
+        Ok(_) => request_started(request_id, "moodInstall"),
+        Err(err) => {
+            core.inner.jobs.fail(&job_id, &err.to_string());
+            err_json(format!("No se pudo iniciar la instalación de Mood: {err}"))
+        }
+    }
+}
+
+pub fn set_track_rating_json(core: &DesktopCore, track_id: i64, rating: i32) -> String {
+    match core.inner.db.set_track_rating(track_id, rating) {
+        Ok(()) => track_json_after_update(core, track_id),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn set_track_love_json(core: &DesktopCore, track_id: i64, love: i32) -> String {
+    match core.inner.db.set_track_love(track_id, love) {
+        Ok(()) => track_json_after_update(core, track_id),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn track_eq_override_json(core: &DesktopCore, track_id: i64) -> String {
+    let hash = match core.inner.db.get_audio_hash(track_id) {
+        Ok(Some(hash)) => hash,
+        Ok(None) => {
+            return ok_json(serde_json::json!({ "audioHash": null, "eq": null }));
+        }
+        Err(err) => return err_json(err),
+    };
+    match core.inner.db.get_track_eq_override(&hash) {
+        Ok(eq) => ok_json(serde_json::json!({ "audioHash": hash, "eq": eq })),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn save_track_eq_override_json(core: &DesktopCore, track_id: i64, eq_json: &str) -> String {
+    let mut eq = match serde_json::from_str::<EqSettings>(eq_json) {
+        Ok(eq) => eq,
+        Err(err) => return err_json(format!("Invalid EQ settings: {err}")),
+    };
+    ciacco_core::audio::eq::normalize_eq_settings(&mut eq);
+    let hash = match core.inner.db.get_audio_hash(track_id) {
+        Ok(Some(hash)) => hash,
+        Ok(None) => return err_json("La pista no tiene hash de audio"),
+        Err(err) => return err_json(err),
+    };
+    match core.inner.db.save_track_eq_override(&hash, &eq) {
+        Ok(()) => {
+            core.inner.player.sync_settings();
+            ok_json(true)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn delete_track_eq_override_json(core: &DesktopCore, track_id: i64) -> String {
+    let hash = match core.inner.db.get_audio_hash(track_id) {
+        Ok(Some(hash)) => hash,
+        Ok(None) => return ok_json(true),
+        Err(err) => return err_json(err),
+    };
+    match core.inner.db.delete_track_eq_override(&hash) {
+        Ok(()) => {
+            core.inner.player.sync_settings();
+            ok_json(true)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+fn track_json_after_update(core: &DesktopCore, track_id: i64) -> String {
+    core.inner.sink.emit(CoreEvent::LibraryUpdated);
+    match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => ok_json(track),
+        Ok(None) => err_json("La pista ya no existe"),
+        Err(err) => err_json(err),
+    }
+}
+
+fn ids_from_json(ids_json: &str) -> Result<Vec<i64>, String> {
+    serde_json::from_str::<Vec<i64>>(ids_json)
+        .map_err(|err| format!("Invalid track id list: {err}"))
+}
+
+fn tracks_for_ids(core: &DesktopCore, ids: &[i64]) -> Vec<Track> {
+    ids.iter()
+        .filter_map(|id| core.inner.db.get_track_by_id(*id).ok().flatten())
+        .collect()
+}
+
+pub fn play_tracks_json(core: &DesktopCore, ids_json: &str, start_index: usize) -> String {
+    let ids = match ids_from_json(ids_json) {
+        Ok(ids) => ids,
+        Err(err) => return err_json(err),
+    };
+    let tracks = tracks_for_ids(core, &ids);
+    if tracks.is_empty() {
+        return err_json("No hay pistas que reproducir");
+    }
+    match core.inner.player.play_queue(tracks, start_index) {
+        Ok(snapshot) => ok_json(snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn enqueue_tracks_json(core: &DesktopCore, ids_json: &str) -> String {
+    let ids = match ids_from_json(ids_json) {
+        Ok(ids) => ids,
+        Err(err) => return err_json(err),
+    };
+    let tracks = tracks_for_ids(core, &ids);
+    if tracks.is_empty() {
+        return err_json("No hay pistas que añadir a la cola");
+    }
+    match core.inner.player.enqueue(tracks) {
+        Ok(snapshot) => ok_json(snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+fn queue_payload(core: &DesktopCore, snapshot: PlayerSnapshot) -> String {
+    ok_json(serde_json::json!({
+        "snapshot": snapshot,
+        "queue": core.inner.player.queue(),
+    }))
+}
+
+pub fn queue_remove_json(core: &DesktopCore, index: usize) -> String {
+    match core.inner.player.remove_from_queue(index) {
+        Ok(snapshot) => queue_payload(core, snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn queue_move_json(core: &DesktopCore, from: usize, to: usize) -> String {
+    match core.inner.player.move_in_queue(from, to) {
+        Ok(snapshot) => queue_payload(core, snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn queue_clear_json(core: &DesktopCore) -> String {
+    match core.inner.player.clear_queue() {
+        Ok(snapshot) => queue_payload(core, snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+fn track_for_path(core: &DesktopCore, path: &str) -> Result<Track, String> {
+    if path.trim().is_empty() {
+        return Err("Ruta de archivo vacía".to_string());
+    }
+    if let Ok(Some(track)) = core.inner.db.get_track_by_path(path) {
+        return Ok(track);
+    }
+    let file_path = Path::new(path);
+    if !file_path.is_file() {
+        return Err(format!("Archivo no encontrado: {path}"));
+    }
+    let file_name = file_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let title = file_path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&file_name)
+        .to_string();
+    Ok(Track {
+        path: path.to_string(),
+        file_name,
+        title,
+        ..Track::default()
+    })
+}
+
+pub fn play_path_json(core: &DesktopCore, path: &str) -> String {
+    core.inner.db.allow_opened_path(path);
+    let track = match track_for_path(core, path) {
+        Ok(track) => track,
+        Err(err) => return err_json(err),
+    };
+    match core.inner.player.play_queue(vec![track], 0) {
+        Ok(snapshot) => queue_payload(core, snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn open_paths_json(core: &DesktopCore, paths_json: &str) -> String {
+    let paths = match serde_json::from_str::<Vec<String>>(paths_json) {
+        Ok(paths) => paths,
+        Err(err) => return err_json(format!("Invalid path list: {err}")),
+    };
+    let mut tracks = Vec::new();
+    for path in paths {
+        core.inner.db.allow_opened_path(&path);
+        match track_for_path(core, &path) {
+            Ok(track) => tracks.push(track),
+            Err(err) => log::warn!("[DesktopFFI] Skipping opened file: {err}"),
+        }
+    }
+    let Some(first) = tracks.first().cloned() else {
+        return err_json("No se pudo abrir ningún archivo de audio");
+    };
+    let rest: Vec<Track> = tracks.into_iter().skip(1).collect();
+    match core.inner.player.play_queue(vec![first], 0) {
+        Ok(_) => {
+            if !rest.is_empty() {
+                let _ = core.inner.player.enqueue(rest);
+            }
+            let snapshot = core.inner.snapshot();
+            queue_payload(core, snapshot)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn poll_events_json(core: &DesktopCore) -> String {
+    let drained = core.events.drain();
+    let values: Vec<serde_json::Value> = drained
+        .into_iter()
+        .filter_map(serialize_core_event)
+        .collect();
+    serde_json::to_string(&values).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn serialize_core_event(event: CoreEvent) -> Option<serde_json::Value> {
+    match event {
+        // CoreEvent uses #[serde(tag = "event")], so serde cannot flatten a bare String newtype.
+        CoreEvent::MediaControlAction(action) => Some(serde_json::json!({
+            "event": "media_control_action",
+            "action": action,
+        })),
+        other => match serde_json::to_value(other) {
+            Ok(val) => Some(val),
+            Err(err) => {
+                log::warn!("[DesktopFFI] Failed to serialize CoreEvent: {err}");
+                None
+            }
+        },
+    }
+}
+
+pub fn poll_responses_json(core: &DesktopCore) -> String {
+    let drained = {
+        let mut guard = core.responses.lock().unwrap_or_else(|p| p.into_inner());
+        guard.drain(..).collect::<Vec<_>>()
+    };
+    serde_json::to_string(&drained).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn jobs_json(core: &DesktopCore) -> String {
+    serde_json::to_string(&core.inner.jobs.list()).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn cancel_job_json(core: &DesktopCore, job_id: &str) -> String {
+    ok_json(serde_json::json!({
+        "cancelled": core.inner.jobs.cancel(job_id),
+    }))
+}
+
+pub fn output_devices_json() -> String {
+    serde_json::to_string(&ciacco_core::audio::list_output_devices())
+        .unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String {
+    match core.inner.integrations.extract_accent_palette(artwork_path) {
+        Ok(Some(palette)) => ok_json(palette),
+        Ok(None) => ok_json(serde_json::Value::Null),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn similar_tracks_json(core: &DesktopCore, track_id: i64, limit: usize) -> String {
+    match core
+        .inner
+        .db
+        .find_similar_tracks(track_id, limit.clamp(1, 50))
+    {
+        Ok(items) => ok_json(items),
+        Err(err) => err_json(err),
+    }
+}
+
+fn spawn_async<F>(core: &DesktopCore, kind: &'static str, future: F) -> Result<u64, String>
+where
+    F: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+{
+    let id = core.requests.fetch_add(1, Ordering::Relaxed) + 1;
+    let responses = Arc::clone(&core.responses);
+    let runtime = core.inner.ensure_runtime().map_err(|err| err.to_string())?;
+    runtime.spawn(async move {
+        let response = match future.await {
+            Ok(data) => AsyncResponse {
+                id,
+                kind: kind.to_string(),
+                data: Some(data),
+                error: None,
+            },
+            Err(error) => AsyncResponse {
+                id,
+                kind: kind.to_string(),
+                data: None,
+                error: Some(error),
+            },
+        };
+        if let Ok(mut guard) = responses.lock() {
+            guard.push_back(response);
+        }
+    });
+    Ok(id)
+}
+
+fn request_started(id: u64, kind: &str) -> String {
+    ok_json(serde_json::json!({
+        "requestId": id,
+        "kind": kind,
+    }))
+}
+
+pub fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String {
+    let track = match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => track,
+        Ok(None) => return err_json("La pista no existe"),
+        Err(err) => return err_json(err),
+    };
+    let settings = core.inner.settings.get();
+    let integrations = Arc::clone(&core.inner.integrations);
+    let db = Arc::clone(&core.inner.db);
+    let result = spawn_async(core, "lyrics", async move {
+        let lyrics = integrations
+            .get_lyrics(
+                &track,
+                Some(&db),
+                settings.download_lyrics_online,
+                settings.save_lyrics_to_lrc,
+                force,
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(lyrics).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "lyrics"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn align_lyrics_request(core: &DesktopCore, track_id: i64) -> String {
+    let track = match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => track,
+        Ok(None) => return err_json("La pista no existe"),
+        Err(err) => return err_json(err),
+    };
+    let settings = core.inner.settings.get();
+    let integrations = Arc::clone(&core.inner.integrations);
+    let db = Arc::clone(&core.inner.db);
+    let app_data = core.inner.paths.app_data.clone();
+    let result = spawn_async(core, "align", async move {
+        let lyrics = integrations
+            .get_lyrics(&track, Some(&db), false, false, false)
+            .await
+            .map_err(|err| err.to_string())?;
+        let text = lyrics.text.clone();
+        let lines = if lyrics.lines.is_empty() {
+            ciacco_core::integrations::lyrics::parse_lrc(&text)
+        } else {
+            lyrics.lines.clone()
+        };
+        if lines.is_empty() {
+            return Err("No hay letra para alinear".to_string());
+        }
+        let aligned = ciacco_core::integrations::align_track_local(
+            &app_data,
+            &db,
+            track,
+            text,
+            lines,
+            settings.save_lyrics_to_lrc,
+            settings.local_sync_plan,
+            settings.local_lyrics_repair,
+            &settings.whisper_model_id,
+        )
+        .await?;
+        serde_json::to_value(aligned).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "align"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn save_lyrics_json(
+    core: &DesktopCore,
+    track_id: i64,
+    lrc: &str,
+    save_sidecar: bool,
+) -> String {
+    if lrc.len() > MAX_LRC_BYTES {
+        return err_json("La letra supera el tamaño máximo");
+    }
+    let track = match core.inner.db.get_track_by_id(track_id) {
+        Ok(Some(track)) => track,
+        Ok(None) => return err_json("La pista no existe"),
+        Err(err) => return err_json(err),
+    };
+    let audio_hash = match core
+        .inner
+        .db
+        .get_audio_hash(track_id)
+        .ok()
+        .flatten()
+        .filter(|hash| !hash.is_empty())
+    {
+        Some(hash) => hash,
+        None => {
+            let computed =
+                ciacco_core::sync::manifest::compute_partial_sha256(Path::new(&track.path))
+                    .map_err(err_json);
+            match computed {
+                Ok(hash) => {
+                    let _ = core.inner.db.set_audio_hash(track_id, &hash);
+                    hash
+                }
+                Err(envelope) => return envelope,
+            }
+        }
+    };
+    if let Err(err) = core
+        .inner
+        .db
+        .save_app_lyrics(&audio_hash, &track.path, lrc, "manual")
+    {
+        return err_json(err);
+    }
+    let _ = core.inner.db.set_has_lyrics(track_id, true);
+
+    let mut saved_path: Option<String> = None;
+    if save_sidecar {
+        if let Some(path) = ciacco_core::integrations::lyrics::lrc_path_for_track(&track.path) {
+            if let Some(parent) = path.parent() {
+                if let Err(err) = std::fs::create_dir_all(parent) {
+                    return err_json(err);
+                }
+            }
+            let tmp = path.with_extension("lrc.tmp");
+            if let Err(err) = std::fs::write(&tmp, lrc.as_bytes()) {
+                return err_json(err);
+            }
+            if let Err(err) = std::fs::rename(&tmp, &path) {
+                let _ = std::fs::remove_file(&tmp);
+                return err_json(err);
+            }
+            saved_path = Some(path.to_string_lossy().to_string());
+        }
+    }
+    core.inner.sink.emit(CoreEvent::LibraryUpdated);
+    ok_json(serde_json::json!({
+        "audioHash": audio_hash,
+        "savedPath": saved_path,
+    }))
+}
+
+pub fn artist_info_request(core: &DesktopCore, artist: &str, refresh_days: i32) -> String {
+    let name = artist.trim().to_string();
+    if name.is_empty() {
+        return err_json("El artista no puede estar vacío");
+    }
+    let integrations = Arc::clone(&core.inner.integrations);
+    let result = spawn_async(core, "artistInfo", async move {
+        let refresh = if refresh_days < 0 {
+            None
+        } else {
+            Some(refresh_days as u32)
+        };
+        let info = integrations
+            .get_artist_info(&name, refresh)
+            .await
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "artistInfo"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn autoeq_search_request(core: &DesktopCore, query: &str) -> String {
+    let query = query.trim().to_string();
+    let integrations = Arc::clone(&core.inner.integrations);
+    let result = spawn_async(core, "autoeqSearch", async move {
+        let models = integrations
+            .search_autoeq_models(&query)
+            .await
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(models).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "autoeqSearch"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn autoeq_profile_request(core: &DesktopCore, model_path: &str) -> String {
+    let model_path = model_path.trim().to_string();
+    if model_path.is_empty() {
+        return err_json("El perfil AutoEQ no puede estar vacío");
+    }
+    let integrations = Arc::clone(&core.inner.integrations);
+    let result = spawn_async(core, "autoeqProfile", async move {
+        let profile = integrations
+            .get_autoeq_profile(&model_path)
+            .await
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(profile).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "autoeqProfile"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn start_sync_server_json(core: &DesktopCore) -> String {
+    match core.inner.start_sync_server() {
+        Ok(info) => ok_json(info),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn stop_sync_server_json(core: &DesktopCore) -> String {
+    core.inner.stop_sync_server();
+    ok_json(serde_json::Value::Null)
+}
+
+pub fn sync_status_json(core: &DesktopCore) -> String {
+    let status = core
+        .inner
+        .block_on(core.inner.sync.server_status())
+        .unwrap_or_default();
+    serde_json::to_string(&status).unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> String {
+    let ids = match ids_from_json(ids_json) {
+        Ok(ids) => ids,
+        Err(err) => return err_json(err),
+    };
+    let paths: Vec<String> = tracks_for_ids(core, &ids)
+        .into_iter()
+        .map(|track| track.path)
+        .collect();
+    match core.inner.db.create_custom_playlist(name, &paths, None) {
+        Ok(playlist) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(serde_json::json!({
+                "playlist": playlist,
+                "library": snapshot,
+            })),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn set_playlist_tracks_json(core: &DesktopCore, playlist_path: &str, ids_json: &str) -> String {
+    let ids = match ids_from_json(ids_json) {
+        Ok(ids) => ids,
+        Err(err) => return err_json(err),
+    };
+    let paths: Vec<String> = tracks_for_ids(core, &ids)
+        .into_iter()
+        .map(|track| track.path)
+        .collect();
+    match core
+        .inner
+        .db
+        .set_custom_playlist_tracks(playlist_path, &paths)
+    {
+        Ok(()) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(snapshot),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn rename_playlist_json(core: &DesktopCore, playlist_path: &str, name: &str) -> String {
+    match core.inner.db.rename_custom_playlist(playlist_path, name) {
+        Ok(playlist) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(serde_json::json!({
+                "playlist": playlist,
+                "library": snapshot,
+            })),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn delete_playlist_json(core: &DesktopCore, playlist_path: &str) -> String {
+    match core.inner.db.delete_custom_playlist(playlist_path) {
+        Ok(()) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(snapshot),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn playlist_entries_json(core: &DesktopCore, playlist_path: &str) -> String {
+    match core.inner.db.get_playlist_entries(playlist_path) {
+        Ok(paths) => {
+            let tracks: Vec<Track> = paths
+                .iter()
+                .filter_map(|path| core.inner.db.get_track_by_path(path).ok().flatten())
+                .collect();
+            ok_json(serde_json::json!({
+                "paths": paths,
+                "tracks": tracks,
+            }))
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn init_media_controls_json(core: &DesktopCore, hwnd: usize) -> String {
+    let already_active = core
+        .media_controls
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .is_some_and(OsMediaControls::is_active);
+    if already_active {
+        return ok_json(serde_json::Value::Null);
+    }
+
+    let hwnd_opt = (hwnd != 0).then_some(hwnd);
+    let mc = OsMediaControls::try_new_with_hwnd(
+        Arc::clone(&core.inner.player),
+        Arc::clone(&core.inner.sink),
+        hwnd_opt,
+    );
+    {
+        let mut guard = core
+            .media_controls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = Some(mc);
+    }
+    let snapshot = core.inner.snapshot();
+    sync_media_controls(core, &snapshot);
+    ok_json(serde_json::Value::Null)
+}
+
+pub fn update_discord_presence(core: &DesktopCore, is_playing: bool, position_ms: u64) {
+    let settings = core.inner.settings.get();
+    if !settings.enable_discord_rich_presence {
+        let _ = core.discord.clear();
+        return;
+    }
+    let snap = core.inner.snapshot();
+    let track = snap
+        .track_id
+        .and_then(|id| core.inner.db.get_track_by_id(id).ok().flatten());
+    if track.is_none() && !settings.discord_idle_presence {
+        let _ = core.discord.clear();
+        return;
+    }
+    let rt = match core.inner.ensure_runtime() {
+        Ok(rt) => rt,
+        Err(err) => {
+            log::warn!("[Discord] Core runtime unavailable: {err}");
+            return;
+        }
+    };
+    let discord = Arc::clone(&core.discord);
+    let http = core.http.clone();
+    rt.spawn(async move {
+        if let Err(err) = discord
+            .sync_with_settings(
+                &http,
+                &settings,
+                track.as_ref(),
+                is_playing,
+                position_ms,
+                None,
+            )
+            .await
+        {
+            log::warn!("[Discord] Failed to update presence: {err}");
+        }
+    });
+}
+
+pub fn check_for_updates_shell_json(current_version: &str) -> String {
+    match updater::check_for_updates(current_version) {
+        Ok(info) => ok_json(info),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn verify_update_signature_json(pubkey_b64: &str, message: &str, signature: &str) -> String {
+    match updater::verify_minisign_manifest(pubkey_b64, message.as_bytes(), signature) {
+        Ok(()) => ok_json(serde_json::Value::Null),
+        Err(err) => err_json(err),
+    }
+}
+
+fn build_plugin_track_model(
+    remote_id: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: i64,
+    artwork_url: &str,
+) -> ciacco_core::plugins::PluginTrack {
+    let remote = remote_id.trim();
+    let clean_title = title.trim();
+    let artists: Vec<String> = artist
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let artwork = artwork_url.trim();
+    ciacco_core::plugins::PluginTrack {
+        remote_id: remote.to_string(),
+        title: if clean_title.is_empty() {
+            remote.to_string()
+        } else {
+            clean_title.to_string()
+        },
+        artists,
+        album: album.trim().to_string(),
+        duration_ms: u64::try_from(duration_ms.max(0)).unwrap_or(0),
+        artwork_url: (!artwork.is_empty()).then(|| artwork.to_string()),
+    }
+}
+
+pub fn plugins_list_json(core: &DesktopCore) -> String {
+    match core.inner.plugins.list_plugins() {
+        Ok(items) => ok_json(items),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_set_config_json(
+    core: &DesktopCore,
+    plugin_id: &str,
+    enabled: bool,
+    config_json: &str,
+) -> String {
+    let config: serde_json::Value = if config_json.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        match serde_json::from_str(config_json) {
+            Ok(v) => v,
+            Err(err) => return err_json(format!("Configuración JSON inválida: {err}")),
+        }
+    };
+    match core
+        .inner
+        .plugins
+        .set_config(plugin_id, config, Some(enabled))
+    {
+        Ok(info) => ok_json(info),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_uninstall_json(core: &DesktopCore, plugin_id: &str) -> String {
+    match core.inner.plugins.uninstall(plugin_id) {
+        Ok(()) => ok_json(serde_json::Value::Null),
+        Err(err) => err_json(err),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn play_plugin_track_json(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: i64,
+    artwork_url: &str,
+) -> String {
+    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+        return err_json(err);
+    }
+    let trimmed_remote = remote_id.trim();
+    if trimmed_remote.is_empty() {
+        return err_json("remoteId de pista vacío");
+    }
+    let meta = build_plugin_track_model(
+        trimmed_remote,
+        title,
+        artist,
+        album,
+        duration_ms,
+        artwork_url,
+    );
+    let uri = ciacco_core::plugins::format_plugin_uri(plugin_id, &meta.remote_id);
+    let track = Track {
+        id: 0,
+        path: uri,
+        file_name: meta.remote_id.clone(),
+        title: meta.title,
+        artists: meta.artists,
+        album_title: meta.album,
+        duration_ms: meta.duration_ms,
+        ..Track::default()
+    };
+    match core.inner.player.play_queue(vec![track], 0) {
+        Ok(snapshot) => {
+            sync_media_controls(core, &snapshot);
+            ok_json(snapshot)
+        }
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugins_marketplace_request(core: &DesktopCore) -> String {
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugins_marketplace", async move {
+        let entries = tokio::task::spawn_blocking(move || inner.plugins.fetch_marketplace())
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(entries).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugins_marketplace"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_install_request(core: &DesktopCore, url: &str, sha256: &str) -> String {
+    let url_trimmed = url.trim().to_string();
+    if url_trimmed.is_empty() {
+        return err_json("La URL del plugin no puede estar vacía");
+    }
+    let sha_trimmed = sha256.trim().to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_install", async move {
+        let info = tokio::task::spawn_blocking(move || {
+            let expected = (!sha_trimmed.is_empty()).then_some(sha_trimmed.as_str());
+            inner.plugins.install_from_url(&url_trimmed, expected)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_install"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_search_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    query: &str,
+    kind: &str,
+    page: u32,
+) -> String {
+    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+        return err_json(err);
+    }
+    let plugin_id = plugin_id.to_string();
+    let query = query.trim().to_string();
+    let kind_trimmed = kind.trim();
+    let kind = if kind_trimmed.is_empty() {
+        "track".to_string()
+    } else {
+        kind_trimmed.to_string()
+    };
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_search", async move {
+        let res = tokio::task::spawn_blocking(move || {
+            inner.plugins.search(&plugin_id, &query, &kind, page)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        serde_json::to_value(res).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_search"),
+        Err(err) => err_json(err),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plugin_download_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: i64,
+    artwork_url: &str,
+) -> String {
+    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+        return err_json(err);
+    }
+    let remote = remote_id.trim();
+    if remote.is_empty() {
+        return err_json("remoteId de pista vacío");
+    }
+    let plugin_id = plugin_id.to_string();
+    let track = build_plugin_track_model(remote, title, artist, album, duration_ms, artwork_url);
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_download", async move {
+        let outcome = tokio::task::spawn_blocking(move || {
+            inner.download_plugin_track(&plugin_id, &track, None)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        serde_json::to_value(outcome).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_download"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_import_playlist_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    remote_id: &str,
+) -> String {
+    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+        return err_json(err);
+    }
+    let remote = remote_id.trim().to_string();
+    if remote.is_empty() {
+        return err_json("remoteId de playlist vacío");
+    }
+    let plugin_id = plugin_id.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_import_playlist", async move {
+        let report = tokio::task::spawn_blocking(move || {
+            inner.import_plugin_playlist(&plugin_id, &remote, None)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        serde_json::to_value(report).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_import_playlist"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_import_likes_request(core: &DesktopCore, plugin_id: &str) -> String {
+    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+        return err_json(err);
+    }
+    let plugin_id = plugin_id.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_import_likes", async move {
+        let report = tokio::task::spawn_blocking(move || inner.import_plugin_likes(&plugin_id, 0))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(report).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_import_likes"),
+        Err(err) => err_json(err),
+    }
+}
+
+fn sync_media_controls(core: &DesktopCore, snapshot: &PlayerSnapshot) {
+    let mut guard = core
+        .media_controls
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let Some(mc) = guard.as_mut() else {
+        return;
+    };
+    if !mc.is_active() {
+        return;
+    }
+    let cover_path = core
+        .inner
+        .db
+        .resolve_cover_art_path(snapshot.artwork_id.as_deref());
+    mc.update_from_snapshot(snapshot, cover_path.as_deref());
+}
+
+async fn read_json_limited<T: DeserializeOwned>(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<T, String> {
+    if let Some(len) = response.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!(
+                "Response too large: {len} bytes (limit {max_bytes})"
+            ));
+        }
+    }
+    let mut body = Vec::new();
+    let mut response = response;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| format!("Failed to read response body: {err}"))?
+    {
+        if body.len() + chunk.len() > max_bytes {
+            return Err(format!("Response exceeds {max_bytes} byte limit"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|err| format!("Invalid JSON response: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    fn temp_root(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("ciacco-desktop-ffi-{label}-{nanos}"))
+    }
+
+    fn ok_envelope(json: &str) -> serde_json::Value {
+        let value: serde_json::Value = serde_json::from_str(json).expect("valid envelope JSON");
+        assert_eq!(value["ok"], true, "envelope failed: {json}");
+        value["data"].clone()
+    }
+
+    fn write_test_wav(dir: &Path, name: &str) -> PathBuf {
+        let sample_rate = 8_000u32;
+        let channels = 1u16;
+        let bits_per_sample = 16u16;
+        let num_frames = 800u32;
+        let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
+        let block_align = channels * (bits_per_sample / 8);
+        let data_size = num_frames * block_align as u32;
+        let path = dir.join(name);
+        let mut file = fs::File::create(&path).unwrap();
+        file.write_all(b"RIFF").unwrap();
+        file.write_all(&(36 + data_size).to_le_bytes()).unwrap();
+        file.write_all(b"WAVE").unwrap();
+        file.write_all(b"fmt ").unwrap();
+        file.write_all(&16u32.to_le_bytes()).unwrap();
+        file.write_all(&1u16.to_le_bytes()).unwrap();
+        file.write_all(&channels.to_le_bytes()).unwrap();
+        file.write_all(&sample_rate.to_le_bytes()).unwrap();
+        file.write_all(&byte_rate.to_le_bytes()).unwrap();
+        file.write_all(&block_align.to_le_bytes()).unwrap();
+        file.write_all(&bits_per_sample.to_le_bytes()).unwrap();
+        file.write_all(b"data").unwrap();
+        file.write_all(&data_size.to_le_bytes()).unwrap();
+        for i in 0..num_frames {
+            let sample = ((i as f32 * 0.08).sin() * 2_000.0) as i16;
+            file.write_all(&sample.to_le_bytes()).unwrap();
+        }
+        path
+    }
+
+    // f32 settings serialize with long tails (0.05000000074505806) while the
+    // patch envelope rebuilds them from f64 JSON, so compare at 1e-6 precision.
+    fn round_numbers(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Number(number) => {
+                if let Some(f) = number.as_f64() {
+                    if let Some(rounded) = serde_json::Number::from_f64((f * 1e6).round() / 1e6) {
+                        *number = rounded;
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(round_numbers),
+            serde_json::Value::Object(map) => map.values_mut().for_each(round_numbers),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn boot_dispatch_settings_events_and_shutdown() {
+        let root = temp_root("boot");
+        let root_str = root.to_str().expect("utf8 temp path");
+
+        assert_eq!(core_version(), ciacco_core::core_version());
+        let mut core = boot_core(root_str, "", false, false, false).expect("boot headless");
+
+        let lib_json = library_snapshot_json(&core);
+        let lib_val: serde_json::Value =
+            serde_json::from_str(&lib_json).expect("valid library snapshot JSON");
+        assert!(lib_val["tracks"].is_array());
+
+        let snap_env = dispatch_command_json(&core, r#"{"kind":"set_volume","volume":0.42}"#);
+        let snap_val = ok_envelope(&snap_env);
+        assert!((snap_val["volume"].as_f64().unwrap() - 0.42).abs() < 0.01);
+        assert!(dispatch_command_json(&core, r#"{"kind":"unknown"}"#).contains("\"ok\":false"));
+
+        let patched_json = patch_settings_json(&core, r#"{"theme":"light","discordRpc":false}"#);
+        let patched_val = ok_envelope(&patched_json);
+        assert_eq!(patched_val["theme"], "light");
+        assert_eq!(patched_val["enableDiscordRichPresence"], false);
+        // `settings_json` is the plain snapshot the C++ side parses directly;
+        // patch/replace answer with the {ok,data} envelope used by applyEnvelope.
+        let mut stored_val: serde_json::Value =
+            serde_json::from_str(&settings_json(&core)).expect("valid plain settings JSON");
+        let mut patched_cmp = patched_val.clone();
+        round_numbers(&mut stored_val);
+        round_numbers(&mut patched_cmp);
+        assert_eq!(stored_val, patched_cmp);
+        assert!(patch_settings_json(&core, "not-json").contains("\"ok\":false"));
+
+        core.inner
+            .sink
+            .emit(CoreEvent::MediaControlAction("play".to_string()));
+        let events_json = poll_events_json(&core);
+        let events: Vec<serde_json::Value> =
+            serde_json::from_str(&events_json).expect("valid events JSON array");
+        assert!(events.iter().any(|ev| ev["event"] == "playback_changed"));
+        assert!(events.iter().any(|ev| ev["event"] == "settings_changed"));
+        assert!(events
+            .iter()
+            .any(|ev| ev["event"] == "media_control_action" && ev["action"] == "play"));
+        assert_eq!(poll_events_json(&core), "[]");
+
+        assert!(init_media_controls_json(&core, 0).contains("\"ok\":true"));
+        update_discord_presence(&core, false, 0);
+        assert_eq!(poll_responses_json(&core), "[]");
+
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn library_scan_playback_queue_stats_playlist_and_lyrics_roundtrip() {
+        let root = temp_root("roundtrip");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        let wav = write_test_wav(&music, "Prueba Uno.wav");
+        let root_str = root.to_str().expect("utf8 temp path");
+        let mut core = boot_core(root_str, "", false, false, false).expect("boot headless");
+
+        let added = library_add_folder_json(&core, music.to_str().unwrap());
+        assert!(added.contains("\"ok\":true"), "{added}");
+
+        let scan = ok_envelope(&start_library_scan(&core, false));
+        let job_id = scan["jobId"].as_str().unwrap().to_string();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let jobs: Vec<serde_json::Value> =
+                serde_json::from_str(&jobs_json(&core)).unwrap_or_default();
+            let job = jobs.iter().find(|job| job["id"] == job_id.as_str());
+            if job.is_some_and(|job| job["state"] == "done") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "library scan did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+
+        let library = ok_envelope(&library_snapshot_json_fixed(&core));
+        let tracks = library["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1, "library snapshot: {library}");
+        let track_id = tracks[0]["id"].as_i64().unwrap();
+        assert_eq!(tracks[0]["title"], "Prueba Uno");
+        assert!(wav.is_file());
+
+        let played = ok_envelope(&play_tracks_json(&core, &format!("[{track_id}]"), 0));
+        assert_eq!(played["trackId"], track_id);
+        let queue: Vec<serde_json::Value> =
+            serde_json::from_str(&player_queue_json(&core)).unwrap();
+        assert_eq!(queue.len(), 1);
+        assert!(queue_move_json(&core, 0, 0).contains("\"ok\":true"));
+
+        let loved = ok_envelope(&set_track_love_json(&core, track_id, 1));
+        assert_eq!(loved["love"], 1);
+        let rated = ok_envelope(&set_track_rating_json(&core, track_id, 8));
+        assert_eq!(rated["rating"], 8);
+
+        let create = ok_envelope(&create_playlist_json(
+            &core,
+            "Favoritas",
+            &format!("[{track_id}]"),
+        ));
+        let playlist_path = create["playlist"]["id"].as_str().unwrap().to_string();
+        let entries = ok_envelope(&playlist_entries_json(&core, &playlist_path));
+        assert_eq!(entries["tracks"].as_array().unwrap().len(), 1);
+        let renamed = ok_envelope(&rename_playlist_json(&core, &playlist_path, "Favoritas v2"));
+        assert_eq!(renamed["playlist"]["name"], "Favoritas v2");
+        let new_path = renamed["playlist"]["id"].as_str().unwrap().to_string();
+        assert!(delete_playlist_json(&core, &new_path).contains("\"ok\":true"));
+
+        let lrc = "[00:00.50]Hola\n[00:01.00]Mundo\n";
+        let saved = ok_envelope(&save_lyrics_json(&core, track_id, lrc, true));
+        let saved_path = saved["savedPath"].as_str().expect("sidecar path saved");
+        assert_eq!(fs::read_to_string(saved_path).unwrap(), lrc);
+        assert!(saved["audioHash"].as_str().unwrap().len() > 10);
+
+        let mut settings: AppSettings = serde_json::from_str(&settings_json(&core)).unwrap();
+        settings.equalizer.enabled = true;
+        settings.equalizer.bands[0] = 4.0;
+        let replaced = replace_settings_json(&core, &serde_json::to_string(&settings).unwrap());
+        let replaced_val = ok_envelope(&replaced);
+        assert_eq!(replaced_val["equalizer"]["enabled"], true);
+        assert_eq!(replaced_val["equalizer"]["bands"][0], 4.0);
+
+        assert!(queue_clear_json(&core).contains("\"ok\":true"));
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // Library snapshots are plain JSON (no envelope), so wrap them for the shared helper.
+    fn library_snapshot_json_fixed(core: &DesktopCore) -> String {
+        ok_json(
+            serde_json::from_str::<serde_json::Value>(&library_snapshot_json(core))
+                .unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[test]
+    fn verify_update_signature_accepts_valid_and_rejects_tampered() {
+        const PUBKEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        const SIG: &str = "untrusted comment: signature from minisign secret key\n\
+RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\n\
+trusted comment: timestamp:1556193335\tfile:test\n\
+y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
+
+        assert!(verify_update_signature_json(PUBKEY, "test", SIG).contains("\"ok\":true"));
+        assert!(verify_update_signature_json(PUBKEY, "tampered", SIG).contains("\"ok\":false"));
+        let bad_sig = SIG.replacen("y/rUw", "z/rUw", 1);
+        assert!(verify_update_signature_json(PUBKEY, "test", &bad_sig).contains("\"ok\":false"));
+    }
+
+    #[test]
+    fn plugins_config_search_and_uninstall_roundtrip() {
+        let root = temp_root("plugins");
+        let root_str = root.to_str().expect("utf8 temp path");
+        let mut core = boot_core(root_str, "", false, false, false).expect("boot headless");
+
+        let sample_dir = root.join("sample-plugin");
+        fs::create_dir_all(&sample_dir).unwrap();
+        fs::write(
+            sample_dir.join("manifest.json"),
+            r#"{
+                "id": "demo-radio",
+                "name": "Demo Radio",
+                "version": "0.1.0",
+                "apiVersion": 1,
+                "runtime": "js",
+                "entry": "index.js",
+                "capabilities": ["search", "stream"],
+                "allowedDomains": ["example.com"],
+                "configSchema": [
+                    { "key": "apiKey", "label": "API Key", "type": "string", "secret": true }
+                ]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            sample_dir.join("index.js"),
+            r#"
+            globalThis.plugin = {
+                search(q) {
+                    return {
+                        items: [{
+                            kind: "track",
+                            remoteId: "t1",
+                            title: "Station " + q,
+                            artists: ["Demo"],
+                            album: "Live",
+                            durationMs: 0,
+                            artworkUrl: null
+                        }],
+                        nextPage: null
+                    };
+                },
+                resolveStream(id) {
+                    return { url: "https://example.com/" + id + ".mp3" };
+                }
+            };
+            "#,
+        )
+        .unwrap();
+
+        core.inner
+            .plugins
+            .install_from_dir(&sample_dir)
+            .expect("install from dir");
+
+        let list = ok_envelope(&plugins_list_json(&core));
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["manifest"]["id"], "demo-radio");
+
+        let configured = ok_envelope(&plugin_set_config_json(
+            &core,
+            "demo-radio",
+            true,
+            r#"{"apiKey":"s3cr3t"}"#,
+        ));
+        assert_eq!(
+            configured["config"]["apiKey"],
+            serde_json::json!("********")
+        );
+
+        let search_req = ok_envelope(&plugin_search_request(
+            &core,
+            "demo-radio",
+            "ambient",
+            "track",
+            0,
+        ));
+        let req_id = search_req["requestId"].as_u64().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let search_data = loop {
+            let responses: Vec<serde_json::Value> =
+                serde_json::from_str(&poll_responses_json(&core)).unwrap_or_default();
+            if let Some(found) = responses.into_iter().find(|r| r["id"] == req_id) {
+                assert!(found["error"].is_null(), "search failed: {found}");
+                break found["data"].clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "plugin_search response timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(search_data["items"][0]["title"], "Station ambient");
+
+        assert!(plugin_uninstall_json(&core, "demo-radio").contains("\"ok\":true"));
+        assert_eq!(
+            ok_envelope(&plugins_list_json(&core))
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
 }

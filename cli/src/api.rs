@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+#[derive(Debug)]
 pub enum CliError {
     Usage(String),
     AppUnavailable(String),
@@ -53,7 +54,7 @@ pub fn encode(value: &str) -> String {
     out
 }
 
-pub fn agent_info_path(explicit: Option<&Path>) -> PathBuf {
+pub fn agent_info_path(explicit: Option<&Path>, app_data: Option<&Path>) -> PathBuf {
     if let Some(path) = explicit {
         return path.to_path_buf();
     }
@@ -62,10 +63,9 @@ pub fn agent_info_path(explicit: Option<&Path>) -> PathBuf {
             return PathBuf::from(path);
         }
     }
-    dirs::config_dir()
-        .or_else(dirs::data_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Ciacco")
+    app_data
+        .map(Path::to_path_buf)
+        .unwrap_or_else(ciacco_core::db::default_app_data_dir)
         .join("agent.json")
 }
 
@@ -102,7 +102,7 @@ impl Agent {
         explicit_agent_json: Option<&Path>,
         allow_launch: bool,
     ) -> Result<Self, CliError> {
-        let info_path = agent_info_path(explicit_agent_json);
+        let info_path = agent_info_path(explicit_agent_json, None);
         if let Ok(agent) = Self::from_path(&info_path, allow_launch) {
             if agent.reachable() {
                 return Ok(agent);
@@ -254,6 +254,16 @@ impl Agent {
 
 fn app_candidates(exe_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    // Installed v5 desktop app (Windows: %LOCALAPPDATA%\Programs\Ciacco-v5).
+    // Kept first so v5 wins over legacy builds/installs when both exist.
+    if let Some(local) = dirs::data_local_dir() {
+        candidates.push(
+            local
+                .join("Programs")
+                .join("Ciacco-v5")
+                .join("ciacco_desktop.exe"),
+        );
+    }
     if let Some(dir) = exe_dir {
         candidates.push(dir.join("Ciacco.exe"));
         candidates.push(dir.join("dafhi.exe"));
@@ -264,7 +274,7 @@ fn app_candidates(exe_dir: Option<&Path>) -> Vec<PathBuf> {
         candidates.push(root.join("src-tauri/target/debug/dafhi.exe"));
         candidates.push(root.join("src-tauri/target/release/dafhi.exe"));
     }
-    // Installed desktop app (Windows: %LOCALAPPDATA%\Ciacco\dafhi.exe).
+    // Legacy Tauri install (Windows: %LOCALAPPDATA%\Ciacco\dafhi.exe).
     if let Some(local) = dirs::data_local_dir() {
         candidates.push(local.join("Ciacco").join("dafhi.exe"));
     }
@@ -306,11 +316,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn candidates_include_the_installed_app_location() {
+    fn candidates_prefer_the_v5_desktop_over_the_legacy_app() {
         let candidates = app_candidates(None);
-        let expected = dirs::data_local_dir().map(|dir| dir.join("Ciacco").join("dafhi.exe"));
-        assert!(expected.is_some());
-        assert!(candidates.contains(&expected.unwrap()));
+        let local = dirs::data_local_dir().expect("local app data dir");
+        let v5 = local
+            .join("Programs")
+            .join("Ciacco-v5")
+            .join("ciacco_desktop.exe");
+        let legacy = local.join("Ciacco").join("dafhi.exe");
+        let v5_index = candidates.iter().position(|path| *path == v5);
+        let legacy_index = candidates.iter().position(|path| *path == legacy);
+        assert!(v5_index.is_some_and(|index| Some(index) < legacy_index));
+    }
+
+    #[test]
+    fn agent_info_path_prefers_explicit_then_app_data() {
+        let explicit = Path::new("/tmp/explicit.json");
+        assert_eq!(
+            agent_info_path(Some(explicit), Some(Path::new("/tmp/app"))),
+            explicit
+        );
+        if std::env::var_os("CIACCO_AGENT_JSON").is_none() {
+            assert_eq!(
+                agent_info_path(None, Some(Path::new("/tmp/app"))),
+                PathBuf::from("/tmp/app").join("agent.json")
+            );
+        }
+    }
+
+    #[test]
+    fn agent_client_talks_to_booted_core_loopback() {
+        use std::sync::Arc;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = TempDir(std::env::temp_dir().join(format!(
+            "ciacco-cli-loopback-{}-{nanos}",
+            std::process::id()
+        )));
+        let paths =
+            ciacco_core::AppPaths::from_root(root.0.join("app_data"), root.0.join("playlists"));
+        let agent_path = paths.agent_info_path();
+
+        let core = ciacco_core::CiaccoCore::boot(
+            paths,
+            ciacco_core::CoreBootConfig {
+                enable_audio: false,
+                enable_agent_api: true,
+                enable_sync: false,
+            },
+            Arc::new(ciacco_core::NullEventSink),
+        )
+        .expect("boot ciacco-core");
+        assert!(agent_path.is_file());
+
+        let agent = Agent::connect(Some(&agent_path), false).expect("connect loopback agent");
+        let status = agent.get("/v1/status").expect("GET /v1/status");
+        assert_eq!(status["apiVersion"], 1);
+        assert_eq!(status["library"]["tracks"], 0);
+
+        let tracks = agent
+            .get("/v1/library/tracks")
+            .expect("GET /v1/library/tracks");
+        assert_eq!(tracks["total"], 0);
+        assert_eq!(tracks["tracks"].as_array().map(Vec::len), Some(0));
+
+        drop(agent);
+        core.shutdown();
+        assert!(!agent_path.exists());
     }
 }
 

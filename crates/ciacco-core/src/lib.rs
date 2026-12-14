@@ -2,13 +2,496 @@
 //!
 //! No Tauri, Qt, HWND, or Android Activity JNI dependencies live here.
 
+pub mod agent_api;
+pub mod audio;
 pub mod contracts;
+pub mod db;
+pub(crate) mod http_util;
+pub mod integrations;
+pub mod jobs;
+pub mod ml;
+pub mod models;
+pub mod player;
+pub mod plugins;
+pub mod settings;
+pub mod sync;
+
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub use contracts::{
-    AppPaths, AudioAnalyzer, CoreError, CoreResult, EventSink, LibraryRepository, LoopMode,
-    PlayerCommand, PlayerSnapshot, SettingsPatch,
+    AppPaths, AudioAnalyzer, CoreBootConfig, CoreError, CoreEvent, CoreResult, EventSink,
+    LibraryRepository, LoopMode, MoodResult, NullEventSink, PlayerCommand, PlayerSnapshot,
+    QueueItem, SettingsPatch, SleepTimerMode,
 };
+
+use agent_api::{AgentApiContext, RunningAgentApi};
+use audio::AudioEngine;
+use db::{Database, Indexer};
+use integrations::Integrations;
+use jobs::JobManager;
+use ml::MoodAnalyzer;
+use models::{AppSettings, SyncServerInfo};
+use player::Player;
+use plugins::PluginManager;
+use settings::SettingsStore;
+use sync::server::{DelegateJobFn, DelegateJobRequest, DelegateResult};
+use sync::SyncManager;
 
 pub fn core_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// Top-level Ciacco v5 core handle shared across Desktop (`cxx`), Android (`UniFFI`), and CLI.
+pub struct CiaccoCore {
+    pub paths: AppPaths,
+    pub config: CoreBootConfig,
+    pub sink: Arc<dyn EventSink>,
+    pub db: Arc<Database>,
+    pub indexer: Arc<Indexer>,
+    pub audio: Arc<AudioEngine>,
+    pub settings: Arc<SettingsStore>,
+    pub player: Arc<Player>,
+    pub jobs: Arc<JobManager>,
+    pub sync: Arc<SyncManager>,
+    pub integrations: Arc<Integrations>,
+    pub ml: Arc<MoodAnalyzer>,
+    pub plugins: Arc<PluginManager>,
+    runtime: OnceLock<tokio::runtime::Runtime>,
+    agent_api: Mutex<Option<RunningAgentApi>>,
+}
+
+impl CiaccoCore {
+    /// Boots the pure-Rust core with platform-provided paths and an event sink.
+    ///
+    /// Device opening (`cpal`), Tokio runtime creation, loopback HTTP API, and LAN sync
+    /// remain lazy/disabled unless requested by `config` (or settings for LAN sync).
+    pub fn boot(
+        paths: AppPaths,
+        config: CoreBootConfig,
+        sink: Arc<dyn EventSink>,
+    ) -> CoreResult<Arc<Self>> {
+        paths.ensure_dirs()?;
+
+        let db = Arc::new(Database::open_with_paths_recovering(&paths).map_err(CoreError::from)?);
+        let settings = Arc::new(SettingsStore::load_or_default(&paths, Arc::clone(&sink)));
+        let cfg = settings.get();
+
+        let audio = Arc::new(AudioEngine::new_with_options(
+            Arc::clone(&sink),
+            config.enable_audio,
+        ));
+
+        let player = Arc::new(Player::new(
+            Arc::clone(&audio),
+            Arc::clone(&db),
+            Arc::clone(&settings),
+            Arc::clone(&sink),
+            paths.clone(),
+        ));
+        let _ = player.restore_session();
+
+        let indexer = Arc::new(Indexer::new());
+        let jobs = Arc::new(JobManager::with_sink(Arc::clone(&sink)));
+        let sync = Arc::new(SyncManager::new());
+        let integrations = Arc::new(Integrations::with_app_data_dir(&paths.app_data));
+        let ml = Arc::new(MoodAnalyzer::new());
+        let plugins = Arc::new(PluginManager::new(
+            paths.plugins_dir(),
+            paths.plugin_registry_cache_dir(),
+            Arc::clone(&db),
+            Arc::clone(&settings),
+        ));
+        player.set_plugins(Arc::clone(&plugins));
+
+        let core = Arc::new(Self {
+            paths,
+            config,
+            sink,
+            db,
+            indexer,
+            audio,
+            settings,
+            player,
+            jobs,
+            sync,
+            integrations,
+            ml,
+            plugins,
+            runtime: OnceLock::new(),
+            agent_api: Mutex::new(None),
+        });
+
+        if config.enable_agent_api {
+            let ctx = AgentApiContext {
+                token: String::new(),
+                db: Arc::clone(&core.db),
+                settings: Arc::clone(&core.settings),
+                player: Arc::clone(&core.player),
+                sync: Arc::clone(&core.sync),
+                jobs: Arc::clone(&core.jobs),
+                audio: Arc::clone(&core.audio),
+                integrations: Arc::clone(&core.integrations),
+                ml: Arc::clone(&core.ml),
+                plugins: Arc::clone(&core.plugins),
+                paths: core.paths.clone(),
+                sink: Arc::clone(&core.sink),
+            };
+            let rt = core.ensure_runtime()?;
+            let running = rt.block_on(agent_api::spawn(ctx))?;
+            if let Ok(mut guard) = core.agent_api.lock() {
+                *guard = Some(running);
+            }
+        }
+
+        if config.enable_sync && cfg.sync_enabled {
+            let _ = core.start_sync_server();
+        }
+
+        Ok(core)
+    }
+
+    /// Lazily initializes the shared Tokio runtime owned by `ciacco-core`.
+    pub fn ensure_runtime(&self) -> CoreResult<&tokio::runtime::Runtime> {
+        if let Some(rt) = self.runtime.get() {
+            return Ok(rt);
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("ciacco-core-rt")
+            .build()
+            .map_err(|err| CoreError::Internal(format!("tokio runtime failed: {err}")))?;
+        let _ = self.runtime.set(rt);
+        self.runtime
+            .get()
+            .ok_or_else(|| CoreError::Internal("tokio runtime unavailable".to_string()))
+    }
+
+    pub fn block_on<F: std::future::Future>(&self, future: F) -> CoreResult<F::Output> {
+        Ok(self.ensure_runtime()?.block_on(future))
+    }
+
+    pub fn dispatch(&self, cmd: PlayerCommand) -> CoreResult<PlayerSnapshot> {
+        self.player.dispatch(cmd)
+    }
+
+    pub fn snapshot(&self) -> PlayerSnapshot {
+        self.player.snapshot()
+    }
+
+    pub fn download_plugin_track(
+        &self,
+        plugin_id: &str,
+        track: &plugins::PluginTrack,
+        quality: Option<&str>,
+    ) -> CoreResult<plugins::downloader::DownloadResult> {
+        plugins::downloader::download_plugin_track(
+            &self.plugins,
+            &self.db,
+            &self.indexer,
+            &self.jobs,
+            &self.paths.downloads_dir(),
+            plugin_id,
+            track,
+            quality,
+        )
+    }
+
+    pub fn import_plugin_playlist(
+        &self,
+        plugin_id: &str,
+        remote_playlist_id: &str,
+        custom_name: Option<&str>,
+    ) -> CoreResult<plugins::importer::ImportPlaylistReport> {
+        plugins::importer::import_playlist(
+            &self.plugins,
+            &self.db,
+            plugin_id,
+            remote_playlist_id,
+            custom_name,
+        )
+    }
+
+    pub fn import_plugin_likes(
+        &self,
+        plugin_id: &str,
+        page: u32,
+    ) -> CoreResult<plugins::importer::ImportLikesReport> {
+        plugins::importer::import_likes(&self.plugins, &self.db, plugin_id, page)
+    }
+
+    /// Explicit user action only; ordinary imports can always run offline with DSP.
+    #[cfg(target_os = "windows")]
+    pub fn install_mood_model(&self) -> CoreResult<()> {
+        self.block_on(integrations::local_align::install_clap(
+            &self.paths.models_dir(),
+        ))?
+        .map_err(CoreError::Internal)
+    }
+
+    /// Invoke from the shell indexing worker, not the UI thread.
+    pub fn analyze_library(&self, force: bool) -> CoreResult<String> {
+        let tracks = self.db.get_tracks(None).map_err(CoreError::from)?;
+        let _runtime = self.ensure_runtime()?.enter();
+        Ok(agent_api::start_analysis_job(
+            self.db.clone(),
+            self.jobs.clone(),
+            self.ml.clone(),
+            self.paths.models_dir(),
+            tracks,
+            force,
+        ))
+    }
+
+    pub fn patch_settings(&self, patch: SettingsPatch) -> CoreResult<AppSettings> {
+        let updated = self.settings.patch(patch)?;
+        self.player.sync_settings();
+        Ok(updated)
+    }
+
+    pub fn agent_endpoint(&self) -> Option<(u16, String)> {
+        self.agent_api.lock().ok().and_then(|guard| {
+            guard
+                .as_ref()
+                .map(|api| (api.port(), api.token().to_string()))
+        })
+    }
+
+    /// Runs on a shell worker. Only portable playback and appearance preferences are mirrored.
+    pub fn sync_library(
+        &self,
+        pairing_url: String,
+        token: Option<String>,
+    ) -> CoreResult<models::SyncResult> {
+        let run = self
+            .sync
+            .acquire_client_run()
+            .map_err(CoreError::Internal)?;
+        let result = self
+            .block_on(sync::client::sync_with_settings(
+                self.db.as_ref().clone(),
+                &self.indexer,
+                self.sink.clone(),
+                pairing_url,
+                token,
+                None,
+                run.cancel_flag(),
+                Some(&self.settings),
+            ))?
+            .map_err(CoreError::Internal)?;
+        self.player.sync_settings();
+        Ok(result)
+    }
+
+    /// Starts (or restarts) the LAN sync server using `SettingsStore` port/token/profile.
+    pub fn start_sync_server(&self) -> CoreResult<SyncServerInfo> {
+        let cfg = self.settings.ensure_sync_token()?;
+        let player_np = Arc::clone(&self.player);
+        let device = sync::discovery::device_name();
+        let now_playing = Arc::new(move || player_np.sync_now_playing(&device));
+
+        let player_ctrl = Arc::clone(&self.player);
+        let control = Arc::new(move |cmd| {
+            player_ctrl
+                .apply_sync_control(cmd)
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        });
+
+        let delegate = self.build_delegate_job_fn();
+        let rt = self.ensure_runtime()?;
+        rt.block_on(self.sync.start_server_with_delegate(
+            &self.db,
+            cfg.sync_profile,
+            now_playing,
+            control,
+            Some(delegate),
+            cfg.sync_token,
+            cfg.sync_port,
+        ))
+        .map_err(CoreError::Internal)
+    }
+
+    pub fn stop_sync_server(&self) {
+        if let Some(rt) = self.runtime.get() {
+            rt.block_on(self.sync.stop_server());
+        }
+    }
+
+    fn build_delegate_job_fn(&self) -> DelegateJobFn {
+        let db = Arc::clone(&self.db);
+        let jobs = Arc::clone(&self.jobs);
+        let ml = Arc::clone(&self.ml);
+        let paths = self.paths.clone();
+        #[cfg(target_os = "windows")]
+        let settings = Arc::clone(&self.settings);
+
+        #[cfg(target_os = "windows")]
+        let integrations = self.integrations.clone();
+        Arc::new(move |req: DelegateJobRequest, slot| {
+            let kind = req.kind.trim().to_ascii_lowercase();
+            let track = db
+                .get_track_by_audio_hash(&req.audio_hash)
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| format!("Track not found for audioHash {}", req.audio_hash))?;
+
+            let (job_id, token) = jobs.create(&kind, Some(track.id), Some(req.audio_hash.clone()));
+            let job_id_bg = job_id.clone();
+            let jobs_bg = Arc::clone(&jobs);
+            let db_bg = Arc::clone(&db);
+            let ml_bg = Arc::clone(&ml);
+            let paths_bg = paths.clone();
+            #[cfg(target_os = "windows")]
+            let settings_bg = Arc::clone(&settings);
+            #[cfg(target_os = "windows")]
+            let integrations = integrations.clone();
+
+            tokio::spawn(async move {
+                jobs_bg.start(&job_id_bg);
+                let result: Result<DelegateResult, String> = async {
+                    if token.is_cancelled() {
+                        return Err("Cancelled".into());
+                    }
+                    match kind.as_str() {
+                        "mood" => {
+                            let mut analysis = tokio::task::spawn_blocking(move || {
+                                let meta =
+                                    std::fs::metadata(&track.path).map_err(|e| e.to_string())?;
+                                let mtime = meta
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                    .map(|d| d.as_millis() as i64)
+                                    .unwrap_or(0);
+                                ml_bg
+                                    .analyze_to_track_analysis(
+                                        std::path::Path::new(&track.path),
+                                        &paths_bg.models_dir(),
+                                        &req.audio_hash,
+                                        meta.len() as i64,
+                                        mtime,
+                                    )
+                                    .map_err(|e| e.to_string())
+                            })
+                            .await
+                            .map_err(|e| e.to_string())??;
+                            if token.is_cancelled() {
+                                return Err("Cancelled".into());
+                            }
+                            db_bg
+                                .save_track_analysis(&analysis)
+                                .map_err(|e| e.to_string())?;
+                            analysis.track_path.clear();
+                            Ok(DelegateResult::Mood(Box::new(analysis)))
+                        }
+                        #[cfg(target_os = "windows")]
+                        "align" => {
+                            let cfg = settings_bg.get();
+                            let local = integrations
+                                .get_lyrics(&track, Some(&db_bg), false, false, false)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let (_, lrc) = integrations::local_align::align_with_lrc(
+                                &paths_bg.app_data,
+                                &db_bg,
+                                track,
+                                local.text,
+                                local.lines,
+                                false,
+                                cfg.local_sync_plan,
+                                cfg.local_lyrics_repair,
+                                &cfg.whisper_model_id,
+                            )
+                            .await?;
+                            if lrc.len() as u64 > integrations::lyrics::MAX_LRC_BYTES {
+                                return Err("Lyrics too large".into());
+                            }
+                            Ok(DelegateResult::Align(lrc))
+                        }
+                        other => Err(format!("Unsupported delegated job kind: {other}")),
+                    }
+                }
+                .await;
+
+                match result {
+                    Ok(output) if jobs_bg.complete(&job_id_bg) => {
+                        let _ = slot.set(output);
+                    }
+                    Ok(_) => {
+                        let _ = slot.set(DelegateResult::Failed);
+                    }
+                    Err(err) => {
+                        let _ = slot.set(DelegateResult::Failed);
+                        jobs_bg.fail(&job_id_bg, &err);
+                    }
+                }
+            });
+
+            Ok(job_id)
+        })
+    }
+
+    /// Gracefully stops the agent HTTP API and LAN sync server and removes `agent.json`.
+    pub fn shutdown(&self) {
+        // Quitting never pauses playback, so the live position must be saved here.
+        self.player.save_session();
+        self.sync.cancel_client();
+        for job in self.jobs.list() {
+            if !job.state.is_terminal() {
+                self.jobs.cancel(&job.id);
+            }
+        }
+        if let Some(rt) = self.runtime.get() {
+            if let Ok(mut guard) = self.agent_api.lock() {
+                if let Some(api) = guard.take() {
+                    rt.block_on(api.stop());
+                }
+            }
+            rt.block_on(self.sync.stop_server());
+        }
+    }
+}
+
+impl Drop for CiaccoCore {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn boot_headless_with_agent_api_and_shutdown_cleans_agent_json() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ciacco-core-boot-{nanos}"));
+        let paths = AppPaths::from_root(&root, root.join("Playlists"));
+        let agent_path = paths.agent_info_path();
+
+        let core = CiaccoCore::boot(
+            paths,
+            CoreBootConfig {
+                enable_audio: false,
+                enable_agent_api: true,
+                enable_sync: false,
+            },
+            Arc::new(NullEventSink),
+        )
+        .expect("core boot");
+
+        assert!(agent_path.is_file());
+        assert!(core.agent_endpoint().is_some());
+        let empty = core.analyze_library(false).unwrap();
+        assert!(core.jobs.get(&empty).unwrap().state.is_terminal());
+        let (_, token) = core.jobs.create("analyze", None, None);
+        core.shutdown();
+        assert!(token.is_cancelled());
+        assert!(!agent_path.exists());
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

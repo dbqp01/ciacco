@@ -1,0 +1,283 @@
+//! Plugin manifest parsing, validation, host allowlist, and secret redaction helpers.
+
+use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::contracts::{CoreError, CoreResult};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginRuntimeKind {
+    #[default]
+    Js,
+    Http,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginCapability {
+    Search,
+    Stream,
+    Download,
+    ImportPlaylists,
+    ImportLikes,
+    Auth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginConfigField {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type", default = "default_field_type")]
+    pub field_type: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub secret: bool,
+}
+
+fn default_field_type() -> String {
+    "string".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginManifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub api_version: u32,
+    #[serde(default)]
+    pub runtime: PluginRuntimeKind,
+    #[serde(default)]
+    pub entry: String,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub capabilities: Vec<PluginCapability>,
+    #[serde(default)]
+    pub allowed_domains: Vec<String>,
+    #[serde(default)]
+    pub allow_localhost: bool,
+    #[serde(default)]
+    pub config_schema: Vec<PluginConfigField>,
+}
+
+impl PluginManifest {
+    pub fn validate(&self) -> CoreResult<()> {
+        validate_plugin_id(&self.id)?;
+        if self.name.trim().is_empty() {
+            return Err(CoreError::InvalidArgument(
+                "Plugin manifest 'name' cannot be empty".into(),
+            ));
+        }
+        if self.version.trim().is_empty() {
+            return Err(CoreError::InvalidArgument(
+                "Plugin manifest 'version' cannot be empty".into(),
+            ));
+        }
+        if self.api_version != 1 {
+            return Err(CoreError::InvalidArgument(format!(
+                "Unsupported plugin apiVersion {} (expected 1)",
+                self.api_version
+            )));
+        }
+        if self.runtime == PluginRuntimeKind::Js {
+            validate_relative_entry(&self.entry)?;
+        }
+        for domain in &self.allowed_domains {
+            let trimmed = domain.trim();
+            if trimmed.is_empty() || trimmed == "*" {
+                return Err(CoreError::InvalidArgument(
+                    "Plugin allowedDomains cannot contain empty entries or bare '*'".into(),
+                ));
+            }
+            if let Some(rest) = trimmed.strip_prefix("*.") {
+                if rest.is_empty() || rest.contains('*') {
+                    return Err(CoreError::InvalidArgument(format!(
+                        "Invalid wildcard domain '{domain}' in allowedDomains"
+                    )));
+                }
+            } else if trimmed.contains('*') {
+                return Err(CoreError::InvalidArgument(format!(
+                    "Wildcards in allowedDomains must use '*.domain': '{domain}'"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn secret_keys(&self) -> HashSet<&str> {
+        self.config_schema
+            .iter()
+            .filter(|f| f.secret)
+            .map(|f| f.key.as_str())
+            .collect()
+    }
+}
+
+pub fn validate_plugin_id(id: &str) -> CoreResult<()> {
+    if id.is_empty() || id.len() > 64 {
+        return Err(CoreError::InvalidArgument(
+            "Plugin id must be 1..=64 characters".into(),
+        ));
+    }
+    let valid = id
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    if !valid {
+        return Err(CoreError::InvalidArgument(format!(
+            "Invalid plugin id '{id}': only [a-z0-9_-] is permitted"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_relative_entry(entry: &str) -> CoreResult<()> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidArgument(
+            "JS plugin manifest requires a non-empty 'entry' path".into(),
+        ));
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') || trimmed.contains(':') {
+        return Err(CoreError::InvalidArgument(format!(
+            "Plugin entry '{entry}' must be a relative path"
+        )));
+    }
+    for segment in trimmed.split(['/', '\\']) {
+        if segment == ".." || segment.is_empty() {
+            return Err(CoreError::InvalidArgument(format!(
+                "Plugin entry '{entry}' contains an invalid path segment"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validates an outbound plugin URL against scheme, localhost/LAN policy, and `allowedDomains`.
+pub fn is_url_allowed(raw_url: &str, allowed_domains: &[String], allow_localhost: bool) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host_str) = parsed.host_str() else {
+        return false;
+    };
+    let host = host_str
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+
+    if is_local_or_private_host(&host) {
+        return allow_localhost;
+    }
+
+    allowed_domains.iter().any(|pattern| {
+        let pat = pattern.trim().to_ascii_lowercase();
+        if pat.is_empty() || pat == "*" {
+            return false;
+        }
+        if let Some(suffix) = pat.strip_prefix("*.") {
+            host.len() > suffix.len()
+                && host.ends_with(suffix)
+                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+        } else {
+            host == pat
+        }
+    })
+}
+
+/// Validates a resolved audio stream URL (HTTP/HTTPS only; blocks localhost/private LAN unless allowed).
+pub fn is_safe_stream_url(raw_url: &str, allow_localhost: bool) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host_str) = parsed.host_str() else {
+        return false;
+    };
+    let host = host_str
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if is_local_or_private_host(&host) {
+        return allow_localhost;
+    }
+    true
+}
+
+fn is_local_or_private_host(host: &str) -> bool {
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return true;
+    }
+    let Ok(ip) = host.parse::<IpAddr>() else {
+        return false;
+    };
+    match ip {
+        IpAddr::V4(v4) => is_private_ipv4(v4),
+        IpAddr::V6(v6) => is_private_ipv6(v6),
+    }
+}
+
+fn is_private_ipv4(v4: Ipv4Addr) -> bool {
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1])
+}
+
+fn is_private_ipv6(v6: Ipv6Addr) -> bool {
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_private_ipv4(v4);
+    }
+    let seg0 = v6.segments()[0];
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || (seg0 & 0xfe00) == 0xfc00
+        || (seg0 & 0xffc0) == 0xfe80
+}
+
+/// Returns a sanitized view of plugin config JSON where declared secrets are masked.
+pub fn redact_config(manifest: &PluginManifest, raw_json: &str) -> Map<String, Value> {
+    let secret_keys = manifest.secret_keys();
+    let parsed: Map<String, Value> = serde_json::from_str(raw_json).unwrap_or_default();
+    let mut masked = Map::with_capacity(parsed.len());
+    for (k, v) in parsed {
+        let lower = k.to_ascii_lowercase();
+        let is_secret = secret_keys.contains(k.as_str())
+            || lower.contains("token")
+            || lower.contains("password")
+            || lower.contains("secret")
+            || lower.contains("cookie")
+            || lower.contains("apikey");
+        if is_secret {
+            let configured = match &v {
+                Value::Null => false,
+                Value::String(s) => !s.is_empty(),
+                _ => true,
+            };
+            masked.insert(
+                k,
+                if configured {
+                    Value::String("********".to_string())
+                } else {
+                    Value::String(String::new())
+                },
+            );
+        } else {
+            masked.insert(k, v);
+        }
+    }
+    masked
+}

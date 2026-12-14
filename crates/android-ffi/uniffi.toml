@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "io.ciacco.app.ffi"
+cdylib_name = "ciacco_android_ffi"
+android = true
+android_cleaner = true

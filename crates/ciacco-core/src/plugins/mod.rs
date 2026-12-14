@@ -1,0 +1,557 @@
+//! Sandboxed JS (`boa_engine`) and external HTTP (`HttpPluginAdapter`) plugin host.
+
+pub mod downloader;
+pub mod importer;
+pub mod manifest;
+pub mod registry;
+pub mod runtime_http;
+pub mod runtime_js;
+
+use std::collections::HashMap;
+use std::fs;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::contracts::{CoreError, CoreResult};
+use crate::db::Database;
+use crate::settings::SettingsStore;
+
+pub use manifest::{
+    is_url_allowed, redact_config, validate_plugin_id, PluginCapability, PluginConfigField,
+    PluginManifest, PluginRuntimeKind,
+};
+pub use registry::RegistryEntry;
+
+static PLUGIN_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+static PLUGIN_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static COPY_STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginTrack {
+    pub remote_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginAlbum {
+    pub remote_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub year: Option<u32>,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPlaylist {
+    pub remote_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub track_count: Option<u32>,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PluginSearchItem {
+    Track(PluginTrack),
+    Album(PluginAlbum),
+    Playlist(PluginPlaylist),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSearchResult {
+    #[serde(default)]
+    pub items: Vec<PluginSearchItem>,
+    #[serde(default)]
+    pub next_page: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginAlbumDetail {
+    pub album: PluginAlbum,
+    #[serde(default)]
+    pub tracks: Vec<PluginTrack>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPlaylistDetail {
+    pub playlist: PluginPlaylist,
+    #[serde(default)]
+    pub tracks: Vec<PluginTrack>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPlaylistsPage {
+    #[serde(default)]
+    pub playlists: Vec<PluginPlaylist>,
+    #[serde(default)]
+    pub next_page: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginTracksPage {
+    #[serde(default)]
+    pub tracks: Vec<PluginTrack>,
+    #[serde(default)]
+    pub next_page: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedStream {
+    pub url: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub mime: Option<String>,
+    #[serde(default)]
+    pub bitrate: Option<u32>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInfo {
+    pub manifest: PluginManifest,
+    pub enabled: bool,
+    pub config: Map<String, Value>,
+    pub installed_at: i64,
+}
+
+pub fn format_plugin_uri(plugin_id: &str, remote_id: &str) -> String {
+    format!("plugin://{plugin_id}/{remote_id}")
+}
+
+pub fn parse_plugin_uri(uri: &str) -> Option<(&str, &str)> {
+    let rest = uri.strip_prefix("plugin://")?;
+    let (plugin_id, remote_id) = rest.split_once('/')?;
+    if plugin_id.is_empty() || remote_id.is_empty() {
+        return None;
+    }
+    Some((plugin_id, remote_id))
+}
+
+pub trait PluginProvider: Send + Sync {
+    fn manifest(&self) -> &PluginManifest;
+    fn search(&self, query: &str, kind: &str, page: u32) -> CoreResult<PluginSearchResult>;
+    fn resolve_stream(&self, remote_id: &str, quality: Option<&str>) -> CoreResult<ResolvedStream>;
+    fn get_album(&self, remote_id: &str) -> CoreResult<PluginAlbumDetail>;
+    fn get_playlist(&self, remote_id: &str) -> CoreResult<PluginPlaylistDetail>;
+    fn list_user_playlists(&self, page: u32) -> CoreResult<PluginPlaylistsPage>;
+    fn get_likes(&self, page: u32) -> CoreResult<PluginTracksPage>;
+}
+
+pub struct PluginManager {
+    plugins_dir: PathBuf,
+    registry_cache_dir: PathBuf,
+    db: Arc<Database>,
+    settings: Arc<SettingsStore>,
+}
+
+impl PluginManager {
+    pub fn new(
+        plugins_dir: PathBuf,
+        registry_cache_dir: PathBuf,
+        db: Arc<Database>,
+        settings: Arc<SettingsStore>,
+    ) -> Self {
+        Self {
+            plugins_dir,
+            registry_cache_dir,
+            db,
+            settings,
+        }
+    }
+
+    pub fn plugins_dir(&self) -> &Path {
+        &self.plugins_dir
+    }
+
+    pub fn list_plugins(&self) -> CoreResult<Vec<PluginInfo>> {
+        if !self.plugins_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut states = HashMap::new();
+        for row in self.db.list_plugin_states().map_err(CoreError::from)? {
+            states.insert(row.plugin_id.clone(), row);
+        }
+
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&self.plugins_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            // Install staging/backup dirs contain a full manifest; skipping dot
+            // entries keeps them (and crash leftovers) out of the plugin list.
+            if !path.is_dir() || entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let manifest_path = path.join("manifest.json");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let Ok(manifest) = load_manifest(&path) else {
+                continue;
+            };
+            let state = states.get(&manifest.id);
+            let enabled = state.map(|s| s.enabled).unwrap_or(true);
+            let config_raw = state.map(|s| s.config_json.as_str()).unwrap_or("{}");
+            let installed_at = state.as_ref().map(|s| s.installed_at).unwrap_or(0);
+            out.push(PluginInfo {
+                config: redact_config(&manifest, config_raw),
+                manifest,
+                enabled,
+                installed_at,
+            });
+        }
+        out.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+        Ok(out)
+    }
+
+    pub fn get_plugin(&self, plugin_id: &str) -> CoreResult<PluginInfo> {
+        validate_plugin_id(plugin_id)?;
+        let dir = self.plugins_dir.join(plugin_id);
+        if !dir.join("manifest.json").is_file() {
+            return Err(CoreError::NotFound(format!(
+                "Plugin '{plugin_id}' is not installed"
+            )));
+        }
+        let manifest = load_manifest(&dir)?;
+        let state = self
+            .db
+            .get_plugin_state(&manifest.id)
+            .map_err(CoreError::from)?;
+        let enabled = state.as_ref().map(|s| s.enabled).unwrap_or(true);
+        let config_raw = state
+            .as_ref()
+            .map(|s| s.config_json.as_str())
+            .unwrap_or("{}");
+        let installed_at = state.as_ref().map(|s| s.installed_at).unwrap_or(0);
+        Ok(PluginInfo {
+            config: redact_config(&manifest, config_raw),
+            manifest,
+            enabled,
+            installed_at,
+        })
+    }
+
+    pub fn install_from_dir(&self, source_dir: &Path) -> CoreResult<PluginInfo> {
+        fs::create_dir_all(&self.plugins_dir)?;
+        let manifest = load_manifest(source_dir)?;
+        let dest = self.plugins_dir.join(&manifest.id);
+        copy_dir_atomic(source_dir, &dest, &self.plugins_dir, &manifest.id)?;
+        let existing = self
+            .db
+            .get_plugin_state(&manifest.id)
+            .map_err(CoreError::from)?;
+        let enabled = existing.as_ref().map(|s| s.enabled).unwrap_or(true);
+        let config_json = existing
+            .as_ref()
+            .map(|s| s.config_json.as_str())
+            .unwrap_or("{}");
+        self.db
+            .upsert_plugin_state(&manifest.id, enabled, config_json)
+            .map_err(CoreError::from)?;
+        self.get_plugin(&manifest.id)
+    }
+
+    pub fn install_from_url(
+        &self,
+        url: &str,
+        expected_sha256: Option<&str>,
+    ) -> CoreResult<PluginInfo> {
+        let manifest = registry::install_from_url(url, expected_sha256, &self.plugins_dir)?;
+        let existing = self
+            .db
+            .get_plugin_state(&manifest.id)
+            .map_err(CoreError::from)?;
+        let enabled = existing.as_ref().map(|s| s.enabled).unwrap_or(true);
+        let config_json = existing
+            .as_ref()
+            .map(|s| s.config_json.as_str())
+            .unwrap_or("{}");
+        self.db
+            .upsert_plugin_state(&manifest.id, enabled, config_json)
+            .map_err(CoreError::from)?;
+        self.get_plugin(&manifest.id)
+    }
+
+    pub fn uninstall(&self, plugin_id: &str) -> CoreResult<()> {
+        validate_plugin_id(plugin_id)?;
+        let dir = self.plugins_dir.join(plugin_id);
+        if dir.exists() {
+            fs::remove_dir_all(&dir)?;
+        }
+        self.db
+            .delete_plugin_state(plugin_id)
+            .map_err(CoreError::from)?;
+        Ok(())
+    }
+
+    pub fn set_enabled(&self, plugin_id: &str, enabled: bool) -> CoreResult<PluginInfo> {
+        let info = self.get_plugin(plugin_id)?;
+        let existing = self
+            .db
+            .get_plugin_state(&info.manifest.id)
+            .map_err(CoreError::from)?;
+        let config_json = existing
+            .as_ref()
+            .map(|s| s.config_json.as_str())
+            .unwrap_or("{}");
+        self.db
+            .upsert_plugin_state(&info.manifest.id, enabled, config_json)
+            .map_err(CoreError::from)?;
+        self.get_plugin(plugin_id)
+    }
+
+    pub fn set_config(
+        &self,
+        plugin_id: &str,
+        config: Value,
+        enabled: Option<bool>,
+    ) -> CoreResult<PluginInfo> {
+        if !config.is_object() {
+            return Err(CoreError::InvalidArgument(
+                "Plugin config must be a JSON object".into(),
+            ));
+        }
+        let info = self.get_plugin(plugin_id)?;
+        let existing = self
+            .db
+            .get_plugin_state(&info.manifest.id)
+            .map_err(CoreError::from)?;
+        let next_enabled =
+            enabled.unwrap_or_else(|| existing.as_ref().map(|s| s.enabled).unwrap_or(true));
+        let mut merged: Map<String, Value> = existing
+            .as_ref()
+            .and_then(|s| serde_json::from_str(&s.config_json).ok())
+            .unwrap_or_default();
+        if let Value::Object(patch) = config {
+            for (k, v) in patch {
+                if v.is_null() {
+                    merged.remove(&k);
+                } else {
+                    merged.insert(k, v);
+                }
+            }
+        }
+        let serialized = serde_json::to_string(&Value::Object(merged))
+            .map_err(|err| CoreError::Internal(err.to_string()))?;
+        self.db
+            .upsert_plugin_state(&info.manifest.id, next_enabled, &serialized)
+            .map_err(CoreError::from)?;
+        self.get_plugin(plugin_id)
+    }
+
+    pub fn fetch_marketplace(&self) -> CoreResult<Vec<RegistryEntry>> {
+        let urls = self.settings.get().plugin_registries;
+        registry::fetch_registries(&urls, &self.registry_cache_dir)
+    }
+
+    pub fn search(
+        &self,
+        plugin_id: &str,
+        query: &str,
+        kind: &str,
+        page: u32,
+    ) -> CoreResult<PluginSearchResult> {
+        let provider = self.load_enabled_provider(plugin_id)?;
+        provider.search(query, kind, page)
+    }
+
+    pub fn resolve_stream(
+        &self,
+        plugin_id: &str,
+        remote_id: &str,
+        quality: Option<&str>,
+    ) -> CoreResult<ResolvedStream> {
+        let provider = self.load_enabled_provider(plugin_id)?;
+        provider.resolve_stream(remote_id, quality)
+    }
+
+    pub fn resolve_uri(
+        &self,
+        plugin_uri: &str,
+        quality: Option<&str>,
+    ) -> CoreResult<ResolvedStream> {
+        let (plugin_id, remote_id) = parse_plugin_uri(plugin_uri).ok_or_else(|| {
+            CoreError::InvalidArgument(format!("Invalid plugin URI '{plugin_uri}'"))
+        })?;
+        self.resolve_stream(plugin_id, remote_id, quality)
+    }
+
+    pub fn load_enabled_provider(&self, plugin_id: &str) -> CoreResult<Box<dyn PluginProvider>> {
+        let (provider, enabled) = self.load_provider(plugin_id)?;
+        if !enabled {
+            return Err(CoreError::Conflict(format!(
+                "Plugin '{plugin_id}' is disabled"
+            )));
+        }
+        Ok(provider)
+    }
+
+    pub fn load_provider(&self, plugin_id: &str) -> CoreResult<(Box<dyn PluginProvider>, bool)> {
+        validate_plugin_id(plugin_id)?;
+        let dir = self.plugins_dir.join(plugin_id);
+        let manifest = load_manifest(&dir)?;
+        let state = self
+            .db
+            .get_plugin_state(&manifest.id)
+            .map_err(CoreError::from)?;
+        let enabled = state.as_ref().map(|s| s.enabled).unwrap_or(true);
+        let config_map: HashMap<String, Value> = state
+            .as_ref()
+            .and_then(|s| serde_json::from_str(&s.config_json).ok())
+            .unwrap_or_default();
+
+        let provider: Box<dyn PluginProvider> = match manifest.runtime {
+            PluginRuntimeKind::Js => Box::new(runtime_js::JsPluginProvider::new(
+                dir, manifest, config_map,
+            )?),
+            PluginRuntimeKind::Http => {
+                Box::new(runtime_http::HttpPluginAdapter::new(manifest, config_map)?)
+            }
+        };
+        Ok((provider, enabled))
+    }
+}
+
+pub(crate) fn load_manifest(dir: &Path) -> CoreResult<PluginManifest> {
+    let manifest_path = dir.join("manifest.json");
+    let raw = fs::read_to_string(&manifest_path).map_err(|err| {
+        CoreError::NotFound(format!(
+            "Failed reading plugin manifest '{}': {err}",
+            manifest_path.display()
+        ))
+    })?;
+    let manifest: PluginManifest = serde_json::from_str(&raw).map_err(|err| {
+        CoreError::InvalidArgument(format!(
+            "Invalid plugin manifest '{}': {err}",
+            manifest_path.display()
+        ))
+    })?;
+    manifest.validate()?;
+    if manifest.runtime == PluginRuntimeKind::Js && !dir.join(&manifest.entry).is_file() {
+        return Err(CoreError::InvalidArgument(format!(
+            "JS plugin entry '{}' missing in '{}'",
+            manifest.entry,
+            dir.display()
+        )));
+    }
+    Ok(manifest)
+}
+
+fn copy_dir_atomic(src: &Path, dest: &Path, plugins_dir: &Path, id: &str) -> CoreResult<()> {
+    let seq = COPY_STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let staging = plugins_dir.join(format!(".staging-{id}-{}-{seq}", std::process::id()));
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    copy_dir_recursive(src, &staging)?;
+    let backup = plugins_dir.join(format!(".backup-{id}-{}-{seq}", std::process::id()));
+    if backup.exists() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    let had_dest = dest.exists();
+    if had_dest {
+        fs::rename(dest, &backup)?;
+    }
+    if let Err(err) = fs::rename(&staging, dest) {
+        if had_dest && backup.exists() {
+            let _ = fs::rename(&backup, dest);
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(err.into());
+    }
+    if backup.exists() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> CoreResult<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            return Err(CoreError::InvalidArgument(
+                "Plugin directory cannot contain symlinks".into(),
+            ));
+        }
+        let target = dest.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn plugin_runtime() -> CoreResult<&'static tokio::runtime::Runtime> {
+    let res = PLUGIN_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("ciacco-plugins")
+            .enable_all()
+            .build()
+            .map_err(|err| format!("Failed starting plugin runtime: {err}"))
+    });
+    res.as_ref().map_err(|msg| CoreError::Internal(msg.clone()))
+}
+
+pub(crate) fn plugin_http_client() -> CoreResult<&'static reqwest::Client> {
+    let res = PLUGIN_HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|err| format!("Failed creating plugin HTTP client: {err}"))
+    });
+    res.as_ref().map_err(|msg| CoreError::Internal(msg.clone()))
+}
+
+pub(crate) fn run_plugin_async<F, T>(fut: F) -> CoreResult<T>
+where
+    F: Future<Output = CoreResult<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    let rt = plugin_runtime()?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    rt.handle().spawn(async move {
+        let _ = tx.send(fut.await);
+    });
+    rx.recv()
+        .map_err(|_| CoreError::Internal("Plugin worker cancelled unexpectedly".into()))?
+}
+
+#[cfg(test)]
+mod tests;
