@@ -445,6 +445,41 @@ FolderCase {
         compare(fixture.editablePlaylistHex(), remaining)
     }
 
+    function checkRejectedDelete(bytes) {
+        const store = win.store
+        const external = store.playlists[0]
+        store.openPlaylist(external)
+        const songs = ids(store.playlistTracks)
+        const queue = store.queue.map(t => t.trackId).join(",")
+        const rejected = []
+        const remember = message => rejected.push(message.includes("Not a custom playlist"))
+        // Directly exercise Store's rejection path. The UI never offers
+        // Delete on an external playlist and the real core must refuse it.
+        core.errorOccurred.connect(remember)
+        let result
+        try { result = store.deletePlaylist({id:external.path}) }
+        finally { core.errorOccurred.disconnect(remember) }
+        compare(rejected.length, 1)
+        verify(rejected[0])
+        compare(store.selectedPlaylistPath, external.path)
+        compare(store.selectedPlaylistName, external.name)
+        compare(ids(store.playlistTracks), songs)
+        compare(store.queue.map(t => t.trackId).join(","), queue)
+        compare(fixture.externalPlaylistHex(), bytes)
+        compare(result, false)
+        verify(store.createEmptyPlaylist("Solo para borrar"))
+        const empty = store.customPlaylists.find(p => p.name === "Solo para borrar")
+        verify(!!empty)
+        compare(store.selectedPlaylistPath, empty.id)
+        verify(store.deletePlaylist(empty))
+        compare(store.selectedPlaylistPath, "")
+        compare(store.selectedPlaylistName, "")
+        compare(store.playlistTracks.length, 0)
+        core.refreshAll()
+        verify(!store.customPlaylists.some(p => p.id === empty.id))
+        compare(fixture.externalPlaylistHex(), bytes)
+    }
+
     function checkRecordAndImport(expected) {
         const store = win.store
         const page = itemNamed("playlistsView")
@@ -539,6 +574,7 @@ FolderCase {
         capture("playlists-imported")
         checkNativeRemoval(expected, third)
         compare(fixture.externalPlaylistHex(), bytes)
+        checkRejectedDelete(bytes)
 
         // Publishing the library can reenter QML before the write returns.
         // A later choice of list or page always wins over auto-selection.

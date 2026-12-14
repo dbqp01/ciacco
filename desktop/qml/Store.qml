@@ -1122,14 +1122,13 @@ Item {
     }
 
     function deletePlaylist(item) {
-        if (item) {
-            core.deletePlaylist(item.id);
-            if (selectedPlaylistPath === item.id) {
-                selectedPlaylistPath = "";
-                selectedPlaylistName = "";
-                playlistTracks = [];
-            }
+        if (!item || !core.deletePlaylist(item.id)) return false;
+        if (selectedPlaylistPath === item.id) {
+            selectedPlaylistPath = "";
+            selectedPlaylistName = "";
+            playlistTracks = [];
         }
+        return true;
     }
 
     // ----- Settings -----
