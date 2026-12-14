@@ -64,7 +64,7 @@ Estados: `[ ]` pendiente, `[x]` verificado. Plataformas: **C** = `ciacco-core` /
 | [ ] | Playlists | C | Crear, renombrar, borrar, añadir/quitar pistas y leer `.m3u8` sin corromper archivos del usuario. |
 | [ ] | Accesos contextuales | D/M | Se abren desde Inicio, cabecera de Biblioteca y comandos; no son sección fija de la barra. |
 | [ ] | Playlists de agente | C | La API/CLI puede leer mood/embeddings y crear o editar playlists con validación del core. |
-| [ ] | Mood v2 (CLAP ONNX) | C | `Xenova/clap-htsat-unfused` cuantizado (~34 MB ONNX, Apache-2.0) en desktop: embeddings 512d + anclas (valence, energía, instrumentalidad, etiquetas) + tempo/key DSP. |
+| [x] | Mood v2 (CLAP ONNX) | C | `Xenova/clap-htsat-unfused` cuantizado (~34 MB ONNX, Apache-2.0) en desktop: embeddings 512d + anclas (valence, energía, instrumentalidad, etiquetas) + tempo/key DSP. |
 | [ ] | Análisis al importar | C | Corre en segundo plano al indexar en desktop, con progreso, cancelación y reintento; sin bloquear UI ni audio. |
 | [ ] | Delegación al desktop | M | El móvil usa fallback DSP rápido offline y delega Mood v2 ONNX al desktop por LAN; cero nube. |
 | [ ] | Similitud | C | `find_similar_tracks` usa embeddings CLAP + features DSP con resultados estables y explicables. |

@@ -42,13 +42,16 @@ La API v1 **puede**:
 - Leer estado, biblioteca, pistas, similares, letras y análisis cacheados.
 - Reproducir, pausar, reanudar, detener, alternar, avanzar/retroceder, hacer
   seek y cambiar el volumen.
-- Crear y actualizar playlists **propias** (archivos `.m3u8` gestionados por la
-  app) y escribir letras LRC.
+- Crear y editar playlists **propias** (archivos `.m3u8` gestionados por la
+  app), añadir o quitar pistas de una lista y escribir letras LRC.
+- En v5, eliminar una playlist gestionada solo si el usuario lo pide expresamente.
+  Confirmá la lista por su `id` antes de usar `playlist delete`. Esto elimina
+  la lista, no sus archivos de audio.
 - Lanzar trabajos de análisis DSP, indexado y alineación local (Windows).
 
 La API v1 **no puede** (y el agente no debe intentarlo por fuera):
 
-- Borrar playlists, carpetas, pistas o letras.
+- Borrar playlists externas, carpetas, pistas o letras.
 - Leer archivos arbitrarios del disco ni ejecutar comandos en la máquina.
 - Sincronizar entre dispositivos, emparejar compute peers (501) ni controlar
   otro equipo.
@@ -98,10 +101,9 @@ La API v1 **no puede** (y el agente no debe intentarlo por fuera):
 
 ## 8. Escrituras y concurrencia
 
-23. La app es la única escritora de la base de datos. No abras la DB ni los
-    archivos `.m3u8` para modificarlos por fuera.
-24. Las escrituras son idempotentes por diseño (crear playlist con el mismo
-    nombre falla o crea otra; actualizar busca por nombre o path). Verificá con
+23. Usá la API o la CLI (incluido el modo local de v5 sin la app abierta). No
+    abras la DB ni los archivos `.m3u8` para modificarlos por fuera.
+24. Crear una playlist no es idempotente: repetir el nombre puede crear otra. Verificá con
     `playlist list` antes de repetir una creación.
 25. Si una escritura falla por conexión, no la reenvíes a ciegas: la CLI no
     reintenta POSTs justamente para evitar duplicados. Consultá el estado y
