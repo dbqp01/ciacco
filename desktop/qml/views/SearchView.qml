@@ -7,6 +7,51 @@ Item {
 
     required property var store
 
+    // A dispatch means "preparing", not "playing". Keep cancellation within
+    // this view's own request and let the bridge arbitrate late completion.
+    property var pluginBridge: core
+    readonly property bool preparing: pluginBridge.pluginPlayPending
+    readonly property string sourceId: sources.source ? sources.source.id : ""
+    property string pendingSource: ""
+    property var pendingOrigin: null
+    property bool finishing: false
+
+    function startSource(item, origin) {
+        if (preparing || !sourceId) return;
+        if (store.playPluginTrack(sourceId, item) && preparing) {
+            pendingSource = sourceId;
+            pendingOrigin = origin;
+            cancelSource.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
+
+    function abandonSource() {
+        if (!pendingSource) return;
+        pendingOrigin = null;
+        pendingSource = "";
+        finishing = false;
+        if (pluginBridge && pluginBridge.pluginPlayPending)
+            pluginBridge.cancelPluginPlay();
+    }
+
+    onPreparingChanged: {
+        if (!preparing && pendingSource) {
+            const restore = cancelSource.activeFocus ? pendingOrigin : null;
+            pendingSource = "";
+            pendingOrigin = null;
+            finishing = false;
+            if (restore) Qt.callLater(function () {
+                if (root.visible && !root.preparing && restore && restore.visible && restore.enabled
+                    && (!root.Window.window?.activeFocusItem || root.Window.window.activeFocusItem === root
+                        || root.Window.window.activeFocusItem === cancelSource))
+                    restore.forceActiveFocus(Qt.TabFocusReason);
+            });
+        }
+    }
+    onSourceIdChanged: if (sourceId !== pendingSource) abandonSource()
+    onVisibleChanged: if (!visible) abandonSource()
+    Component.onDestruction: abandonSource()
+
     function focusFirstResult() {
         if (store.commandQuery && commandResults.count > 0) {
             commandResults.itemAt(0).forceActiveFocus();
@@ -50,6 +95,7 @@ Item {
         Text {
             x: Theme.pagePadding
             y: 58
+            visible: !root.pendingSource
             textFormat: Text.PlainText
             width: parent.width - Theme.pagePadding * 2
             text: root.store.commandQuery ? qsTr("Elige un comando para ejecutarlo")
@@ -60,6 +106,42 @@ Item {
             font.family: Theme.font
             font.pixelSize: 13
             elide: Text.ElideRight
+        }
+
+        Item {
+            visible: !!root.pendingSource
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: Theme.pagePadding
+            y: 51
+            height: 28
+
+            Text {
+                anchors.left: parent.left
+                anchors.right: cancelSource.left
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.finishing ? qsTr("Terminando la solicitud…") : qsTr("Preparando la reproducción…")
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 13
+                elide: Text.ElideRight
+            }
+
+            ActionButton {
+                id: cancelSource
+                objectName: "cancel-plugin-play"
+                anchors.right: parent.right
+                small: true
+                text: qsTr("Cancelar")
+                Accessible.name: qsTr("Cancelar la reproducción pendiente")
+                enabled: !root.finishing
+                onClicked: {
+                    if (!root.pluginBridge.cancelPluginPlay() && root.preparing)
+                        root.finishing = true;
+                }
+            }
         }
 
         ActionButton {
@@ -204,11 +286,12 @@ Item {
                         height: 56
                         IconButton {
                             id: playSource
+                            enabled: !root.preparing
                             anchors.verticalCenter: parent.verticalCenter
                             visible: hit.track && sources.caps.includes("stream")
                             icon: "play"
                             tooltip: qsTr("Reproducir %1").arg(hit.modelData.title)
-                            onClicked: root.store.playPluginTrack(sources.source.id, hit.modelData)
+                            onClicked: root.startSource(hit.modelData, playSource)
                         }
                         Column {
                             anchors.left: parent.left
