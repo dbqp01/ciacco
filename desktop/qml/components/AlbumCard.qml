@@ -17,7 +17,7 @@ Item {
     width: cardWidth
     height: cardWidth + 54
     activeFocusOnTab: true
-    scale: !Theme.motion ? 1 : pointer.pressed ? 0.985 : pointer.containsMouse ? 1 : 1
+    scale: !Theme.motion ? 1 : pointer.pressed ? 0.985 : 1
     Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
     Accessible.role: Accessible.Button
     Accessible.name: album ? (album.title + " — " + (album.artists || []).join(", ")) : ""
@@ -41,9 +41,9 @@ Item {
         anchors.fill: parent
         anchors.margins: -8
         radius: Theme.radiusMd
-        color: pointer.containsMouse ? Theme.glassCardHover : "transparent"
+        color: hover.hovered ? Theme.glassCardHover : "transparent"
         border.width: 1
-        border.color: pointer.containsMouse ? Theme.glassBorder : "transparent"
+        border.color: hover.hovered ? Theme.glassBorder : "transparent"
 
         Behavior on color {
             ColorAnimation { duration: Theme.durFast }
@@ -63,7 +63,7 @@ Item {
         source: (store && album && album.artworkId) ? store.fileUrl(album.artworkId) : ""
         radius: Theme.coverRadius
         masked: root.rounded
-        scale: Theme.motion && pointer.containsMouse ? 1.015 : 1
+        scale: Theme.motion && hover.hovered ? 1.015 : 1
 
         Behavior on scale {
             NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
@@ -89,37 +89,6 @@ Item {
                 font.family: Theme.editorial
                 font.italic: true
                 font.pixelSize: 11
-            }
-        }
-
-        Rectangle {
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: 10
-            width: 34
-            height: 34
-            radius: 17
-            color: Theme.accent
-            border.width: 1
-            border.color: Theme.glassHighlightSoft
-            opacity: pointer.containsMouse || root.activeFocus ? 1 : 0
-            scale: pointer.containsMouse || root.activeFocus ? 1 : 0.86
-            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
-            Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutBack } }
-
-            AppIcon {
-                anchors.centerIn: parent
-                width: 14
-                height: 14
-                name: "play"
-                filled: true
-                color: Theme.accentText
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.playAlbum()
             }
         }
     }
@@ -160,19 +129,64 @@ Item {
         visible: root.activeFocus
     }
 
+    HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+
     MouseArea {
         id: pointer
         anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
         onClicked: {
             root.forceActiveFocus();
             root.activate();
         }
+        // A play-only card already played on the first click.
+        onDoubleClicked: if (root.openOnClick) root.playAlbum()
     }
 
+    // Keep Play above the card's hit area. Selecting a sleeve must not
+    // restart playback; playing from the button must not change selection.
+    Button {
+        id: playButton
+        objectName: "albumPlay"
+        anchors.right: cover.right
+        anchors.bottom: cover.bottom
+        anchors.margins: 8
+        width: 38
+        height: 38
+        padding: 11
+        horizontalPadding: 11
+        focusPolicy: Qt.StrongFocus
+        hoverEnabled: true
+        enabled: !!root.album && !!root.store
+        Accessible.name: qsTr("Reproducir %1").arg(root.album?.title || qsTr("Álbum desconocido"))
+        readonly property bool revealed: hover.hovered || hovered || root.activeFocus || activeFocus
+        opacity: revealed ? 1 : 0
+        // Animate paint only; the play target stays 38 px even on the first frame.
+        property real visualScale: !Theme.motion ? 1 : down ? 0.92 : hovered ? 1.08 : revealed ? 1 : 0.86
+        Behavior on opacity { NumberAnimation { duration: Theme.motion ? 160 : 0 } }
+        Behavior on visualScale { NumberAnimation { duration: Theme.motion ? 240 : 0; easing.type: Easing.OutBack } }
+        background: Rectangle {
+            scale: playButton.visualScale
+            radius: width / 2
+            color: Theme.accent
+            border.width: playButton.visualFocus ? 2 : 1
+            border.color: playButton.visualFocus ? Theme.accentText : Theme.glassHighlightSoft
+        }
+        contentItem: AppIcon {
+            scale: playButton.visualScale
+            name: "play"
+            filled: true
+            color: Theme.accentText
+        }
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        onClicked: root.playAlbum()
+    }
+
+    Keys.onShortcutOverride: function (event) {
+        if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+    }
     Keys.onPressed: function (event) {
-        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        if (root.activeFocus && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
             root.activate();
             event.accepted = true;
         }
