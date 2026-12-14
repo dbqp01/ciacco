@@ -1434,15 +1434,18 @@ Item {
 
     // ----- Artist info / AutoEQ -----
     function loadArtistInfo(name, force) {
-        if (!name) {
+        // Visiting an artist is not permission to fetch their profile.
+        // Keep cached entries available; only an explicit refresh opts in.
+        const manual = force === true;
+        if (!name || (!manual && settings.downloadArtistInformation !== true)) {
             return;
         }
         const key = name.toLowerCase();
-        if (!force && artistInfoCache[key]) {
+        if (!manual && artistInfoCache[key]) {
             return;
         }
         artistInfoLoading = name;
-        const requestId = core.requestArtistInfo(name, force ? 0 : -1);
+        const requestId = core.requestArtistInfo(name, manual ? 0 : -1);
         if (requestId < 0) {
             artistInfoLoading = "";
         }
