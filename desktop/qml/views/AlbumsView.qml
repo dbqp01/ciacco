@@ -8,8 +8,37 @@ Item {
     objectName: "albumsView"
     required property var store
 
+    // v4 keeps this preference in the view, not in the shared home collection.
+    property string sortBy: "title"
+    readonly property bool spanishCollation: Qt.locale().name.startsWith("es")
+    readonly property var orderedAlbums: {
+        const mode = sortBy;
+        const rows = store.albums.map((item, index) => ({
+            item, index,
+            key: mode === "dateAdded" ? "" : sortKey(mode === "artist" ? artist(item) : item.title)
+        }));
+        rows.sort((a, b) => {
+            if (mode === "dateAdded")
+                return (b.item.dateAdded || 0) - (a.item.dateAdded || 0) || a.index - b.index;
+            const year = mode === "year" ? (b.item.year || 0) - (a.item.year || 0) : 0;
+            return year || a.key.localeCompare(b.key) || a.index - b.index;
+        });
+        return rows.map(row => row.item);
+    }
+
+    // QV4 ignores the numeric and sensitivity options of localeCompare. Build
+    // the base key once per album, retaining Spanish ñ and significant digits.
+    function sortKey(text) {
+        let key = String(text || "").toLocaleLowerCase().normalize("NFD");
+        if (spanishCollation) key = key.replace(/n\u0303/g, "ñ");
+        return key.replace(/[\u0300-\u036f]/g, "").replace(/\d+/g, run => {
+            const digits = run.replace(/^0+(?=\d)/, "");
+            return String(digits.length).padStart(10, "0") + digits;
+        });
+    }
+
     // Show the first ordered sleeve without manufacturing a user selection.
-    readonly property var album: store.selectedAlbum || store.sortedAlbums[0] || null
+    readonly property var album: store.selectedAlbum || orderedAlbums[0] || null
     readonly property var tracks: !album ? [] : album === store.selectedAlbum
                                   ? store.selectedAlbumTracks : store.albumTracks(album.albumKey)
     readonly property string selectedKey: album?.albumKey || ""
@@ -132,20 +161,83 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 20
             y: 29
-            width: root.store.albumSort === "added" ? 178 : 128
+            width: Math.min(240, Math.max(128, Math.ceil(menuFont.advanceWidth(displayText)) + 42))
             height: 30
             model: [
                 { key: "title", label: qsTr("Por título") },
+                { key: "artist", label: qsTr("Por artista") },
                 { key: "year", label: qsTr("Por año") },
-                { key: "added", label: qsTr("Agregado recientemente") }
+                { key: "dateAdded", label: qsTr("Agregado recientemente") }
             ]
             textRole: "label"
             valueRole: "key"
-            currentIndex: Math.max(0, model.findIndex(item => item.key === root.store.albumSort))
+            currentIndex: Math.max(0, model.findIndex(item => item.key === root.sortBy))
             Accessible.name: qsTr("Ordenar álbumes")
+            Keys.onShortcutOverride: function(event) {
+                if (event.modifiers === Qt.NoModifier && (event.key === Qt.Key_Space
+                        || (event.key === Qt.Key_Escape && popup.visible)))
+                    event.accepted = true;
+            }
             onActivated: {
-                root.store.albumSort = currentValue;
+                if (root.sortBy === currentValue) return;
+                root.sortBy = currentValue;
                 grid.positionViewAtBeginning();
+            }
+            FontMetrics {
+                id: menuFont
+                font.family: "Segoe UI"
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+            delegate: ItemDelegate {
+                id: choice
+                required property int index
+                required property var model
+                readonly property bool current: sort.currentIndex === index
+                text: model[sort.textRole]
+                width: ListView.view?.width || 0
+                height: 30
+                leftPadding: 10; rightPadding: 31
+                highlighted: sort.highlightedIndex === index
+                hoverEnabled: true
+                Accessible.selected: current
+                contentItem: LabelText {
+                    text: choice.text
+                    font.pixelSize: 12
+                    font.weight: choice.current ? Font.Medium : Font.Normal
+                    color: choice.current || choice.highlighted ? root.accentInk : Theme.text
+                }
+                AppIcon {
+                    anchors.right: parent.right; anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 13; height: 13
+                    visible: choice.current
+                    name: "check"
+                    color: root.accentInk
+                }
+                background: Rectangle {
+                    radius: 4
+                    color: choice.highlighted || choice.hovered ? Theme.accentSoft : "transparent"
+                }
+            }
+            popup: Popup {
+                x: sort.width - width
+                y: sort.height + 4
+                readonly property real longest: Math.max(...sort.model.map(item => menuFont.advanceWidth(item.label)))
+                width: Math.min(240, collection.width - 40, Math.max(164, Math.ceil(longest) + 51))
+                padding: 5
+                contentItem: ListView {
+                    implicitHeight: contentHeight
+                    model: sort.delegateModel
+                    currentIndex: sort.highlightedIndex
+                    highlightMoveDuration: 0
+                    clip: true
+                }
+                background: Rectangle {
+                    radius: 8
+                    color: Theme.elevated
+                    border.color: Theme.border
+                }
             }
             leftPadding: 12; rightPadding: 30
             contentItem: LabelText { text: sort.displayText; font.pixelSize: 12 }
@@ -182,7 +274,7 @@ Item {
             cellWidth: width / columns
             cellHeight: cellWidth - gap + 52 + 24
             // A stats update replaces the arrays, not the controls being used.
-            model: root.store.sortedAlbums.length
+            model: root.orderedAlbums.length
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             bottomMargin: 26
@@ -190,7 +282,7 @@ Item {
             delegate: Item {
                 id: cell
                 required property int index
-                readonly property var sleeve: root.store.sortedAlbums[index]
+                readonly property var sleeve: root.orderedAlbums[index]
                 width: grid.cellWidth
                 height: grid.cellHeight
                 readonly property bool selected: root.selectedKey === cell.sleeve?.albumKey

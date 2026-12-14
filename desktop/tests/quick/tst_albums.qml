@@ -104,7 +104,6 @@ FolderCase {
                     { albumKey: "a", title: "Aire", albumArtists: ["Sol"], artists: ["Sol", "Luna"] },
                     { albumKey: "b", title: "Aire", albumArtists: [], artists: ["Mar"] }
                 ]
-                readonly property var sortedAlbums: albumSort === "title" ? albums : albums.slice().reverse()
                 readonly property var selectedAlbum: albums.find(a => a.albumKey === selectedAlbumKey) || null
                 readonly property var selectedAlbumTracks: albumTracks(selectedAlbumKey)
                 property var currentTrack: ({ albumKey: "a" })
@@ -127,6 +126,99 @@ FolderCase {
                 function shuffleTracksList(list) { command = "shuffle:" + list.map(t => t.id).join(",") }
             }
         }
+    }
+
+    function test_collection_order_is_local_and_stable() {
+        const page = createTemporaryObject(browser, win.contentItem, {windowWidth: 1001})
+        verify(page && waitForRendering(page))
+        const sort = findChild(page, "albumSort")
+        const grid = findChild(page, "albumGrid")
+        compare(sort.count, 4)
+        // A pre-existing preference outside this view must not seed or follow it.
+        page.store.albumSort = "added"
+        page.store.albums = [
+            { albumKey: "a", title: "Vol. 10", albumArtists: ["Ñandú"], artists: ["Anónimo"], year: 2022, dateAdded: 20 },
+            { albumKey: "b", title: "Vol. 2",  artists: ["Nube"], year: 2022, dateAdded: 30 },
+            { albumKey: "c", title: "Álamo", albumArtists: ["Centro 10"], year: 2023, dateAdded: 10 },
+            { albumKey: "d", title: "alamo", albumArtists: ["Centro 2"], year: 2023, dateAdded: 10 },
+            { albumKey: "e", title: "Nube", albumArtists: ["Órbita"], year: 2022 },
+            { albumKey: "f", title: "Ñandú", albumArtists: ["Álamo"], year: 0, dateAdded: 0 },
+            { albumKey: "g", title: "Órbita", albumArtists: ["alamo"] },
+            { albumKey: "h", title: "Vol. 02", albumArtists: [], artists: [], year: 2022, dateAdded: 40 },
+            { albumKey: "i", title: "N\u0303andú", albumArtists: ["Nube", "Acústica"], year: 2021, dateAdded: 20 }
+        ]
+        // v4 Intl.Collator({ numeric: true, sensitivity: "base" }); in Spanish
+        // ñ is a letter after n, not another form of n. All ties retain input order.
+        const spanish = Qt.locale().name.startsWith("es")
+        const expected = [
+            ["title", spanish ? "cdefigbha" : "cdfiegbha"],
+            ["artist", spanish ? "fghdcbiae" : "fghdcabie"],
+            ["year", "cdebhaifg"],
+            ["dateAdded", "hbaicdefg"]
+        ]
+        const keys = list => list.map(a => a.albumKey).join("")
+        tryCompare(grid, "count", 9)
+        sort.forceActiveFocus(Qt.TabFocusReason)
+        for (let i = 0; i < expected.length; ++i) {
+            if (i > 0) {
+                grid.positionViewAtEnd()
+                tryVerify(() => grid.contentY > 0)
+                keyClick(Qt.Key_Down)
+                tryVerify(() => grid.atYBeginning)
+            }
+            const [criterion, order] = expected[i]
+            tryCompare(sort, "currentValue", criterion)
+            compare(keys(page.orderedAlbums), order)
+            compare(keys(page.store.albums), "abcdefghi")
+            compare(page.store.albumSort, "added")
+            compare(page.store.selectedAlbumKey, "")
+            compare(page.selectedKey, order[0])
+            compare(page.store.command, "")
+        }
+        page.store.selectedAlbumKey = "i"
+        keyClick(Qt.Key_Up)
+        tryCompare(sort, "currentValue", "year")
+        compare(page.selectedKey, "i")
+        compare(page.by, "Nube, Acústica")
+        compare(page.store.command, "")
+    }
+
+    function test_sort_picker_click_keyboard_and_focus() {
+        const page = createTemporaryObject(browser, win.contentItem, {windowWidth: 1001})
+        verify(page && waitForRendering(page))
+        const sort = findChild(page, "albumSort")
+        const menu = sort.popup
+        const choice = i => menu.contentItem.itemAtIndex(i)
+        mouseClick(sort)
+        tryVerify(() => menu.visible && !!choice(3))
+        waitForPolish(win)
+        compare(menu.background.color, Theme.elevated)
+        fuzzyCompare(menu.x + menu.width, sort.width, 0.5)
+        verify(menu.x + sort.x >= 0)
+        verify(choice(0).current)
+        for (let i = 0; i < sort.count; ++i)
+            verify(!choice(i).contentItem.truncated)
+        mouseClick(choice(3))
+        tryCompare(menu, "visible", false)
+        tryCompare(sort, "activeFocus", true)
+        compare(sort.currentValue, "dateAdded")
+        verify(!sort.contentItem.truncated)
+
+        keyClick(Qt.Key_Space)
+        tryVerify(() => menu.visible && !!choice(3) && choice(3).current)
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Return)
+        tryCompare(menu, "visible", false)
+        compare(sort.currentValue, "year")
+        keyClick(Qt.Key_Space)
+        tryCompare(menu, "visible", true)
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Escape)
+        tryCompare(menu, "visible", false)
+        tryCompare(sort, "activeFocus", true)
+        compare(sort.currentValue, "year")
+        compare(page.store.albumSort, "title")
+        compare(page.store.command, "")
     }
 
     function test_panes_data() {
@@ -187,7 +279,9 @@ FolderCase {
         const sort = named("albumSort")
         sort.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Down)
-        tryCompare(page.store, "albumSort", "year")
+        tryCompare(sort, "currentValue", "artist")
+        compare(page.store.albumSort, "title")
+        compare(first.album.albumKey, "b")
         compare(page.selectedKey, "b")
         page.windowWidth = data.w === 960 ? 1400 : 960
         waitForPolish(win)
@@ -286,5 +380,22 @@ FolderCase {
         tryCompare(menu, "visible", false)
         compare(store.currentId, tracks[1].id)
         capture("album-detail")
+
+        // Space belongs to the focused selector, not the global transport.
+        const selector = itemNamed("albumSort")
+        const playback = store.playing
+        const outsideOrder = store.albumSort
+        selector.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        tryCompare(selector.popup, "visible", true)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        tryCompare(selector.popup, "visible", false)
+        compare(selector.currentValue, "artist")
+        compare(store.albumSort, outsideOrder)
+        compare(store.selectedAlbumKey, album.albumKey)
+        compare(store.currentId, tracks[1].id)
+        compare(store.playing, playback)
+        compare(store.queue.map(t => t.trackId).join(","), tracks.map(t => t.id).join(","))
     }
 }
