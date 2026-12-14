@@ -94,8 +94,7 @@ Item {
     function create() {
         const name = input.text.trim();
         if (!name) return;
-        store.createEmptyPlaylist(name);
-        input.clear();
+        if (store.createEmptyPlaylist(name) && input && input.text.trim() === name) input.clear();
     }
     function beginRename() {
         if (!custom) return;
@@ -111,8 +110,6 @@ Item {
         renameTarget = null;
         if (!save || !name || name === item.name || item.id !== currentKey) return;
         store.renamePlaylist(item, name);
-        if (store.selectedPlaylistPath === item.id && !own.some(p => p.id === item.id))
-            store.selectedPlaylistPath = "";
     }
     function togglePicker() {
         picking = !picking;
@@ -465,7 +462,7 @@ Item {
                     objectName: "playlistImport"
                     visible: !!root.external && root.songs.length > 0
                     text: qsTr("Importar")
-                    onClicked: root.store.createPlaylistWithTracks(root.external.name, root.songs)
+                    onClicked: root.store.createPlaylistWithTracks(root.external.name, root.songs, true)
                 }
                 Pill {
                     objectName: "playlistPlay"

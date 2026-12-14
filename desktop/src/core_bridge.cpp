@@ -804,23 +804,30 @@ bool CoreBridge::queueClear()
     return true;
 }
 
+// The returned path, not the entered title, identifies the saved playlist:
+// the backend sanitizes filenames and resolves collisions on disk.
+QVariantMap CoreBridge::applyPlaylistRecord(const QString &raw)
+{
+    QJsonValue data;
+    if (!applyEnvelope(raw, &data, nullptr, true))
+        return {};
+    applyLibraryPayload(data);
+    return data.toObject().value(QStringLiteral("playlist")).toObject().toVariantMap();
+}
+
 bool CoreBridge::createPlaylist(const QString &name, const QVariantList &trackIds)
 {
-    if (!m_ready) {
-        return false;
-    }
+    return !createPlaylistRecord(name, trackIds).isEmpty();
+}
+
+QVariantMap CoreBridge::createPlaylistRecord(const QString &name, const QVariantList &trackIds)
+{
+    if (!m_ready)
+        return {};
     const QByteArray nameUtf8 = name.toUtf8();
-    const QString ids = idsJson(trackIds);
-    const QByteArray idsUtf8 = ids.toUtf8();
-    const QString raw = rustString(
-        create_playlist_json(**m_core->core, rustStr(nameUtf8), rustStr(idsUtf8)));
-    QJsonValue data;
-    QString error;
-    if (!applyEnvelope(raw, &data, &error, true)) {
-        return false;
-    }
-    applyLibraryPayload(data);
-    return true;
+    const QByteArray idsUtf8 = idsJson(trackIds).toUtf8();
+    return applyPlaylistRecord(rustString(
+        create_playlist_json(**m_core->core, rustStr(nameUtf8), rustStr(idsUtf8))));
 }
 
 bool CoreBridge::addPlaylistTrack(const QString &playlistPath, qint64 trackId)
@@ -861,20 +868,17 @@ bool CoreBridge::setPlaylistTracks(const QString &playlistPath, const QVariantLi
 
 bool CoreBridge::renamePlaylist(const QString &playlistPath, const QString &name)
 {
-    if (!m_ready) {
-        return false;
-    }
+    return !renamePlaylistRecord(playlistPath, name).isEmpty();
+}
+
+QVariantMap CoreBridge::renamePlaylistRecord(const QString &playlistPath, const QString &name)
+{
+    if (!m_ready)
+        return {};
     const QByteArray pathUtf8 = playlistPath.toUtf8();
     const QByteArray nameUtf8 = name.toUtf8();
-    const QString raw = rustString(
-        rename_playlist_json(**m_core->core, rustStr(pathUtf8), rustStr(nameUtf8)));
-    QJsonValue data;
-    QString error;
-    if (!applyEnvelope(raw, &data, &error, true)) {
-        return false;
-    }
-    applyLibraryPayload(data);
-    return true;
+    return applyPlaylistRecord(rustString(
+        rename_playlist_json(**m_core->core, rustStr(pathUtf8), rustStr(nameUtf8))));
 }
 
 bool CoreBridge::deletePlaylist(const QString &playlistPath)

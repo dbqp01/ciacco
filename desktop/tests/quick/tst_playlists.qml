@@ -68,7 +68,7 @@ FolderCase {
                     action = "copy:" + name
                     played = list.map(t => t.id)
                 }
-                function createEmptyPlaylist(name) { action = "new:" + name }
+                function createEmptyPlaylist(name) { action = "new:" + name; return true }
                 function renamePlaylist(item, name) { action = "rename:" + item.id + ":" + name }
                 function deletePlaylist(item) { action = "delete:" + item.id }
             }
@@ -312,5 +312,104 @@ FolderCase {
         tryVerify(() => itemNamed("playlistsView") !== null)
         compare(ids(itemNamed("playlistsView").songs), expected.join(","))
         capture("playlists-custom")
+        checkRecordAndImport(expected)
+    }
+
+    function checkRecordAndImport(expected) {
+        const store = win.store
+        const page = itemNamed("playlistsView")
+        const create = itemNamed("playlistCreateName")
+        const enter = field => {
+            field.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+        }
+        const selected = name => {
+            const saved = store.customPlaylists.find(p => p.name === name)
+            verify(!!saved, name)
+            compare(store.selectedPlaylistPath, saved.id)
+            compare(store.selectedPlaylistName, saved.name)
+            compare(page.currentKey, saved.id)
+            compare(itemNamed("playlistHeading").text, saved.name)
+            return saved
+        }
+        mouseClick(itemNamed("playlistRename"))
+        let field = itemNamed("playlistRenameInput")
+        field.text = "Viaje #7"
+        enter(field)
+        const source = selected("Viaje #7")
+        compare(ids(core.playlistEntries(source.id)), expected.join(","))
+
+        create.text = " Ruta: norte... "
+        enter(create)
+        const first = selected("Ruta- norte")
+        create.text = "Ruta: norte"
+        mouseClick(itemNamed("playlistCreate"))
+        const collision = selected("Ruta- norte (2)")
+        verify(first.id !== collision.id)
+        mouseClick(itemNamed("playlistRename"))
+        field = itemNamed("playlistRenameInput")
+        field.text = "Viaje #7"
+        enter(field)
+        const renamed = selected("Viaje #7 (2)")
+        verify(!store.customPlaylists.some(p => p.id === collision.id))
+        create.text = "..."
+        enter(create)
+        compare(create.text, "...") // invalid name: no phantom list or lost draft
+        compare(store.selectedPlaylistPath, renamed.id)
+        compare(store.customPlaylists.length, 3)
+        create.clear()
+        core.refreshAll()
+        selected("Viaje #7 (2)")
+
+        verify(fixture.createExternalPlaylistFixture())
+        const bytes = fixture.externalPlaylistHex()
+        verify(bytes.startsWith("efbbbf"))
+        core.refreshAll()
+        tryVerify(() => page.disk.length === 1)
+        const index = page.entries.findIndex(e => e.external)
+        verify(index > 0)
+        const picker = itemNamed("playlistIndex")
+        picker.positionViewAtIndex(index, ListView.Contain)
+        tryVerify(() => itemNamed("playlistEntry-" + index) !== null)
+        mouseClick(itemNamed("playlistEntry-" + index))
+        compare(page.currentKey, store.playlists[0].path)
+        compare(page.entries[index].count, 5)
+        const third = store.tracks.find(t => t.fileName === "Mar.wav").id
+        const ordered = [expected[0], expected[1], expected[0], third]
+        compare(ids(page.songs), ordered.join(","))
+        compare(itemNamed("playlistSummary").text, "4 CANCIONES, RUTAS")
+        mouseClick(itemNamed("playlistPlay"))
+        compare(store.queue.map(t => t.trackId).join(","), ordered.join(","))
+        mouseMove(win.contentItem, 3, 3)
+        capture("playlists-external")
+        mouseClick(itemNamed("playlistImport"))
+        const imported = selected("Viaje #7 (3)")
+        const unique = [expected[0], expected[1], third]
+        compare(ids(page.songs), unique.join(","))
+        compare(ids(core.playlistEntries(imported.id)), unique.join(","))
+        core.refreshAll()
+        selected("Viaje #7 (3)")
+        compare(ids(core.playlistEntries(source.id)), expected.join(","))
+        compare(ids(core.playlistEntries(store.playlists[0].path)), ordered.join(","))
+        compare(fixture.externalPlaylistHex(), bytes)
+        capture("playlists-imported")
+
+        // Publishing the library can reenter QML before the write returns.
+        // A later choice of list or page always wins over auto-selection.
+        const chooseOther = () => store.openPlaylist(source)
+        core.libraryChanged.connect(chooseOther)
+        try { verify(store.createEmptyPlaylist("Cambio de selección")) }
+        finally { core.libraryChanged.disconnect(chooseOther) }
+        selected("Viaje #7")
+        const goHome = () => store.go("home")
+        core.libraryChanged.connect(goHome)
+        try { verify(store.createEmptyPlaylist("Cambio de pantalla")) }
+        finally { core.libraryChanged.disconnect(goHome) }
+        compare(store.section, "home")
+        compare(store.selectedPlaylistPath, source.id)
+        verify(store.createPlaylistWithTracks("Desde otra vista", [store.tracks[0]]))
+        compare(store.section, "home")
+        compare(store.selectedPlaylistPath, source.id)
+        compare(fixture.externalPlaylistHex(), bytes)
     }
 }

@@ -677,10 +677,14 @@ Item {
         searchOpen = false;
     }
 
-    function openPlaylist(item) {
+    function selectPlaylist(item) {
         selectedPlaylistPath = item.id !== undefined ? item.id : item.path;
         selectedPlaylistName = item.name;
         playlistTracks = core.playlistEntries(selectedPlaylistPath);
+    }
+
+    function openPlaylist(item) {
+        selectPlaylist(item);
         libraryTab = "playlists";
         section = "library";
         nowPlayingOpen = false;
@@ -1059,17 +1063,28 @@ Item {
         }
     }
 
-    function createPlaylistWithTracks(name, list) {
-        const ids = (list || []).map(function (track) { return track.id; });
-        if (core.createPlaylist(name, ids)) {
-            showToast("Lista creada: " + name);
-        }
+    // null means "do not follow"; "" is a valid selection (implicit first
+    // list). Publishing the new library may synchronously notify navigation.
+    function playlistOrigin() {
+        return section === "library" && libraryTab === "playlists" && !searchOpen
+            && !nowPlayingOpen && !studioOpen && !onboardingOpen && !queueOpen && !eqOpen
+            ? selectedPlaylistPath : null;
+    }
+
+    function createPlaylistWithTracks(name, list, follow) {
+        const origin = follow === true ? playlistOrigin() : null;
+        const ids = (list || []).map(t => t.id);
+        const saved = core.createPlaylistRecord(name, ids);
+        if (!saved?.id) return false;
+        if (origin !== null && origin === playlistOrigin()) selectPlaylist(saved);
+        showToast(follow && ids.length
+            ? qsTr("Importada «%1» (%2 canciones)").arg(saved.name).arg(saved.trackPaths.length)
+            : qsTr("Lista creada: %1").arg(saved.name));
+        return true;
     }
 
     function createEmptyPlaylist(name) {
-        if (core.createPlaylist(name, [])) {
-            showToast("Lista creada: " + name);
-        }
+        return createPlaylistWithTracks(name, [], true);
     }
 
     function addToPlaylist(playlistPath, track) {
@@ -1085,9 +1100,14 @@ Item {
     }
 
     function renamePlaylist(item, name) {
-        if (item && name.trim().length > 0) {
-            core.renamePlaylist(item.id, name.trim());
-        }
+        if (!item || !name.trim()) return false;
+        const origin = playlistOrigin();
+        const selectedId = origin || customPlaylists[0]?.id;
+        const saved = core.renamePlaylistRecord(item.id, name.trim());
+        if (!saved?.id) return false;
+        if (origin !== null && origin === playlistOrigin() && selectedId === item.id)
+            selectPlaylist(saved);
+        return true;
     }
 
     function deletePlaylist(item) {

@@ -33,6 +33,36 @@ public:
     Q_INVOKABLE QUrl createHighlightsFixture() const { return createAlbumFixture(false); }
     Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
 
+    // Read-only source, outside the app-managed subfolder. These hooks are
+    // confined to this engine's temporary files and accept no paths from QML.
+    Q_INVOKABLE bool createExternalPlaylistFixture() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return false;
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        if (!root.mkpath(QStringLiteral("Playlists/Rutas")))
+            return false;
+        QFile file(root.filePath(QStringLiteral("Playlists/Rutas/Viaje #7.m3u8")));
+        const QByteArray content =
+            "\xef\xbb\xbf#EXTM3U\r\n"
+            "#EXTINF:4,Sur\r\n../../Estudio #2 100% +/A solas/Sur.wav\r\n"
+            "../../ESTUDIO #2 100% +/LUZ.wav\r\n"
+            "../../Estudio #2 100% +/Ausente.wav\r\n"
+            "../../Estudio #2 100% +/A solas/Sur.wav\r\n"
+            "../../Estudio #2 100% +/A solas 2/Mar.wav\r\n";
+        return file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+            && file.write(content) == content.size() && file.flush();
+    }
+
+    Q_INVOKABLE QString externalPlaylistHex() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        QFile file(root.filePath(QStringLiteral("Playlists/Rutas/Viaje #7.m3u8")));
+        return file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.readAll().toHex()) : QString();
+    }
+
     // A watched root with a loose file, grandchildren and similar prefixes.
     // Nothing is written next to the source WAV used by the picker journeys.
     Q_INVOKABLE QUrl createFolderTreeFixture() const

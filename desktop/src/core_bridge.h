@@ -90,9 +90,11 @@ public:
     Q_INVOKABLE bool queueClear();
 
     Q_INVOKABLE bool createPlaylist(const QString &name, const QVariantList &trackIds);
+    Q_INVOKABLE QVariantMap createPlaylistRecord(const QString &name, const QVariantList &trackIds);
     Q_INVOKABLE bool addPlaylistTrack(const QString &playlistPath, qint64 trackId);
     Q_INVOKABLE bool setPlaylistTracks(const QString &playlistPath, const QVariantList &trackIds);
     Q_INVOKABLE bool renamePlaylist(const QString &playlistPath, const QString &name);
+    Q_INVOKABLE QVariantMap renamePlaylistRecord(const QString &playlistPath, const QString &name);
     Q_INVOKABLE bool deletePlaylist(const QString &playlistPath);
     Q_INVOKABLE QVariantList playlistEntries(const QString &playlistPath);
 
@@ -197,6 +199,7 @@ private:
     void applyPlayerSnapshot(const QVariantMap &snapshot);
     void applyQueuePayload(const QJsonValue &data);
     void applyLibraryPayload(const QJsonValue &data);
+    QVariantMap applyPlaylistRecord(const QString &raw);
     void applySettingsPayload(const QJsonValue &data);
     void updateTrackInLibrary(const QVariantMap &track);
     bool applyEnvelope(const QString &raw, QJsonValue *data, QString *error, bool reportError);
