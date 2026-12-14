@@ -1,0 +1,12 @@
+Ciacco Desktop uses unmodified, dynamically linked Qt 6.12.1 libraries.
+Copyright The Qt Company Ltd. and other contributors.
+
+Qt is distributed under GNU LGPL version 3. The license and the incorporated
+GNU GPL version 3 are included in this directory. You may replace the Qt
+libraries with compatible modified builds and reverse engineer this application
+for debugging those modifications. Close Ciacco before replacing the DLLs in
+the installation directory. No warranty is provided for Qt.
+
+Corresponding Qt source code (including build instructions):
+https://download.qt.io/archive/qt/6.12/6.12.1/single/
+https://doc.qt.io/qt-6/windows-building.html

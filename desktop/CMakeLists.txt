@@ -4,19 +4,75 @@ project(CiaccoDesktop VERSION 5.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS Quick QuickControls2 QuickEffects)
+find_package(Qt6 6.12 REQUIRED COMPONENTS
+    Quick
+    QuickControls2
+    QuickEffects
+    Widgets
+    Network
+    Svg
+)
 
 qt_standard_project_setup(REQUIRES 6.12)
 
 qt_add_executable(ciacco_desktop
     src/main.cpp
+    src/core_bridge.h
+    src/core_bridge.cpp
+    src/shell_controller.h
+    src/shell_controller.cpp
 )
+
+set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 qt_add_qml_module(ciacco_desktop
     URI Ciacco.Desktop
     VERSION 5.0
     QML_FILES
         qml/Main.qml
+        qml/Theme.qml
+        qml/Store.qml
+        qml/Sidebar.qml
+        qml/PlaybackBar.qml
+        qml/QueuePanel.qml
+        qml/components/AppIcon.qml
+        qml/components/BrandMark.qml
+        qml/components/PlayGlyph.qml
+        qml/components/IconButton.qml
+        qml/components/NavItem.qml
+        qml/components/SeekBar.qml
+        qml/components/AlbumCard.qml
+        qml/components/TrackRow.qml
+        qml/components/ToggleSwitch.qml
+        qml/components/SettingRow.qml
+        qml/components/SectionLabel.qml
+        qml/components/EmptyState.qml
+        qml/components/Toast.qml
+        qml/components/CoverArt.qml
+        qml/components/GlassSurface.qml
+        qml/components/ActionButton.qml
+        qml/components/EqBandSlider.qml
+        qml/components/ValueSlider.qml
+        qml/components/JobProgress.qml
+        qml/effects/EffectCanvas.qml
+        qml/views/HomeView.qml
+        qml/views/LibraryView.qml
+        qml/views/ArtistsView.qml
+        qml/views/GenresView.qml
+        qml/views/LyricsAiView.qml
+        qml/views/SettingsView.qml
+        qml/views/SearchView.qml
+        qml/views/NowPlayingView.qml
+        qml/views/EqualizerView.qml
+        qml/views/LyricsStudio.qml
+        qml/views/OnboardingView.qml
+        qml/windows/FloatingPlayer.qml
+)
+
+qt_add_resources(ciacco_desktop "app_assets"
+    PREFIX "/"
+    FILES
+        assets/ciacco-mark.png
 )
 
 set(CIACCO_RUST_PROFILE "debug" CACHE STRING "Rust target profile directory (debug or release)")
@@ -36,13 +92,47 @@ target_link_libraries(ciacco_desktop PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::QuickEffects
+    Qt6::Widgets
+    Qt6::Network
+    Qt6::Svg
     "${CIACCO_DESKTOP_FFI_LIB}"
 )
 
 if(WIN32)
-    target_link_libraries(ciacco_desktop PRIVATE ws2_32 advapi32 userenv bcrypt ntdll)
+    target_link_libraries(ciacco_desktop PRIVATE
+        ws2_32 advapi32 userenv bcrypt ntdll crypt32 secur32 iphlpapi
+        ole32 oleaut32 shell32 gdi32 comdlg32 propsys dwmapi
+    )
 endif()
 
 set_target_properties(ciacco_desktop PROPERTIES
     WIN32_EXECUTABLE TRUE
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    set(smoke_profile "${CMAKE_CURRENT_BINARY_DIR}/smoke-profile")
+    foreach(asset IN ITEMS manifest.json index.js)
+        configure_file("../plugins/internet-radio/${asset}"
+                       "${smoke_profile}/plugins/internet-radio/${asset}" COPYONLY)
+    endforeach()
+    add_test(NAME desktop_smoke
+        COMMAND ciacco_desktop --smoke --smoke-radio --no-audio --no-agent-api --no-sync
+                --app-data "${smoke_profile}" --playlists "${smoke_profile}/Playlists"
+    )
+    set_tests_properties(desktop_smoke PROPERTIES
+        ENVIRONMENT "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 180
+    )
+endif()
+
+install(TARGETS ciacco_desktop
+    BUNDLE DESTINATION .
+    RUNTIME DESTINATION .
+)
+qt_generate_deploy_qml_app_script(
+    TARGET ciacco_desktop
+    OUTPUT_SCRIPT deploy_script
+    NO_UNSUPPORTED_PLATFORM_ERROR
+)
+install(SCRIPT ${deploy_script})

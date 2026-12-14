@@ -1,0 +1,274 @@
+import QtQuick
+import QtQuick.Controls
+import Ciacco.Desktop
+
+Item {
+    id: root
+
+    required property var store
+    property Item backdropSource: null
+
+    width: 372
+
+    GlassSurface {
+        anchors.fill: parent
+        backdropSource: root.backdropSource
+        backdropX: root.x
+        backdropY: root.y
+        tint: Theme.glassDrawer
+        borderColor: Theme.glassBorderStrong
+        leftBorder: true
+        leftHighlight: true
+        topHighlight: true
+    }
+
+    Item {
+        id: header
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 56
+
+        Text {
+            x: 17
+            y: 15
+            text: qsTr("A continuación")
+            color: Theme.text
+            font.family: Theme.display
+            font.pixelSize: 20
+            font.weight: 600
+        }
+
+        Row {
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+
+            IconButton {
+                icon: "trash"
+                tooltip: qsTr("Vaciar la cola")
+                buttonSize: 28
+                iconSize: 14
+                enabled: root.store.queue.length > 0
+                onClicked: root.store.queueClear()
+            }
+
+            IconButton {
+                icon: "close"
+                tooltip: qsTr("Cerrar la cola")
+                buttonSize: 28
+                iconSize: 13
+                onClicked: root.store.queueOpen = false
+            }
+        }
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 1
+            color: Theme.border
+        }
+    }
+
+    ListView {
+        id: queueList
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: header.bottom
+        anchors.bottom: parent.bottom
+        clip: true
+        model: root.store.queue
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: queueList.contentHeight > queueList.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+
+        delegate: Rectangle {
+            id: queueRow
+            required property var modelData
+            required property int index
+            readonly property bool current: root.store.currentQueueIndex === index
+            width: ListView.view.width
+            height: 58
+            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            color: queuePointer.containsMouse ? Theme.hover : (current ? Theme.accentSoft : "transparent")
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 3
+                scale: queueRow.current ? 1 : 0
+                Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
+                color: Theme.accent
+            }
+
+            MouseArea {
+                id: queuePointer
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.store.playQueueIndex(queueRow.index)
+            }
+
+            Item {
+                x: 10
+                width: 18
+                height: 18
+                anchors.verticalCenter: parent.verticalCenter
+
+                Text {
+                    anchors.centerIn: parent
+                    visible: !queuePointer.containsMouse && !queueRow.current
+                    text: queueRow.index + 1
+                    color: Theme.muted
+                    font.family: Theme.mono
+                    font.pixelSize: 10
+                }
+
+                AppIcon {
+                    anchors.centerIn: parent
+                    visible: queuePointer.containsMouse && !queueRow.current
+                    width: 11
+                    height: 11
+                    name: "play"
+                    filled: true
+                    color: Theme.text
+                }
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 2
+                    visible: queueRow.current
+
+                    Repeater {
+                        model: 3
+                        Rectangle {
+                            width: 2
+                            height: 3 + 9 * (root.store.playing
+                                             ? (index === 0 ? root.store.meters.low
+                                                : index === 1 ? root.store.meters.mid : root.store.meters.high)
+                                             : 0.08)
+                            anchors.bottom: parent.bottom
+                            color: Theme.accent
+                        }
+                    }
+                }
+            }
+
+            CoverArt {
+                x: 34
+                width: 34
+                height: 34
+                radius: 4
+                anchors.verticalCenter: parent.verticalCenter
+                title: queueRow.modelData.album
+                source: queueRow.modelData.artworkId ? root.store.fileUrl(queueRow.modelData.artworkId) : ""
+            }
+
+            Column {
+                x: 78
+                width: parent.width - (queueRow.width > 340 ? 168 : 104)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 1
+
+                Text {
+                    width: parent.width
+                    text: queueRow.modelData.title
+                    color: queueRow.current ? Theme.accent : Theme.text
+                    font.family: Theme.font
+                    font.pixelSize: 13
+                    font.weight: 600
+                    elide: Text.ElideRight
+                }
+
+                Text {
+                    width: parent.width
+                    text: queueRow.modelData.artist
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
+            }
+
+            Text {
+                anchors.right: queueActions.left
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.store.formatTime(queueRow.modelData.durationMs)
+                color: Theme.muted
+                font.family: Theme.mono
+                font.pixelSize: 10
+            }
+
+            Row {
+                id: queueActions
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 0
+                opacity: queuePointer.containsMouse ? 1 : 0.4
+
+                IconButton {
+                    icon: "chevron-down"
+                    tooltip: qsTr("Subir en la cola")
+                    buttonSize: 22
+                    iconSize: 10
+                    rotation: 180
+                    enabled: queueRow.index > 0
+                    onClicked: root.store.queueMove(queueRow.index, queueRow.index - 1)
+                }
+
+                IconButton {
+                    icon: "chevron-down"
+                    tooltip: qsTr("Bajar en la cola")
+                    buttonSize: 22
+                    iconSize: 10
+                    enabled: queueRow.index < root.store.queue.length - 1
+                    onClicked: root.store.queueMove(queueRow.index, queueRow.index + 1)
+                }
+
+                IconButton {
+                    icon: "close"
+                    tooltip: qsTr("Quitar de la cola")
+                    buttonSize: 22
+                    iconSize: 9
+                    onClicked: root.store.queueRemove(queueRow.index)
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: Theme.border
+            }
+        }
+
+        footer: Item { width: 1; height: 18 }
+    }
+
+    EmptyState {
+        visible: root.store.queue.length === 0
+        width: parent.width - 40
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.verticalCenter: parent.verticalCenter
+        icon: "queue"
+        title: qsTr("La cola está vacía")
+        body: qsTr("Añade canciones desde el menú de cualquier pista.")
+        actionText: qsTr("Ver biblioteca")
+        onAction: {
+            root.store.queueOpen = false;
+            root.store.go("library");
+        }
+    }
+
+    Keys.onPressed: function (event) {
+        if (event.key === Qt.Key_Escape) {
+            root.store.queueOpen = false;
+            event.accepted = true;
+        }
+    }
+}

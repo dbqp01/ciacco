@@ -1,0 +1,224 @@
+#pragma once
+
+#include <QHash>
+#include <QJsonValue>
+#include <QObject>
+#include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include <memory>
+
+class CoreHolder;
+
+/// Qt facade over `ciacco-core` (via `desktop-ffi`). All state is real core state;
+/// QML never invents library, playback or settings data.
+class CoreBridge final : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QVariantMap player READ player NOTIFY playerChanged)
+    Q_PROPERTY(QVariantList queue READ queue NOTIFY queueChanged)
+    Q_PROPERTY(QVariantMap progress READ progress NOTIFY progressChanged)
+    Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
+    Q_PROPERTY(QVariantMap library READ library NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList jobs READ jobs NOTIFY jobsChanged)
+    Q_PROPERTY(QVariantMap syncInfo READ syncInfo NOTIFY syncInfoChanged)
+    Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged)
+    Q_PROPERTY(QVariantList marketplacePlugins READ marketplacePlugins NOTIFY marketplacePluginsChanged)
+    Q_PROPERTY(QString bootError READ bootError CONSTANT)
+    Q_PROPERTY(QString coreVersion READ coreVersion CONSTANT)
+    Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
+    Q_PROPERTY(bool systemDark READ systemDark NOTIFY systemDarkChanged)
+    Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
+    Q_PROPERTY(bool smokeMode READ smokeMode CONSTANT)
+
+public:
+    CoreBridge(const QString &appData,
+               const QString &playlists,
+               bool enableAudio,
+               bool enableAgentApi,
+               bool enableSync,
+               bool smokeMode,
+               QObject *parent = nullptr);
+    ~CoreBridge() override;
+
+    QVariantMap player() const { return m_player; }
+    QVariantList queue() const { return m_queue; }
+    QVariantMap progress() const { return m_progress; }
+    QVariantMap settings() const { return m_settings; }
+    QVariantMap library() const { return m_library; }
+    QVariantList jobs() const { return m_jobs; }
+    QVariantMap syncInfo() const { return m_syncInfo; }
+    QVariantList plugins() const { return m_plugins; }
+    QVariantList marketplacePlugins() const { return m_marketplacePlugins; }
+    QString bootError() const { return m_bootError; }
+    QString coreVersion() const { return m_coreVersion; }
+    QString appVersion() const { return m_appVersion; }
+    QString qtVersion() const;
+    bool systemDark() const { return m_systemDark; }
+    bool ready() const { return m_ready; }
+    bool smokeMode() const { return m_smokeMode; }
+
+    Q_INVOKABLE bool command(const QVariantMap &command);
+    Q_INVOKABLE bool patchSettings(const QVariantMap &patch);
+    Q_INVOKABLE bool replaceSettings(const QVariantMap &settings);
+    Q_INVOKABLE void refreshAll();
+
+    Q_INVOKABLE bool addFolder(const QString &path);
+    Q_INVOKABLE bool removeFolder(qint64 folderId);
+    Q_INVOKABLE bool scanLibrary(bool full);
+    Q_INVOKABLE bool analyzeLibrary(bool force);
+    Q_INVOKABLE bool installMoodModel();
+    Q_INVOKABLE bool cancelJob(const QString &jobId);
+
+    Q_INVOKABLE bool setRating(qint64 trackId, int rating);
+    Q_INVOKABLE bool setLove(qint64 trackId, bool loved);
+    Q_INVOKABLE QVariantMap trackEqOverride(qint64 trackId);
+    Q_INVOKABLE bool saveTrackEqOverride(qint64 trackId, const QVariantMap &eq);
+    Q_INVOKABLE bool deleteTrackEqOverride(qint64 trackId);
+    Q_INVOKABLE bool playTracks(const QVariantList &trackIds, int startIndex);
+    Q_INVOKABLE bool enqueueTracks(const QVariantList &trackIds);
+    Q_INVOKABLE bool playPath(const QString &path);
+    Q_INVOKABLE bool openPaths(const QStringList &paths);
+    Q_INVOKABLE bool queueRemove(int index);
+    Q_INVOKABLE bool queueMove(int from, int to);
+    Q_INVOKABLE bool queueClear();
+
+    Q_INVOKABLE bool createPlaylist(const QString &name, const QVariantList &trackIds);
+    Q_INVOKABLE bool setPlaylistTracks(const QString &playlistPath, const QVariantList &trackIds);
+    Q_INVOKABLE bool renamePlaylist(const QString &playlistPath, const QString &name);
+    Q_INVOKABLE bool deletePlaylist(const QString &playlistPath);
+    Q_INVOKABLE QVariantList playlistEntries(const QString &playlistPath);
+
+    Q_INVOKABLE int requestLyrics(qint64 trackId, bool force);
+    Q_INVOKABLE int requestAlignment(qint64 trackId);
+    Q_INVOKABLE bool saveLyrics(qint64 trackId, const QString &lrc, bool saveSidecar);
+    Q_INVOKABLE int requestArtistInfo(const QString &artist, int refreshDays);
+    Q_INVOKABLE int searchAutoEq(const QString &query);
+    Q_INVOKABLE int loadAutoEqProfile(const QString &modelPath);
+    Q_INVOKABLE QVariantMap coverPalette(const QString &artworkPath);
+    Q_INVOKABLE QVariantList similarTracks(qint64 trackId, int limit);
+
+    Q_INVOKABLE bool startSync();
+    Q_INVOKABLE bool stopSync();
+    Q_INVOKABLE void refreshSyncStatus();
+    Q_INVOKABLE QString renderSyncQr(bool wan);
+    Q_INVOKABLE void checkForUpdates();
+    Q_INVOKABLE void updateDiscord(bool playing, qint64 positionMs);
+    Q_INVOKABLE void initMediaControls(quint64 hwnd);
+    Q_INVOKABLE QStringList outputDevices();
+    Q_INVOKABLE bool copyToClipboard(const QString &text);
+
+    Q_INVOKABLE void refreshPlugins();
+    Q_INVOKABLE int fetchMarketplace();
+    Q_INVOKABLE int installPlugin(const QString &url, const QString &sha256);
+    Q_INVOKABLE bool uninstallPlugin(const QString &pluginId);
+    Q_INVOKABLE bool setPluginConfig(const QString &pluginId, bool enabled, const QVariantMap &config);
+    Q_INVOKABLE int searchPlugin(const QString &pluginId, const QString &query, const QString &kind, int page);
+    Q_INVOKABLE bool playPluginTrack(const QString &pluginId,
+                                     const QString &remoteId,
+                                     const QString &title,
+                                     const QString &artist,
+                                     const QString &album,
+                                     qint64 durationMs,
+                                     const QString &artworkUrl);
+    Q_INVOKABLE int downloadPluginTrack(const QString &pluginId,
+                                        const QString &remoteId,
+                                        const QString &title,
+                                        const QString &artist,
+                                        const QString &album,
+                                        qint64 durationMs,
+                                        const QString &artworkUrl);
+    Q_INVOKABLE int importPluginPlaylist(const QString &pluginId, const QString &remoteId);
+    Q_INVOKABLE int importPluginLikes(const QString &pluginId);
+
+signals:
+    void readyChanged();
+    void systemDarkChanged();
+    void playerChanged();
+    void queueChanged();
+    void progressChanged();
+    void settingsChanged();
+    void libraryChanged();
+    void jobsChanged();
+    void syncInfoChanged();
+    void errorOccurred(const QString &message);
+    void lyricsReady(qint64 trackId, const QVariantMap &lyrics);
+    void lyricsFailed(qint64 trackId, const QString &error);
+    void lyricsSaved(qint64 trackId, const QString &savedPath);
+    void artistInfoReady(const QString &artist, const QVariantMap &info);
+    void artistInfoFailed(const QString &artist, const QString &error);
+    void autoEqSearchReady(const QVariantList &models);
+    void autoEqSearchFailed(const QString &error);
+    void autoEqProfileReady(const QVariantMap &profile);
+    void autoEqProfileFailed(const QString &error);
+    void coverPaletteReady(const QString &artworkPath, const QVariantMap &palette);
+    void moodInstallFinished(const QString &analysisJobId, const QString &error);
+    void updateReady(const QVariantMap &info);
+    void updateFailed(const QString &error);
+    void mediaControlAction(const QString &action);
+    void openPathsRequested(const QStringList &paths);
+    void pluginsChanged();
+    void marketplacePluginsChanged();
+    void marketplaceFailed(const QString &error);
+    void pluginInstalled(const QVariantMap &info);
+    void pluginInstallFailed(const QString &error);
+    void pluginSearchReady(const QString &pluginId, const QVariantMap &result);
+    void pluginSearchFailed(const QString &pluginId, const QString &error);
+    void pluginDownloadFinished(const QVariantMap &result);
+    void pluginDownloadFailed(const QString &error);
+    void pluginImportFinished(const QString &kind, const QVariantMap &summary);
+    void pluginImportFailed(const QString &kind, const QString &error);
+
+private:
+    struct PendingRequest {
+        QString kind;
+        qint64 trackId = -1;
+        QString subject;
+    };
+
+    void boot();
+    void pollFast();
+    void refreshPlayer();
+    void refreshProgress();
+    void refreshQueue();
+    void refreshSettings();
+    void refreshLibrary();
+    void refreshJobs();
+    void refreshSync();
+    void handleEvent(const QVariantMap &event);
+    void handleResponse(qint64 requestId, const QString &kind, const QJsonValue &data, const QString &error);
+    void applyPlayerSnapshot(const QVariantMap &snapshot);
+    void applyQueuePayload(const QJsonValue &data);
+    void applyLibraryPayload(const QJsonValue &data);
+    void applySettingsPayload(const QJsonValue &data);
+    void updateTrackInLibrary(const QVariantMap &track);
+    bool applyEnvelope(const QString &raw, QJsonValue *data, QString *error, bool reportError);
+    int trackAsyncRequest(const QString &raw, const QString &kind, const QString &subject = QString());
+
+    std::unique_ptr<CoreHolder> m_core;
+    QTimer m_pollTimer;
+    QString m_appData;
+    QString m_playlists;
+    bool m_enableAudio = true;
+    bool m_enableAgentApi = true;
+    bool m_enableSync = true;
+    bool m_smokeMode = false;
+    bool m_ready = false;
+    bool m_systemDark = false;
+    QString m_bootError;
+    QString m_coreVersion;
+    QString m_appVersion;
+    QVariantMap m_player;
+    QVariantList m_queue;
+    QVariantMap m_progress;
+    QVariantMap m_settings;
+    QVariantMap m_library;
+    QVariantList m_jobs;
+    QVariantMap m_syncInfo;
+    QVariantList m_plugins;
+    QVariantList m_marketplacePlugins;
+    QHash<qint64, PendingRequest> m_pending;
+    int m_tick = 0;
+};

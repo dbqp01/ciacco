@@ -1,0 +1,531 @@
+import QtQuick
+import QtQuick.Controls
+import Ciacco.Desktop
+
+Item {
+    id: root
+
+    property var store
+    property var track
+    property int index: 0
+    property bool showAlbum: true
+
+    readonly property bool current: store && track && store.player.trackId === track.id
+    readonly property bool playing: current && store && store.playing
+    readonly property bool loved: track && track.love > 0
+    readonly property int ratingStars: track ? Math.round(track.rating / 2) : 0
+
+    height: 60
+    activeFocusOnTab: true
+    Accessible.role: Accessible.ListItem
+    Accessible.name: track ? (track.title + " — " + (track.artists || []).join(", ")) : ""
+    Accessible.onPressAction: play()
+
+    function play() {
+        if (store && track) {
+            store.playTrack(track);
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        radius: Theme.radiusSm
+        border.color: root.activeFocus ? Theme.accent : "transparent"
+        color: rowPointer.containsMouse ? Theme.hover : (root.current ? Theme.accentSoft : "transparent")
+
+        Behavior on color {
+            ColorAnimation { duration: Theme.durFast }
+        }
+    }
+
+    MouseArea {
+        id: rowPointer
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: {
+            root.forceActiveFocus();
+            root.play();
+        }
+    }
+
+    Item {
+        id: marker
+        anchors.left: parent.left
+        anchors.leftMargin: 10
+        anchors.verticalCenter: parent.verticalCenter
+        width: 22
+        height: 18
+
+        Text {
+            anchors.centerIn: parent
+            text: root.index + 1
+            visible: !rowPointer.containsMouse && !root.current
+            color: Theme.muted
+            font.family: Theme.mono
+            font.pixelSize: 11
+        }
+
+        AppIcon {
+            anchors.centerIn: parent
+            width: 13
+            height: 13
+            name: "play"
+            filled: true
+            color: Theme.text
+            visible: rowPointer.containsMouse && !root.current
+        }
+
+        Row {
+            anchors.centerIn: parent
+            spacing: 2
+            visible: root.current
+            height: 14
+
+            Repeater {
+                model: 4
+                Rectangle {
+                    width: 2
+                    height: 3 + 10 * (root.store
+                                      ? (index === 0 ? root.store.meters.low
+                                         : index === 1 ? root.store.meters.mid
+                                         : index === 2 ? root.store.meters.high
+                                         : root.store.meters.level)
+                                      : 0.2)
+                    radius: 1
+                    anchors.bottom: parent.bottom
+                    color: root.playing ? Theme.accent : Theme.faint
+                }
+            }
+        }
+    }
+
+    CoverArt {
+        id: cover
+        anchors.left: marker.right
+        anchors.leftMargin: 8
+        anchors.verticalCenter: parent.verticalCenter
+        width: 42
+        height: 42
+        radius: 6
+        masked: true
+        title: root.track ? root.track.albumTitle : ""
+        source: (root.store && root.track && root.track.artworkId) ? root.store.fileUrl(root.track.artworkId) : ""
+    }
+
+    Item {
+        id: albumColumn
+        anchors.right: duration.left
+        anchors.rightMargin: 16
+        anchors.verticalCenter: parent.verticalCenter
+        width: root.width > 760 ? 190 : 0
+        height: 32
+        visible: root.showAlbum && root.width > 760
+
+        Text {
+            anchors.fill: parent
+            text: root.track ? root.track.albumTitle : ""
+            color: Theme.muted
+            font.family: Theme.font
+            font.pixelSize: 13
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    Item {
+        id: titleColumn
+        anchors.left: cover.right
+        anchors.leftMargin: 12
+        anchors.right: albumColumn.visible ? albumColumn.left : controls.left
+        anchors.rightMargin: 16
+        anchors.verticalCenter: parent.verticalCenter
+        height: 40
+
+        Text {
+            id: titleText
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.topMargin: 2
+            text: root.track ? root.track.title : ""
+            color: root.current ? Theme.accent : Theme.text
+            font.family: Theme.font
+            font.pixelSize: 14
+            font.weight: 600
+            elide: Text.ElideRight
+        }
+
+        Text {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: titleText.bottom
+            anchors.topMargin: 2
+            text: {
+                if (!root.track) {
+                    return "";
+                }
+                const artists = (root.track.artists || []).join(", ");
+                const mood = root.track.moodLabel || "";
+                return mood.length > 0 && artists.length > 0
+                        ? artists + "   /   " + mood
+                        : (artists.length > 0 ? artists : mood);
+            }
+            color: Theme.textSecondary
+            font.family: Theme.font
+            font.pixelSize: 12
+            elide: Text.ElideRight
+        }
+    }
+
+    Item {
+        id: duration
+        anchors.right: controls.left
+        anchors.rightMargin: 12
+        anchors.verticalCenter: parent.verticalCenter
+        width: 52
+        height: 24
+
+        Text {
+            anchors.fill: parent
+            text: root.track ? root.store.formatTime(root.track.durationMs) : ""
+            color: Theme.muted
+            font.family: Theme.mono
+            font.pixelSize: 11
+            horizontalAlignment: Text.AlignRight
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    Row {
+        id: controls
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 2
+
+        Item {
+            id: ratingBox
+            width: 64
+            height: 24
+            visible: root.width > 680
+            opacity: (rowPointer.containsMouse || root.activeFocus || root.ratingStars > 0) ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+
+            Row {
+                anchors.centerIn: parent
+                spacing: 1
+
+                Repeater {
+                    model: 5
+
+                    Item {
+                        width: 11
+                        height: 14
+
+                        AppIcon {
+                            anchors.centerIn: parent
+                            width: 9
+                            height: 9
+                            name: "star"
+                            filled: index < root.ratingStars
+                            color: index < root.ratingStars ? Theme.textSecondary : Theme.faint
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: if (root.store && root.track) {
+                                root.store.setTrackRating(root.track, index + 1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        IconButton {
+            icon: "heart"
+            filledIcon: root.loved
+            baseColor: root.loved ? Theme.love : Theme.faint
+            tooltip: root.loved ? qsTr("Quitar de favoritas") : qsTr("Marcar como favorita")
+            buttonSize: 28
+            iconSize: 15
+            opacity: (rowPointer.containsMouse || root.activeFocus || root.loved) ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+            onClicked: if (root.store && root.track) {
+                root.store.toggleLove(root.track);
+            }
+        }
+
+        IconButton {
+            icon: "more"
+            tooltip: qsTr("Acciones de la pista")
+            buttonSize: 28
+            iconSize: 16
+            opacity: (rowPointer.containsMouse || root.activeFocus) ? 1 : 0.35
+            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+            onClicked: rowMenu.popup()
+        }
+    }
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 1
+        color: Theme.border
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: "transparent"
+        border.width: 1
+        border.color: Theme.accentRing
+        visible: root.activeFocus
+    }
+
+    Keys.onPressed: function (event) {
+        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            root.play();
+            event.accepted = true;
+        }
+    }
+
+    Menu {
+        id: rowMenu
+        width: 226
+
+        MenuItem {
+            text: qsTr("Reproducir")
+            onTriggered: root.play()
+        }
+        MenuItem {
+            text: qsTr("Añadir a la cola")
+            onTriggered: if (root.store && root.track) {
+                root.store.enqueueTrack(root.track);
+            }
+        }
+        MenuItem {
+            text: root.loved ? qsTr("Quitar de favoritas") : qsTr("Marcar como favorita")
+            onTriggered: if (root.store && root.track) {
+                root.store.toggleLove(root.track);
+            }
+        }
+
+        Menu {
+            title: qsTr("Calificación")
+            MenuItem {
+                text: qsTr("Sin valorar")
+                onTriggered: if (root.store && root.track) {
+                    root.store.setTrackRating(root.track, 0);
+                }
+            }
+            MenuItem {
+                text: qsTr("1 estrella")
+                onTriggered: if (root.store && root.track) {
+                    root.store.setTrackRating(root.track, 1);
+                }
+            }
+            MenuItem {
+                text: qsTr("2 estrellas")
+                onTriggered: if (root.store && root.track) {
+                    root.store.setTrackRating(root.track, 2);
+                }
+            }
+            MenuItem {
+                text: qsTr("3 estrellas")
+                onTriggered: if (root.store && root.track) {
+                    root.store.setTrackRating(root.track, 3);
+                }
+            }
+            MenuItem {
+                text: qsTr("4 estrellas")
+                onTriggered: if (root.store && root.track) {
+                    root.store.setTrackRating(root.track, 4);
+                }
+            }
+            MenuItem {
+                text: qsTr("5 estrellas")
+                onTriggered: if (root.store && root.track) {
+                    root.store.setTrackRating(root.track, 5);
+                }
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Ir al artista")
+            enabled: root.track && root.track.artists && root.track.artists.length > 0
+            onTriggered: if (root.store && root.track) {
+                root.store.openArtist(root.track.artists[0]);
+            }
+        }
+        MenuItem {
+            text: qsTr("Ir al álbum")
+            enabled: root.track && root.track.albumKey && root.track.albumKey.length > 0
+            onTriggered: if (root.store && root.track) {
+                root.store.openAlbum(root.track.albumKey);
+            }
+        }
+        MenuItem {
+            text: qsTr("Pistas similares")
+            onTriggered: if (root.store && root.track) {
+                root.store.showSimilarTracks(root.track);
+            }
+        }
+        MenuItem {
+            text: qsTr("Añadir a una lista…")
+            onTriggered: playlistPicker.open()
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Abrir letra")
+            onTriggered: if (root.store && root.track) {
+                root.store.openNowPlaying();
+            }
+        }
+        MenuItem {
+            text: qsTr("Copiar ruta")
+            onTriggered: if (root.track) {
+                core.copyToClipboard(root.track.path);
+            }
+        }
+        MenuItem {
+            text: qsTr("Mostrar en el Explorador")
+            onTriggered: if (root.track) {
+                shell.revealPath(root.track.path);
+            }
+        }
+    }
+
+    Popup {
+        id: playlistPicker
+        width: 280
+        modal: true
+        focus: true
+        padding: 12
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        x: Math.max(12, root.width - width - 40)
+        y: -height - 8
+
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.elevated
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+
+        contentItem: Column {
+            spacing: 8
+
+            SectionLabel { caption: qsTr("Añadir a una lista") }
+
+            Repeater {
+                model: root.store ? root.store.customPlaylists : []
+
+                Rectangle {
+                    width: playlistPicker.width - 24
+                    height: 30
+                    radius: Theme.radiusSm
+                    color: playlistPointer.containsMouse ? Theme.hover : "transparent"
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 6
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.name
+                        color: Theme.text
+                        font.family: Theme.font
+                        font.pixelSize: 13
+                        elide: Text.ElideRight
+                    }
+
+                    MouseArea {
+                        id: playlistPointer
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.store.addToPlaylist(modelData.id, root.track);
+                            playlistPicker.close();
+                        }
+                    }
+                }
+            }
+
+            Text {
+                visible: !root.store || root.store.customPlaylists.length === 0
+                text: qsTr("Todavía no hay listas propias.")
+                color: Theme.muted
+                font.family: Theme.font
+                font.pixelSize: 12
+            }
+
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: Theme.border
+            }
+
+            Row {
+                spacing: 8
+                width: parent.width
+
+                TextField {
+                    id: newPlaylistName
+                    width: parent.width - createButton.width - 8
+                    height: 30
+                    placeholderText: qsTr("Nueva lista")
+                    color: Theme.text
+                    placeholderTextColor: Theme.muted
+                    selectionColor: Theme.accent
+                    selectedTextColor: Theme.accentText
+                    font.family: Theme.font
+                    font.pixelSize: 13
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: Theme.searchBg
+                        border.width: 1
+                        border.color: newPlaylistName.activeFocus ? Theme.accentRing : Theme.border
+                    }
+                }
+
+                Rectangle {
+                    id: createButton
+                    width: 68
+                    height: 30
+                    radius: Theme.radiusSm
+                    color: createPointer.containsMouse ? Qt.lighter(Theme.accent, 1.08) : Theme.accent
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: qsTr("Crear")
+                        color: Theme.accentText
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        font.weight: 600
+                    }
+
+                    MouseArea {
+                        id: createPointer
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (root.store && newPlaylistName.text.trim().length > 0) {
+                                root.store.createPlaylistWithTracks(newPlaylistName.text.trim(), [root.track]);
+                                newPlaylistName.text = "";
+                                playlistPicker.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
