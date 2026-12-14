@@ -43,7 +43,8 @@ const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 const DEFAULT_CHANNELS: usize = 2;
 const DEFAULT_VOLUME: f32 = 0.75;
 
-type EofCallback = Arc<dyn Fn() + Send + Sync>;
+type EofCallback = Arc<dyn Fn(u64) + Send + Sync>;
+type EofNotice = (EofCallback, u64);
 type OutputDeviceCallback = Arc<dyn Fn(Option<String>) + Send + Sync>;
 
 /// Sanitizes and clamps master volume to `[0.0, 1.0]`, replacing `NaN` with the safe default (`0.75`).
@@ -225,6 +226,8 @@ struct SharedAudio {
     worker_busy: AtomicBool,
     /// The engine reached natural EOF and waits for the queue to advance or stop.
     awaiting_frontend: AtomicBool,
+    /// Invalidates queued EOF notices when a command supersedes their playback.
+    transport_epoch: AtomicU64,
     played_frames: AtomicU64,
     gapless_boundary_frames: AtomicU64,
     gapless_next_start_frames: AtomicU64,
@@ -295,6 +298,7 @@ impl SharedAudio {
             stream_active: AtomicBool::new(false),
             worker_busy: AtomicBool::new(false),
             awaiting_frontend: AtomicBool::new(false),
+            transport_epoch: AtomicU64::new(0),
             played_frames: AtomicU64::new(0),
             gapless_boundary_frames: AtomicU64::new(u64::MAX),
             gapless_next_start_frames: AtomicU64::new(0),
@@ -600,6 +604,8 @@ enum EngineCommand {
     DeviceWatch {
         default_name: Option<String>,
     },
+    #[cfg(test)]
+    SimulateEof,
     Shutdown,
 }
 
@@ -631,13 +637,13 @@ impl AudioEngine {
         let output_device_callback: Arc<Mutex<Option<OutputDeviceCallback>>> =
             Arc::new(Mutex::new(None));
         let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCommand>();
-        let (eof_tx, eof_rx) = mpsc::channel::<EofCallback>();
+        let (eof_tx, eof_rx) = mpsc::channel::<EofNotice>();
 
         let eof_handle = thread::Builder::new()
             .name("ciacco-audio-eof".to_string())
             .spawn(move || {
-                while let Ok(cb) = eof_rx.recv() {
-                    cb();
+                while let Ok((cb, epoch)) = eof_rx.recv() {
+                    cb(epoch);
                 }
             })
             .expect("failed to spawn Ciacco audio EOF callback thread");
@@ -687,8 +693,16 @@ impl AudioEngine {
         }
     }
 
-    /// Registers a callback invoked on natural EOF when no preloaded track took over.
+    /// Registers a callback for a natural EOF or a gapless promotion.
     pub fn set_eof_callback(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        self.set_transport_eof_callback(Arc::new(move |_| cb()));
+    }
+
+    pub(crate) fn transport_epoch(&self) -> u64 {
+        self.shared.transport_epoch.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_transport_eof_callback(&self, cb: EofCallback) {
         if let Ok(mut guard) = self.eof_callback.lock() {
             *guard = Some(cb);
         }
@@ -867,15 +881,16 @@ impl Default for AudioEngine {
 impl Drop for AudioEngine {
     fn drop(&mut self) {
         let _ = self.cmd_tx.send(EngineCommand::Shutdown);
-        if let Ok(mut guard) = self.worker.lock() {
-            if let Some(handle) = guard.take() {
-                let _ = handle.join();
-            }
+        let workers = [&mut self.worker, &mut self.eof_worker]
+            .map(|worker| worker.get_mut().unwrap_or_else(|p| p.into_inner()).take());
+        // A callback can drop the last player/engine reference. Never join
+        // ourselves or wait for the EOF channel that this worker still owns.
+        let current = thread::current().id();
+        if workers.iter().flatten().any(|h| h.thread().id() == current) {
+            return;
         }
-        if let Ok(mut guard) = self.eof_worker.lock() {
-            if let Some(handle) = guard.take() {
-                let _ = handle.join();
-            }
+        for worker in workers.into_iter().flatten() {
+            let _ = worker.join();
         }
     }
 }
@@ -1624,7 +1639,7 @@ struct WorkerContext {
     shared: Arc<SharedAudio>,
     sink: Arc<dyn EventSink>,
     eof_callback: Arc<Mutex<Option<EofCallback>>>,
-    eof_tx: Sender<EofCallback>,
+    eof_tx: Sender<EofNotice>,
     output_device_callback: Arc<Mutex<Option<OutputDeviceCallback>>>,
     cmd_tx: Sender<EngineCommand>,
     enable_audio: bool,
@@ -1676,7 +1691,8 @@ impl WorkerContext {
     fn notify_eof(&self) {
         let cb = self.eof_callback.lock().ok().and_then(|g| g.clone());
         if let Some(cb) = cb {
-            let _ = self.eof_tx.send(cb);
+            let epoch = self.shared.transport_epoch.load(Ordering::Acquire);
+            let _ = self.eof_tx.send((cb, epoch));
         }
     }
 
@@ -2619,7 +2635,7 @@ fn run_output_device_watchdog(cmd_tx: Sender<EngineCommand>, stop: Receiver<()>)
 struct WorkerArgs {
     sink: Arc<dyn EventSink>,
     eof_callback: Arc<Mutex<Option<EofCallback>>>,
-    eof_tx: Sender<EofCallback>,
+    eof_tx: Sender<EofNotice>,
     output_device_callback: Arc<Mutex<Option<OutputDeviceCallback>>>,
     enable_audio: bool,
 }
@@ -2744,6 +2760,12 @@ fn run_audio_worker(
 fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
     if matches!(
         &cmd,
+        EngineCommand::Play { .. } | EngineCommand::Stop { .. }
+    ) {
+        ctx.shared.transport_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+    if matches!(
+        &cmd,
         EngineCommand::Play { .. }
             | EngineCommand::Stop { .. }
             | EngineCommand::Pause { .. }
@@ -2791,6 +2813,8 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         EngineCommand::DeviceWatch { default_name } => {
             ctx.handle_device_watch(default_name);
         }
+        #[cfg(test)]
+        EngineCommand::SimulateEof => ctx.notify_eof(),
         EngineCommand::Shutdown => {
             ctx.shared.is_playing.store(false, Ordering::Release);
             ctx.stop_watchdog();
@@ -2875,6 +2899,22 @@ mod tests {
             ring_may_hold_previous_track: false,
             frames_since_track_boundary: 0,
         }
+    }
+
+    #[test]
+    fn headless_eof_callback_can_release_the_last_engine_reference() {
+        let engine = Arc::new(AudioEngine::new_with_options(RecordingSink::new(), false));
+        let last = Mutex::new(Some(Arc::clone(&engine)));
+        let (tx, rx) = mpsc::channel();
+        engine.set_eof_callback(Arc::new(move || {
+            drop(last.lock().unwrap().take());
+            tx.send(()).unwrap();
+        }));
+        let commands = engine.cmd_tx.clone();
+        drop(engine);
+        commands.send(EngineCommand::SimulateEof).unwrap();
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("dropping the engine must not wait for its own EOF thread");
     }
 
     #[test]
@@ -4291,7 +4331,7 @@ mod tests {
         let mut ctx = test_worker_context();
         let (eof_tx, eof_rx) = mpsc::channel();
         ctx.eof_tx = eof_tx;
-        *ctx.eof_callback.lock().expect("eof slot") = Some(Arc::new(|| {}));
+        *ctx.eof_callback.lock().expect("eof slot") = Some(Arc::new(|_| {}));
 
         let wav = write_test_wav("gapless_boundary_notify", 48_000, 2, 0.1, 440.0);
         ctx.pending_gapless_track = Some(preload_track(&wav));
@@ -4318,7 +4358,7 @@ mod tests {
         let mut ctx = test_worker_context();
         let (eof_tx, eof_rx) = mpsc::channel();
         ctx.eof_tx = eof_tx;
-        *ctx.eof_callback.lock().expect("eof slot") = Some(Arc::new(|| {}));
+        *ctx.eof_callback.lock().expect("eof slot") = Some(Arc::new(|_| {}));
 
         let wav_a = write_test_wav("headless_gapless_a", 48_000, 2, 0.05, 440.0);
         let wav_b = write_test_wav("headless_gapless_b", 48_000, 2, 0.2, 660.0);

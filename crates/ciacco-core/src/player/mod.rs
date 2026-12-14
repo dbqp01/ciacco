@@ -55,6 +55,9 @@ fn restore_queue_entry_ids(queue: &mut [QueueItem], original: &mut [QueueItem]) 
             taken.insert(item.entry_id.clone());
         }
     }
+    if original.is_empty() {
+        return;
+    }
 
     let mut original_ids = HashSet::new();
     for item in original.iter_mut() {
@@ -81,6 +84,32 @@ fn restore_queue_entry_ids(queue: &mut [QueueItem], original: &mut [QueueItem]) 
     }
 }
 
+/// Use the active rows as the source of truth, including duplicate occurrences.
+/// Old sessions may contain an unrelated prefix of the original queue. Preserve
+/// the known order and append any missing rows in their existing playback order.
+fn original_order_for(queue: &[QueueItem], original: &[QueueItem]) -> Vec<QueueItem> {
+    let mut remaining: HashMap<_, _> = queue
+        .iter()
+        .map(|item| (item.entry_id.as_str(), item))
+        .collect();
+    let mut ordered = Vec::with_capacity(queue.len());
+    for item in original {
+        if let Some(row) = remaining.remove(item.entry_id.as_str()) {
+            ordered.push(row.clone());
+            if remaining.is_empty() {
+                break;
+            }
+        }
+    }
+    ordered.extend(
+        queue
+            .iter()
+            .filter(|row| remaining.contains_key(row.entry_id.as_str()))
+            .cloned(),
+    );
+    ordered
+}
+
 #[derive(Debug, Default)]
 struct PlayerState {
     queue: Vec<QueueItem>,
@@ -98,7 +127,7 @@ struct PlayerState {
     /// Output-device preference last sent to the engine; `None` = never applied.
     /// Unrelated settings patches must not touch (and reopen) the output stream.
     applied_output_device: Option<Option<String>>,
-    play_recorded_for_track_id: Option<i64>,
+    sleep_generation: u64,
     restored_pending_seek_ms: Option<(String, u64)>,
     sleep_cancel_tx: Option<mpsc::Sender<()>>,
 }
@@ -108,7 +137,20 @@ impl PlayerState {
         self.queue_index.and_then(|idx| self.queue.get(idx))
     }
 
+    fn reset_selection(&mut self, keep_paused: bool) {
+        self.playing = false;
+        self.paused = keep_paused && self.current_item().is_some();
+        self.position_ms = 0;
+        self.duration_ms = self.current_item().map_or(0, |item| item.duration_ms);
+        self.restored_pending_seek_ms = if self.paused {
+            self.current_item().map(|item| (item.path.clone(), 0))
+        } else {
+            None
+        };
+    }
+
     fn cancel_sleep_watcher(&mut self) {
+        self.sleep_generation = self.sleep_generation.wrapping_add(1);
         if let Some(tx) = self.sleep_cancel_tx.take() {
             let _ = tx.send(());
         }
@@ -178,8 +220,11 @@ struct PlayerInner {
     sink: Arc<dyn EventSink>,
     paths: AppPaths,
     plugins: Mutex<Option<Arc<PluginManager>>>,
+    // Serialize complete transport operations (UI, sync, EOF and sleep watcher).
+    // The state mutex stays short-lived: never hold it across an audio request
+    // because output-device callbacks can read state on the audio worker.
+    transport: Mutex<()>,
     state: Mutex<PlayerState>,
-    sleep_seq: AtomicU64,
 }
 
 impl Drop for PlayerInner {
@@ -221,15 +266,15 @@ impl Player {
             sink,
             paths,
             plugins: Mutex::new(None),
+            transport: Mutex::new(()),
             state: Mutex::new(state),
-            sleep_seq: AtomicU64::new(0),
         });
 
         let weak = Arc::downgrade(&inner);
-        audio.set_eof_callback(Arc::new(move || {
+        audio.set_transport_eof_callback(Arc::new(move |epoch| {
             if let Some(inner) = weak.upgrade() {
                 let player = Self { inner };
-                if let Err(err) = player.handle_eof() {
+                if let Err(err) = player.handle_engine_eof(epoch) {
                     log::warn!("[Player] EOF advance failed: {err}");
                 }
             }
@@ -265,6 +310,7 @@ impl Player {
     /// Re-applies current `SettingsStore` audio preferences (volume, crossfade,
     /// ReplayGain, device EQ) to `AudioEngine` and updates `PlayerState.volume`.
     pub fn sync_settings(&self) {
+        let _transport = self.lock_transport();
         let cfg = self.inner.settings.get();
         let vol = sanitize_volume(cfg.playback_volume());
 
@@ -339,6 +385,7 @@ impl Player {
     }
 
     pub fn dispatch(&self, cmd: PlayerCommand) -> CoreResult<PlayerSnapshot> {
+        let _transport = self.lock_transport();
         match cmd {
             PlayerCommand::PlayTrack { track_id } => {
                 let track = self
@@ -347,7 +394,7 @@ impl Player {
                     .get_track_by_id(track_id)
                     .map_err(CoreError::from)?
                     .ok_or_else(|| CoreError::NotFound(format!("No track with id {track_id}")))?;
-                self.play_queue(vec![track], 0)
+                self.replace_queue(vec![track], 0)
             }
             PlayerCommand::Pause => self.pause(),
             PlayerCommand::Resume => self.resume(),
@@ -374,8 +421,13 @@ impl Player {
     }
 
     pub fn play_queue(&self, tracks: Vec<Track>, start_index: usize) -> CoreResult<PlayerSnapshot> {
+        let _transport = self.lock_transport();
+        self.replace_queue(tracks, start_index)
+    }
+
+    fn replace_queue(&self, tracks: Vec<Track>, start_index: usize) -> CoreResult<PlayerSnapshot> {
         if tracks.is_empty() {
-            return self.clear_queue();
+            return self.clear_queue_locked();
         }
         let start = start_index.min(tracks.len() - 1);
         let items: Vec<QueueItem> = tracks.iter().map(queue_item).collect();
@@ -383,7 +435,11 @@ impl Player {
 
         {
             let mut guard = self.lock_state();
-            guard.original_queue = items.clone();
+            guard.original_queue = if guard.shuffle {
+                items.clone()
+            } else {
+                Vec::new()
+            };
             guard.queue = items;
             if guard.shuffle && guard.queue.len() > 1 {
                 guard.queue_index =
@@ -391,12 +447,7 @@ impl Player {
             } else {
                 guard.queue_index = Some(start);
             }
-            guard.play_recorded_for_track_id = None;
-            guard.restored_pending_seek_ms = None;
-            guard.playing = true;
-            guard.paused = false;
-            guard.position_ms = 0;
-            guard.duration_ms = first_track.duration_ms;
+            guard.reset_selection(false);
         }
 
         self.start_track(first_track, 0)
@@ -404,14 +455,18 @@ impl Player {
 
     /// Starts the selected row of the live queue without rebuilding or reshuffling it.
     pub fn play_queue_index(&self, index: usize) -> CoreResult<PlayerSnapshot> {
+        let _transport = self.lock_transport();
+        self.play_index(index)
+    }
+
+    fn play_index(&self, index: usize) -> CoreResult<PlayerSnapshot> {
         let item = {
             let mut guard = self.lock_state();
             let item = guard.queue.get(index).cloned().ok_or_else(|| {
                 CoreError::InvalidArgument("La fila ya no existe en la cola".into())
             })?;
             guard.queue_index = Some(index);
-            guard.play_recorded_for_track_id = None;
-            guard.restored_pending_seek_ms = None;
+            guard.reset_selection(false);
             item
         };
         let track = self.resolve_track(&item);
@@ -419,12 +474,13 @@ impl Player {
     }
 
     pub fn enqueue(&self, tracks: Vec<Track>) -> CoreResult<PlayerSnapshot> {
+        let _transport = self.lock_transport();
         if tracks.is_empty() {
             return Ok(self.snapshot());
         }
         let empty = self.lock_state().queue.is_empty();
         if empty {
-            return self.play_queue(tracks, 0);
+            return self.replace_queue(tracks, 0);
         }
 
         let new_items: Vec<QueueItem> = tracks.iter().map(queue_item).collect();
@@ -442,8 +498,10 @@ impl Player {
     }
 
     pub fn remove_from_queue(&self, index: usize) -> CoreResult<PlayerSnapshot> {
+        let _transport = self.lock_transport();
         enum Action {
             Unchanged,
+            Clear,
             PlayNext(QueueItem),
             Stopped,
             Updated,
@@ -453,6 +511,8 @@ impl Player {
             let mut guard = self.lock_state();
             if index >= guard.queue.len() {
                 Action::Unchanged
+            } else if guard.queue.len() == 1 {
+                Action::Clear
             } else {
                 let removed = guard.queue[index].clone();
                 let res =
@@ -471,17 +531,12 @@ impl Player {
                 }
 
                 if res.removed_current {
-                    guard.restored_pending_seek_ms = None;
-                    guard.play_recorded_for_track_id = None;
-                    if let Some(play_idx) = res.play_index {
+                    let was_playing = guard.playing && !guard.paused;
+                    let paused = guard.paused;
+                    guard.reset_selection(paused);
+                    if let Some(play_idx) = res.play_index.filter(|_| was_playing) {
                         Action::PlayNext(guard.queue[play_idx].clone())
                     } else {
-                        guard.playing = false;
-                        guard.paused = false;
-                        guard.position_ms = 0;
-                        if guard.queue.is_empty() {
-                            guard.duration_ms = 0;
-                        }
                         Action::Stopped
                     }
                 } else {
@@ -492,16 +547,12 @@ impl Player {
 
         match action {
             Action::Unchanged => Ok(self.snapshot()),
+            Action::Clear => self.clear_queue_locked(),
             Action::PlayNext(item) => {
                 let track = self.resolve_track(&item);
                 self.start_track(track, 0)
             }
-            Action::Stopped => {
-                let _ = self.inner.audio.stop();
-                let _ = self.inner.audio.preload_next(None);
-                self.persist_session();
-                Ok(self.emit_snapshot())
-            }
+            Action::Stopped => self.finish_stop(),
             Action::Updated => {
                 self.refresh_preload();
                 self.persist_session();
@@ -511,6 +562,7 @@ impl Player {
     }
 
     pub fn move_in_queue(&self, from: usize, to: usize) -> CoreResult<PlayerSnapshot> {
+        let _transport = self.lock_transport();
         let changed = {
             let mut guard = self.lock_state();
             let res = move_queue_index(
@@ -561,25 +613,33 @@ impl Player {
     }
 
     pub fn clear_queue(&self) -> CoreResult<PlayerSnapshot> {
+        let _transport = self.lock_transport();
+        self.clear_queue_locked()
+    }
+
+    fn clear_queue_locked(&self) -> CoreResult<PlayerSnapshot> {
         {
             let mut guard = self.lock_state();
             guard.queue.clear();
             guard.original_queue.clear();
             guard.queue_index = None;
-            guard.playing = false;
-            guard.paused = false;
-            guard.position_ms = 0;
-            guard.duration_ms = 0;
-            guard.play_recorded_for_track_id = None;
-            guard.restored_pending_seek_ms = None;
+            guard.reset_selection(false);
         }
-        let _ = self.inner.audio.stop();
-        let _ = self.inner.audio.preload_next(None);
-        let _ = fs::remove_file(self.inner.paths.session_path());
-        Ok(self.emit_snapshot())
+        let snapshot = self.finish_stop()?;
+        match fs::remove_file(self.inner.paths.session_path()) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(CoreError::Internal(format!(
+                    "Could not clear session: {err}"
+                )))
+            }
+        }
+        Ok(snapshot)
     }
 
     pub fn restore_session(&self) -> CoreResult<PlayerSnapshot> {
+        let _transport = self.lock_transport();
         let path = self.inner.paths.session_path();
         if !path.is_file() {
             return Ok(self.snapshot());
@@ -620,12 +680,17 @@ impl Player {
         let Some(restored_idx) = restored_idx.or(first_match) else {
             return Ok(self.snapshot());
         };
-        let mut original_queue: Vec<QueueItem> = stored
-            .original_queue
-            .into_iter()
-            .filter(|item| !item.path.trim().is_empty() && session_item_restorable(&item.path))
-            .collect();
+        let mut original_queue = if stored.shuffle {
+            stored.original_queue
+        } else {
+            Vec::new()
+        };
         restore_queue_entry_ids(&mut queue, &mut original_queue);
+        let original_queue = if stored.shuffle {
+            original_order_for(&queue, &original_queue)
+        } else {
+            Vec::new()
+        };
         let current_item = queue[restored_idx].clone();
         let clamped_pos = clamp_restored_position(stored.position_ms, current_item.duration_ms);
 
@@ -640,7 +705,6 @@ impl Player {
             guard.paused = true;
             guard.position_ms = clamped_pos;
             guard.duration_ms = current_item.duration_ms;
-            guard.play_recorded_for_track_id = None;
             guard.restored_pending_seek_ms = Some((current_item.path.clone(), clamped_pos));
         }
 
@@ -727,145 +791,28 @@ impl Player {
         }
     }
 
-    /// Handles natural EOF from `AudioEngine` (or simulated EOF in headless tests).
+    /// Handles natural EOF from the engine or a simulated EOF in headless tests.
     pub fn handle_eof(&self) -> CoreResult<PlayerSnapshot> {
-        let audio_state = self.inner.audio.get_state().ok();
+        self.handle_engine_eof(self.inner.audio.transport_epoch())
+    }
 
-        // Check if AudioEngine already promoted a preloaded track seamlessly via gapless/crossfade.
-        enum EofDecision {
-            NoOp,
-            PromotedGapless {
-                prev_track_id: i64,
-                already_recorded: bool,
-                incoming: Box<Track>,
-                incoming_pos_ms: u64,
-            },
-            Advance {
-                prev_track_id: i64,
-                already_recorded: bool,
-                plan: NextPlan,
-            },
+    fn handle_engine_eof(&self, epoch: u64) -> CoreResult<PlayerSnapshot> {
+        let _transport = self.lock_transport();
+        // The engine dispatches EOF on another thread. A replacement or a stop
+        // may have completed between enqueueing the notice and acquiring us.
+        if epoch != self.inner.audio.transport_epoch() {
+            return Ok(self.snapshot());
         }
-
-        let decision = {
-            let guard = self.lock_state();
-            let Some(idx) = guard.queue_index else {
-                return Ok(self.snapshot());
-            };
-            let Some(current) = guard.queue.get(idx) else {
-                return Ok(self.snapshot());
-            };
-            let prev_track_id = current.track_id;
-            let already_recorded = guard.play_recorded_for_track_id == Some(prev_track_id);
-
-            if let Some(ref st) = audio_state {
-                if st.is_playing {
-                    if let Some(ref incoming) = st.current_track {
-                        EofDecision::PromotedGapless {
-                            prev_track_id,
-                            already_recorded,
-                            incoming: Box::new(incoming.clone()),
-                            incoming_pos_ms: st.position_ms,
-                        }
-                    } else {
-                        EofDecision::NoOp
-                    }
-                } else {
-                    let plan = plan_next(
-                        false,
-                        guard.sleep_timer_mode,
-                        prev_track_id,
-                        idx,
-                        guard.queue.len(),
-                        guard.loop_mode,
-                    );
-                    EofDecision::Advance {
-                        prev_track_id,
-                        already_recorded,
-                        plan,
-                    }
-                }
-            } else {
-                let plan = plan_next(
-                    false,
-                    guard.sleep_timer_mode,
-                    prev_track_id,
-                    idx,
-                    guard.queue.len(),
-                    guard.loop_mode,
-                );
-                EofDecision::Advance {
-                    prev_track_id,
-                    already_recorded,
-                    plan,
-                }
-            }
-        };
-
-        match decision {
-            EofDecision::NoOp => Ok(self.snapshot()),
-            EofDecision::PromotedGapless {
-                prev_track_id,
-                already_recorded,
-                incoming,
-                incoming_pos_ms,
-            } => {
-                // Gapless/crossfade promotion is still a natural end of track,
-                // so "end of track" must stop here instead of one track late.
-                if prev_track_id > 0
-                    && self.lock_state().sleep_timer_mode == SleepTimerMode::EndOfTrack
-                {
-                    if !already_recorded {
-                        let _ = self.inner.db.record_track_play(prev_track_id);
-                    }
-                    return self.apply_next_plan(NextPlan::SleepStop);
-                }
-                if prev_track_id > 0 && !already_recorded {
-                    let _ = self.inner.db.record_track_play(prev_track_id);
-                }
-                {
-                    let mut guard = self.lock_state();
-                    let paths: Vec<String> = guard.queue.iter().map(|i| i.path.clone()).collect();
-                    // Adopt whatever the engine already committed, even if the
-                    // loop mode changed in the last seconds of the previous track.
-                    if let Some(next_idx) = resolve_queue_advance(
-                        &incoming.path,
-                        &paths,
-                        guard.queue_index,
-                        guard.loop_mode,
-                    ) {
-                        guard.queue_index = Some(next_idx);
-                    }
-                    guard.playing = true;
-                    guard.paused = false;
-                    guard.position_ms = incoming_pos_ms;
-                    if incoming.duration_ms > 0 {
-                        guard.duration_ms = incoming.duration_ms;
-                    }
-                    guard.play_recorded_for_track_id = None;
-                }
-                // The new track may carry its own override; the shared chain must switch now.
-                self.inner
-                    .audio
-                    .set_equalizer(self.equalizer_for_current_track());
-                self.refresh_preload();
-                self.persist_session();
-                Ok(self.emit_snapshot())
-            }
-            EofDecision::Advance {
-                prev_track_id,
-                already_recorded,
-                plan,
-            } => {
-                if prev_track_id > 0 && !already_recorded {
-                    let _ = self.inner.db.record_track_play(prev_track_id);
-                }
-                self.apply_next_plan(plan)
-            }
-        }
+        self.advance_next(false)
     }
 
     fn pause(&self) -> CoreResult<PlayerSnapshot> {
+        {
+            let state = self.lock_state();
+            if !state.playing {
+                return Ok(state.snapshot_with_position(None));
+            }
+        }
         let engine_has_track = self
             .inner
             .audio
@@ -965,125 +912,107 @@ impl Player {
     }
 
     fn stop(&self) -> CoreResult<PlayerSnapshot> {
+        self.lock_state().reset_selection(false);
+        self.finish_stop()
+    }
+
+    fn finish_stop(&self) -> CoreResult<PlayerSnapshot> {
         let _ = self.inner.audio.stop();
-        {
-            let mut guard = self.lock_state();
-            guard.playing = false;
-            guard.paused = false;
-            guard.position_ms = 0;
-            guard.restored_pending_seek_ms = None;
-        }
+        let _ = self.inner.audio.preload_next(None);
         self.persist_session();
         Ok(self.emit_snapshot())
     }
 
+    /// Manual skips and natural ends share the same serialized transition. A
+    /// gapless promotion has already happened on the audio worker, so adopt it
+    /// without restarting the decoder when the row still exists.
     fn advance_next(&self, manual: bool) -> CoreResult<PlayerSnapshot> {
-        let audio_state = self.inner.audio.get_state().ok();
-        let (plan, record_stats) = {
-            let mut guard = self.lock_state();
-            let Some(idx) = guard.queue_index else {
-                return Ok(guard.snapshot_with_position(Some(guard.position_ms)));
+        let audio = self.inner.audio.get_state().ok();
+        let promoted = audio.as_ref().filter(|st| !manual && st.is_playing);
+        if promoted.is_some_and(|st| st.current_track.is_none()) {
+            return Ok(self.snapshot());
+        }
+        let (track_id, plan, count_as_play) = {
+            let state = self.lock_state();
+            let Some((idx, current)) = state.queue_index.zip(state.current_item()) else {
+                return Ok(state.snapshot_with_position(None));
             };
-            let Some(current) = guard.queue.get(idx).cloned() else {
-                return Ok(guard.snapshot_with_position(Some(guard.position_ms)));
-            };
-
-            let pos_ms = audio_state
-                .as_ref()
-                .filter(|st| st.current_track.is_some())
-                .map_or(guard.position_ms, |st| st.position_ms);
-            let dur_ms = audio_state
-                .as_ref()
-                .filter(|st| st.duration_ms > 0)
-                .map_or(guard.duration_ms, |st| st.duration_ms);
-
-            let stats = if current.track_id > 0
-                && guard.play_recorded_for_track_id != Some(current.track_id)
-            {
-                guard.play_recorded_for_track_id = Some(current.track_id);
-                if manual {
-                    let threshold_ms = if dur_ms > 0 {
-                        (dur_ms as f64 * 0.3) as u64
-                    } else {
-                        30_000
-                    };
-                    Some((current.track_id, pos_ms >= threshold_ms))
-                } else {
-                    Some((current.track_id, true))
-                }
-            } else {
-                None
-            };
-
+            if !manual && (!state.playing || state.paused) {
+                return Ok(state.snapshot_with_position(None));
+            }
             let plan = plan_next(
                 manual,
-                guard.sleep_timer_mode,
+                state.sleep_timer_mode,
                 current.track_id,
                 idx,
-                guard.queue.len(),
-                guard.loop_mode,
+                state.queue.len(),
+                state.loop_mode,
             );
-            (plan, stats)
+            let active = audio.as_ref().filter(|st| st.current_track.is_some());
+            let position = active.map_or(state.position_ms, |st| st.position_ms);
+            let duration = active
+                .filter(|st| st.duration_ms > 0)
+                .map_or(state.duration_ms, |st| st.duration_ms);
+            let threshold = if duration == 0 {
+                30_000
+            } else {
+                (duration as f64 * 0.3) as u64
+            };
+            (current.track_id, plan, !manual || position >= threshold)
         };
 
-        if let Some((track_id, is_play)) = record_stats {
-            if is_play {
+        if track_id > 0 {
+            if count_as_play {
                 let _ = self.inner.db.record_track_play(track_id);
             } else {
                 let _ = self.inner.db.record_track_skip(track_id);
             }
         }
 
-        self.apply_next_plan(plan)
-    }
-
-    fn apply_next_plan(&self, plan: NextPlan) -> CoreResult<PlayerSnapshot> {
-        match plan {
-            NextPlan::SleepStop => {
-                {
-                    let mut guard = self.lock_state();
-                    guard.cancel_sleep_watcher();
-                    guard.sleep_timer_mode = SleepTimerMode::Off;
-                    guard.playing = false;
-                    guard.paused = false;
-                    guard.position_ms = 0;
-                    guard.play_recorded_for_track_id = None;
-                    guard.restored_pending_seek_ms = None;
+        if plan == NextPlan::SleepStop {
+            let mut state = self.lock_state();
+            state.cancel_sleep_watcher();
+            state.sleep_timer_mode = SleepTimerMode::Off;
+        } else if let Some(st) = promoted {
+            if let Some(track) = &st.current_track {
+                if self.adopt_promotion(track, st.position_ms) {
+                    self.inner
+                        .audio
+                        .set_equalizer(self.equalizer_for_current_track());
+                    self.refresh_preload();
+                    self.persist_session();
+                    return Ok(self.emit_snapshot());
                 }
-                let _ = self.inner.audio.stop();
-                let _ = self.inner.audio.preload_next(None);
-                self.persist_session();
-                Ok(self.emit_snapshot())
-            }
-            NextPlan::Stop => {
-                {
-                    let mut guard = self.lock_state();
-                    guard.playing = false;
-                    guard.paused = false;
-                    guard.position_ms = 0;
-                    guard.play_recorded_for_track_id = None;
-                    guard.restored_pending_seek_ms = None;
-                }
-                let _ = self.inner.audio.stop();
-                let _ = self.inner.audio.preload_next(None);
-                self.persist_session();
-                Ok(self.emit_snapshot())
-            }
-            NextPlan::Play { index } => {
-                let item = {
-                    let mut guard = self.lock_state();
-                    if index >= guard.queue.len() {
-                        return Ok(guard.snapshot_with_position(Some(guard.position_ms)));
-                    }
-                    guard.queue_index = Some(index);
-                    guard.play_recorded_for_track_id = None;
-                    guard.restored_pending_seek_ms = None;
-                    guard.queue[index].clone()
-                };
-                let track = self.resolve_track(&item);
-                self.start_track(track, 0)
             }
         }
+
+        match plan {
+            NextPlan::SleepStop | NextPlan::Stop => self.stop(),
+            NextPlan::Play { index } => self.play_index(index),
+        }
+    }
+
+    fn adopt_promotion(&self, incoming: &Track, position_ms: u64) -> bool {
+        let mut state = self.lock_state();
+        let paths: Vec<_> = state.queue.iter().map(|row| row.path.as_str()).collect();
+        let Some(idx) =
+            resolve_queue_advance(&incoming.path, &paths, state.queue_index, state.loop_mode)
+        else {
+            // The preloaded row was removed before the callback. Use the
+            // normal plan rather than relabelling audio as the old selection.
+            return false;
+        };
+        state.queue_index = Some(idx);
+        state.playing = true;
+        state.paused = false;
+        state.position_ms = position_ms;
+        state.duration_ms = if incoming.duration_ms > 0 {
+            incoming.duration_ms
+        } else {
+            state.queue[idx].duration_ms
+        };
+        state.restored_pending_seek_ms = None;
+        true
     }
 
     fn previous(&self) -> CoreResult<PlayerSnapshot> {
@@ -1103,23 +1032,16 @@ impl Player {
 
         match plan {
             PrevPlan::Restart => self.seek(0),
-            PrevPlan::Play { index } => {
-                let item = {
-                    let mut guard = self.lock_state();
-                    guard.queue_index = Some(index);
-                    guard.play_recorded_for_track_id = None;
-                    guard.restored_pending_seek_ms = None;
-                    guard.queue[index].clone()
-                };
-                let track = self.resolve_track(&item);
-                self.start_track(track, 0)
-            }
+            PrevPlan::Play { index } => self.play_index(index),
         }
     }
 
     fn seek(&self, position_ms: u64) -> CoreResult<PlayerSnapshot> {
         let clamped = {
             let guard = self.lock_state();
+            if guard.current_item().is_none() {
+                return Ok(guard.snapshot_with_position(None));
+            }
             let dur = guard.duration_ms;
             if dur > 0 {
                 position_ms.min(dur)
@@ -1130,16 +1052,23 @@ impl Player {
 
         // Do not report or persist a position the engine could not reach
         // (e.g. a non-seekable sequential HTTP stream).
-        self.inner
+        let reached = self
+            .inner
             .audio
             .seek(clamped)
             .map_err(|err| CoreError::Internal(err.to_string()))?;
 
         {
             let mut guard = self.lock_state();
-            guard.position_ms = clamped;
-            if let Some((ref path, _)) = guard.restored_pending_seek_ms {
-                guard.restored_pending_seek_ms = Some((path.clone(), clamped));
+            // Restored rows have no open decoder. An active/paused decoder can
+            // return a nearby frame rather than the exact requested time.
+            if let Some((_, pending)) = &mut guard.restored_pending_seek_ms {
+                *pending = clamped;
+                guard.position_ms = clamped;
+            } else if reached.current_track.is_some() && (guard.playing || guard.paused) {
+                guard.position_ms = reached.position_ms;
+            } else {
+                guard.position_ms = clamped;
             }
         }
         // A seek discards the engine's committed transition, so rebuild the
@@ -1166,33 +1095,27 @@ impl Player {
 
     fn set_shuffle(&self, enabled: bool) -> CoreResult<PlayerSnapshot> {
         {
-            let mut guard = self.lock_state();
-            if guard.shuffle == enabled {
-                return Ok(guard.snapshot_with_position(Some(guard.position_ms)));
+            let mut state = self.lock_state();
+            if state.shuffle == enabled {
+                drop(state);
+                return Ok(self.snapshot());
             }
-            guard.shuffle = enabled;
-            if guard.queue.len() > 1 {
-                if enabled {
-                    guard.original_queue = guard.queue.clone();
-                    let current_idx = guard.queue_index;
-                    guard.queue_index =
-                        shuffle_preserving_current(&mut guard.queue, current_idx, entropy_seed());
-                } else if !guard.original_queue.is_empty() {
-                    let current = guard.current_item().cloned();
-                    guard.queue = guard.original_queue.clone();
-                    if let Some(cur) = current {
-                        if let Some(idx) = guard
-                            .queue
-                            .iter()
-                            .position(|item| same_queue_item(item, &cur))
-                        {
-                            guard.queue_index = Some(idx);
-                        } else {
-                            guard.queue.push(cur);
-                            guard.queue_index = Some(guard.queue.len() - 1);
-                        }
-                    }
-                }
+            state.shuffle = enabled;
+            if enabled {
+                state.original_queue = state.queue.clone();
+                let current = state.queue_index;
+                state.queue_index =
+                    shuffle_preserving_current(&mut state.queue, current, entropy_seed());
+            } else {
+                let current = state.current_item().cloned();
+                state.queue = original_order_for(&state.queue, &state.original_queue);
+                state.original_queue.clear();
+                state.queue_index = current.and_then(|item| {
+                    state
+                        .queue
+                        .iter()
+                        .position(|row| same_queue_item(row, &item))
+                });
             }
         }
         self.refresh_preload();
@@ -1211,9 +1134,6 @@ impl Player {
     }
 
     fn set_sleep_timer(&self, mode: SleepTimerMode) -> CoreResult<PlayerSnapshot> {
-        // Bump even when cancelling: a watcher that just timed out may still be
-        // between its timeout and the sequence check, and must not pause playback.
-        let seq = self.inner.sleep_seq.fetch_add(1, Ordering::AcqRel) + 1;
         {
             let mut guard = self.lock_state();
             guard.cancel_sleep_watcher();
@@ -1228,26 +1148,29 @@ impl Player {
                     guard.sleep_timer_mode = SleepTimerMode::Off;
                 }
                 SleepTimerMode::Minutes(minutes) => {
+                    let generation = guard.sleep_generation;
                     let duration = Duration::from_secs(u64::from(minutes) * 60);
                     guard.sleep_timer_mode = SleepTimerMode::Minutes(minutes);
                     guard.sleep_timer_deadline = Some(Instant::now() + duration);
                     let (cancel_tx, cancel_rx) = mpsc::channel();
                     guard.sleep_cancel_tx = Some(cancel_tx);
                     let weak = Arc::downgrade(&self.inner);
-                    let _ = std::thread::Builder::new()
+                    let watcher = std::thread::Builder::new()
                         .name("ciacco-sleep-timer".into())
                         .spawn(move || {
                             if cancel_rx.recv_timeout(duration)
                                 == Err(mpsc::RecvTimeoutError::Timeout)
                             {
                                 if let Some(inner) = weak.upgrade() {
-                                    if inner.sleep_seq.load(Ordering::Acquire) == seq {
-                                        let player = Self { inner };
-                                        player.expire_sleep_timer();
-                                    }
+                                    Self { inner }.expire_sleep_timer(generation);
                                 }
                             }
                         });
+                    if let Err(err) = watcher {
+                        guard.cancel_sleep_watcher();
+                        guard.sleep_timer_mode = SleepTimerMode::Off;
+                        return Err(CoreError::Internal(format!("Sleep timer failed: {err}")));
+                    }
                 }
             }
         }
@@ -1255,16 +1178,35 @@ impl Player {
         Ok(self.emit_snapshot())
     }
 
-    fn expire_sleep_timer(&self) {
-        {
+    fn expire_sleep_timer(&self, generation: u64) {
+        let _transport = self.lock_transport();
+        let playing = {
             let mut guard = self.lock_state();
+            if guard.sleep_generation != generation || guard.sleep_timer_deadline.is_none() {
+                return;
+            }
             guard.cancel_sleep_watcher();
             guard.sleep_timer_mode = SleepTimerMode::Off;
+            guard.playing
+        };
+        if playing {
+            let _ = self.pause();
+        } else {
+            self.emit_snapshot();
         }
-        let _ = self.pause();
     }
 
-    fn start_track(&self, mut track: Track, seek_ms: u64) -> CoreResult<PlayerSnapshot> {
+    fn start_track(&self, track: Track, seek_ms: u64) -> CoreResult<PlayerSnapshot> {
+        let result = self.try_start_track(track, seek_ms);
+        if result.is_err() {
+            // Resolution can fail before the engine sees the new command. Stop
+            // the previous decoder and publish the actual inactive selection.
+            let _ = self.stop();
+        }
+        result
+    }
+
+    fn try_start_track(&self, mut track: Track, seek_ms: u64) -> CoreResult<PlayerSnapshot> {
         let mut http_options = None;
         if track.path.starts_with("plugin://") {
             let resolved_local = self.resolve_plugin_local_track(&track.path);
@@ -1327,16 +1269,7 @@ impl Player {
                 let pos = if dur > 0 { seek_ms.min(dur) } else { seek_ms };
                 (true, false, pos, dur)
             }
-            Err(err) => {
-                // The engine never started this track; do not leave the player
-                // reporting a stopped engine as playing.
-                {
-                    let mut guard = self.lock_state();
-                    guard.playing = false;
-                    guard.paused = false;
-                }
-                return Err(CoreError::Internal(err.to_string()));
-            }
+            Err(err) => return Err(CoreError::Internal(err.to_string())),
         };
 
         {
@@ -1453,6 +1386,7 @@ impl Player {
     /// Persists the queue and current position. Called on exit so a session is
     /// never lost between queue edits.
     pub fn save_session(&self) {
+        let _transport = self.lock_transport();
         self.persist_session();
     }
 
@@ -1469,7 +1403,11 @@ impl Player {
                 return;
             };
             let win = queue_window(&guard.queue, idx, MAX_STORED_QUEUE);
-            let orig_limit = guard.original_queue.len().min(MAX_STORED_QUEUE);
+            let original_queue = if guard.shuffle {
+                original_order_for(&win.items, &guard.original_queue)
+            } else {
+                Vec::new()
+            };
             let position_ms = if guard.playing && !guard.paused {
                 live_pos.unwrap_or(guard.position_ms)
             } else {
@@ -1477,7 +1415,7 @@ impl Player {
             };
             PersistedSession {
                 queue: win.items,
-                original_queue: guard.original_queue[..orig_limit].to_vec(),
+                original_queue,
                 queue_index: win.index,
                 current_path: current.path.clone(),
                 shuffle: guard.shuffle,
@@ -1501,6 +1439,13 @@ impl Player {
                 let _ = fs::remove_file(&tmp);
             }
         }
+    }
+
+    fn lock_transport(&self) -> MutexGuard<'_, ()> {
+        self.inner
+            .transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     fn lock_state(&self) -> MutexGuard<'_, PlayerState> {
@@ -1662,6 +1607,217 @@ mod tests {
         }
         crate::db::Indexer::new().index_all_sync(&env.db).unwrap();
         env.db.get_tracks(None).unwrap()
+    }
+
+    #[test]
+    fn late_eof_after_clear_does_not_lock_the_player() {
+        let env = setup_env("late-eof");
+        env.player.play_queue(insert_db_tracks(&env, 1), 0).unwrap();
+        env.player.clear_queue().unwrap();
+        let count = env.sink.playback_events().len();
+        let player = env.player.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || tx.send(player.handle_eof().unwrap()).unwrap());
+        let snapshot = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("late EOF must not re-enter the queue mutex");
+        assert_eq!(snapshot.queue_len, 0);
+        assert_eq!(env.sink.playback_events().len(), count);
+        let idle = env
+            .player
+            .dispatch(PlayerCommand::Seek { position_ms: 800 })
+            .unwrap();
+        assert_eq!(idle.position_ms, 0);
+    }
+
+    #[test]
+    fn a_queued_eof_cannot_skip_an_explicit_selection_even_with_the_same_path() {
+        let env = setup_env("stale-eof");
+        let track = insert_db_tracks(&env, 1).remove(0);
+        env.player.play_queue(vec![track.clone(); 3], 0).unwrap();
+        let previous = env.audio.transport_epoch();
+        env.player.play_queue_index(1).unwrap();
+        let count = env.sink.playback_events().len();
+        let result = env.player.handle_engine_eof(previous).unwrap();
+        assert_eq!(result.queue_index, 1);
+        assert!(result.playing);
+        assert_eq!(env.sink.playback_events().len(), count);
+        assert_eq!(
+            env.db
+                .get_track_by_id(track.id)
+                .unwrap()
+                .unwrap()
+                .play_count,
+            0
+        );
+        assert_eq!(env.player.handle_eof().unwrap().queue_index, 2);
+        assert_eq!(
+            env.db
+                .get_track_by_id(track.id)
+                .unwrap()
+                .unwrap()
+                .play_count,
+            1
+        );
+    }
+
+    #[test]
+    fn old_sleep_watcher_cannot_cancel_a_replacement_timer() {
+        let env = setup_env("stale-sleep");
+        env.player.play_queue(insert_db_tracks(&env, 1), 0).unwrap();
+        for minutes in [1, 2] {
+            env.player
+                .dispatch(PlayerCommand::SetSleepTimer {
+                    mode: SleepTimerMode::Minutes(minutes),
+                })
+                .unwrap();
+        }
+        let current = env.player.lock_state().sleep_generation;
+        env.player.expire_sleep_timer(current - 1);
+        let snapshot = env.player.snapshot();
+        assert!(snapshot.playing);
+        assert_eq!(snapshot.sleep_timer_mode, SleepTimerMode::Minutes(2));
+        env.player.expire_sleep_timer(current);
+        let expired = env.player.snapshot();
+        assert!(expired.paused && !expired.playing);
+        assert_eq!(expired.sleep_timer_mode, SleepTimerMode::Off);
+    }
+
+    #[test]
+    fn inactive_queue_ignores_eof_and_does_not_count_a_play() {
+        let env = setup_env("inactive-eof");
+        let tracks = insert_db_tracks(&env, 2);
+        env.player.play_queue(tracks.clone(), 0).unwrap();
+        for command in [PlayerCommand::Pause, PlayerCommand::Stop] {
+            let inactive = env.player.dispatch(command).unwrap();
+            let count = env.sink.playback_events().len();
+            let after = env.player.handle_eof().unwrap();
+            assert_eq!(after.track_id, inactive.track_id);
+            assert_eq!(after.paused, inactive.paused);
+            assert!(!after.playing);
+            assert_eq!(env.sink.playback_events().len(), count);
+        }
+        assert_eq!(
+            env.db
+                .get_track_by_id(tracks[0].id)
+                .unwrap()
+                .unwrap()
+                .play_count,
+            0
+        );
+    }
+
+    #[test]
+    fn removing_the_only_row_forgets_the_saved_session() {
+        let env = setup_env("remove-final");
+        env.player.play_queue(insert_db_tracks(&env, 1), 0).unwrap();
+        assert!(env.paths.session_path().is_file());
+        let empty = env.player.remove_from_queue(0).unwrap();
+        assert_eq!(empty.queue_len, 0);
+        env.player.save_session();
+        assert!(!env.paths.session_path().exists());
+        assert_eq!(env.player.restore_session().unwrap().queue_len, 0);
+    }
+
+    #[test]
+    fn removing_the_selection_preserves_pause_and_updates_duration() {
+        let env = setup_env("remove-selection");
+        let mut tracks = insert_db_tracks(&env, 2);
+        tracks[0].duration_ms = 5_000;
+        tracks[1].duration_ms = 7_000;
+        env.player.play_queue(tracks.clone(), 0).unwrap();
+        env.player.dispatch(PlayerCommand::Pause).unwrap();
+        let paused = env.player.remove_from_queue(0).unwrap();
+        assert!(!paused.playing && paused.paused);
+        assert_eq!(paused.track_id, Some(tracks[1].id));
+        assert_eq!(paused.position_ms, 0);
+        assert_eq!(paused.duration_ms, 7_000);
+        let resumed = env.player.dispatch(PlayerCommand::Resume).unwrap();
+        assert!(resumed.playing && !resumed.paused);
+        assert_eq!(resumed.track_id, Some(tracks[1].id));
+
+        env.player.play_queue(tracks.clone(), 1).unwrap();
+        let stopped = env.player.remove_from_queue(1).unwrap();
+        assert!(!stopped.playing && !stopped.paused);
+        assert_eq!(stopped.track_id, Some(tracks[0].id));
+        assert_eq!(stopped.duration_ms, 5_000);
+    }
+
+    #[test]
+    fn failed_plugin_resolution_publishes_a_stopped_selection() {
+        let env = setup_env("failed-plugin");
+        env.player.play_queue(insert_db_tracks(&env, 1), 0).unwrap();
+        let missing = Track {
+            path: "plugin://unavailable/track".into(),
+            title: "Unavailable".into(),
+            duration_ms: 12_000,
+            ..Track::default()
+        };
+        assert!(env.player.play_queue(vec![missing], 0).is_err());
+        let snapshot = env.player.snapshot();
+        assert!(!snapshot.playing && !snapshot.paused);
+        assert_eq!(snapshot.position_ms, 0);
+        let events = env.sink.playback_events();
+        let last = events.last().unwrap();
+        assert!(!last.playing);
+        assert_eq!(last.title, "Unavailable");
+    }
+
+    #[test]
+    fn saved_shuffle_window_keeps_the_same_occurrences_in_both_orders() {
+        let env = setup_env("shuffle-window");
+        let original: Vec<_> = (0..MAX_STORED_QUEUE + 3)
+            .map(|i| {
+                queue_item(&Track {
+                    path: format!("plugin://fixture/{}", i % 2),
+                    ..Track::default()
+                })
+            })
+            .collect();
+        {
+            let mut state = env.player.lock_state();
+            state.original_queue = original.clone();
+            state.queue = original.iter().rev().cloned().collect();
+            state.queue_index = Some(0);
+            state.shuffle = true;
+        }
+        env.player.save_session();
+        assert_eq!(
+            env.player.restore_session().unwrap().queue_len,
+            MAX_STORED_QUEUE
+        );
+        let snapshot = env
+            .player
+            .dispatch(PlayerCommand::SetShuffle { enabled: false })
+            .unwrap();
+        assert_eq!(snapshot.queue_len, MAX_STORED_QUEUE);
+        assert_eq!(snapshot.queue_index, MAX_STORED_QUEUE - 1);
+        assert_eq!(env.player.queue(), &original[3..]);
+    }
+
+    #[test]
+    fn legacy_mismatched_shuffle_order_cannot_resurrect_or_drop_rows() {
+        let env = setup_env("legacy-shuffle");
+        let tracks = insert_db_tracks(&env, 3);
+        env.player.play_queue(tracks.clone(), 1).unwrap();
+        let path = env.paths.session_path();
+        let mut session: PersistedSession =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        session.shuffle = true;
+        session.original_queue = vec![session.queue[1].clone(), queue_item(&tracks[0])];
+        let expected = vec![
+            session.queue[1].clone(),
+            session.queue[0].clone(),
+            session.queue[2].clone(),
+        ];
+        fs::write(&path, serde_json::to_vec(&session).unwrap()).unwrap();
+        env.player.restore_session().unwrap();
+        let snapshot = env
+            .player
+            .dispatch(PlayerCommand::SetShuffle { enabled: false })
+            .unwrap();
+        assert_eq!(snapshot.queue_index, 0);
+        assert_eq!(env.player.queue(), expected);
     }
 
     #[test]

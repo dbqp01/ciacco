@@ -72,8 +72,8 @@ pub fn plan_prev(
     PrevPlan::Restart
 }
 
-/// Queue index the backend advanced to: the next slot (or 0 when looping all),
-/// then any slot; `None` when the incoming path is not in the queue.
+/// Prefer the slot selected for preload, then match the actual incoming path.
+/// The loop mode may have changed after the audio engine committed the transition.
 pub fn resolve_queue_advance<S: AsRef<str>>(
     incoming_path: &str,
     queue_paths: &[S],
@@ -81,7 +81,10 @@ pub fn resolve_queue_advance<S: AsRef<str>>(
     loop_mode: LoopMode,
 ) -> Option<usize> {
     let incoming = queue_path_key(incoming_path);
-    if let Some(idx) = queue_index {
+    if let Some(idx) = queue_index.filter(|&idx| idx < queue_paths.len()) {
+        if loop_mode == LoopMode::One && queue_path_key(queue_paths[idx].as_ref()) == incoming {
+            return Some(idx);
+        }
         if idx + 1 < queue_paths.len() && queue_path_key(queue_paths[idx + 1].as_ref()) == incoming
         {
             return Some(idx + 1);
@@ -428,6 +431,24 @@ mod tests {
         assert_eq!(
             preload_index(None, 3, LoopMode::Off, true, 0, SleepTimerMode::Off),
             None
+        );
+    }
+
+    #[test]
+    fn repeat_one_gapless_keeps_the_current_duplicate() {
+        let paths = ["song.wav", "song.wav", "song.wav", "other.wav"];
+        assert_eq!(
+            resolve_queue_advance("song.wav", &paths, Some(1), LoopMode::One),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_queue_advance("song.wav", &paths, Some(1), LoopMode::Off),
+            Some(2)
+        );
+        // A different transition may have been committed before the mode changed.
+        assert_eq!(
+            resolve_queue_advance("other.wav", &paths, Some(2), LoopMode::One),
+            Some(3)
         );
     }
 
