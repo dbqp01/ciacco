@@ -4,7 +4,9 @@ import QtQuick
 QtObject {
     id: theme
 
-    readonly property string iconFamily: shell.iconFamily
+    // Standalone qmltestrunner has no desktop shell. In the app, the
+    // validated, profile-scoped property stays live for every icon.
+    readonly property string iconFamily: typeof shell === "undefined" ? "line" : shell.iconFamily
     property bool light: false
     property bool glassBlur: true
     readonly property color defaultAccent: light ? "#18181b" : "#f2f2f2"
