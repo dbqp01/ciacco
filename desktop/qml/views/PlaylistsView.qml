@@ -198,10 +198,13 @@ Item {
     component Pill: Action {
         id: pill
         property bool play: false
+        ControlPress { id: pillPress; control: pill; held: pill.down }
+        onClicked: pillPress.tap()
         property bool small: false
         height: small ? 25 : play ? 28 : 29
         width: caption.implicitWidth + (small ? 36 : play ? 47 : 44)
         contentItem: Item {
+            scale: pillPress.scaleFor(pill.small ? 0.96 : 0.975)
             Row {
                 spacing: pill.small ? 4 : 6; anchors.centerIn: parent
                 AppIcon {
@@ -217,6 +220,8 @@ Item {
             }
         }
         background: Rectangle {
+            scale: pillPress.scaleFor(pill.small ? 0.96 : 0.975)
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
             radius: Theme.radiusSm
             color: pill.play ? pill.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
                      : pill.hovered ? Theme.hover : pill.small ? root.selected : Theme.side
@@ -283,11 +288,14 @@ Item {
                     anchors.centerIn: parent
                     width: 15; height: 15
                     name: "plus"; color: Theme.readableInk(root.accent)
+                    rotation: Theme.controlMotion && createButton.down ? 12 : 0
+                    Behavior on rotation { NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutQuart } }
                 }
             }
             background: Rectangle {
                 radius: 4
                 color: createButton.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
+                Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                 border.color: createButton.visualFocus ? Theme.focusRing : "transparent"
             }
             ToolTip.text: text; ToolTip.visible: hovered; ToolTip.delay: 650
@@ -332,7 +340,8 @@ Item {
                     ToolTip.text: text; ToolTip.visible: hovered && title.truncated; ToolTip.delay: 650
                     background: Rectangle {
                         radius: 4
-                        color: entry.selected ? root.selected : over.hovered ? Theme.hover : "transparent"
+                        color: entry.selected ? root.selected : choice.down ? Theme.active : over.hovered ? Theme.hover : "transparent"
+                        Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                         border.color: choice.visualFocus ? Theme.focusRing : "transparent"
                     }
                     contentItem: Item {
@@ -340,6 +349,8 @@ Item {
                         AppIcon {
                             x: 10; anchors.verticalCenter: parent.verticalCenter
                             name: "list"; width: 15; height: 15
+                            scale: Theme.controlMotion && choice.down ? 0.88 : 1
+                            Behavior on scale { NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutQuart } }
                             color: entry.selected ? root.ink : Theme.textSecondary
                         }
                         LabelText {
@@ -605,6 +616,7 @@ Item {
                                 anchors.centerIn: parent
                                 width: 13; height: 13; name: "close"
                                 color: remove.hovered ? Theme.danger : root.muted
+                                Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                             }
                         }
                         // A live refresh can recycle a row between press and release.

@@ -62,6 +62,8 @@ Item {
     component AlbumAction: Button {
         id: action
         required property string glyph
+        ControlPress { id: actionPress; control: action; held: action.down }
+        onClicked: actionPress.tap()
         property bool primary: false
         height: 28
         padding: 0
@@ -74,12 +76,15 @@ Item {
         ToolTip.visible: (hovered || visualFocus) && caption.truncated
         ToolTip.text: text
         background: Rectangle {
+            scale: actionPress.scaleFor()
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
             radius: Theme.radiusSm
             color: action.primary ? Theme.accent : action.hovered ? Theme.active : Theme.elevated
             border.width: action.visualFocus ? 2 : 0
             border.color: action.primary ? Theme.accentText : Theme.focusRing
         }
         contentItem: Item {
+            scale: actionPress.scaleFor()
             Row {
                 anchors.centerIn: parent
                 spacing: 5

@@ -68,7 +68,8 @@ Item {
         Keys.onReturnPressed: if (enabled) clicked()
         background: Rectangle {
             radius: 4
-            color: metric.hovered && metric.enabled ? Theme.hover : "transparent"
+            color: metric.down ? Theme.active : metric.hovered && metric.enabled ? Theme.hover : "transparent"
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
             border.color: metric.visualFocus ? Theme.focusRing : "transparent"
             Rectangle {
                 width: 1
@@ -81,6 +82,10 @@ Item {
             Column {
                 id: labels
                 x: metric.first ? 0 : 19
+                transform: Translate {
+                    y: Theme.controlMotion && metric.down ? 1 : 0
+                    Behavior on y { NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutQuart } }
+                }
                 spacing: 2
                 Text {
                     height: 27
@@ -119,14 +124,21 @@ Item {
         width: caption ? content.implicitWidth + 34 : primary ? 48 : 40
         Accessible.name: text
         Keys.onReturnPressed: if (enabled) clicked()
-        scale: !Theme.motion ? 1 : down ? 0.94 : hovered ? (primary ? 1.07 : 1.03) : 1
-        Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+        ControlPress { id: buttonPress; control: button; held: button.down }
+        // HomeView.svelte: ghost actions, play and love have distinct press depths.
+        property real hoverAmount: buttonPress.available && hovered ? 1 : 0
+        Behavior on hoverAmount { enabled: buttonPress.available; NumberAnimation { duration: 160; easing.type: Easing.OutQuart } }
+        readonly property real visualScale: buttonPress.scaleFor(caption ? 0.96 : primary ? 0.93 : 0.92,
+                                                                primary ? 1 + 0.07 * hoverAmount : 1)
+        onClicked: buttonPress.tap()
         background: Item {
+            scale: button.visualScale
             Rectangle {
                 anchors.centerIn: parent
                 width: parent.width
                 height: button.primary ? 48 : 40
                 radius: Theme.radiusSm
+                Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                 color: button.primary ? Theme.accent : button.hovered ? Theme.hover
                      : Theme.dark ? Qt.rgba(0, 0, 0, 0.3) : Qt.rgba(1, 1, 1, 0.72)
                 border.width: button.visualFocus ? 2 : button.primary ? 0 : 1
@@ -135,6 +147,7 @@ Item {
             }
         }
         contentItem: Item {
+            scale: button.visualScale
             Row {
                 id: content
                 anchors.centerIn: parent
@@ -142,6 +155,8 @@ Item {
                 AppIcon {
                     anchors.verticalCenter: parent.verticalCenter
                     width: button.caption ? 15 : 18
+                    scale: !buttonPress.available || button.primary ? 1
+                        : 1 + (button.caption ? 0.12 : 0.16) * button.hoverAmount * (1 - buttonPress.amount)
                     height: width
                     name: button.glyph
                     filled: button.filled
@@ -173,6 +188,7 @@ Item {
         font.pixelSize: 16
         font.underline: enabled && (hover.containsMouse || activeFocus)
         color: activeFocus || hover.containsMouse ? Theme.text : Theme.dark ? "#b8b8b8" : Theme.textSecondary
+        Behavior on color { ColorAnimation { duration: Theme.controlFade } }
         verticalAlignment: Text.AlignVCenter
         activeFocusOnTab: enabled
         Accessible.role: enabled ? Accessible.Link : Accessible.StaticText
@@ -412,21 +428,25 @@ Item {
                             padding: 0
                             horizontalPadding: 28
                             opacity: enabled ? 1 : 0.6
-                            scale: !Theme.motion ? 1 : down ? 0.94 : hovered ? 1.03 : 1
-                            Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutBack } }
+                            ControlPress { id: chooseFolderPress; control: chooseFolder; held: chooseFolder.down }
+                            property real restScale: chooseFolderPress.available && hovered ? 1.03 : 1
+                            Behavior on restScale { enabled: chooseFolderPress.available; NumberAnimation { duration: 160; easing.type: Easing.OutQuart } }
                             Keys.onReturnPressed: clicked()
                             Keys.onEnterPressed: clicked()
                             Keys.onShortcutOverride: function(event) {
                                 if (event.key === Qt.Key_Space) event.accepted = true;
                             }
-                            onClicked: root.store.requestMusicFolder()
+                            onClicked: { chooseFolderPress.tap(); root.store.requestMusicFolder(); }
                             background: Rectangle {
+                                scale: chooseFolderPress.scaleFor(0.94, chooseFolder.restScale)
                                 color: chooseFolder.hovered ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
+                                Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                                 radius: Theme.radiusSm
                                 border.width: chooseFolder.visualFocus ? 2 : 0
                                 border.color: Theme.accentText
                             }
                             contentItem: Row {
+                                scale: chooseFolderPress.scaleFor(0.94, chooseFolder.restScale)
                                 spacing: 8
                                 AppIcon {
                                     anchors.verticalCenter: parent.verticalCenter

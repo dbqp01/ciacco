@@ -139,7 +139,8 @@ Item {
         Keys.onEnterPressed: clicked()
         background: Rectangle {
             radius: 5
-            color: parent.hovered ? Theme.hover : "transparent"
+            color: parent.down ? Theme.active : parent.hovered ? Theme.hover : "transparent"
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
             border.color: parent.visualFocus ? Theme.focusRing : "transparent"
         }
     }
@@ -168,7 +169,7 @@ Item {
             text: sort.text + (sort.chosen ? (root.ascending ? "  ↑" : "  ↓") : "")
             horizontalAlignment: sort.alignEnd ? Text.AlignRight : Text.AlignLeft
             color: sort.chosen || sort.hovered ? Theme.text : root.muted
-            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
         }
     }
 
@@ -256,9 +257,11 @@ Item {
                 visible: root.songs.length > 0
                 text: qsTr("Reproducir todo")
                 width: 52; height: 52
-                scale: !Theme.motion ? 1 : down ? 0.96 : hovered ? 1.05 : 1
-                Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutQuart } }
+                ControlPress { id: playPress; control: play; held: play.down }
+                property real restScale: playPress.available && hovered ? 1.05 : 1
+                Behavior on restScale { enabled: playPress.available; NumberAnimation { duration: 160; easing.type: Easing.OutQuart } }
                 contentItem: Item {
+                    scale: playPress.scaleFor(0.96, play.restScale)
                     AppIcon {
                         anchors.centerIn: parent; anchors.horizontalCenterOffset: 1
                         name: "play"; width: 20; height: 20; filled: true
@@ -267,12 +270,13 @@ Item {
                 }
                 background: Rectangle {
                     radius: width / 2
+                    scale: playPress.scaleFor(0.96, play.restScale)
                     color: play.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
                     border.width: play.visualFocus ? 2 : 0
                     border.color: Theme.readableInk(root.accent)
-                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                    Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                 }
-                onClicked: root.store.playTracksList(root.songs, 0)
+                onClicked: { playPress.tap(); root.store.playTracksList(root.songs, 0); }
             }
             TrackButton {
                 id: shuffle
@@ -281,19 +285,23 @@ Item {
                 text: qsTr("Aleatorio")
                 x: play.width + 12; y: 6
                 height: 40; width: shuffleText.implicitWidth + 58
+                ControlPress { id: shufflePress; control: shuffle; held: shuffle.down }
                 background: Rectangle {
                     radius: Theme.radiusSm
+                    scale: shufflePress.scaleFor()
                     color: shuffle.hovered ? Theme.active : Theme.glassCard
                     border.color: shuffle.visualFocus ? Theme.focusRing : shuffle.hovered ? Theme.borderStrong : Theme.border
-                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                    Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                 }
                 contentItem: Item {
+                    scale: shufflePress.scaleFor()
                     Row {
                         spacing: 8
                         anchors.centerIn: parent
                         AppIcon {
                             anchors.verticalCenter: parent.verticalCenter
                             name: "shuffle"; width: 16; height: 16; color: Theme.text
+                            rotation: -8 * shufflePress.amount
                         }
                         LabelText {
                             id: shuffleText
@@ -302,7 +310,7 @@ Item {
                         }
                     }
                 }
-                onClicked: root.store.shuffleTracksList(root.songs)
+                onClicked: { shufflePress.tap(); root.store.shuffleTracksList(root.songs); }
             }
 
             Row {
@@ -551,6 +559,7 @@ Item {
         }
         TrackButton {
             id: addFolder
+            ControlPress { id: addPress; control: addFolder; held: addFolder.down }
             objectName: !root.query && !root.folder ? "songAddFolder" : "songClearFilter"
             visible: !!root.query || !!root.folder || !root.store.scanning
             anchors.horizontalCenter: parent.horizontalCenter
@@ -558,6 +567,7 @@ Item {
             text: root.query ? qsTr("Quitar filtro")
                 : root.folder ? qsTr("Ver canciones") : qsTr("Agregar carpeta de música")
             contentItem: Item {
+                scale: addPress.scaleFor()
                 Row {
                     anchors.centerIn: parent; spacing: 7
                     AppIcon {
@@ -573,10 +583,13 @@ Item {
                 }
             }
             background: Rectangle {
+                scale: addPress.scaleFor()
                 radius: Theme.radiusSm; color: addFolder.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
+                Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                 border.width: addFolder.visualFocus ? 2 : 0; border.color: addLabel.color
             }
             onClicked: {
+                addPress.tap();
                 if (root.query) root.closeFilter();
                 else if (root.folder) root.clearFolder();
                 else root.store.requestMusicFolder();

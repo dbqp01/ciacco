@@ -133,6 +133,43 @@ Item {
             compare(fixture.action, action, name);
         }
 
+        function test_feedback_keeps_outer_target_data() {
+            return [{ tag: "play", name: "Play", low: 0.93, action: "toggle" },
+                    { tag: "shuffle", name: "Shuffle", low: 0.96, action: "shuffle" },
+                    { tag: "heart", name: "Love", low: 0.92, action: "love:1" },
+                    { tag: "empty", name: "AddFolder", low: 0.94, action: "folders" }];
+        }
+
+        function test_feedback_keeps_outer_target(data) {
+            if (data.name === "AddFolder") {
+                fixture.currentTrack = null;
+                fixture.empty = true;
+                // The nested Column/Flow move the CTA after the empty-state switch.
+                verify(waitForRendering(view));
+            }
+            const action = target(data.name);
+            const edge = action.mapToItem(action.parent, 0, 0);
+            mouseMove(action, 2, action.height / 2);
+            mousePress(action, 2, action.height / 2);
+            verify(action.down);
+            tryCompare(action.background, "scale", Theme.controlMotion ? data.low : 1);
+            compare(action.contentItem.scale, action.background.scale);
+            compare(action.mapToItem(action.parent, 0, 0), edge);
+            compare(fixture.action, "");
+            mouseRelease(action, 2, action.height / 2);
+            compare(fixture.action, data.action);
+
+            const enabled = Theme.motion;
+            try {
+                Theme.motion = false;
+                expect(data.name, data.action, Qt.Key_Return);
+                compare(action.background.scale, 1);
+                compare(action.contentItem.scale, 1);
+            } finally {
+                Theme.motion = enabled;
+            }
+        }
+
         function test_collection_destinations() {
             expect("Songs", "tab:songs");
             expect("Albums", "tab:albums", Qt.Key_Return);

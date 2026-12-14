@@ -169,41 +169,45 @@ Item {
         }
         background: Rectangle {
             radius: Theme.radiusSm
-            color: filterButton.hovered ? Theme.hover : directory.selected
+            color: filterButton.down ? Theme.active : filterButton.hovered ? Theme.hover : directory.selected
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
             border.color: filterButton.visualFocus ? Theme.focusRing : "transparent"
         }
     }
 
     component HeroAction: ArtistButton {
-        id: control
+        id: heroButton
         property bool main: false
+        ControlPress { id: controlPress; control: heroButton; held: heroButton.down }
+        onClicked: controlPress.tap()
         required property string glyph
         height: 44
         width: Math.max(main ? 145 : 132, caption.implicitWidth + 70)
-        scale: Theme.motion && down ? 0.96 : 1
-        Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutQuart } }
         contentItem: Item {
+            scale: controlPress.scaleFor(heroButton.main ? 0.96 : 0.975)
             Row {
                 anchors.centerIn: parent; spacing: 8
                 AppIcon {
-                    name: control.glyph
-                    width: control.main ? 18 : 17; height: width
+                    name: heroButton.glyph
+                    width: heroButton.main ? 18 : 17; height: width
                     anchors.verticalCenter: parent.verticalCenter
-                    filled: control.main; color: caption.color
+                    filled: heroButton.main; color: caption.color
                 }
                 LabelText {
                     id: caption
-                    text: control.text; font.pixelSize: 15; font.weight: Font.Bold
-                    color: control.main ? Theme.readableInk(root.accent) : Theme.text
+                    text: heroButton.text; font.pixelSize: 15; font.weight: Font.Bold
+                    color: heroButton.main ? Theme.readableInk(root.accent) : Theme.text
                 }
             }
         }
         background: Rectangle {
+            scale: controlPress.scaleFor(heroButton.main ? 0.96 : 0.975)
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
             radius: Theme.radiusSm
-            color: control.main ? (control.hovered ? Qt.lighter(root.accent, 1.07) : root.accent)
-                : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, control.hovered ? 0.18 : 0.12)
-            border.color: control.visualFocus ? Theme.focusRing : "transparent"
-            border.width: control.visualFocus ? 2 : 0
+            color: heroButton.main ? (heroButton.hovered ? Qt.lighter(root.accent, 1.07) : root.accent)
+                : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, heroButton.hovered ? 0.18 : 0.12)
+            border.color: heroButton.visualFocus ? Theme.focusRing : "transparent"
+            border.width: heroButton.visualFocus ? 2 : 0
         }
     }
 

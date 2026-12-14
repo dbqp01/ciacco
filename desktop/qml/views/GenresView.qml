@@ -143,17 +143,21 @@ Item {
         Keys.onEnterPressed: clicked()
         background: Rectangle {
             radius: 4
-            color: parent.hovered ? Theme.hover : "transparent"
+            color: parent.down ? Theme.active : parent.hovered ? Theme.hover : "transparent"
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
             border.color: parent.visualFocus ? Theme.focusRing : "transparent"
         }
     }
     component Solid: Action {
         id: solid
         required property string glyph
+        ControlPress { id: solidPress; control: solid; held: solid.down }
+        onClicked: solidPress.tap()
         property bool iconOnly: false
         property int size: 12
         width: iconOnly ? height : caption.implicitWidth + size + (size === 13 ? 28 : 23)
         contentItem: Item {
+            scale: solidPress.scaleFor(solid.iconOnly ? 0.92 : 0.975)
             Row {
                 anchors.centerIn: parent; spacing: 5
                 AppIcon {
@@ -172,6 +176,8 @@ Item {
             }
         }
         background: Rectangle {
+            scale: solidPress.scaleFor(solid.iconOnly ? 0.92 : 0.975)
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
             radius: Theme.radiusSm
             color: solid.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
             border.width: solid.visualFocus ? 2 : 0; border.color: caption.color

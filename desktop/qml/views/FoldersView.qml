@@ -170,17 +170,21 @@ Item {
         Keys.onEnterPressed: clicked()
         background: Rectangle {
             radius: 4
-            color: parent.hovered ? Theme.hover : "transparent"
+            color: parent.down ? Theme.active : parent.hovered ? Theme.hover : "transparent"
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
             border.color: parent.visualFocus ? Theme.focusRing : "transparent"
         }
     }
     component Solid: Action {
         id: solid
         required property string glyph
+        ControlPress { id: solidPress; control: solid; held: solid.down }
+        onClicked: solidPress.tap()
         property bool rounded: true
         property int size: 12
         width: caption.implicitWidth + size + 31
         contentItem: Item {
+            scale: solidPress.scaleFor()
             Row {
                 anchors.centerIn: parent; spacing: 5
                 AppIcon {
@@ -198,6 +202,8 @@ Item {
             }
         }
         background: Rectangle {
+            scale: solidPress.scaleFor()
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
             radius: Theme.radiusSm
             color: solid.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
             border.width: solid.visualFocus ? 2 : 0; border.color: caption.color
@@ -392,6 +398,7 @@ Item {
             Action {
                 id: add
                 objectName: "folderPathSubmit"
+                ControlPress { id: addPress; control: add; held: add.down }
                 anchors.right: parent.right
                 width: Math.max(66, addText.implicitWidth + 22); height: 30
                 text: qsTr("Agregar")
@@ -399,15 +406,18 @@ Item {
                 opacity: enabled ? 1 : 0.4
                 contentItem: LabelText {
                     id: addText
+                    scale: addPress.scaleFor()
                     text: add.text; horizontalAlignment: Text.AlignHCenter
                     font.pixelSize: 12; font.weight: Font.DemiBold
                     color: Theme.readableInk(root.accent)
                 }
                 background: Rectangle {
+                    scale: addPress.scaleFor()
+                    Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                     radius: 4; color: add.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
                     border.width: add.visualFocus ? 2 : 0; border.color: addText.color
                 }
-                onClicked: root.submitPath()
+                onClicked: { addPress.tap(); root.submitPath(); }
             }
         }
 
@@ -508,7 +518,8 @@ Item {
                     ToolTip.delay: 700
                     background: Rectangle {
                         radius: 4
-                        color: line.selected ? root.selected : enter.hovered ? Theme.hover : "transparent"
+                        color: line.selected ? root.selected : choice.down ? Theme.active : enter.hovered ? Theme.hover : "transparent"
+                        Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                         border.color: choice.visualFocus ? Theme.focusRing : "transparent"
                     }
                     contentItem: Item {
@@ -516,6 +527,8 @@ Item {
                         AppIcon {
                             x: 8; anchors.verticalCenter: parent.verticalCenter
                             height: 15; width: 15; name: "folder"
+                            scale: Theme.controlMotion && choice.down ? 0.88 : 1
+                            Behavior on scale { NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutQuart } }
                             color: line.selected ? root.ink : root.muted
                         }
                         LabelText {
@@ -724,6 +737,9 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             width: 13; height: 13; radius: 2
                             color: root.includeSubfolders ? root.ink : "transparent"
+                            scale: Theme.controlMotion && nested.down ? 0.9 : 1
+                            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
+                            Behavior on scale { NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutQuart } }
                             border.color: root.includeSubfolders ? root.ink : root.muted
                             AppIcon {
                                 anchors.centerIn: parent
