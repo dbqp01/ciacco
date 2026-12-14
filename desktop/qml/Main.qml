@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Effects
+import QtQuick.Dialogs
+import QtCore
 import QtQuick.Window
 import Ciacco.Desktop
 
@@ -1008,6 +1010,18 @@ Window {
         }
     }
 
+    // A single window-owned picker survives navigation and Loader replacement.
+    FolderDialog {
+        id: musicFolderDialog
+        objectName: "musicFolderDialog"
+        parentWindow: win
+        title: qsTr("Añadir carpeta de música")
+        currentFolder: StandardPaths.writableLocation(StandardPaths.MusicLocation)
+        acceptLabel: qsTr("Añadir")
+        rejectLabel: qsTr("Cancelar")
+        onAccepted: app.addFolder(selectedFolder)
+    }
+
     // ----- Onboarding -----
     Component { id: onboardingViewComponent; OnboardingView { store: app } }
 
@@ -1035,6 +1049,9 @@ Window {
 
     Connections {
         target: app
+        function onMusicFolderRequested() {
+            if (!musicFolderDialog.visible) musicFolderDialog.open();
+        }
         function onToastRequested(message) {
             toast.show(message);
             toastHideTimer.restart();

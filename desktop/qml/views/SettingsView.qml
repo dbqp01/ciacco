@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import Ciacco.Desktop
 
 Item {
@@ -284,14 +283,14 @@ Item {
                         ActionButton {
                             text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Escanear cambios")
                             icon: "refresh"
-                            enabled: !root.store.busy
+                            enabled: !root.store.scanning && root.store.folders.length > 0
                             onClicked: root.store.scanLibrary(false)
                         }
 
                         ActionButton {
                             text: qsTr("Reescaneo completo")
                             icon: "scan"
-                            enabled: !root.store.busy
+                            enabled: !root.store.scanning && root.store.folders.length > 0
                             onClicked: root.store.scanLibrary(true)
                         }
 
@@ -313,7 +312,7 @@ Item {
                     JobProgress {
                         width: parent.width
                         store: root.store
-                        job: root.store.scanJob
+                        job: root.store.scanning ? root.store.scanJob : null
                         fallbackLabel: qsTr("Escaneo de la biblioteca")
                     }
 
@@ -326,8 +325,9 @@ Item {
 
                     Text {
                         width: parent.width - 4
-                        visible: root.store.trackCount === 0
-                        text: qsTr("Añade una carpeta para que Ciacco construya la biblioteca. No mostramos datos de ejemplo.")
+                        visible: !root.store.scanning && root.store.folderFeedback.length > 0
+                        text: root.store.folderFeedback
+                        textFormat: Text.PlainText
                         color: Theme.warning
                         font.family: Theme.font
                         font.pixelSize: 12
@@ -349,12 +349,22 @@ Item {
                             subtitle: root.store.folderTrackCount(modelData) + (root.store.folderTrackCount(modelData) === 1
                                                                          ? qsTr(" pista") : qsTr(" pistas"))
 
-                            ActionButton {
-                                text: qsTr("Quitar")
-                                icon: "trash"
-                                destructive: true
-                                small: true
-                                onClicked: root.store.removeFolder(modelData)
+                            Row {
+                                spacing: 8
+                                ActionButton {
+                                    text: qsTr("Abrir")
+                                    icon: "folder"
+                                    small: true
+                                    onClicked: root.store.revealPath(modelData.path)
+                                }
+                                ActionButton {
+                                    text: qsTr("Quitar")
+                                    icon: "trash"
+                                    destructive: true
+                                    small: true
+                                    enabled: !root.store.scanning
+                                    onClicked: root.store.removeFolder(modelData)
+                                }
                             }
                         }
                     }
@@ -372,7 +382,9 @@ Item {
                         text: qsTr("Añadir carpeta")
                         icon: "plus"
                         primary: true
-                        onClicked: folderDialog.open()
+                        objectName: "settingsAddFolder"
+                        enabled: !root.store.scanning
+                        onClicked: root.store.requestMusicFolder()
                     }
                 }
 
@@ -2208,7 +2220,7 @@ Item {
                             text: qsTr("Carpeta de datos")
                             icon: "folder"
                             small: true
-                            onClicked: shell.revealPath(shell.appDataDir)
+                            onClicked: root.store.revealPath(shell.appDataDir)
                         }
                     }
                 }
@@ -2298,14 +2310,6 @@ Item {
 
             Item { width: 1; height: 12 }
         }
-    }
-
-    FolderDialog {
-        id: folderDialog
-        title: qsTr("Añadir carpeta de música")
-        acceptLabel: qsTr("Añadir")
-        rejectLabel: qsTr("Cancelar")
-        onAccepted: root.store.addFolder(selectedFolder)
     }
 
     // ----- Inline building blocks -----

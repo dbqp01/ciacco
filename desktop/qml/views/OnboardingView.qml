@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import Ciacco.Desktop
 
 Rectangle {
@@ -315,7 +314,9 @@ Rectangle {
                         text: qsTr("Añadir carpeta")
                         icon: "plus"
                         primary: true
-                        onClicked: folderDialog.open()
+                        objectName: "onboardingAddFolder"
+                        enabled: !root.store.scanning
+                        onClicked: root.store.requestMusicFolder()
                     }
 
                     ActionButton {
@@ -335,9 +336,13 @@ Rectangle {
 
                     Text {
                         anchors.centerIn: parent
-                        text: root.store.trackCount === 0
+                        width: parent.width - 20
+                        horizontalAlignment: Text.AlignHCenter
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        text: root.store.folderFeedback || (root.store.folders.length === 0
                               ? qsTr("Aún no hay carpetas conectadas")
-                              : root.store.trackCount + qsTr(" canciones listas en tu biblioteca")
+                              : root.store.librarySummary)
                         color: root.store.trackCount === 0 ? Theme.muted : Theme.success
                         font.family: Theme.font
                         font.pixelSize: 13
@@ -349,7 +354,7 @@ Rectangle {
                     width: Math.min(parent.width, 460)
                     anchors.horizontalCenter: parent.horizontalCenter
                     store: root.store
-                    job: root.store.scanJob
+                    job: root.store.scanning ? root.store.scanJob : null
                     cancellable: false
                 }
             }
@@ -977,14 +982,5 @@ Rectangle {
         }
     }
 
-    FolderDialog {
-        id: folderDialog
-        title: qsTr("Añadir carpeta de música")
-        acceptLabel: qsTr("Añadir")
-        rejectLabel: qsTr("Cancelar")
-        onAccepted: {
-            root.store.addFolder(selectedFolder);
-            root.step = 2;
-        }
-    }
+
 }

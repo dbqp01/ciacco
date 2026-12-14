@@ -15,20 +15,18 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS
 
 qt_standard_project_setup(REQUIRES 6.12)
 
-qt_add_executable(ciacco_desktop
-    src/main.cpp
+set(CIACCO_CORE_SOURCES
     src/core_bridge.h
     src/core_bridge.cpp
     src/shell_controller.h
     src/shell_controller.cpp
 )
 
+qt_add_executable(ciacco_desktop src/main.cpp ${CIACCO_CORE_SOURCES})
+
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
-qt_add_qml_module(ciacco_desktop
-    URI Ciacco.Desktop
-    VERSION 5.0
-    QML_FILES
+set(CIACCO_QML_FILES
         qml/Main.qml
         qml/Theme.qml
         qml/Store.qml
@@ -69,6 +67,12 @@ qt_add_qml_module(ciacco_desktop
         qml/windows/FloatingPlayer.qml
 )
 
+qt_add_qml_module(ciacco_desktop
+    URI Ciacco.Desktop
+    VERSION 5.0
+    QML_FILES ${CIACCO_QML_FILES}
+)
+
 qt_add_resources(ciacco_desktop "app_assets"
     PREFIX "/"
     FILES
@@ -84,26 +88,29 @@ else()
     set(CIACCO_DESKTOP_FFI_LIB "${CIACCO_RUST_TARGET_DIR}/libciacco_desktop_ffi.a")
 endif()
 
-target_include_directories(ciacco_desktop PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../target/cxxbridge"
-)
-
-target_link_libraries(ciacco_desktop PRIVATE
-    Qt6::Quick
-    Qt6::QuickControls2
-    Qt6::QuickEffects
-    Qt6::Widgets
-    Qt6::Network
-    Qt6::Svg
-    "${CIACCO_DESKTOP_FFI_LIB}"
-)
-
-if(WIN32)
-    target_link_libraries(ciacco_desktop PRIVATE
-        ws2_32 advapi32 userenv bcrypt ntdll crypt32 secur32 iphlpapi
-        ole32 oleaut32 shell32 gdi32 comdlg32 propsys dwmapi
+function(ciacco_link_native target)
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../target/cxxbridge"
     )
-endif()
+
+    target_link_libraries(${target} PRIVATE
+        Qt6::Quick
+        Qt6::QuickControls2
+        Qt6::QuickEffects
+        Qt6::Widgets
+        Qt6::Network
+        Qt6::Svg
+        "${CIACCO_DESKTOP_FFI_LIB}"
+    )
+
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE
+            ws2_32 advapi32 userenv bcrypt ntdll crypt32 secur32 iphlpapi
+            ole32 oleaut32 shell32 gdi32 comdlg32 propsys dwmapi
+        )
+    endif()
+endfunction()
+ciacco_link_native(ciacco_desktop)
 
 set_target_properties(ciacco_desktop PROPERTIES
     WIN32_EXECUTABLE TRUE
@@ -111,6 +118,27 @@ set_target_properties(ciacco_desktop PROPERTIES
 
 include(CTest)
 if(BUILD_TESTING)
+    option(CIACCO_UI_TESTS "Build the isolated Qt Quick UI integration tests" OFF)
+    if(CIACCO_UI_TESTS)
+        find_package(Qt6 6.12 REQUIRED COMPONENTS QuickTest)
+        qt_add_executable(ciacco_ui_tests tests/quick_main.cpp ${CIACCO_CORE_SOURCES})
+        qt_add_qml_module(ciacco_ui_tests
+            URI Ciacco.Desktop VERSION 5.0
+            OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/Ciacco/Desktop"
+            NO_CACHEGEN NO_LINT NO_GENERATE_QMLTYPES
+            QML_FILES ${CIACCO_QML_FILES}
+        )
+        ciacco_link_native(ciacco_ui_tests)
+        target_include_directories(ciacco_ui_tests PRIVATE src)
+        target_link_libraries(ciacco_ui_tests PRIVATE Qt6::QuickTest)
+        target_compile_definitions(ciacco_ui_tests PRIVATE
+            QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/quick")
+        add_test(NAME desktop_ui COMMAND ciacco_ui_tests)
+        set_tests_properties(desktop_ui PROPERTIES
+            ENVIRONMENT "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen"
+            TIMEOUT 90)
+    endif()
+
     set(smoke_profile "${CMAKE_CURRENT_BINARY_DIR}/smoke-profile")
     foreach(asset IN ITEMS manifest.json index.js)
         configure_file("../plugins/internet-radio/${asset}"

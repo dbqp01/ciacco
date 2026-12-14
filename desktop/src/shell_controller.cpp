@@ -392,17 +392,28 @@ void ShellController::openExternal(const QString &pathOrUrl)
     QDesktopServices::openUrl(QUrl::fromUserInput(pathOrUrl));
 }
 
-void ShellController::revealPath(const QString &path)
+QString ShellController::localFolderPath(const QUrl &url) const
+{
+    // FolderDialog provides a URL, not a native path. Let Qt decode it once:
+    // slicing "file:///" corrupts Unix roots, UNC shares and literal % escapes.
+    if (!url.isLocalFile())
+        return {};
+    const QString path = url.toLocalFile();
+    return QDir::isAbsolutePath(path) ? QDir::toNativeSeparators(path) : QString();
+}
+
+bool ShellController::revealPath(const QString &path)
 {
     const QFileInfo info(path);
-    if (!info.exists()) {
-        return;
-    }
+    if (path.isEmpty() || !info.exists())
+        return false;
+    if (info.isDir())
+        return QDesktopServices::openUrl(QUrl::fromLocalFile(info.absoluteFilePath()));
 #ifdef Q_OS_WIN
-    QProcess::startDetached(QStringLiteral("explorer.exe"),
-                            { QStringLiteral("/select,"), QDir::toNativeSeparators(info.absoluteFilePath()) });
+    return QProcess::startDetached(QStringLiteral("explorer.exe"),
+                                   { QStringLiteral("/select,"), QDir::toNativeSeparators(info.absoluteFilePath()) });
 #else
-    openExternal(info.absolutePath());
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
 #endif
 }
 

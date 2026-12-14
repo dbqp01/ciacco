@@ -201,7 +201,7 @@ Item {
                 title: qsTr("Sin géneros")
                 body: qsTr("Los géneros se crean a partir de las etiquetas de tu música.")
                 actionText: qsTr("Añadir música")
-                onAction: root.store.openSettings(0)
+                onAction: root.store.requestMusicFolder()
             }
         }
     }

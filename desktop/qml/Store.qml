@@ -8,6 +8,7 @@ Item {
     property string section: "home"
     property string previousSection: "home"
     property string libraryTab: "songs"
+    property string selectedFolderPath: ""
     property string libraryLayout: "list"
     property string trackSort: "title"
     property bool sortAscending: true
@@ -195,6 +196,21 @@ Item {
     readonly property var analysisJob: latestJob("analyze")
     readonly property var moodJob: latestJob("mood-install")
     readonly property bool scanning: isActive(scanJob)
+    property string folderError: ""
+    property bool scanStartFailed: false
+    readonly property bool canRetryScan: !scanning && folders.length > 0
+        && (scanStartFailed || (scanJob !== null && (scanJob.state === "failed" || scanJob.state === "cancelled"))
+            || trackCount === 0)
+    readonly property string folderFeedback: {
+        if (folderError) return folderError;
+        if (scanning) return qsTr("Buscando música en tus carpetas…");
+        if (folders.length === 0) return "";
+        if (scanJob && scanJob.state === "failed")
+            return scanJob.error || qsTr("No se pudo leer la carpeta. Revisa los permisos e inténtalo otra vez.");
+        if (scanJob && scanJob.state === "cancelled") return qsTr("Escaneo cancelado.");
+        if (trackCount === 0) return qsTr("No encontramos audio en estas carpetas. Añade otra o vuelve a escanear.");
+        return "";
+    }
     readonly property bool analyzing: isActive(analysisJob)
     readonly property bool installingMood: moodInstalling || isActive(moodJob)
 
@@ -648,6 +664,7 @@ Item {
     }
 
     function setLibraryTab(tab) {
+        selectedFolderPath = "";
         libraryTab = tab;
         selectedAlbumKey = "";
         selectedPlaylistPath = "";
@@ -899,7 +916,8 @@ Item {
 
     // ----- Jobs -----
     function latestJob(kind) {
-        for (let i = jobs.length - 1; i >= 0; --i) {
+        // JobManager.list() returns newest first, including completed jobs.
+        for (let i = 0; i < jobs.length; ++i) {
             if (jobs[i].kind === kind) {
                 return jobs[i];
             }
@@ -936,9 +954,20 @@ Item {
     }
 
     function scanLibrary(full) {
-        if (core.scanLibrary(full === undefined ? true : full)) {
-            showToast("Escaneo de biblioteca iniciado.");
+        if (scanning) return false;
+        if (folders.length === 0) {
+            requestMusicFolder();
+            return false;
         }
+        folderError = "";
+        scanStartFailed = !core.scanLibrary(full === undefined ? true : full);
+        if (scanStartFailed) {
+            folderError = qsTr("No se pudo iniciar el escaneo. Vuelve a intentarlo.");
+            showToast(folderError);
+            return false;
+        }
+        showToast(qsTr("Buscando música…"));
+        return true;
     }
 
     function analyzeLibrary(force) {
@@ -958,20 +987,43 @@ Item {
     }
 
     // ----- Folders / playlists -----
-    function addFolder(path) {
-        const native = localPath(path);
-        if (native.length === 0) {
+    signal musicFolderRequested()
+
+    function requestMusicFolder() {
+        if (scanning) {
+            showToast(qsTr("Espera a que termine el escaneo actual."));
             return;
         }
-        if (core.addFolder(native)) {
-            showToast("Carpeta añadida. Escaneando…");
-            core.scanLibrary(true);
+        if (!isReady) {
+            folderError = bootError || qsTr("La biblioteca todavía no está disponible.");
+            showToast(folderError);
+            return;
         }
+        musicFolderRequested();
+    }
+
+    function addFolder(url) {
+        if (scanning) return false;
+        const path = shell.localFolderPath(url);
+        if (!path || !core.addFolder(path)) {
+            folderError = qsTr("No se pudo abrir esa carpeta. Revisa la ruta y los permisos.");
+            if (!path) showToast(folderError);
+            return false;
+        }
+        return scanLibrary(false);
+    }
+
+    function revealPath(path) {
+        if (shell.revealPath(path)) return true;
+        showToast(qsTr("No se pudo abrir la ubicación. Comprueba que siga disponible."));
+        return false;
     }
 
     function removeFolder(folder) {
-        if (folder) {
-            core.removeFolder(folder.id);
+        if (folder && !scanning && core.removeFolder(folder.id)) {
+            folderError = "";
+            scanStartFailed = false;
+            if (selectedFolderPath === folder.path) selectedFolderPath = "";
         }
     }
 
@@ -1650,14 +1702,22 @@ Item {
         });
     }
 
+    function tracksInFolder(path, list) {
+        if (!path) return [];
+        const prefix = path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() + "/";
+        return list.filter(function (track) {
+            return track.path && track.path.replace(/\\/g, "/").toLowerCase().startsWith(prefix);
+        });
+    }
+
     function folderTrackCount(folder) {
-        if (!folder || !folder.path) {
-            return 0;
-        }
-        const prefix = folder.path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() + "/";
-        return tracks.filter(function (track) {
-            return track.path.replace(/\\/g, "/").toLowerCase().indexOf(prefix) === 0;
-        }).length;
+        return folder ? tracksInFolder(folder.path, tracks).length : 0;
+    }
+
+    function openFolder(folder) {
+        if (!folder || !folder.path) return;
+        setLibraryTab("songs");
+        selectedFolderPath = folder.path;
     }
 
     function sortTrackList(list) {
@@ -1765,18 +1825,6 @@ Item {
             normalized = "/" + normalized;
         }
         return "file://" + normalized;
-    }
-
-    function localPath(url) {
-        let text = String(url || "");
-        if (text.startsWith("file:///")) {
-            text = text.substring(8);
-        } else if (text.startsWith("file://")) {
-            text = text.substring(7);
-        } else if (text.startsWith("file:")) {
-            text = text.substring(5);
-        }
-        return decodeURIComponent(text);
     }
 
     function genreLabel(track) {

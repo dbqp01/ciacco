@@ -346,7 +346,7 @@ Item {
                 color: Theme.glassPanel
                 border.width: 1
                 border.color: Theme.glassBorder
-                visible: !sources.source && !root.store.commandQuery && root.store.trimmedQuery.length === 0
+                visible: !sources.source && !root.store.commandQuery && root.store.trimmedQuery.length === 0 && root.store.trackCount > 0
 
                 Column {
                     id: searchPrimer
@@ -372,6 +372,17 @@ Item {
                         wrapMode: Text.WordWrap
                     }
                 }
+            }
+
+            EmptyState {
+                width: parent.width
+                height: 230
+                visible: !sources.source && !root.store.commandQuery && root.store.trackCount === 0
+                icon: "folder"
+                title: qsTr("Busca en tu música")
+                body: root.store.folderFeedback || qsTr("Añade una carpeta para encontrar canciones, álbumes y artistas.")
+                actionText: root.store.scanning ? "" : qsTr("Añadir carpeta")
+                onAction: root.store.requestMusicFolder()
             }
 
             // Idle: commands and recent
@@ -668,7 +679,7 @@ Item {
             EmptyState {
                 width: parent.width
                 height: 280
-                visible: !root.store.commandQuery && root.store.trimmedQuery.length > 0 && !root.hasResults && !sources.source
+                visible: !root.store.commandQuery && root.store.trackCount > 0 && root.store.trimmedQuery.length > 0 && !root.hasResults && !sources.source
                 icon: "search"
                 title: qsTr("Sin resultados")
                 body: qsTr("Prueba con otro título, artista o género. También puedes escribir > para ver los comandos.")

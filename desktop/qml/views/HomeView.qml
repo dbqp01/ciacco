@@ -137,7 +137,8 @@ Item {
             Text {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: qsTr("Añade las carpetas donde guardas tus canciones. Ciacco las organiza automáticamente sin mover ni modificar tus archivos.")
+                text: root.store.folderFeedback || qsTr("Elige dónde guardas tus canciones. Ciacco las organiza sin mover ni modificar tus archivos.")
+                textFormat: Text.PlainText
                 color: Theme.textSecondary
                 font.family: Theme.font
                 font.pixelSize: 14
@@ -149,10 +150,20 @@ Item {
 
             ActionButton {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("Añadir carpeta de música")
+                objectName: "homeAddFolder"
+                text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Añadir carpeta de música")
+                enabled: !root.store.scanning
                 icon: "folder"
                 primary: true
-                onClicked: root.store.openSettings(0)
+                onClicked: root.store.requestMusicFolder()
+            }
+
+            ActionButton {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: root.store.canRetryScan
+                icon: "refresh"
+                text: qsTr("Volver a escanear")
+                onClicked: root.store.scanLibrary(false)
             }
         }
     }

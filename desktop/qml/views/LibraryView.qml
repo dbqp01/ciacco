@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import Ciacco.Desktop
 
 Item {
@@ -11,7 +10,9 @@ Item {
     readonly property bool albumSelected: store.selectedAlbumKey.length > 0 && store.selectedAlbum !== null
     readonly property bool albumSplit: width >= 950 && albumSelected
     readonly property int albumInspectorWidth: Math.min(400, Math.max(332, Math.round(width * 0.32)))
-    readonly property var visibleSongContext: store.libraryTab === "favorites" ? store.favoriteTracks : store.sortedTracks
+    readonly property bool folderSelected: store.libraryTab === "songs" && store.selectedFolderPath.length > 0
+    readonly property var visibleSongContext: store.libraryTab === "favorites" ? store.favoriteTracks
+        : folderSelected ? store.tracksInFolder(store.selectedFolderPath, store.sortedTracks) : store.sortedTracks
 
     readonly property var allPlaylists: {
         const list = [];
@@ -69,7 +70,11 @@ Item {
             anchors.leftMargin: Theme.pagePadding
             anchors.top: parent.top
             anchors.topMargin: 56
-            text: store.librarySummary + (store.busy ? qsTr("   /   Trabajando") : "")
+            width: parent.width - Theme.pagePadding * 2 - 300
+            text: root.folderSelected ? store.selectedFolderPath
+                : store.librarySummary + (store.busy ? qsTr("   /   Trabajando") : "")
+            textFormat: Text.PlainText
+            elide: Text.ElideMiddle
             color: Theme.muted
             font.family: Theme.font
             font.pixelSize: 12
@@ -87,7 +92,9 @@ Item {
                 text: qsTr("Añadir carpeta")
                 icon: "plus"
                 primary: true
-                onClicked: folderDialog.open()
+                objectName: "libraryAddFolder"
+                enabled: !root.store.scanning
+                onClicked: root.store.requestMusicFolder()
             }
 
             ActionButton {
@@ -219,11 +226,11 @@ Item {
         Item {
             id: songsView
             anchors.fill: parent
-            visible: trackList.count > 0 && (store.libraryTab === "songs" || store.libraryTab === "favorites")
+            visible: store.libraryTab === "songs" || store.libraryTab === "favorites"
 
             Row {
                 id: songToolbar
-            visible: trackList.count > 0
+                visible: trackList.count > 0
                 x: Theme.pagePadding + 8
                 y: 12
                 spacing: 8
@@ -256,15 +263,20 @@ Item {
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: (root.store.libraryTab === "favorites" ? root.store.favoriteTracks.length
-                                                                 : root.store.tracks.length)
+                    text: root.visibleSongContext.length
                           + (root.store.libraryTab === "favorites" ? qsTr(" favoritas") : qsTr(" canciones"))
                     color: Theme.muted
                     font.family: Theme.font
                     font.pixelSize: 12
                 }
 
-                Item { width: 12; height: 1 }
+                ActionButton {
+                    visible: root.folderSelected
+                    small: true
+                    icon: "close"
+                    text: qsTr("Ver todas")
+                    onClicked: root.store.setLibraryTab("songs")
+                }
             }
 
             Menu {
@@ -311,7 +323,7 @@ Item {
 
             Item {
                 id: trackHeader
-            visible: trackList.count > 0
+                visible: trackList.count > 0
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: songToolbar.bottom
@@ -388,7 +400,7 @@ Item {
                 anchors.leftMargin: Theme.pagePadding
                 anchors.rightMargin: Theme.pagePadding
                 clip: true
-                model: root.store.libraryTab === "favorites" ? root.store.favoriteTracks : root.store.sortedTracks
+                model: root.visibleSongContext
                 cacheBuffer: 600
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {
@@ -403,6 +415,7 @@ Item {
                     height: 54
 
                     TrackRow {
+                        objectName: "libraryTrack-" + trackDelegate.index
                         width: parent.width
                         store: root.store
                         track: trackDelegate.modelData
@@ -423,17 +436,19 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 icon: root.store.libraryTab === "favorites" ? "heart" : "music"
                 title: root.store.libraryTab === "favorites" ? qsTr("Todavía no hay favoritas")
-                                                             : qsTr("La biblioteca está vacía")
+                    : root.folderSelected ? qsTr("Esta carpeta no tiene canciones")
+                    : root.store.scanning ? qsTr("Buscando música…") : qsTr("La biblioteca está vacía")
                 body: root.store.libraryTab === "favorites"
-                      ? qsTr("Marca una canción con el corazón y aparecerá aquí.")
-                      : qsTr("Añade una carpeta con música. Ciacco indexa títulos, portadas y metadatos sin mover tus archivos.")
-                actionText: root.store.libraryTab === "favorites" ? qsTr("Ver canciones") : qsTr("Añadir carpeta")
+                    ? qsTr("Marca una canción con el corazón y aparecerá aquí.")
+                    : root.folderSelected ? root.store.selectedFolderPath
+                    : root.store.folderFeedback || qsTr("Añade una carpeta con música. Tus archivos se quedan donde están.")
+                actionText: root.store.libraryTab === "favorites" || root.folderSelected ? qsTr("Ver canciones")
+                    : root.store.scanning ? "" : qsTr("Añadir carpeta")
                 onAction: {
-                    if (root.store.libraryTab === "favorites") {
+                    if (root.store.libraryTab === "favorites" || root.folderSelected) {
                         root.store.setLibraryTab("songs");
                     } else {
-                        root.store.setLibraryTab("folders");
-                        folderDialog.open();
+                        root.store.requestMusicFolder();
                     }
                 }
             }
@@ -551,6 +566,8 @@ Item {
                 icon: "album"
                 title: qsTr("Sin álbumes")
                 body: qsTr("Cuando tu música tenga metadatos de álbum aparecerá aquí.")
+                actionText: !root.store.scanning && root.store.trackCount === 0 ? qsTr("Añadir carpeta") : ""
+                onAction: root.store.requestMusicFolder()
             }
         }
 
@@ -1083,98 +1100,53 @@ Item {
                     width: parent.width
                     spacing: 12
 
-                    Row {
+                    Flow {
                         width: parent.width
                         spacing: 8
+                        visible: root.store.folders.length > 0
 
                         ActionButton {
                             text: qsTr("Escanear cambios")
                             icon: "scan"
+                            enabled: !root.store.scanning
                             onClicked: root.store.scanLibrary(false)
                         }
                         ActionButton {
                             text: qsTr("Volver a escanear")
                             icon: "refresh"
+                            enabled: !root.store.scanning
                             onClicked: root.store.scanLibrary(true)
                         }
                         ActionButton {
                             text: qsTr("Analizar Mood")
                             icon: "mood"
+                            enabled: !root.store.busy && root.store.trackCount > 0
                             onClicked: root.store.analyzeLibrary(false)
                         }
                         ActionButton {
                             text: qsTr("Reanalizar todo")
                             icon: "sparkle"
+                            enabled: !root.store.busy && root.store.trackCount > 0
                             onClicked: root.store.analyzeLibrary(true)
                         }
                     }
 
-                    // Scan job
-                    Rectangle {
-                        visible: root.store.scanJob !== null
+                    JobProgress {
                         width: parent.width
-                        height: 52
-                        radius: Theme.radiusSm
-                        color: Theme.cardBg
-                        border.width: 1
-                        border.color: Theme.border
+                        store: root.store
+                        job: root.store.scanning ? root.store.scanJob : null
+                        fallbackLabel: qsTr("Escaneando")
+                    }
 
-                        Column {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 12
-                            anchors.right: parent.right
-                            anchors.rightMargin: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 5
-
-                            Row {
-                                width: parent.width
-
-                                Text {
-                                    text: qsTr("Escaneo  /  ") + root.store.jobStateLabel(root.store.scanJob)
-                                    color: Theme.text
-                                    font.family: Theme.font
-                                    font.pixelSize: 12
-                                    font.weight: 600
-                                }
-                                Item { width: parent.width - 220; height: 1 }
-                                Text {
-                                    width: 180
-                                    text: root.store.scanJob ? root.store.scanJob.message : ""
-                                    color: Theme.muted
-                                    font.family: Theme.font
-                                    font.pixelSize: 11
-                                    elide: Text.ElideRight
-                                    horizontalAlignment: Text.AlignRight
-                                }
-                            }
-
-                            Rectangle {
-                                width: parent.width
-                                height: 3
-                                radius: 1
-                                color: Theme.active
-
-                                Rectangle {
-                                    width: parent.width * (root.store.scanJob ? root.store.scanJob.progress : 0)
-                                    height: parent.height
-                                    radius: 1
-                                    color: Theme.accent
-                                }
-                            }
-                        }
-
-                        IconButton {
-                            anchors.right: parent.right
-                            anchors.rightMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: root.store.isActive(root.store.scanJob)
-                            icon: "close"
-                            tooltip: qsTr("Cancelar escaneo")
-                            buttonSize: 24
-                            iconSize: 11
-                            onClicked: root.store.cancelJob(root.store.scanJob)
-                        }
+                    Text {
+                        width: parent.width
+                        visible: !root.store.scanning && root.store.folderFeedback.length > 0
+                        text: root.store.folderFeedback
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 13
                     }
 
                     // Analysis job
@@ -1254,12 +1226,25 @@ Item {
                             width: foldersBody.width
                             height: 58
                             radius: Theme.radiusSm
+                            objectName: "libraryFolder-" + modelData.id
+                            readonly property int songCount: root.store.folderTrackCount(modelData)
                             color: folderPointer.containsMouse ? Theme.hover : "transparent"
+                            border.width: activeFocus ? 1 : 0
+                            border.color: Theme.focusRing
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Ver canciones de %1").arg(modelData.path)
+                            Accessible.onPressAction: root.store.openFolder(modelData)
+                            Keys.onReturnPressed: root.store.openFolder(modelData)
+                            Keys.onEnterPressed: root.store.openFolder(modelData)
+                            Keys.onSpacePressed: root.store.openFolder(modelData)
 
                             MouseArea {
                                 id: folderPointer
                                 anchors.fill: parent
                                 hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.store.openFolder(folderRow.modelData)
                             }
 
                             Rectangle {
@@ -1286,6 +1271,7 @@ Item {
                                 y: 9
                                 width: parent.width - 160
                                 text: modelData.path
+                                textFormat: Text.PlainText
                                 color: Theme.text
                                 font.family: Theme.font
                                 font.pixelSize: 13
@@ -1295,8 +1281,8 @@ Item {
                             Text {
                                 x: 60
                                 y: 29
-                                text: root.store.folderTrackCount(modelData)
-                                      + (root.store.folderTrackCount(modelData) === 1 ? qsTr(" pista") : qsTr(" pistas"))
+                                text: folderRow.songCount
+                                      + (folderRow.songCount === 1 ? qsTr(" pista") : qsTr(" pistas"))
                                       + (modelData.showInCollection ? "" : qsTr("   /   Ocultos de la colección"))
                                 color: Theme.muted
                                 font.family: Theme.font
@@ -1314,13 +1300,15 @@ Item {
                                     tooltip: qsTr("Abrir en el Explorador")
                                     buttonSize: 28
                                     iconSize: 14
-                                    onClicked: shell.revealPath(modelData.path)
+                                    objectName: "revealFolder-" + modelData.id
+                                    onClicked: root.store.revealPath(modelData.path)
                                 }
                                 IconButton {
                                     icon: "trash"
                                     tooltip: qsTr("Quitar carpeta de la biblioteca")
                                     buttonSize: 28
                                     iconSize: 14
+                                    enabled: !root.store.scanning
                                     onClicked: root.store.removeFolder(modelData)
                                 }
                             }
@@ -1343,7 +1331,7 @@ Item {
                         title: qsTr("Sin carpetas")
                         body: qsTr("Ciacco solo indexa las carpetas que le indiques. Tus archivos no se copian ni se modifican.")
                         actionText: qsTr("Añadir carpeta")
-                        onAction: folderDialog.open()
+                        onAction: root.store.requestMusicFolder()
                     }
                 }
             }
@@ -1351,14 +1339,6 @@ Item {
     }
 
     // ----- Dialogs -----
-    FolderDialog {
-        id: folderDialog
-        title: qsTr("Añadir carpeta de música")
-        acceptLabel: qsTr("Añadir")
-        rejectLabel: qsTr("Cancelar")
-        onAccepted: root.store.addFolder(selectedFolder)
-    }
-
     Popup {
         id: newPlaylistDialog
         width: 340

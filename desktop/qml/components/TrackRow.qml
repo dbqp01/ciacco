@@ -401,7 +401,7 @@ Item {
         MenuItem {
             text: qsTr("Mostrar en el Explorador")
             onTriggered: if (root.track) {
-                shell.revealPath(root.track.path);
+                root.store.revealPath(root.track.path);
             }
         }
     }

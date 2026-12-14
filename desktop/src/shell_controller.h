@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QUrl>
 #include <QVariantMap>
 
 class QAction;
@@ -42,7 +43,8 @@ public:
     Q_INVOKABLE void quit();
     Q_INVOKABLE bool captureWindow(QObject *window, const QString &path);
     Q_INVOKABLE void openExternal(const QString &pathOrUrl);
-    Q_INVOKABLE void revealPath(const QString &path);
+    Q_INVOKABLE QString localFolderPath(const QUrl &url) const;
+    Q_INVOKABLE bool revealPath(const QString &path);
     Q_INVOKABLE void notify(const QString &title, const QString &message);
     Q_INVOKABLE QVariantMap loadBounds(const QString &key) const;
     Q_INVOKABLE void saveBounds(const QString &key, int x, int y, int width, int height);

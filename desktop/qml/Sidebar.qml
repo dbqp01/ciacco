@@ -253,11 +253,7 @@ Item {
                 label: qsTr("Biblioteca")
                 icon: "library"
                 active: store.section === "library" && (store.libraryTab === "songs" || store.libraryTab === "albums")
-                onActivated: {
-                    store.libraryTab = "songs";
-                    store.selectedAlbumKey = "";
-                    store.go("library");
-                }
+                onActivated: store.setLibraryTab("songs")
             }
 
             NavItem {
