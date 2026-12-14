@@ -406,7 +406,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                 )
             } else {
                 LazyColumn(modifier = Modifier.heightIn(max = 500.dp), state = listState) {
-                    itemsIndexed(queue, key = { index, item -> "$index-${item.trackId}" }) { index, item ->
+                    itemsIndexed(queue, key = { index, item -> item.entryId ?: "$index-${item.trackId}" }) { index, item ->
                         val current = index == currentIndex
                         var menuOpen by remember(queue, index) { mutableStateOf(false) }
                         Row(
@@ -419,6 +419,10 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                     if (current) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
                                     else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
                                 )
+                                .clickable(onClickLabel = "Reproducir pista ${index + 1}") {
+                                    repository.playQueueIndex(index, item.entryId)
+                                    onDismiss()
+                                }
                                 .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -446,7 +450,7 @@ fun QueueSheet(onDismiss: () -> Unit) {
                                 corner = 5.dp,
                             )
                             Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
+                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
                                     text = item.title,
                                     style = MaterialTheme.typography.titleSmall,

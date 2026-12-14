@@ -352,13 +352,22 @@ data class QueueItem(
     val album: String,
     val durationMs: Long,
     val artworkId: String?,
+    val entryId: String? = null,
 )
+
+// A track ID can appear more than once. Reject clicks from an obsolete list
+// rather than selecting the new occupant of that index.
+internal fun queueSelectionCommand(queue: List<QueueItem>, index: Int, entryId: String?): JSONObject? {
+    if (entryId.isNullOrBlank() || queue.getOrNull(index)?.entryId != entryId) return null
+    return JSONObject().put("kind", "play_queue_index").put("index", index).put("entry_id", entryId)
+}
 
 fun parseQueue(json: String): List<QueueItem> {
     val array = JSONArray(json)
     return (0 until array.length()).mapNotNull { index ->
         array.optJSONObject(index)?.let {
             QueueItem(
+                entryId = it.stringOrNull("entryId")?.takeIf { id -> id.isNotBlank() },
                 trackId = it.optLong("trackId"),
                 path = it.optString("path"),
                 title = it.optString("title"),

@@ -129,9 +129,31 @@ fn build_plugin_track_model(
     }
 }
 
+// Android-only selection travels through the existing JSON endpoint. All other
+// commands keep the shared transport contract and generated UniFFI signatures.
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AndroidCommand {
+    PlayQueueIndex {
+        index: usize,
+        entry_id: String,
+    },
+    #[serde(untagged)]
+    Transport(PlayerCommand),
+}
+
 #[derive(uniffi::Object)]
 pub struct CoreHandle {
     core: Arc<CiaccoCore>,
+    queue_changes: std::sync::Mutex<()>,
+}
+
+impl CoreHandle {
+    // Checking a row's identity and selecting its index are separate calls into
+    // the core. Do not let another Android writer replace or reorder it between them.
+    fn lock_queue_changes(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.queue_changes.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 #[uniffi::export]
@@ -169,7 +191,10 @@ impl CoreHandle {
             bridge,
         )
         .map_err(to_ffi_err)?;
-        Ok(Arc::new(Self { core }))
+        Ok(Arc::new(Self {
+            core,
+            queue_changes: std::sync::Mutex::new(()),
+        }))
     }
 
     pub fn shutdown(&self) {
@@ -179,8 +204,21 @@ impl CoreHandle {
     // --- Player / transport -------------------------------------------------
 
     pub fn dispatch_command_json(&self, command_json: String) -> Result<String, FfiError> {
-        let cmd: PlayerCommand = serde_json::from_str(&command_json).map_err(to_ffi_err)?;
-        let snapshot = self.core.dispatch(cmd).map_err(to_ffi_err)?;
+        let cmd: AndroidCommand = serde_json::from_str(&command_json).map_err(to_ffi_err)?;
+        let _edit = self.lock_queue_changes();
+        let snapshot = match cmd {
+            AndroidCommand::Transport(cmd) => self.core.dispatch(cmd),
+            AndroidCommand::PlayQueueIndex { index, entry_id } => {
+                let queue = self.core.player.queue();
+                if entry_id.is_empty()
+                    || queue.get(index).is_none_or(|row| row.entry_id != entry_id)
+                {
+                    return Err(to_ffi_err("La cola cambió. Vuelve a elegir la pista."));
+                }
+                self.core.player.play_queue_index(index)
+            }
+        }
+        .map_err(to_ffi_err)?;
         to_json(&snapshot)
     }
 
@@ -196,6 +234,7 @@ impl CoreHandle {
     /// Replaces the queue with the given library tracks and starts at `start_index`.
     pub fn play_tracks(&self, track_ids: Vec<i64>, start_index: u32) -> Result<String, FfiError> {
         let tracks = tracks_from_ids(&self.core.db, &track_ids)?;
+        let _edit = self.lock_queue_changes();
         let snapshot = self
             .core
             .player
@@ -206,6 +245,7 @@ impl CoreHandle {
 
     pub fn enqueue_tracks(&self, track_ids: Vec<i64>) -> Result<String, FfiError> {
         let tracks = tracks_from_ids(&self.core.db, &track_ids)?;
+        let _edit = self.lock_queue_changes();
         let snapshot = self.core.player.enqueue(tracks).map_err(to_ffi_err)?;
         to_json(&snapshot)
     }
@@ -221,6 +261,7 @@ impl CoreHandle {
         if tracks.is_empty() {
             return Err(to_ffi_err("Playlist has no playable tracks"));
         }
+        let _edit = self.lock_queue_changes();
         let snapshot = self.core.player.play_queue(tracks, 0).map_err(to_ffi_err)?;
         to_json(&snapshot)
     }
@@ -230,6 +271,7 @@ impl CoreHandle {
     }
 
     pub fn move_in_queue(&self, from: u32, to: u32) -> Result<String, FfiError> {
+        let _edit = self.lock_queue_changes();
         let snapshot = self
             .core
             .player
@@ -239,6 +281,7 @@ impl CoreHandle {
     }
 
     pub fn remove_from_queue(&self, index: u32) -> Result<String, FfiError> {
+        let _edit = self.lock_queue_changes();
         let snapshot = self
             .core
             .player
@@ -248,6 +291,7 @@ impl CoreHandle {
     }
 
     pub fn clear_queue(&self) -> Result<String, FfiError> {
+        let _edit = self.lock_queue_changes();
         let snapshot = self.core.player.clear_queue().map_err(to_ffi_err)?;
         to_json(&snapshot)
     }
@@ -782,6 +826,7 @@ impl CoreHandle {
             duration_ms: meta.duration_ms,
             ..Track::default()
         };
+        let _edit = self.lock_queue_changes();
         let snapshot = self
             .core
             .player
@@ -967,6 +1012,51 @@ mod tests {
             .iter()
             .any(|ev| ev["event"] == "playback_changed" && ev["loopMode"] == "all"));
 
+        handle.shutdown();
+    }
+
+    #[test]
+    fn picks_a_live_occurrence_without_rebuilding_or_trusting_stale_indices() {
+        let dir = TempDir::new("android-ffi-queue");
+        let handle = boot_handle(&dir, Arc::new(Mutex::new(Vec::new())));
+        let music = dir.path.join("music");
+        fs::create_dir_all(&music).unwrap();
+        write_test_wav(&music, "one.wav");
+        handle
+            .add_folder(music.to_string_lossy().into_owned())
+            .unwrap();
+        assert_eq!(handle.scan_library().unwrap(), 1);
+        let library: Value =
+            serde_json::from_str(&handle.library_snapshot_json().unwrap()).unwrap();
+        let id = library["tracks"][0]["id"].as_i64().unwrap();
+        handle.play_tracks(vec![id, id, id], 0).unwrap();
+        handle
+            .dispatch_command_json(r#"{"kind":"set_shuffle","enabled":true}"#.into())
+            .unwrap();
+        let before = handle.queue_json().unwrap();
+        let rows: Value = serde_json::from_str(&before).unwrap();
+        let pick = |index: i64, occurrence: &Value| {
+            handle.dispatch_command_json(
+                serde_json::json!({
+                    "kind": "play_queue_index", "index": index, "entry_id": occurrence
+                })
+                .to_string(),
+            )
+        };
+        assert_ne!(rows[0]["entryId"], rows[1]["entryId"]);
+        let result: Value = serde_json::from_str(&pick(1, &rows[1]["entryId"]).unwrap()).unwrap();
+        assert_eq!(result["queueIndex"], 1);
+        assert_eq!(result["shuffle"], true);
+        assert_eq!(handle.queue_json().unwrap(), before);
+        assert!(pick(-1, &rows[0]["entryId"]).is_err());
+        assert!(pick(3, &rows[0]["entryId"]).is_err());
+        assert!(pick(0, &rows[1]["entryId"]).is_err());
+        assert!(pick(0, &Value::String(String::new())).is_err());
+        assert_eq!(handle.core.snapshot().queue_index, 1);
+        handle.remove_from_queue(0).unwrap();
+        let after = handle.queue_json().unwrap();
+        assert!(pick(0, &rows[0]["entryId"]).is_err());
+        assert_eq!(handle.queue_json().unwrap(), after);
         handle.shutdown();
     }
 

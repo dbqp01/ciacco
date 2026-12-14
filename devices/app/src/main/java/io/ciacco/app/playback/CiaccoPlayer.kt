@@ -25,6 +25,8 @@ class CiaccoPlayer(
     private val repository: CoreRepository,
 ) : SimpleBasePlayer(looper) {
     @Volatile private var snapshot: PlayerSnapshot = repository.player.value
+    // Retain the occurrence identifiers that correspond to Media3's last timeline.
+    private var presentedQueue: List<QueueItem> = emptyList()
 
     fun update(next: PlayerSnapshot) {
         snapshot = next
@@ -38,12 +40,13 @@ class CiaccoPlayer(
     override fun getState(): State {
         val current = snapshot
         val queue = repository.queue.value
+        presentedQueue = queue
         val playlist = if (queue.isEmpty() && current.trackId != null) {
             listOf(singleItem(current))
         } else {
             queue.mapIndexed { index, item ->
                 mediaItem(
-                    "queue:$index:${item.trackId}",
+                    item.entryId?.let { "queue:$it" } ?: "queue:$index:${item.trackId}",
                     item.trackId,
                     item.title,
                     item.artist,
@@ -163,7 +166,7 @@ class CiaccoPlayer(
         positionMs: Long,
         seekCommand: Int,
     ): ListenableFuture<*> {
-        val queue = repository.queue.value
+        val queue = presentedQueue
         when (seekCommand) {
             Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ->
                 repository.next()
@@ -174,7 +177,7 @@ class CiaccoPlayer(
                 if (mediaItemIndex != C.INDEX_UNSET && mediaItemIndex != current &&
                     mediaItemIndex in queue.indices
                 ) {
-                    repository.playTracks(queue.map(QueueItem::trackId), mediaItemIndex)
+                    repository.playQueueIndex(mediaItemIndex, queue[mediaItemIndex].entryId)
                 } else if (positionMs != C.TIME_UNSET) {
                     repository.seek(positionMs)
                 }

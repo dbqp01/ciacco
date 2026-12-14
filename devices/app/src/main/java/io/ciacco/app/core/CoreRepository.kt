@@ -281,12 +281,23 @@ class CoreRepository(context: Context) : AndroidEventSink {
 
     // --- Playback ----------------------------------------------------------
 
-    private fun dispatch(json: JSONObject) {
+    private fun dispatch(json: JSONObject, refreshRows: Boolean = false) {
         scope.launch {
             runCore { parsePlayerSnapshot(it.dispatchCommandJson(json.toString())) }
                 .onSuccess { _player.value = it }
                 .onFailure { notify(it.message ?: "No se pudo reproducir") }
+            if (refreshRows) refreshQueue()
         }
+    }
+
+    fun playQueueIndex(index: Int, entryId: String?) {
+        val command = queueSelectionCommand(queue.value, index, entryId)
+        if (command == null) {
+            refreshQueue()
+            notify("La cola cambió. Vuelve a elegir la pista.")
+            return
+        }
+        dispatch(command, refreshRows = true)
     }
 
     fun toggle() = dispatch(JSONObject().put("kind", "toggle"))
@@ -299,7 +310,7 @@ class CoreRepository(context: Context) : AndroidEventSink {
     fun setVolume(volume: Float) =
         dispatch(JSONObject().put("kind", "set_volume").put("volume", volume.coerceIn(0f, 1f)))
     fun setShuffle(enabled: Boolean) =
-        dispatch(JSONObject().put("kind", "set_shuffle").put("enabled", enabled))
+        dispatch(JSONObject().put("kind", "set_shuffle").put("enabled", enabled), refreshRows = true)
     fun setLoop(mode: LoopMode) =
         dispatch(JSONObject().put("kind", "set_loop").put("mode", mode.wire))
     fun setSleepTimer(timer: SleepTimer) {
