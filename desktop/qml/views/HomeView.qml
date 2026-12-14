@@ -190,88 +190,15 @@ Item {
         }
     }
 
-    // Empty library state — pure AMOLED editorial
-    Item {
-        anchors.fill: parent
-        visible: root.store.trackCount === 0
+    readonly property bool empty: store.trackCount === 0
+    onEmptyChanged: if (scroller) scroller.contentY = 0
 
-        Column {
-            anchors.centerIn: parent
-            width: Math.min(460, parent.width - 64)
-            spacing: 16
-
-            Rectangle {
-                width: 56
-                height: 56
-                radius: Theme.radiusMd
-                color: Theme.glassCard
-                border.width: 1
-                border.color: Theme.glassBorder
-                anchors.horizontalCenter: parent.horizontalCenter
-
-                AppIcon {
-                    anchors.centerIn: parent
-                    width: 24
-                    height: 24
-                    name: "music"
-                    color: Theme.text
-                }
-            }
-
-            Text {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                text: qsTr("Tu música, en un solo lugar")
-                color: Theme.text
-                font.family: Theme.display
-                font.pixelSize: 28
-                font.weight: 700
-                font.letterSpacing: -0.6
-                wrapMode: Text.WordWrap
-            }
-
-            Text {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                text: root.store.folderFeedback || qsTr("Elige dónde guardas tus canciones. Ciacco las organiza sin mover ni modificar tus archivos.")
-                textFormat: Text.PlainText
-                color: Theme.textSecondary
-                font.family: Theme.font
-                font.pixelSize: 14
-                lineHeight: 1.4
-                wrapMode: Text.WordWrap
-            }
-
-            Item { width: 1; height: 4 }
-
-            ActionButton {
-                anchors.horizontalCenter: parent.horizontalCenter
-                objectName: "homeAddFolder"
-                text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Añadir carpeta de música")
-                enabled: !root.store.scanning
-                icon: "folder"
-                primary: true
-                onClicked: root.store.requestMusicFolder()
-            }
-
-            ActionButton {
-                anchors.horizontalCenter: parent.horizontalCenter
-                visible: root.store.canRetryScan
-                icon: "refresh"
-                text: qsTr("Volver a escanear")
-                onClicked: root.store.scanLibrary(false)
-            }
-        }
-    }
-
-    // Main content when library has music
     Flickable {
         id: scroller
         objectName: "homeScroll"
-        visible: root.store.trackCount > 0
         anchors.fill: parent
         contentWidth: width
-        contentHeight: pageColumn.height + 36
+        contentHeight: pageColumn.y + pageColumn.height + (root.empty ? 40 : 24)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -335,13 +262,13 @@ Item {
 
                 Row {
                     id: metrics
-                    visible: root.store.trackCount > 0 && width + 190 <= masthead.width
+                    visible: (!root.empty || root.windowWidth <= 1000) && width + 190 <= masthead.width
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 19
                     Item {
                         visible: root.windowWidth <= 1000
-                        width: 110
+                        width: root.empty ? 94 : 110
                         height: 44
                         Row {
                             spacing: 6
@@ -379,6 +306,7 @@ Item {
                         }
                     }
                     MetricBlock {
+                        visible: !root.empty
                         first: true
                         objectName: "homeSongs"
                         value: String(root.store.trackCount)
@@ -386,18 +314,21 @@ Item {
                         onClicked: root.store.setLibraryTab("songs")
                     }
                     MetricBlock {
+                        visible: !root.empty
                         objectName: "homeAlbums"
                         value: String(root.store.albums.length)
                         label: root.store.albums.length === 1 ? qsTr("álbum") : qsTr("álbumes")
                         onClicked: root.store.setLibraryTab("albums")
                     }
                     MetricBlock {
+                        visible: !root.empty
                         objectName: "homeArtists"
                         value: String(root.store.artists.length)
                         label: root.store.artists.length === 1 ? qsTr("artista") : qsTr("artistas")
                         onClicked: root.showArtists()
                     }
                     MetricBlock {
+                        visible: !root.empty
                         value: String(Math.round((root.store.totalHours || 0) * 10) / 10)
                         label: qsTr("horas")
                         enabled: false
@@ -411,9 +342,194 @@ Item {
                 }
             }
 
+            // The empty library shares the masthead and scroll surface, but no metrics.
+            Item {
+                id: emptyHome
+                objectName: "homeEmpty"
+                visible: root.empty
+                width: parent.width
+                readonly property real innerWidth: Math.max(0, width - 48)
+                readonly property bool beside: copy.width + notes.width + 56 <= innerWidth
+                readonly property real blockHeight: beside ? Math.max(copy.height, notes.height)
+                                                           : copy.height + 56 + notes.height
+                height: Math.max(blockHeight + 48, scroller.height - pageColumn.y
+                                 - masthead.height - pageColumn.spacing - 40)
+
+                Column {
+                    id: copy
+                    objectName: "homeEmptyCopy"
+                    width: Math.min(430, emptyHome.innerWidth)
+                    x: (parent.width - width - (emptyHome.beside ? notes.width + 56 : 0)) / 2
+                    y: (parent.height - (emptyHome.beside ? height : emptyHome.blockHeight)) / 2
+                    spacing: 14
+
+                    AppIcon {
+                        width: 30
+                        height: 30
+                        name: "album"
+                        strokeWidth: 1.3
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: qsTr("Tu música, tu biblioteca")
+                        color: Theme.text
+                        font.family: "Segoe UI"
+                        font.pixelSize: 32
+                        font.weight: 700
+                        font.letterSpacing: -0.8
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: 35.84
+                        height: lineCount * lineHeight
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: qsTr("Indícale a Ciacco las carpetas donde vive tu música. Lee las etiquetas que ya tienes, arma las portadas y guarda la cola donde la dejaste.")
+                        color: Theme.textSecondary
+                        font.family: "Segoe UI"
+                        font.pixelSize: 15
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: 23.25
+                        height: lineCount * lineHeight
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Flow {
+                        width: parent.width
+                        spacing: 10
+                        Button {
+                            id: chooseFolder
+                            objectName: "homeAddFolder"
+                            text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Agregar carpeta de música")
+                            enabled: !root.store.scanning
+                            hoverEnabled: true
+                            focusPolicy: Qt.StrongFocus
+                            height: 44
+                            padding: 0
+                            horizontalPadding: 28
+                            opacity: enabled ? 1 : 0.6
+                            scale: !Theme.motion ? 1 : down ? 0.94 : hovered ? 1.03 : 1
+                            Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutBack } }
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
+                            Keys.onShortcutOverride: function(event) {
+                                if (event.key === Qt.Key_Space) event.accepted = true;
+                            }
+                            onClicked: root.store.requestMusicFolder()
+                            background: Rectangle {
+                                color: chooseFolder.hovered ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
+                                radius: height / 2
+                                border.width: chooseFolder.visualFocus ? 2 : 0
+                                border.color: Theme.accentText
+                            }
+                            contentItem: Row {
+                                spacing: 8
+                                AppIcon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: "folder"
+                                    width: 16
+                                    height: 16
+                                    color: Theme.accentText
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: chooseFolder.text
+                                    font.family: "Segoe UI"
+                                    font.pixelSize: 15
+                                    font.weight: 600
+                                    color: Theme.accentText
+                                }
+                            }
+                        }
+                        ActionButton {
+                            objectName: "homeRetry"
+                            visible: root.store.canRetryScan
+                            enabled: !root.store.scanning
+                            height: 44
+                            icon: "refresh"
+                            text: qsTr("Volver a escanear")
+                            Keys.onShortcutOverride: function(event) {
+                                if (event.key === Qt.Key_Space) event.accepted = true;
+                            }
+                            onClicked: root.store.scanLibrary(false)
+                        }
+                    }
+
+                    Text {
+                        objectName: "homeFolderFeedback"
+                        width: parent.width
+                        visible: text.length > 0
+                        text: root.store.folderFeedback
+                        textFormat: Text.PlainText
+                        color: Theme.textSecondary
+                        font.family: "Segoe UI"
+                        font.pixelSize: 14
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Rectangle {
+                    id: notes
+                    objectName: "homeEmptyNotes"
+                    width: Math.min(360, emptyHome.innerWidth)
+                    height: rows.height + 12
+                    x: emptyHome.beside ? copy.x + copy.width + 56 : (parent.width - width) / 2
+                    y: emptyHome.beside ? (parent.height - height) / 2 : copy.y + copy.height + 56
+                    radius: 12
+                    color: Qt.rgba(Theme.elevated.r, Theme.elevated.g, Theme.elevated.b, 0.6)
+                    Column {
+                        id: rows
+                        x: 6
+                        y: 6
+                        width: parent.width - 12
+                        spacing: 2
+                        Repeater {
+                            model: [
+                                {icon: "clock", label: qsTr("Escuchado recientemente y lo más escuchado, según lo que escuchas")},
+                                {icon: "album", label: qsTr("Portadas leídas de los archivos, no una imagen genérica")},
+                                {icon: "eq", label: qsTr("Letra a tiempo y ecualizador de 10 bandas")}
+                            ]
+                            Item {
+                                required property var modelData
+                                width: rows.width
+                                height: note.height + 24
+                                AppIcon {
+                                    x: 14
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 16
+                                    height: 16
+                                    name: parent.modelData.icon
+                                    color: Theme.text
+                                }
+                                Text {
+                                    id: note
+                                    x: 42
+                                    y: 12
+                                    width: parent.width - x - 14
+                                    text: parent.modelData.label
+                                    color: Theme.textSecondary
+                                    font.family: "Segoe UI"
+                                    font.pixelSize: 14
+                                    lineHeightMode: Text.FixedHeight
+                                    lineHeight: 18.9
+                                    height: lineCount * lineHeight
+                                    verticalAlignment: Text.AlignVCenter
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // A compact window keeps the context rail below the collection.
             Item {
                 id: body
+                visible: !root.empty
                 width: parent.width
                 readonly property bool alongside: root.windowWidth > 1080 && rightColumn.visible
                 height: !rightColumn.visible ? shelves.height : alongside

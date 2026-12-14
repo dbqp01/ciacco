@@ -38,9 +38,9 @@ Item {
         readonly property string greeting: "Buenas noches"
         readonly property string todayLabel: "SÁBADO, 12 DE DICIEMBRE"
         readonly property real totalHours: 0.1
-        readonly property bool scanning: false
-        readonly property bool canRetryScan: false
-        readonly property string folderFeedback: ""
+        property bool scanning: false
+        property bool canRetryScan: false
+        property string folderFeedback: ""
         readonly property bool playing: !!currentTrack
         readonly property int durationMs: currentTrack?.durationMs || 0
         property int positionMs: 5000
@@ -66,6 +66,7 @@ Item {
         property string action: ""
         property var played: []
         function formatTime(ms) { return String(ms); }
+        function scanLibrary(force) { action = force ? "force" : "retry"; }
         function requestMusicFolder() { action = "folders"; }
         function setLibraryTab(tab) { action = "tab:" + tab; }
         function openSettings() { action = "settings"; }
@@ -93,6 +94,7 @@ Item {
         when: windowShown
 
         function init() {
+            view.windowWidth = Qt.binding(() => view.width + Theme.sidebarWidth);
             view.width = 1180;
             view.height = 804;
             fixture.history = [fixture.first, fixture.second];
@@ -101,6 +103,9 @@ Item {
             fixture.lyricsTrackId = -1;
             fixture.lyricsCache = ({});
             fixture.lyricsData = ({});
+            fixture.scanning = false;
+            fixture.canRetryScan = false;
+            fixture.folderFeedback = "";
             fixture.empty = false;
             fixture.cold = false;
             fixture.currentTrack = fixture.first;
@@ -190,6 +195,63 @@ Item {
             wait(40);
             verify(!findChild(view, "homeLead").visible);
             expect("AddFolder", "folders");
+        }
+
+        function test_empty_layout_data() {
+            return [
+                { tag: "wide", page: 1184, window: 1400, h: 804, beside: true },
+                { tag: "short", page: 785, window: 1001, h: 498, beside: false },
+                { tag: "compact", page: 896, window: 960, h: 498, beside: false }
+            ];
+        }
+
+        function test_empty_layout(data) {
+            fixture.currentTrack = null;
+            fixture.empty = true;
+            view.width = data.page;
+            view.height = data.h;
+            view.windowWidth = data.window;
+            waitForPolish(view);
+            const copy = target("EmptyCopy");
+            const notes = target("EmptyNotes");
+            const add = target("AddFolder");
+            verify(target("Masthead").visible && !findChild(view, "homeSongs").visible);
+            verify(!findChild(view, "homeAlbums").visible && !findChild(view, "homeArtists").visible);
+            compare(findChild(view, "homeSearch").visible, data.window <= 1000);
+            compare(add.text, "Agregar carpeta de música");
+            compare(add.height, 44);
+            verify(add.mapToItem(view, 0, add.height).y <= view.height);
+            if (data.beside) {
+                fuzzyCompare(notes.x - copy.x - copy.width, 56, 0.5);
+                fuzzyCompare(notes.y + notes.height / 2, copy.y + copy.height / 2, 0.5);
+            } else {
+                fuzzyCompare(notes.y - copy.y - copy.height, 56, 0.5);
+                verify(target("Scroll").contentHeight > view.height);
+            }
+            expect("AddFolder", "folders", Qt.Key_Return);
+        }
+
+        function test_empty_scan_and_retry() {
+            fixture.currentTrack = null;
+            fixture.empty = true;
+            fixture.scanning = true;
+            fixture.folderFeedback = "Buscando música en tus carpetas…";
+            waitForPolish(view);
+            const add = findChild(view, "homeAddFolder");
+            verify(!add.enabled && !findChild(view, "homeRetry").visible);
+            compare(add.text, "Escaneando…");
+            compare(target("FolderFeedback").text, fixture.folderFeedback);
+            fixture.scanning = false;
+            fixture.folderFeedback = "No encontramos audio en estas carpetas. Añade otra o vuelve a escanear.";
+            fixture.canRetryScan = true;
+            const retry = target("Retry");
+            tryVerify(() => retry.y >= add.y + add.height || retry.x >= add.x + add.width);
+            waitForRendering(retry, 500);
+            expect("Retry", "retry");
+            expect("AddFolder", "folders");
+            fixture.empty = false;
+            tryVerify(() => !findChild(view, "homeEmpty").visible);
+            verify(target("Lead").visible);
         }
 
         function reveal(name) {
