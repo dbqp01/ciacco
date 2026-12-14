@@ -74,6 +74,28 @@ FolderCase {
         tryCompare(win, "activeFocusItem", itemNamed("homeSearch"))
     }
 
+    function test_optional_icon_choice() {
+        const tour = itemNamed("onboardingView")
+        keyClick(Qt.Key_Return)
+        tryCompare(tour, "step", 1)
+        const picker = itemNamed("onboardingIcons")
+        verify(!!picker)
+        waitForPolish(picker)
+        const line = findChild(picker, "iconFamily-line")
+        const duo = findChild(picker, "iconFamily-duo")
+        line.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Right)
+        compare(tour.step, 1)
+        compare(shell.iconFamily, "solid")
+        compare(Theme.iconFamily, "solid")
+        mouseClick(duo)
+        compare(shell.iconFamily, "duo")
+        verify(tour.summaryRows[0].value.includes("Dúo"))
+        keyClick(Qt.Key_Home)
+        compare(shell.iconFamily, "line")
+        compare(tour.step, 1)
+    }
+
     function test_keyboard_skip_and_picker_priority() {
         const tour = itemNamed("onboardingView")
         keyClick(Qt.Key_Return)

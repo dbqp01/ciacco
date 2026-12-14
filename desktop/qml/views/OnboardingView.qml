@@ -66,7 +66,9 @@ Rectangle {
     ]
 
     readonly property var summaryRows: [
-        { key: "appearance", term: qsTr("Apariencia"), value: themeLabel() + " · " + accentName(), step: 1 },
+        { key: "appearance", term: qsTr("Apariencia"), value: themeLabel() + " · " + accentName()
+          + " · " + qsTr("Iconos %1").arg(Theme.iconFamily === "solid" ? qsTr("Sólido")
+                                    : Theme.iconFamily === "duo" ? qsTr("Dúo") : qsTr("Línea")), step: 1 },
         {
             key: "library",
             term: qsTr("Biblioteca"),
@@ -585,7 +587,7 @@ Rectangle {
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("El tema y el acento tiñen toda la app. La luz de fondo respira con la carátula que suena.")
+                            text: qsTr("Puedes cambiarlo todo después en Ajustes → Apariencia.")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 13
@@ -613,6 +615,27 @@ Rectangle {
                                         root.save("theme", modelData.id);
                                         root.applyThemeNow();
                                     }
+                                }
+                            }
+                        }
+
+                        Column {
+                            width: parent.width
+                            spacing: 6
+
+                            Text {
+                                text: qsTr("Iconos · Solo en este equipo")
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 11
+                                font.weight: 600
+                            }
+                            SettingsIcons {
+                                objectName: "onboardingIcons"
+                                width: parent.width
+                                onChosen: family => {
+                                    if (!shell.saveIconFamily(family))
+                                        root.store.showToast(qsTr("No se pudo guardar el estilo de iconos."));
                                 }
                             }
                         }
