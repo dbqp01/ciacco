@@ -754,7 +754,7 @@ Item {
                     EqPreview {
                         width: parent.width
                         bands: root.eq.bands || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                        enabled: root.eq.enabled === true
+                        eqEnabled: root.eq.enabled === true
                         loudness: root.eq.loudness !== false
                         preset: root.eq.preset || qsTr("Flat")
                         motion: Theme.motion

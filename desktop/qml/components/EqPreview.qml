@@ -6,7 +6,7 @@ Rectangle {
     id: root
 
     property var bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    property bool enabled: false
+    property bool eqEnabled: false
     property bool loudness: true
     property string preset: "Flat"
     property bool motion: Theme.motion
@@ -25,7 +25,7 @@ Rectangle {
         to: 1
         duration: 1800
         loops: Animation.Infinite
-        running: root.motion && !root.liteMode && root.enabled && root.visible
+        running: root.motion && !root.liteMode && root.eqEnabled && root.visible
                  && root.Window.window !== null && root.Window.window.visible
     }
 
@@ -46,8 +46,8 @@ Rectangle {
                 font.weight: 600
             }
             Text {
-                text: root.enabled ? qsTr("Activo") : qsTr("Desactivado")
-                color: root.enabled ? Theme.success : Theme.muted
+                text: root.eqEnabled ? qsTr("Activo") : qsTr("Desactivado")
+                color: root.eqEnabled ? Theme.success : Theme.muted
                 font.family: Theme.font
                 font.pixelSize: 10
                 font.weight: 500
@@ -100,8 +100,8 @@ Rectangle {
                             radius: width / 2
                             y: parent.gain >= 0 ? parent.height / 2 - height
                                                 : parent.height / 2
-                            color: root.enabled ? Theme.accent : Theme.textSecondary
-                            opacity: root.enabled ? 0.82 + root.pulse * 0.18 : 0.34
+                            color: root.eqEnabled ? Theme.accent : Theme.textSecondary
+                            opacity: root.eqEnabled ? 0.82 + root.pulse * 0.18 : 0.34
                             Behavior on height { NumberAnimation { duration: Theme.motion ? 220 : 0; easing.type: Easing.OutCubic } }
                             Behavior on y { NumberAnimation { duration: Theme.motion ? 220 : 0; easing.type: Easing.OutCubic } }
                             Behavior on opacity { NumberAnimation { duration: Theme.motion ? 180 : 0 } }
