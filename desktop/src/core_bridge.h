@@ -1,5 +1,7 @@
 #pragma once
 
+#include "startup_problem.h"
+
 #include <QHash>
 #include <QJsonValue>
 #include <QObject>
@@ -52,7 +54,8 @@ public:
     QVariantMap syncInfo() const { return m_syncInfo; }
     QVariantList plugins() const { return m_plugins; }
     QVariantList marketplacePlugins() const { return m_marketplacePlugins; }
-    QString bootError() const { return m_bootError; }
+    QString bootError() const { return m_bootProblem.title; }
+    StartupProblem bootProblem() const { return m_bootProblem; }
     QString coreVersion() const { return m_coreVersion; }
     QString appVersion() const { return m_appVersion; }
     QString qtVersion() const;
@@ -209,7 +212,7 @@ private:
     bool m_smokeMode = false;
     bool m_ready = false;
     bool m_systemDark = false;
-    QString m_bootError;
+    StartupProblem m_bootProblem;
     QString m_coreVersion;
     QString m_appVersion;
     QVariantMap m_player;

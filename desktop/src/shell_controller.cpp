@@ -14,6 +14,7 @@
 #include <QImage>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QLockFile>
 #include <QMenu>
 #include <QProcess>
 #include <QQuickWindow>
@@ -21,9 +22,12 @@
 #include <QScreen>
 #include <QSettings>
 #include <QSystemTrayIcon>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
 #include <QWindow>
+
+#include <optional>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -102,6 +106,8 @@ ShellController::ShellController(const QString &appDataDir, bool startInTray, QO
 ShellController::~ShellController()
 {
     saveWindowBounds();
+    if (m_instanceLock)
+        m_settings->sync();
     if (m_server) {
         m_server->close();
     }
@@ -111,36 +117,74 @@ ShellController::~ShellController()
     delete m_trayMenu;
 }
 
-bool ShellController::claimSingleInstance(const QStringList &forwardArguments)
+ShellController::InstanceResult ShellController::claimSingleInstance(const QStringList &forwardArguments)
 {
-    const QByteArray digest =
-        QCryptographicHash::hash(m_appDataDir.toUtf8(), QCryptographicHash::Sha1).toHex();
-    const QString serverName = QStringLiteral("ciacco-desktop-") + QString::fromLatin1(digest.left(24));
+    if (m_instanceLock)
+        return InstanceResult::Primary;
+    if (m_appDataDir.isEmpty() || !QDir().mkpath(m_appDataDir))
+        return InstanceResult::Unavailable;
 
-    QLocalSocket probe;
-    probe.connectToServer(serverName);
-    if (probe.waitForConnected(250)) {
-        QByteArray payload;
-        for (const QString &argument : forwardArguments) {
-            payload += argument.toUtf8();
-            payload += '\n';
+    const QString canonical = QFileInfo(m_appDataDir).canonicalFilePath();
+    if (canonical.isEmpty())
+        return InstanceResult::Unavailable;
+
+    QString key = QDir::cleanPath(canonical);
+#ifdef Q_OS_WIN
+    key = key.toCaseFolded();
+#endif
+    auto serverName = [](const QString &path) {
+        const auto digest = QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha1).toHex();
+        return QStringLiteral("ciacco-desktop-") + QString::fromLatin1(digest.left(24));
+    };
+    const QString name = serverName(key);
+    // Older Qt builds hashed the input spelling verbatim, including Windows
+    // slashes. Try that endpoint too, but only bind the canonical one.
+    QStringList candidates { name, serverName(QDir::toNativeSeparators(canonical)) };
+    if (QDir::isAbsolutePath(m_appDataDir))
+        candidates.append(serverName(m_appDataDir));
+    candidates.removeDuplicates();
+
+    auto forward = [&]() -> std::optional<InstanceResult> {
+        for (const QString &candidate : candidates) {
+            QLocalSocket socket;
+            socket.connectToServer(candidate);
+            if (!socket.waitForConnected(250))
+                continue;
+            // An empty invocation is still a request to restore the window.
+            const QByteArray payload = forwardArguments.join(QLatin1Char('\n')).toUtf8() + '\n';
+            if (socket.write(payload) != payload.size()
+                || (socket.bytesToWrite() && !socket.waitForBytesWritten(1000)))
+                return InstanceResult::Busy;
+            socket.disconnectFromServer();
+            return InstanceResult::Forwarded;
         }
-        probe.write(payload);
-        probe.waitForBytesWritten(1000);
-        probe.disconnectFromServer();
-        return false;
+        return std::nullopt;
+    };
+
+    if (const auto result = forward())
+        return *result;
+
+    // On Windows multiple named pipe servers can listen on the same name.
+    // The lock, not a failed probe, elects the only desktop allowed to boot.
+    auto lock = std::make_unique<QLockFile>(
+        QDir(canonical).filePath(QStringLiteral(".ciacco-desktop-v5.lock")));
+    lock->setStaleLockTime(0);
+    if (!lock->tryLock(350)) {
+        if (lock->error() != QLockFile::LockFailedError)
+            return InstanceResult::Unavailable;
+        // A simultaneous launch may have claimed the lock just before listen().
+        return forward().value_or(InstanceResult::Busy);
     }
 
-    QLocalServer::removeServer(serverName);
-    m_server = new QLocalServer(this);
-    m_server->setSocketOptions(QLocalServer::UserAccessOption);
-    if (!m_server->listen(serverName)) {
-        qWarning("Ciacco: single-instance server unavailable: %s",
-                 qPrintable(m_server->errorString()));
-        return true;
-    }
+    auto server = std::make_unique<QLocalServer>(this);
+    server->setSocketOptions(QLocalServer::UserAccessOption);
+    if (!server->listen(name))
+        return forward().value_or(InstanceResult::Unavailable);
+
+    m_instanceLock = std::move(lock);
+    m_server = server.release();
     connect(m_server, &QLocalServer::newConnection, this, &ShellController::handleServerConnection);
-    return true;
+    return InstanceResult::Primary;
 }
 
 void ShellController::setCoreBridge(CoreBridge *bridge)
@@ -161,7 +205,8 @@ void ShellController::handleServerConnection()
         if (!socket) {
             continue;
         }
-        socket->waitForReadyRead(200);
+        if (!socket->bytesAvailable())
+            socket->waitForReadyRead(200);
         const QByteArray payload = socket->readAll();
         QStringList paths;
         for (const QByteArray &line : payload.split('\n')) {
@@ -170,10 +215,20 @@ void ShellController::handleServerConnection()
                 paths.append(QFileInfo(candidate).absoluteFilePath());
             }
         }
-        if (!paths.isEmpty()) {
-            emit openPathsRequested(paths);
+        if (!m_window) {
+            // Recovery runs before QML exists. Keep dropped/opened files until
+            // retry succeeds, and bring the actionable dialog to the front.
+            m_pendingActivation = true;
+            m_pendingPaths.append(paths);
+            if (auto *dialog = QApplication::activeModalWidget()) {
+                dialog->raise();
+                dialog->activateWindow();
+            }
+        } else {
+            if (!paths.isEmpty())
+                emit openPathsRequested(paths);
+            showWindow();
         }
-        showWindow();
         socket->disconnectFromServer();
         socket->deleteLater();
     }
@@ -203,10 +258,15 @@ void ShellController::attachWindow(QObject *object)
         m_window = nullptr;
         updateVisibleState(false);
     });
-    if (m_startInTray && m_tray) {
+    if (m_startInTray && m_tray && !m_pendingActivation)
         hideToTray();
-    } else {
+    else
         showWindow();
+    m_pendingActivation = false;
+    if (!m_pendingPaths.isEmpty()) {
+        const QStringList paths = m_pendingPaths;
+        m_pendingPaths.clear();
+        QTimer::singleShot(0, this, [this, paths]() { emit openPathsRequested(paths); });
     }
 }
 

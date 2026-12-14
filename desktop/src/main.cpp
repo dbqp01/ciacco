@@ -11,9 +11,12 @@
 #include <QStyleHints>
 #include <QTimer>
 
+#include <memory>
+
 #include "core_bridge.h"
 #include "desktop-ffi/src/lib.rs.h"
 #include "shell_controller.h"
+#include "startup_problem.h"
 
 namespace {
 
@@ -103,25 +106,40 @@ int main(int argc, char *argv[])
             ? QDir(options.appData).filePath(QStringLiteral("Playlists"))
             : rustStringValue(::default_playlists_dir(rustStr(appDataUtf8)));
     }
-    QDir().mkpath(options.appData);
-    QDir().mkpath(options.playlists);
-    if (!options.captureDir.isEmpty()) {
-        QDir().mkpath(options.captureDir);
-    }
-
     app.setWindowIcon(QIcon(QStringLiteral(":/assets/ciacco-mark.png")));
 
     ShellController shell(options.appData, options.tray);
-    if (!shell.claimSingleInstance(options.files)) {
-        return 0;
+    using Instance = ShellController::InstanceResult;
+    constexpr int startupFailed = 6;
+    for (;;) {
+        const auto result = shell.claimSingleInstance(options.files);
+        if (result == Instance::Forwarded)
+            return 0;
+        if (result == Instance::Primary)
+            break;
+        const auto problem = result == Instance::Busy
+            ? StartupProblem::desktopBusy() : StartupProblem::profileUnavailable();
+        if (!problem.retry(options.smoke))
+            return startupFailed;
     }
 
-    CoreBridge bridge(options.appData,
-                      options.playlists,
-                      options.audio,
-                      options.agentApi,
-                      options.sync,
-                      options.smoke);
+    // Never offer onboarding, tray commands or imports without a working core.
+    // Keep the desktop claim while retrying; discard each failed bridge first.
+    std::unique_ptr<CoreBridge> instance;
+    for (;;) {
+        instance = std::make_unique<CoreBridge>(options.appData, options.playlists, options.audio,
+                                                options.agentApi, options.sync, options.smoke);
+        if (instance->ready())
+            break;
+        const auto problem = instance->bootProblem();
+        instance.reset();
+        if (!problem.retry(options.smoke))
+            return startupFailed;
+    }
+    CoreBridge &bridge = *instance;
+    if (!options.captureDir.isEmpty())
+        QDir().mkpath(options.captureDir);
+
     shell.setCoreBridge(&bridge);
     QObject::connect(&shell, &ShellController::openPathsRequested, &bridge, &CoreBridge::openPaths);
 

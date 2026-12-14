@@ -5,8 +5,11 @@
 #include <QUrl>
 #include <QVariantMap>
 
+#include <memory>
+
 class QAction;
 class QLocalServer;
+class QLockFile;
 class QMenu;
 class QQuickWindow;
 class QSettings;
@@ -32,7 +35,8 @@ public:
     bool startInTray() const { return m_startInTray; }
     QString appDataDir() const { return m_appDataDir; }
 
-    bool claimSingleInstance(const QStringList &forwardArguments);
+    enum class InstanceResult { Primary, Forwarded, Busy, Unavailable };
+    InstanceResult claimSingleInstance(const QStringList &forwardArguments);
     void setCoreBridge(CoreBridge *bridge);
 
     Q_INVOKABLE void attachWindow(QObject *window);
@@ -71,6 +75,9 @@ private:
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_trayMenu = nullptr;
     QAction *m_playAction = nullptr;
+    std::unique_ptr<QLockFile> m_instanceLock;
     QLocalServer *m_server = nullptr;
+    QStringList m_pendingPaths;
+    bool m_pendingActivation = false;
     QSettings *m_settings = nullptr;
 };

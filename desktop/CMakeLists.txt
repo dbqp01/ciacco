@@ -16,6 +16,8 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS
 qt_standard_project_setup(REQUIRES 6.12)
 
 set(CIACCO_CORE_SOURCES
+    src/startup_problem.h
+    src/startup_problem.cpp
     src/core_bridge.h
     src/core_bridge.cpp
     src/shell_controller.h
@@ -120,7 +122,18 @@ include(CTest)
 if(BUILD_TESTING)
     option(CIACCO_UI_TESTS "Build the isolated Qt Quick UI integration tests" OFF)
     if(CIACCO_UI_TESTS)
-        find_package(Qt6 6.12 REQUIRED COMPONENTS QuickTest)
+        find_package(Qt6 6.12 REQUIRED COMPONENTS QuickTest Test)
+        qt_add_executable(ciacco_startup_tests tests/startup.cpp src/startup_problem.cpp)
+        target_include_directories(ciacco_startup_tests PRIVATE src)
+        target_link_libraries(ciacco_startup_tests PRIVATE Qt6::Test Qt6::Widgets Qt6::Network)
+        target_compile_definitions(ciacco_startup_tests PRIVATE
+            CIACCO_EXECUTABLE="$<TARGET_FILE:ciacco_desktop>")
+        add_dependencies(ciacco_startup_tests ciacco_desktop)
+        add_test(NAME desktop_startup COMMAND ciacco_startup_tests)
+        set_tests_properties(desktop_startup PROPERTIES
+            ENVIRONMENT "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen"
+            TIMEOUT 180)
+
         qt_add_executable(ciacco_ui_tests tests/quick_main.cpp ${CIACCO_CORE_SOURCES})
         qt_add_qml_module(ciacco_ui_tests
             URI Ciacco.Desktop VERSION 5.0

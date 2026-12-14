@@ -129,14 +129,18 @@ void CoreBridge::boot()
             m_enableAgentApi,
             m_enableSync));
         m_ready = true;
-    } catch (const rust::Error &error) {
-        m_bootError = QString::fromUtf8(error.what());
     } catch (const std::exception &error) {
-        m_bootError = QString::fromUtf8(error.what());
+        m_bootProblem = StartupProblem::fromCoreError(QString::fromUtf8(error.what()));
     }
     if (m_ready) {
         refreshAll();
         emit readyChanged();
+        if (m_enableAgentApi && !m_smokeMode && !agent_api_running(**m_core->core)) {
+            // The Store connects to this signal only after the bridge is ready.
+            QTimer::singleShot(0, this, [this]() {
+                emit errorOccurred(tr("API local no disponible. La biblioteca y el reproductor siguen activos."));
+            });
+        }
         // The LAN server survives restarts while its setting is enabled.
         if (m_enableSync && m_settings.value(QStringLiteral("syncEnabled")).toBool()) {
             startSync();
@@ -412,7 +416,7 @@ void CoreBridge::handleResponse(qint64 requestId,
 bool CoreBridge::command(const QVariantMap &command)
 {
     if (!m_ready) {
-        emit errorOccurred(m_bootError);
+        emit errorOccurred(bootError());
         return false;
     }
     const QByteArray payload =
