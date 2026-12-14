@@ -1026,14 +1026,14 @@ Item {
                         ActionButton {
                             text: root.store.lyricsAligning ? qsTr("Alineando…") : qsTr("Alinear pista actual")
                             icon: "sparkle"
-                            enabled: root.store.currentTrack !== null && !root.store.lyricsAligning
+                            enabled: root.store.currentTrack !== null && !root.store.remoteLyricsUnavailable && !root.store.lyricsAligning
                             onClicked: root.store.requestAlignment()
                         }
 
                         ActionButton {
                             text: qsTr("Abrir Lyrics Studio")
                             icon: "edit"
-                            enabled: root.store.currentTrack !== null
+                            enabled: root.store.currentTrack !== null && !root.store.remoteLyricsUnavailable
                             onClicked: root.store.studioOpen = true
                         }
                     }

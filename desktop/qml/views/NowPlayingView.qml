@@ -756,6 +756,7 @@ Item {
                 Button {
                     id: lyricsMenuTrigger
                     objectName: "lyricsMenuTrigger"
+                    visible: !root.store.remoteLyricsUnavailable
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.topMargin: tabs.width + width + 16 < parent.width ? -32 : 10
@@ -919,7 +920,8 @@ Item {
                     textFormat: Text.PlainText
                     font.family: Theme.font
                     font.pixelSize: 13
-                    color: root.store.lyricsAlignmentState === "succeeded" ? Theme.success
+                    color: root.store.remoteLyricsUnavailable ? Theme.textSecondary
+                           : root.store.lyricsAlignmentState === "succeeded" ? Theme.success
                            : root.store.lyricsAligning ? Theme.textSecondary : Theme.warning
                     wrapMode: Text.Wrap
                     maximumLineCount: 4
@@ -933,7 +935,7 @@ Item {
 
                 SyncedLyrics {
                     id: lyricView
-                    visible: !root.store.lyricsAligning || hasText
+                    visible: !root.store.remoteLyricsUnavailable && (!root.store.lyricsAligning || hasText)
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: lyricsFeedback.visible ? lyricsFeedback.bottom : lyricsMenuTrigger.bottom

@@ -124,15 +124,22 @@ Item {
                                                    && player.queueIndex < queue.length ? player.queueIndex : -1
 
     // ----- Lyrics -----
+    // The lyrics engine is keyed by an indexed local track. Plugin URIs
+    // share the sentinel ID 0 and do not identify a local reference.
+    function pluginWithoutLyrics(track) {
+        return track?.id === 0 && String(track.path || "").startsWith("plugin://");
+    }
+    readonly property bool remoteLyricsUnavailable: pluginWithoutLyrics(currentTrack)
     property var lyricsData: ({})
     property var lyricsCache: ({})
     property bool lyricsLoading: false
     property var lyricsFetches: ({})
     property var lyricsAlignments: ({})
-    readonly property var currentLyricsAlignment: lyricsAlignments[currentId] || ({})
+    readonly property var currentLyricsAlignment: remoteLyricsUnavailable ? ({}) : lyricsAlignments[currentId] || ({})
     readonly property string lyricsAlignmentState: currentLyricsAlignment.state || "idle"
     readonly property string lyricsAlignmentError: currentLyricsAlignment.error || ""
     readonly property string lyricsAlignmentStatus: {
+        if (remoteLyricsUnavailable) return qsTr("Esta fuente no ofrece letras");
         if (lyricsAlignmentState === "running") return qsTr("Alineando letra…");
         if (lyricsAlignmentState === "succeeded") return qsTr("Letra sincronizada.");
         return lyricsAlignmentError;
@@ -589,7 +596,7 @@ Item {
     onCurrentTrackChanged: {
         if (settings.followAlbumCoverColor) applyTheme();
         paletteTimer.restart();
-        if (nowPlayingOpen || studioOpen) {
+        if (nowPlayingOpen || studioOpen || pluginWithoutLyrics(currentTrack)) {
             ensureLyrics(false);
         }
     }
@@ -1432,7 +1439,7 @@ Item {
 
     function ensureLyrics(force, alignAfterSearch) {
         const track = currentTrack;
-        if (!track || track.id === undefined || track.id === null) {
+        if (!track || track.id === undefined || track.id === null || pluginWithoutLyrics(track)) {
             lyricsData = ({});
             lyricsError = "";
             lyricsTrackId = -1;
@@ -1474,7 +1481,7 @@ Item {
     }
 
     function requestLyrics(alignAfterSearch) {
-        if (!currentTrack || lyricsAligning) return;
+        if (!currentTrack || remoteLyricsUnavailable || lyricsAligning) return;
         setLyricsAlignment(currentTrack.id, -1, "idle", "");
         ensureLyrics(true, alignAfterSearch === true && settings.downloadLyricsOnline === true);
     }
@@ -1483,7 +1490,7 @@ Item {
     // timings, or regenerate text from the audio.
     function requestAlignment(repairTiming, regenerate) {
         const track = currentTrack;
-        if (!track || lyricsAligning) {
+        if (!track || remoteLyricsUnavailable || lyricsAligning) {
             return;
         }
         const status = core.requestAlignment(track.id, JSON.stringify({
