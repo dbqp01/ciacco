@@ -240,7 +240,7 @@ FolderCase {
             verify(Theme.motion)
             press("queueClose")
             tryCompare(drawer, "visible", false)
-            compare(drawer.slide, 36)
+            tryCompare(drawer, "slide", 36)
             press("dockQueue")
             tryCompare(drawer, "slide", 0)
             tryCompare(drawer, "opacity", 1)
