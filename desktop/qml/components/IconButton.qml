@@ -5,6 +5,8 @@ import Ciacco.Desktop
 Item {
     id: root
 
+    // A virtual delegate increments this only when its identity changes.
+    property int gestureRevision: 0
     property string icon: "play"
     property string tooltip: ""
     property bool active: false
@@ -197,7 +199,10 @@ Item {
         enabled: root.enabled
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        property int pressedRevision: 0
+        onPressed: pressedRevision = root.gestureRevision
         onClicked: {
+            if (pressedRevision !== root.gestureRevision) return;
             root.forceActiveFocus();
             root.triggerAction();
         }

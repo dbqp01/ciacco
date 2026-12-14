@@ -31,8 +31,13 @@ Item {
                                            || removeAction.activeFocus))
     // A re-sort can reassign any detail row, not only the songs list.
     // Close the old song's surfaces and drop its draft and feedback together.
-    readonly property var gestureIdentity: track?.id ?? track?.path ?? null
+    // A press belongs to one occupant, not to the reusable visual row. Track
+    // zero is also used for distinct external sources (see playbackInteractionKey).
+    readonly property var gestureIdentity: track?.id === 0 ? "0:" + (track.path || track.title || "")
+        : (track?.id ?? track?.path ?? null)
+    property int gestureRevision: 0
     onGestureIdentityChanged: {
+        ++gestureRevision;
         if (rowMenu?.visible) rowMenu.close();
         if (playlistPicker?.visible) playlistPicker.close();
         if (playlistPicker) playlistPicker.draftName = "";
@@ -103,7 +108,10 @@ Item {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         acceptedButtons: root.collectionRow ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
+        property int pressedRevision: 0
+        onPressed: pressedRevision = root.gestureRevision
         onClicked: function (mouse) {
+            if (pressedRevision !== root.gestureRevision) return;
             if (root.songList && mouse.button === Qt.LeftButton && mouse.x >= root.width - 108) return;
             root.forceActiveFocus();
             if (mouse.button === Qt.RightButton) root.openRowMenu();
@@ -351,7 +359,9 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: if (root.store && root.track) {
+                            property int pressedRevision: 0
+                            onPressed: pressedRevision = root.gestureRevision
+                            onClicked: if (pressedRevision === root.gestureRevision && root.store && root.track) {
                                 root.store.setTrackRating(root.track, ratingStar.index + 1);
                             }
                         }
@@ -371,6 +381,7 @@ Item {
         IconButton {
             id: loveAction
             objectName: root.songList ? "songLove" : ""
+            gestureRevision: root.gestureRevision
             circular: root.songList
             icon: "heart"
             filledIcon: root.loved
@@ -392,6 +403,7 @@ Item {
             visible: active
             sourceComponent: IconButton {
                 objectName: "songAdd"
+                gestureRevision: root.gestureRevision
                 circular: true
                 icon: "plus"
                 tooltip: qsTr("Agregar a una lista")
@@ -406,6 +418,7 @@ Item {
         IconButton {
             id: moreAction
             objectName: root.songList ? "songMore" : ""
+            gestureRevision: root.gestureRevision
             circular: root.songList
             icon: "more"
             tooltip: qsTr("Acciones de la pista")
