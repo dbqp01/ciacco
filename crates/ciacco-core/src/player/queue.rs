@@ -259,7 +259,11 @@ pub fn restored_queue_index(
 }
 
 pub(crate) fn same_queue_item(a: &QueueItem, b: &QueueItem) -> bool {
-    a.track_id == b.track_id && queue_path_key(&a.path) == queue_path_key(&b.path)
+    if !a.entry_id.is_empty() && !b.entry_id.is_empty() {
+        a.entry_id == b.entry_id
+    } else {
+        a.track_id == b.track_id && queue_path_key(&a.path) == queue_path_key(&b.path)
+    }
 }
 
 /// Shuffles `items` in place with a deterministic SplitMix64 seed (keeping the item at
@@ -319,6 +323,7 @@ mod tests {
 
     fn item(id: i64, path: &str) -> QueueItem {
         QueueItem {
+            entry_id: String::new(),
             track_id: id,
             path: path.to_string(),
             title: format!("Track {id}"),

@@ -140,6 +140,9 @@ pub enum SleepTimerMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueItem {
+    /// Identifies this occurrence, not the underlying track. Older sessions omit it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry_id: String,
     pub track_id: i64,
     pub path: String,
     pub title: String,
@@ -152,6 +155,7 @@ pub struct QueueItem {
 impl From<&Track> for QueueItem {
     fn from(track: &Track) -> Self {
         Self {
+            entry_id: String::new(),
             track_id: track.id,
             path: track.path.clone(),
             title: track.title.clone(),

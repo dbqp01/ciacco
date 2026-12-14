@@ -81,6 +81,7 @@ public:
     Q_INVOKABLE bool enqueueTracks(const QVariantList &trackIds);
     Q_INVOKABLE bool playPath(const QString &path);
     Q_INVOKABLE bool openPaths(const QStringList &paths);
+    Q_INVOKABLE bool playQueueIndex(int index);
     Q_INVOKABLE bool queueRemove(int index);
     Q_INVOKABLE bool queueMove(int from, int to);
     Q_INVOKABLE bool queueClear();

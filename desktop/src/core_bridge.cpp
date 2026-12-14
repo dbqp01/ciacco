@@ -236,14 +236,18 @@ void CoreBridge::refreshQueue()
 
 void CoreBridge::refreshSettings()
 {
-    m_settings = parseMap(rustString(settings_json(**m_core->core)));
+    const QVariantMap next = parseMap(rustString(settings_json(**m_core->core)));
+    if (next.isEmpty() || next == m_settings) {
+        return;
+    }
+    m_settings = next;
     emit settingsChanged();
 }
 
 void CoreBridge::refreshLibrary()
 {
     const QVariantMap next = parseMap(rustString(library_snapshot_json(**m_core->core)));
-    if (next.isEmpty()) {
+    if (next.isEmpty() || next == m_library) {
         return;
     }
     m_library = next;
@@ -265,12 +269,26 @@ void CoreBridge::pollFast()
     if (!m_ready) {
         return;
     }
-    refreshPlayer();
-    refreshProgress();
-
+    bool playbackChanged = false;
     const QVariantList events = parseList(rustString(poll_events_json(**m_core->core)));
     for (const QVariant &value : events) {
-        handleEvent(value.toMap());
+        const QVariantMap event = value.toMap();
+        if (event.value(QStringLiteral("event")).toString() == QStringLiteral("playback_changed")) {
+            playbackChanged = true;
+        } else {
+            handleEvent(event);
+        }
+    }
+
+    // Audio and player events can carry historical or partial snapshots.
+    // Draw only the authoritative state after draining these notifications.
+    refreshPlayer();
+    refreshProgress();
+    if (playbackChanged) {
+        refreshQueue();
+        updateDiscord(m_player.value(QStringLiteral("playing")).toBool()
+                          && !m_player.value(QStringLiteral("paused")).toBool(),
+                      m_player.value(QStringLiteral("positionMs")).toLongLong());
     }
 
     const QVariantList responses = parseList(rustString(poll_responses_json(**m_core->core)));
@@ -299,14 +317,7 @@ void CoreBridge::pollFast()
 void CoreBridge::handleEvent(const QVariantMap &event)
 {
     const QString name = event.value(QStringLiteral("event")).toString();
-    if (name == QStringLiteral("playback_changed")) {
-        QVariantMap snapshot = event;
-        snapshot.remove(QStringLiteral("event"));
-        applyPlayerSnapshot(snapshot);
-        updateDiscord(snapshot.value(QStringLiteral("playing")).toBool()
-                          && !snapshot.value(QStringLiteral("paused")).toBool(),
-                      snapshot.value(QStringLiteral("positionMs")).toLongLong());
-    } else if (name == QStringLiteral("settings_changed")) {
+    if (name == QStringLiteral("settings_changed")) {
         refreshSettings();
         updateDiscord(m_player.value(QStringLiteral("playing")).toBool()
                           && !m_player.value(QStringLiteral("paused")).toBool(),
@@ -458,7 +469,11 @@ void CoreBridge::applySettingsPayload(const QJsonValue &data)
         refreshSettings();
         return;
     }
-    m_settings = data.toObject().toVariantMap();
+    const QVariantMap next = data.toObject().toVariantMap();
+    if (next.isEmpty() || next == m_settings) {
+        return;
+    }
+    m_settings = next;
     emit settingsChanged();
 }
 
@@ -709,6 +724,22 @@ bool CoreBridge::openPaths(const QStringList &paths)
         return false;
     }
     applyQueuePayload(data);
+    return true;
+}
+
+bool CoreBridge::playQueueIndex(int index)
+{
+    if (!m_ready || index < 0) {
+        return false;
+    }
+    const QString raw = rustString(queue_play_index_json(**m_core->core, size_t(index)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return false;
+    }
+    applyQueuePayload(data);
+    refreshProgress();
     return true;
 }
 
@@ -1120,6 +1151,10 @@ QString CoreBridge::renderSyncQr(bool wan)
 
 void CoreBridge::checkForUpdates()
 {
+    // Smoke runs must stay offline and isolated from live release services.
+    if (m_smokeMode) {
+        return;
+    }
     const QString version = m_appVersion;
     // The thread outlives the window during app shutdown; post through the
     // application object and re-check the bridge so a closed window is never

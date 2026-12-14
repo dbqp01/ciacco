@@ -116,6 +116,7 @@ mod ffi {
         fn delete_track_eq_override_json(core: &DesktopCore, track_id: i64) -> String;
         fn play_tracks_json(core: &DesktopCore, ids_json: &str, start_index: usize) -> String;
         fn enqueue_tracks_json(core: &DesktopCore, ids_json: &str) -> String;
+        fn queue_play_index_json(core: &DesktopCore, index: usize) -> String;
         fn queue_remove_json(core: &DesktopCore, index: usize) -> String;
         fn queue_move_json(core: &DesktopCore, from: usize, to: usize) -> String;
         fn queue_clear_json(core: &DesktopCore) -> String;
@@ -618,11 +619,30 @@ pub fn play_tracks_json(core: &DesktopCore, ids_json: &str, start_index: usize) 
         Ok(ids) => ids,
         Err(err) => return err_json(err),
     };
-    let tracks = tracks_for_ids(core, &ids);
-    if tracks.is_empty() {
-        return err_json("No hay pistas que reproducir");
+    if start_index >= ids.len() {
+        return err_json("La posición seleccionada no existe");
     }
-    match core.inner.player.play_queue(tracks, start_index) {
+    let mut tracks = Vec::with_capacity(ids.len());
+    let mut resolved_index = None;
+    for (index, id) in ids.into_iter().enumerate() {
+        match core.inner.db.get_track_by_id(id) {
+            Ok(Some(track)) => {
+                if index == start_index {
+                    resolved_index = Some(tracks.len());
+                }
+                tracks.push(track);
+            }
+            Ok(None) if index == start_index => {
+                return err_json("La pista seleccionada ya no existe")
+            }
+            Ok(None) => {}
+            Err(err) => return err_json(err),
+        }
+    }
+    let Some(resolved_index) = resolved_index else {
+        return err_json("La pista seleccionada ya no existe");
+    };
+    match core.inner.player.play_queue(tracks, resolved_index) {
         Ok(snapshot) => ok_json(snapshot),
         Err(err) => err_json(err),
     }
@@ -648,6 +668,16 @@ fn queue_payload(core: &DesktopCore, snapshot: PlayerSnapshot) -> String {
         "snapshot": snapshot,
         "queue": core.inner.player.queue(),
     }))
+}
+
+pub fn queue_play_index_json(core: &DesktopCore, index: usize) -> String {
+    match core.inner.player.play_queue_index(index) {
+        Ok(snapshot) => {
+            sync_media_controls(core, &snapshot);
+            queue_payload(core, snapshot)
+        }
+        Err(err) => err_json(err),
+    }
 }
 
 pub fn queue_remove_json(core: &DesktopCore, index: usize) -> String {
@@ -1708,6 +1738,20 @@ mod tests {
             serde_json::from_str(&player_queue_json(&core)).unwrap();
         assert_eq!(queue.len(), 1);
         assert!(queue_move_json(&core, 0, 0).contains("\"ok\":true"));
+        assert!(queue_play_index_json(&core, 1).contains("\"ok\":false"));
+        let selected = ok_envelope(&queue_play_index_json(&core, 0));
+        assert_eq!(selected["snapshot"]["trackId"], track_id);
+        assert_eq!(selected["queue"].as_array().unwrap().len(), 1);
+
+        // Missing rows before the selected item must not shift playback to the
+        // next row; selecting the missing row must not replace the live queue.
+        let missing = i64::MAX;
+        let duplicate_ids = format!("[{missing},{track_id},{track_id}]");
+        let selected = ok_envelope(&play_tracks_json(&core, &duplicate_ids, 1));
+        assert_eq!(selected["queueIndex"], 0);
+        assert_eq!(selected["queueLen"], 2);
+        assert!(play_tracks_json(&core, &duplicate_ids, 0).contains("\"ok\":false"));
+        assert_eq!(core.inner.snapshot().queue_len, 2);
 
         let loved = ok_envelope(&set_track_love_json(&core, track_id, 1));
         assert_eq!(loved["love"], 1);

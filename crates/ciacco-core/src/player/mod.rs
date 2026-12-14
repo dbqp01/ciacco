@@ -3,10 +3,11 @@
 
 pub mod queue;
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ use crate::db::Database;
 use crate::models::{EqSettings, SyncNowPlaying, Track};
 use crate::player::queue::{
     entropy_seed, move_queue_index, plan_next, plan_prev, preload_index, queue_path_key,
-    queue_window, remove_queue_index, resolve_queue_advance, restored_queue_index, same_queue_item,
+    queue_window, remove_queue_index, resolve_queue_advance, same_queue_item,
     shuffle_preserving_current, NextPlan, PrevPlan, MAX_STORED_QUEUE,
 };
 use crate::plugins::PluginManager;
@@ -28,6 +29,57 @@ use crate::settings::SettingsStore;
 use crate::sync::server::SyncControlCommand;
 
 static SESSION_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static QUEUE_ENTRY_NONCE: OnceLock<u64> = OnceLock::new();
+static QUEUE_ENTRY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn queue_entry_id() -> String {
+    let nonce = QUEUE_ENTRY_NONCE.get_or_init(entropy_seed);
+    let sequence = QUEUE_ENTRY_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{nonce:016x}{sequence:016x}")
+}
+
+fn queue_item(track: &Track) -> QueueItem {
+    QueueItem {
+        entry_id: queue_entry_id(),
+        ..QueueItem::from(track)
+    }
+}
+
+/// Match legacy rows by track/path and occurrence order. Old shuffled
+/// sessions did not record which of two identical rows came from where.
+fn restore_queue_entry_ids(queue: &mut [QueueItem], original: &mut [QueueItem]) {
+    let mut taken = HashSet::new();
+    for item in queue.iter_mut() {
+        if item.entry_id.is_empty() || !taken.insert(item.entry_id.clone()) {
+            item.entry_id = queue_entry_id();
+            taken.insert(item.entry_id.clone());
+        }
+    }
+
+    let mut original_ids = HashSet::new();
+    for item in original.iter_mut() {
+        if !item.entry_id.is_empty() && !original_ids.insert(item.entry_id.clone()) {
+            item.entry_id.clear();
+        }
+    }
+
+    let mut available: HashMap<_, VecDeque<String>> = HashMap::new();
+    for item in queue.iter() {
+        if !original_ids.contains(&item.entry_id) {
+            available
+                .entry((item.track_id, queue_path_key(&item.path)))
+                .or_default()
+                .push_back(item.entry_id.clone());
+        }
+    }
+    for item in original.iter_mut().filter(|item| item.entry_id.is_empty()) {
+        let key = (item.track_id, queue_path_key(&item.path));
+        item.entry_id = available
+            .get_mut(&key)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(queue_entry_id);
+    }
+}
 
 #[derive(Debug, Default)]
 struct PlayerState {
@@ -326,7 +378,7 @@ impl Player {
             return self.clear_queue();
         }
         let start = start_index.min(tracks.len() - 1);
-        let items: Vec<QueueItem> = tracks.iter().map(QueueItem::from).collect();
+        let items: Vec<QueueItem> = tracks.iter().map(queue_item).collect();
         let first_track = tracks[start].clone();
 
         {
@@ -350,6 +402,22 @@ impl Player {
         self.start_track(first_track, 0)
     }
 
+    /// Starts the selected row of the live queue without rebuilding or reshuffling it.
+    pub fn play_queue_index(&self, index: usize) -> CoreResult<PlayerSnapshot> {
+        let item = {
+            let mut guard = self.lock_state();
+            let item = guard.queue.get(index).cloned().ok_or_else(|| {
+                CoreError::InvalidArgument("La fila ya no existe en la cola".into())
+            })?;
+            guard.queue_index = Some(index);
+            guard.play_recorded_for_track_id = None;
+            guard.restored_pending_seek_ms = None;
+            item
+        };
+        let track = self.resolve_track(&item);
+        self.start_track(track, 0)
+    }
+
     pub fn enqueue(&self, tracks: Vec<Track>) -> CoreResult<PlayerSnapshot> {
         if tracks.is_empty() {
             return Ok(self.snapshot());
@@ -359,7 +427,7 @@ impl Player {
             return self.play_queue(tracks, 0);
         }
 
-        let new_items: Vec<QueueItem> = tracks.iter().map(QueueItem::from).collect();
+        let new_items: Vec<QueueItem> = tracks.iter().map(queue_item).collect();
         {
             let mut guard = self.lock_state();
             guard.queue.extend(new_items.iter().cloned());
@@ -531,34 +599,35 @@ impl Player {
             return Ok(self.snapshot());
         }
 
-        let queue: Vec<QueueItem> = stored
-            .queue
-            .into_iter()
-            .filter(|item| !item.path.trim().is_empty() && session_item_restorable(&item.path))
-            .collect();
-        if queue.is_empty() {
-            return Ok(self.snapshot());
-        }
-
         let current_key = queue_path_key(&stored.current_path);
-        let match_idx = queue
-            .iter()
-            .position(|item| queue_path_key(&item.path) == current_key);
-        if match_idx.is_none() {
-            return Ok(self.snapshot());
+        let mut queue = Vec::new();
+        let mut restored_idx = None;
+        let mut first_match = None;
+        for (raw_idx, item) in stored.queue.into_iter().enumerate() {
+            if item.path.trim().is_empty() || !session_item_restorable(&item.path) {
+                continue;
+            }
+            if queue_path_key(&item.path) == current_key {
+                first_match.get_or_insert(queue.len());
+                // The stored index is relative to the unfiltered snapshot.
+                // Prefer that occurrence instead of the first duplicate path.
+                if raw_idx == stored.queue_index {
+                    restored_idx = Some(queue.len());
+                }
+            }
+            queue.push(item);
         }
-
-        let Some(restored_idx) = restored_queue_index(queue.len(), match_idx, stored.queue_index)
-        else {
+        let Some(restored_idx) = restored_idx.or(first_match) else {
             return Ok(self.snapshot());
         };
-        let current_item = queue[restored_idx].clone();
-        let clamped_pos = clamp_restored_position(stored.position_ms, current_item.duration_ms);
-        let original_queue: Vec<QueueItem> = stored
+        let mut original_queue: Vec<QueueItem> = stored
             .original_queue
             .into_iter()
             .filter(|item| !item.path.trim().is_empty() && session_item_restorable(&item.path))
             .collect();
+        restore_queue_entry_ids(&mut queue, &mut original_queue);
+        let current_item = queue[restored_idx].clone();
+        let clamped_pos = clamp_restored_position(stored.position_ms, current_item.duration_ms);
 
         {
             let mut guard = self.lock_state();
@@ -1758,6 +1827,93 @@ mod tests {
         assert_eq!(cleared.queue_len, 0);
         assert_eq!(cleared.track_id, None);
         assert!(!cleared.playing);
+    }
+
+    #[test]
+    fn playing_existing_queue_rows_preserves_order_index_and_shuffle() {
+        let env = setup_env("play-queue-index");
+        let tracks = insert_db_tracks(&env, 3);
+        let duplicate = tracks[0].clone();
+        env.player
+            .play_queue(vec![duplicate.clone(), tracks[1].clone(), duplicate], 0)
+            .unwrap();
+        let picked = env.player.play_queue_index(2).unwrap();
+        assert_eq!(picked.track_id, Some(tracks[0].id));
+        assert_eq!(picked.queue_index, 2);
+        assert!(env.player.play_queue_index(3).is_err());
+        assert_eq!(env.player.snapshot().queue_index, 2);
+
+        env.player
+            .dispatch(PlayerCommand::SetShuffle { enabled: true })
+            .unwrap();
+        let before = env.player.queue();
+        let picked = env.player.play_queue_index(1).unwrap();
+        assert_eq!(picked.queue_index, 1);
+        assert_eq!(picked.track_id, Some(before[1].track_id));
+        assert!(picked.shuffle);
+        assert_eq!(env.player.queue(), before);
+    }
+
+    #[test]
+    fn duplicate_occurrences_survive_shuffle_and_restore() {
+        let env = setup_env("queue-identity");
+        let tracks = insert_db_tracks(&env, 2);
+        env.player
+            .play_queue(
+                vec![tracks[0].clone(), tracks[1].clone(), tracks[0].clone()],
+                2,
+            )
+            .unwrap();
+        let before = env.player.queue();
+        assert_ne!(before[0].entry_id, before[2].entry_id);
+        assert!(!before[2].entry_id.is_empty());
+
+        env.player
+            .dispatch(PlayerCommand::SetShuffle { enabled: true })
+            .unwrap();
+        assert_eq!(env.player.queue()[0].entry_id, before[2].entry_id);
+
+        let snapshot = env
+            .player
+            .dispatch(PlayerCommand::SetShuffle { enabled: false })
+            .unwrap();
+        assert_eq!(snapshot.queue_index, 2);
+        assert_eq!(env.player.queue(), before);
+
+        let restored = env.player.restore_session().unwrap();
+        assert_eq!(restored.queue_index, 2);
+        assert_eq!(env.player.queue()[2].entry_id, before[2].entry_id);
+    }
+
+    #[test]
+    fn legacy_session_keeps_second_duplicate_after_missing_row_is_filtered() {
+        let env = setup_env("queue-legacy-identity");
+        let tracks = insert_db_tracks(&env, 2);
+        env.player
+            .play_queue(
+                vec![tracks[0].clone(), tracks[1].clone(), tracks[0].clone()],
+                2,
+            )
+            .unwrap();
+        let path = env.paths.session_path();
+        let mut legacy: PersistedSession =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for item in legacy
+            .queue
+            .iter_mut()
+            .chain(legacy.original_queue.iter_mut())
+        {
+            item.entry_id.clear();
+        }
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        fs::remove_file(&tracks[1].path).unwrap();
+
+        let restored = env.player.restore_session().unwrap();
+        let queue = env.player.queue();
+        assert_eq!(restored.queue_index, 1);
+        assert_eq!(queue.len(), 2);
+        assert!(!queue[1].entry_id.is_empty());
+        assert_ne!(queue[0].entry_id, queue[1].entry_id);
     }
 
     #[test]
