@@ -47,6 +47,7 @@ set(CIACCO_QML_FILES
         qml/components/HomeContext.qml
         qml/components/TrackRow.qml
         qml/components/ToggleSwitch.qml
+        qml/components/SettingsColors.qml
         qml/components/SettingRow.qml
         qml/components/SectionLabel.qml
         qml/components/EmptyState.qml

@@ -35,10 +35,7 @@ Item {
         { id: "queue", label: qsTr("Cola") },
         { id: "volume", label: qsTr("Volumen") }
     ]
-    readonly property var accents: ["#ededed", "#4f86e0", "#39b36b", "#e05a5a", "#e0a23a", "#b26be0"]
 
-    property string accentDraft: "#ededed"
-    property string fallbackDraft: "#8a8a8a"
     property string portDraft: "47823"
     property string syncQr: ""
     property string syncWanQr: ""
@@ -91,15 +88,6 @@ Item {
         return store.saveEqualizer(next);
     }
 
-    function themeValue() {
-        const value = settings.theme || "dark";
-        return value === "light" || value === "system" ? value : "dark";
-    }
-
-    function themeLabel(value) {
-        return value === "light" ? qsTr("Claro") : (value === "system" ? qsTr("Sistema") : qsTr("Oscuro"));
-    }
-
     function ensureSyncQr() {
         if (!sync.running) {
             syncQr = "";
@@ -122,18 +110,7 @@ Item {
         }
     }
 
-    onSettingsChanged: {
-        if (accentDraft !== (settings.accentColor || "#ededed")) {
-            accentDraft = settings.accentColor || "#ededed";
-        }
-        if (fallbackDraft !== (settings.fallbackAccentColor || "#8a8a8a")) {
-            fallbackDraft = settings.fallbackAccentColor || "#8a8a8a";
-        }
-    }
-
     Component.onCompleted: {
-        accentDraft = settings.accentColor || "#ededed";
-        fallbackDraft = settings.fallbackAccentColor || "#8a8a8a";
         portDraft = String(settings.syncPort || 47823);
         store.refreshOutputDevices();
         devicesLoaded = true;
@@ -881,165 +858,10 @@ Item {
             Section {
                 destination: 3
 
-                Text {
-                    text: qsTr("Apariencia")
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: 24
-                    font.weight: 700
-                }
-
-                Card {
+                SettingsColors {
                     width: parent.width
-                    heading: qsTr("Tema")
-                    detail: qsTr("Oscuro por defecto; el modo Sistema sigue a Windows en caliente.")
-
-                    Row {
-                        spacing: 2
-
-                        Repeater {
-                            model: ["dark", "light", "system"]
-
-                            ActionButton {
-                                text: root.themeLabel(modelData)
-                                primary: root.themeValue() === modelData
-                                small: true
-                                onClicked: {
-                                    root.save("theme", modelData);
-                                    root.store.applyTheme();
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Card {
-                    width: parent.width
-                    heading: qsTr("Acento")
-                    detail: qsTr("Presets o color propio. El acento debe mantener contraste AA sobre el fondo.")
-
-                    Row {
-                        spacing: 8
-
-                        Repeater {
-                            model: root.accents
-
-                            Rectangle {
-                                width: 24
-                                height: 24
-                                radius: 12
-                                color: modelData
-                                border.width: (root.settings.accentColor || "#ededed") === modelData ? 2 : 1
-                                border.color: (root.settings.accentColor || "#ededed") === modelData ? Theme.text : Theme.borderStrong
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        root.save("accentColor", modelData);
-                                        root.accentDraft = modelData;
-                                        root.store.applyTheme();
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Row {
-                        spacing: 8
-
-                        Rectangle {
-                            width: 112
-                            height: 30
-                            radius: Theme.radiusSm
-                            color: Theme.searchBg
-                            border.width: 1
-                            border.color: accentField.activeFocus ? Theme.accentRing : Theme.borderStrong
-
-                            TextInput {
-                                id: accentField
-                                anchors.fill: parent
-                                anchors.leftMargin: 9
-                                anchors.rightMargin: 9
-                                verticalAlignment: TextInput.AlignVCenter
-                                text: root.accentDraft
-                                color: Theme.text
-                                font.family: Theme.mono
-                                font.pixelSize: 12
-                                selectByMouse: true
-                                onTextEdited: root.accentDraft = text
-                            }
-                        }
-
-                        ActionButton {
-                            text: qsTr("Aplicar acento")
-                            small: true
-                            onClicked: {
-                                const value = root.accentDraft.trim();
-                                if (/^#[0-9a-fA-F]{6}$/.test(value)) {
-                                    root.save("accentColor", value);
-                                    root.store.applyTheme();
-                                } else {
-                                    root.store.showToast(qsTr("Usa un color con formato #RRGGBB."));
-                                }
-                            }
-                        }
-                    }
-
-                    SettingRow {
-                        width: parent.width
-                        title: qsTr("Acento desde la portada")
-                        subtitle: qsTr("Extrae el color dominante de la carátula actual.")
-
-                        Item {
-                            width: fallbackRow.implicitWidth
-                            height: 30
-
-                            Row {
-                                id: fallbackRow
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 8
-
-                                ToggleSwitch {
-                                    checked: root.settings.followAlbumCoverColor === true
-                                    onToggled: function (value) {
-                                        root.save("followAlbumCoverColor", value);
-                                        root.store.applyTheme();
-                                    }
-                                }
-
-                                Rectangle {
-                                    width: 90
-                                    height: 30
-                                    radius: Theme.radiusSm
-                                    color: Theme.searchBg
-                                    border.width: 1
-                                    border.color: Theme.borderStrong
-                                    opacity: root.settings.followAlbumCoverColor === true ? 1 : 0.45
-
-                                    TextInput {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 8
-                                        anchors.rightMargin: 8
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        text: root.fallbackDraft
-                                        color: Theme.text
-                                        font.family: Theme.mono
-                                        font.pixelSize: 12
-                                        selectByMouse: true
-                                        onTextEdited: root.fallbackDraft = text
-                                        onEditingFinished: {
-                                            const value = text.trim();
-                                            if (/^#[0-9a-fA-F]{6}$/.test(value)) {
-                                                root.save("fallbackAccentColor", value);
-                                                root.store.applyTheme();
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    store: root.store
+                    stacked: root.stacked
                 }
 
                 Card {
