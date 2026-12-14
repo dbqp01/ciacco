@@ -96,8 +96,8 @@ public:
     Q_INVOKABLE bool deletePlaylist(const QString &playlistPath);
     Q_INVOKABLE QVariantList playlistEntries(const QString &playlistPath);
 
-    Q_INVOKABLE int requestLyrics(qint64 trackId, bool force);
-    Q_INVOKABLE int requestAlignment(qint64 trackId);
+    Q_INVOKABLE qint64 requestLyrics(qint64 trackId, bool force);
+    Q_INVOKABLE QVariantMap requestAlignment(qint64 trackId, const QString &optionsJson);
     Q_INVOKABLE bool saveLyrics(qint64 trackId, const QString &lrc, bool saveSidecar);
     Q_INVOKABLE int requestArtistInfo(const QString &artist, int refreshDays);
     Q_INVOKABLE int searchAutoEq(const QString &query);
@@ -149,8 +149,8 @@ signals:
     void jobsChanged();
     void syncInfoChanged();
     void errorOccurred(const QString &message);
-    void lyricsReady(qint64 trackId, const QVariantMap &lyrics);
-    void lyricsFailed(qint64 trackId, const QString &error);
+    void lyricsResponse(qint64 requestId, qint64 trackId, const QString &kind,
+                        const QVariantMap &lyrics, const QString &error);
     void lyricsSaved(qint64 trackId, const QString &savedPath);
     void artistInfoReady(const QString &artist, const QVariantMap &info);
     void artistInfoFailed(const QString &artist, const QString &error);

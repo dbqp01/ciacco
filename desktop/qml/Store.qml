@@ -121,7 +121,17 @@ Item {
     property var lyricsData: ({})
     property var lyricsCache: ({})
     property bool lyricsLoading: false
-    property bool lyricsAligning: false
+    property var lyricsFetches: ({})
+    property var lyricsAlignments: ({})
+    readonly property var currentLyricsAlignment: lyricsAlignments[currentId] || ({})
+    readonly property string lyricsAlignmentState: currentLyricsAlignment.state || "idle"
+    readonly property string lyricsAlignmentError: currentLyricsAlignment.error || ""
+    readonly property string lyricsAlignmentStatus: {
+        if (lyricsAlignmentState === "running") return qsTr("Alineando letra…");
+        if (lyricsAlignmentState === "succeeded") return qsTr("Letra sincronizada.");
+        return lyricsAlignmentError;
+    }
+    readonly property bool lyricsAligning: lyricsAlignmentState === "running"
     property string lyricsError: ""
     property int lyricsTrackId: -1
     property int lyricsRevision: 0
@@ -371,25 +381,39 @@ Item {
             store.applyTheme();
         }
 
-        function onLyricsReady(trackId, lyrics) {
-            const next = Object.assign({}, store.lyricsCache);
-            next[trackId] = lyrics;
-            store.lyricsCache = next;
-            if (store.currentId === trackId) {
-                store.lyricsData = lyrics;
-                store.lyricsLoading = false;
-                store.lyricsAligning = false;
-                store.lyricsError = "";
-                store.lyricsTrackId = trackId;
-                store.lyricsRevision = store.lyricsRevision + 1;
+        function onLyricsResponse(requestId, trackId, kind, lyrics, error) {
+            if (kind === "align") {
+                const job = store.lyricsAlignments[trackId];
+                if (!job || job.requestId !== requestId || job.state !== "running") {
+                    return;
+                }
+                store.setLyricsAlignment(trackId, requestId, error ? "failed" : "succeeded", error);
+                if (!error) {
+                    store.cacheLyricsResult(trackId, lyrics);
+                }
+                return;
             }
-        }
 
-        function onLyricsFailed(trackId, error) {
+            const fetch = store.lyricsFetches[trackId];
+            if (!fetch || fetch.requestId !== requestId) {
+                return;
+            }
+            store.forgetLyricsFetch(trackId);
             if (store.currentId === trackId) {
                 store.lyricsLoading = false;
-                store.lyricsAligning = false;
                 store.lyricsError = error;
+            }
+            if (!error) {
+                store.cacheLyricsResult(trackId, lyrics);
+                // Only the explicit online menu action opts into the legacy
+                // search-then-align workflow, never background lyric loads.
+                if (fetch.alignAfterSearch && store.currentId === trackId) {
+                    if (!lyrics.text || !lyrics.text.trim()) {
+                        store.lyricsError = qsTr("LRCLIB no tiene una letra para esta canción.");
+                    } else if (!lyrics.hasWordTiming && (store.settings.localSyncPlan || "lite") !== "lite") {
+                        store.requestAlignment();
+                    }
+                }
             }
         }
 
@@ -1294,60 +1318,115 @@ Item {
     }
 
     // ----- Lyrics -----
-    function ensureLyrics(force) {
+    function setLyricsAlignment(trackId, requestId, state, error) {
+        const next = Object.assign({}, lyricsAlignments);
+        if (state === "idle") {
+            delete next[trackId];
+        } else {
+            next[trackId] = { requestId: requestId, state: state, error: error || "" };
+        }
+        lyricsAlignments = next;
+    }
+
+    function forgetLyricsFetch(trackId) {
+        if (lyricsFetches[trackId] !== undefined) {
+            const next = Object.assign({}, lyricsFetches);
+            delete next[trackId];
+            lyricsFetches = next;
+        }
+    }
+
+    function displayLyrics(trackId, lyrics) {
+        if (currentId === trackId) {
+            lyricsData = lyrics;
+            lyricsError = "";
+            lyricsTrackId = trackId;
+            lyricsRevision = lyricsRevision + 1;
+        }
+    }
+
+    function cacheLyricsResult(trackId, lyrics) {
+        const next = Object.assign({}, lyricsCache);
+        next[trackId] = lyrics;
+        lyricsCache = next;
+        displayLyrics(trackId, lyrics);
+    }
+
+    function ensureLyrics(force, alignAfterSearch) {
         const track = currentTrack;
         if (!track || track.id === undefined || track.id === null) {
-            return;
-        }
-        if (!force && lyricsCache[track.id]) {
-            lyricsData = lyricsCache[track.id];
-            lyricsTrackId = track.id;
-            lyricsLoading = false;
-            lyricsAligning = false;
+            lyricsData = ({});
             lyricsError = "";
-            lyricsRevision = lyricsRevision + 1;
-            return;
-        }
-        if (lyricsLoading && lyricsTrackId === track.id) {
+            lyricsTrackId = -1;
+            lyricsLoading = false;
             return;
         }
         if (lyricsTrackId !== track.id) {
-            // Drop the previous track's lyrics so the studio can't save them
-            // onto this one while the request is in flight.
+            // A draft or a result from the previous track must not be displayed on this one.
             lyricsData = ({});
-        }
-        lyricsTrackId = track.id;
-        lyricsLoading = true;
-        lyricsAligning = false;
-        lyricsError = "";
-        const requestId = core.requestLyrics(track.id, force === true);
-        if (requestId < 0) {
+            lyricsError = "";
+            lyricsTrackId = track.id;
             lyricsLoading = false;
-            lyricsError = "No se pudo cargar la letra.";
         }
-    }
-
-    function requestLyrics() {
-        ensureLyrics(true);
-    }
-
-    function requestAlignment() {
-        if (!currentTrack) {
+        if (!force && lyricsCache[track.id]) {
+            displayLyrics(track.id, lyricsCache[track.id]);
+            lyricsLoading = lyricsFetches[track.id] !== undefined;
             return;
         }
         if (lyricsAligning) {
             return;
         }
-        const requestId = core.requestAlignment(currentTrack.id);
-        if (requestId >= 0) {
-            lyricsAligning = true;
+        if (!force && lyricsFetches[track.id] !== undefined) {
             lyricsLoading = true;
-            lyricsError = "";
+            return;
         }
+
+        const requestId = core.requestLyrics(track.id, force === true);
+        if (requestId < 0) {
+            forgetLyricsFetch(track.id);
+            lyricsLoading = false;
+            lyricsError = qsTr("No se pudo cargar la letra.");
+            return;
+        }
+        const next = Object.assign({}, lyricsFetches);
+        next[track.id] = { requestId: requestId, alignAfterSearch: alignAfterSearch === true };
+        lyricsFetches = next;
+        lyricsLoading = true;
+        lyricsError = "";
+    }
+
+    function requestLyrics(alignAfterSearch) {
+        if (!currentTrack || lyricsAligning) return;
+        setLyricsAlignment(currentTrack.id, -1, "idle", "");
+        ensureLyrics(true, alignAfterSearch === true && settings.downloadLyricsOnline === true);
+    }
+
+    // Keep the three legacy actions distinct: align the reference, repair its
+    // timings, or regenerate text from the audio.
+    function requestAlignment(repairTiming, regenerate) {
+        const track = currentTrack;
+        if (!track || lyricsAligning) {
+            return;
+        }
+        const status = core.requestAlignment(track.id, JSON.stringify({
+            reference: lyricsTrackId === track.id && lyricsData.text ? lyricsData : null,
+            repairTiming: repairTiming === true,
+            regenerate: regenerate === true
+        }));
+        if (!(status.requestId > 0)) {
+            setLyricsAlignment(track.id, -1, "failed",
+                               status.error || qsTr("No se pudo iniciar la sincronización."));
+            return;
+        }
+        // Ignore an older, overlapping lookup; its response must not overwrite karaoke timings.
+        forgetLyricsFetch(track.id);
+        lyricsLoading = false;
+        setLyricsAlignment(track.id, status.requestId, "running", "");
     }
 
     function saveLyrics(lrc, sidecar) {
-        if (!currentTrack) {
+        if (!currentTrack || currentTrack.id <= 0 || lyricsTrackId !== currentTrack.id || lyricsAligning) {
+            showToast(qsTr("La letra todavía no está lista para guardar en esta pista."));
             return false;
         }
         return core.saveLyrics(currentTrack.id, lrc, sidecar === true);

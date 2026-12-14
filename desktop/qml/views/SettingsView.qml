@@ -1109,12 +1109,13 @@ Item {
 
                     Text {
                         width: parent.width - 4
-                        text: root.store.lyricsError.length > 0
-                              ? root.store.lyricsError
-                              : (root.store.lyricsLoading ? qsTr("Cargando letra…")
+                        text: root.store.lyricsAlignmentStatus || root.store.lyricsError
+                              || (root.store.lyricsLoading ? qsTr("Cargando letra…")
                                                           : (root.store.hasSyncedLyrics ? qsTr("Letra sincronizada disponible.")
                                                                                         : qsTr("Sin letra sincronizada para la pista actual.")))
-                        color: root.store.lyricsError.length > 0 ? Theme.danger : Theme.muted
+                        textFormat: Text.PlainText
+                        color: root.store.lyricsAlignmentState === "failed"
+                               || (!root.store.lyricsAlignmentStatus && root.store.lyricsError) ? Theme.danger : Theme.muted
                         font.family: Theme.font
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap

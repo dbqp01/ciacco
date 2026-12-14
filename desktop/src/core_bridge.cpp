@@ -344,10 +344,8 @@ void CoreBridge::handleResponse(qint64 requestId,
 {
     const PendingRequest pending = m_pending.take(requestId);
     if (kind == QStringLiteral("lyrics") || kind == QStringLiteral("align")) {
-        if (!error.isEmpty()) {
-            emit lyricsFailed(pending.trackId, error);
-        } else {
-            emit lyricsReady(pending.trackId, data.toObject().toVariantMap());
+        if (pending.kind == kind) {
+            emit lyricsResponse(requestId, pending.trackId, kind, data.toObject().toVariantMap(), error);
         }
     } else if (kind == QStringLiteral("artistInfo")) {
         if (!error.isEmpty()) {
@@ -896,7 +894,7 @@ QVariantList CoreBridge::playlistEntries(const QString &playlistPath)
     return data.toObject().value(QStringLiteral("tracks")).toArray().toVariantList();
 }
 
-int CoreBridge::requestLyrics(qint64 trackId, bool force)
+qint64 CoreBridge::requestLyrics(qint64 trackId, bool force)
 {
     if (!m_ready) {
         return -1;
@@ -912,26 +910,27 @@ int CoreBridge::requestLyrics(qint64 trackId, bool force)
         return -1;
     }
     m_pending.insert(requestId, PendingRequest { QStringLiteral("lyrics"), trackId, QString() });
-    return int(requestId);
+    return requestId;
 }
 
-int CoreBridge::requestAlignment(qint64 trackId)
+QVariantMap CoreBridge::requestAlignment(qint64 trackId, const QString &optionsJson)
 {
     if (!m_ready) {
-        return -1;
+        return { { QStringLiteral("error"), tr("La biblioteca todavía no está disponible.") } };
     }
-    const QString raw = rustString(align_lyrics_request(**m_core->core, trackId));
+    const QByteArray payload = optionsJson.toUtf8();
+    const QString raw = rustString(align_lyrics_request(**m_core->core, trackId, rustStr(payload)));
     QJsonValue data;
     QString error;
-    if (!applyEnvelope(raw, &data, &error, true)) {
-        return -1;
+    if (!applyEnvelope(raw, &data, &error, false)) {
+        return { { QStringLiteral("error"), error } };
     }
     const qint64 requestId = qint64(data.toObject().value(QStringLiteral("requestId")).toDouble());
     if (requestId <= 0) {
-        return -1;
+        return { { QStringLiteral("error"), tr("El motor local no aceptó la sincronización.") } };
     }
     m_pending.insert(requestId, PendingRequest { QStringLiteral("align"), trackId, QString() });
-    return int(requestId);
+    return { { QStringLiteral("requestId"), requestId } };
 }
 
 bool CoreBridge::saveLyrics(qint64 trackId, const QString &lrc, bool saveSidecar)

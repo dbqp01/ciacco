@@ -369,6 +369,17 @@ Item {
                             onClicked: root.store.studioOpen = true
                         }
                     }
+
+                    Text {
+                        width: parent.width
+                        visible: text.length > 0
+                        text: root.store.lyricsAlignmentStatus
+                        textFormat: Text.PlainText
+                        color: root.store.lyricsAlignmentState === "failed" ? Theme.danger : Theme.muted
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
                 }
             }
 

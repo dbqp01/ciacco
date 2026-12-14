@@ -125,7 +125,7 @@ mod ffi {
         fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String;
         fn similar_tracks_json(core: &DesktopCore, track_id: i64, limit: usize) -> String;
         fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String;
-        fn align_lyrics_request(core: &DesktopCore, track_id: i64) -> String;
+        fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &str) -> String;
         fn save_lyrics_json(
             core: &DesktopCore,
             track_id: i64,
@@ -906,10 +906,72 @@ pub fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String 
     }
 }
 
-pub fn align_lyrics_request(core: &DesktopCore, track_id: i64) -> String {
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DesktopAlignmentOptions {
+    reference: Option<ciacco_core::models::LyricsResult>,
+    repair_timing: bool,
+    regenerate: bool,
+}
+
+async fn complete_desktop_alignment<F, Fut>(
+    reference: Option<ciacco_core::models::LyricsResult>,
+    plan: ciacco_core::models::LocalSyncPlan,
+    allow_online: bool,
+    repair_timing: bool,
+    regenerate: bool,
+    align: F,
+) -> Result<serde_json::Value, String>
+where
+    F: FnOnce(String, Vec<ciacco_core::models::LyricsLine>) -> Fut,
+    Fut: std::future::Future<Output = Result<ciacco_core::models::LyricsResult, String>>,
+{
+    use ciacco_core::models::LocalSyncPlan;
+
+    let reference = if regenerate {
+        None
+    } else {
+        reference.filter(|lyrics| !lyrics.text.trim().is_empty())
+    };
+    let aligned = match reference {
+        Some(lyrics) if lyrics.has_word_timing && !repair_timing => lyrics,
+        Some(lyrics) => {
+            let lines = if repair_timing {
+                Vec::new()
+            } else {
+                lyrics.lines
+            };
+            // Plain lyrics are valid input. The aligner gives them timestamps.
+            align(lyrics.text, lines).await?
+        }
+        None if plan == LocalSyncPlan::Lite => {
+            let hint = if allow_online || regenerate {
+                "Lite necesita una letra de referencia. Elige Turbo, Studio o Smart para crearla desde el audio."
+            } else {
+                "Lite necesita una letra de referencia. Añade un .lrc, activa la búsqueda de letras o elige Turbo, Studio o Smart."
+            };
+            return Err(hint.into());
+        }
+        // Turbo, Studio and Smart can transcribe a track without a reference.
+        None => align(String::new(), Vec::new()).await?,
+    };
+    if !aligned.is_synced || aligned.lines.is_empty() {
+        return Err("El motor local no devolvió una letra sincronizada.".into());
+    }
+    serde_json::to_value(aligned).map_err(|err| err.to_string())
+}
+
+pub fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &str) -> String {
+    if options_json.len() > MAX_LRC_BYTES * 4 {
+        return err_json("La letra de referencia supera el tamaño máximo");
+    }
+    let mut options: DesktopAlignmentOptions = match serde_json::from_str(options_json) {
+        Ok(options) => options,
+        Err(_) => return err_json("No se pudo leer la referencia de la letra"),
+    };
     let track = match core.inner.db.get_track_by_id(track_id) {
         Ok(Some(track)) => track,
-        Ok(None) => return err_json("La pista no existe"),
+        Ok(None) => return err_json("La pista no existe en la biblioteca local"),
         Err(err) => return err_json(err),
     };
     let settings = core.inner.settings.get();
@@ -917,32 +979,57 @@ pub fn align_lyrics_request(core: &DesktopCore, track_id: i64) -> String {
     let db = Arc::clone(&core.inner.db);
     let app_data = core.inner.paths.app_data.clone();
     let result = spawn_async(core, "align", async move {
-        let lyrics = integrations
-            .get_lyrics(&track, Some(&db), false, false, false)
-            .await
-            .map_err(|err| err.to_string())?;
-        let text = lyrics.text.clone();
-        let lines = if lyrics.lines.is_empty() {
-            ciacco_core::integrations::lyrics::parse_lrc(&text)
+        let reference = if options.regenerate {
+            None
+        } else if options
+            .reference
+            .as_ref()
+            .is_some_and(|lyrics| !lyrics.text.trim().is_empty())
+        {
+            options.reference.take()
         } else {
-            lyrics.lines.clone()
+            // Use the same source policy as the normal lyrics request, but
+            // leave persistence to the aligned output.
+            match integrations
+                .get_lyrics(
+                    &track,
+                    Some(&db),
+                    settings.download_lyrics_online,
+                    false,
+                    false,
+                )
+                .await
+            {
+                Ok(lyrics) => Some(lyrics),
+                Err(err) => {
+                    log::warn!("[Lyrics] Could not load the alignment reference: {err}");
+                    None
+                }
+            }
         };
-        if lines.is_empty() {
-            return Err("No hay letra para alinear".to_string());
-        }
-        let aligned = ciacco_core::integrations::align_track_local(
-            &app_data,
-            &db,
-            track,
-            text,
-            lines,
-            settings.save_lyrics_to_lrc,
-            settings.local_sync_plan,
-            settings.local_lyrics_repair,
-            &settings.whisper_model_id,
+        let plan = settings.local_sync_plan;
+        complete_desktop_alignment(
+            reference,
+            plan,
+            settings.download_lyrics_online,
+            options.repair_timing,
+            options.regenerate,
+            |text, lines| async move {
+                ciacco_core::integrations::align_track_local(
+                    &app_data,
+                    &db,
+                    track,
+                    text,
+                    lines,
+                    settings.save_lyrics_to_lrc,
+                    plan,
+                    settings.local_lyrics_repair,
+                    &settings.whisper_model_id,
+                )
+                .await
+            },
         )
-        .await?;
-        serde_json::to_value(aligned).map_err(|err| err.to_string())
+        .await
     });
     match result {
         Ok(id) => request_started(id, "align"),
@@ -1634,6 +1721,201 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(json).expect("valid envelope JSON");
         assert_eq!(value["ok"], true, "envelope failed: {json}");
         value["data"].clone()
+    }
+
+    fn alignment_fixture() -> ciacco_core::models::LyricsResult {
+        use ciacco_core::models::{LyricsResult, LyricsSource};
+        LyricsResult {
+            source: LyricsSource::Lrc,
+            text: "Hola mundo".into(),
+            is_synced: true,
+            lines: ciacco_core::integrations::lyrics::parse_lrc(
+                "[00:00.10]<00:00.10>Hola <00:00.70>mundo",
+            ),
+            has_word_timing: true,
+            ..LyricsResult::default()
+        }
+    }
+
+    // These tests replace the engine at its call boundary. No models or
+    // network access are needed; the same request policy and JSON are used.
+    #[test]
+    fn desktop_alignment_accepts_plain_reference_and_returns_word_times() {
+        use ciacco_core::models::{LocalSyncPlan, LyricsResult};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let result = runtime
+            .block_on(complete_desktop_alignment(
+                Some(LyricsResult {
+                    text: "Hola mundo".into(),
+                    ..LyricsResult::default()
+                }),
+                LocalSyncPlan::Lite,
+                false,
+                false,
+                false,
+                |text, lines| {
+                    assert_eq!(text, "Hola mundo");
+                    assert!(lines.is_empty());
+                    std::future::ready(Ok(alignment_fixture()))
+                },
+            ))
+            .unwrap();
+        assert_eq!(result["isSynced"], true);
+        assert_eq!(result["hasWordTiming"], true);
+        assert_eq!(result["lines"][0]["words"][0]["timeMs"], 100);
+        assert_eq!(result["lines"][0]["words"][1]["timeMs"], 700);
+    }
+
+    #[test]
+    fn desktop_alignment_without_reference_is_limited_to_generation_plans() {
+        use ciacco_core::models::LocalSyncPlan;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let error = runtime
+            .block_on(complete_desktop_alignment(
+                None,
+                LocalSyncPlan::Lite,
+                false,
+                false,
+                false,
+                |_, _| panic_engine_called(),
+            ))
+            .unwrap_err();
+        assert!(error.contains("Lite necesita"));
+        for plan in [
+            LocalSyncPlan::Auto,
+            LocalSyncPlan::Basic,
+            LocalSyncPlan::Medium,
+        ] {
+            let result = runtime
+                .block_on(complete_desktop_alignment(
+                    Some(alignment_fixture()),
+                    plan,
+                    false,
+                    false,
+                    true,
+                    |text, lines| {
+                        assert!(text.is_empty() && lines.is_empty());
+                        std::future::ready(Ok(alignment_fixture()))
+                    },
+                ))
+                .unwrap();
+            assert_eq!(result["hasWordTiming"], true);
+        }
+    }
+
+    fn panic_engine_called() -> std::future::Ready<Result<ciacco_core::models::LyricsResult, String>>
+    {
+        panic!("unexpected call to the alignment engine")
+    }
+
+    #[test]
+    fn desktop_alignment_preserves_ready_words_and_repair_ignores_old_timings() {
+        use ciacco_core::models::LocalSyncPlan;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let result = runtime
+            .block_on(complete_desktop_alignment(
+                Some(alignment_fixture()),
+                LocalSyncPlan::Lite,
+                false,
+                false,
+                false,
+                |_, _| panic_engine_called(),
+            ))
+            .unwrap();
+        assert_eq!(result["lines"][0]["words"][1]["timeMs"], 700);
+        let err = runtime
+            .block_on(complete_desktop_alignment(
+                Some(alignment_fixture()),
+                LocalSyncPlan::Lite,
+                false,
+                true,
+                false,
+                |text, lines| {
+                    assert_eq!(text, "Hola mundo");
+                    assert!(lines.is_empty());
+                    std::future::ready(Err("fixture engine failed".into()))
+                },
+            ))
+            .unwrap_err();
+        assert_eq!(err, "fixture engine failed");
+    }
+
+    #[test]
+    fn desktop_alignment_ffi_preserves_request_id_and_never_needs_models_for_lite_preflight() {
+        let root = temp_root("align-preflight");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        let wav = write_test_wav(&music, "Sin letra.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let mut settings = core.inner.settings.get();
+        settings.download_lyrics_online = false;
+        settings.local_sync_plan = ciacco_core::models::LocalSyncPlan::Lite;
+        core.inner.settings.replace(settings).unwrap();
+
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        let scan = ok_envelope(&start_library_scan(&core, false));
+        let scan_id = scan["jobId"].as_str().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let track = loop {
+            let jobs: Vec<serde_json::Value> = serde_json::from_str(&jobs_json(&core)).unwrap();
+            if jobs
+                .iter()
+                .any(|job| job["id"] == scan_id && job["state"] == "done")
+            {
+                break core
+                    .inner
+                    .db
+                    .get_track_by_path(wav.to_str().unwrap())
+                    .unwrap()
+                    .unwrap();
+            }
+            assert!(Instant::now() < deadline, "fixture scan did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+
+        let response_for = |options: &str| {
+            let started = ok_envelope(&align_lyrics_request(&core, track.id, options));
+            assert_eq!(started["kind"], "align");
+            let request_id = started["requestId"].as_u64().unwrap();
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let responses: Vec<serde_json::Value> =
+                    serde_json::from_str(&poll_responses_json(&core)).unwrap();
+                if let Some(reply) = responses
+                    .into_iter()
+                    .find(|reply| reply["id"].as_u64() == Some(request_id))
+                {
+                    assert_eq!(reply["kind"], "align");
+                    break reply;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "alignment response did not arrive"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+
+        let failure = response_for("{}");
+        assert!(failure["data"].is_null());
+        assert!(failure["error"].as_str().unwrap().contains("Lite necesita"));
+        let options = serde_json::json!({"reference": alignment_fixture()}).to_string();
+        let ready = response_for(&options);
+        assert!(ready["error"].is_null());
+        assert_eq!(ready["data"]["hasWordTiming"], true);
+        assert_eq!(ready["data"]["lines"][0]["words"][1]["timeMs"], 700);
+        assert_eq!(
+            fs::read_dir(core.inner.paths.models_dir()).unwrap().count(),
+            0
+        );
+        drop(core);
+        let _ = fs::remove_dir_all(root);
     }
 
     fn write_test_wav(dir: &Path, name: &str) -> PathBuf {
