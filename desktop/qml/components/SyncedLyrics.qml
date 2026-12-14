@@ -380,8 +380,11 @@ Item {
                                         WordSweep {
                                             word: token.modelData
                                             rtl: line.rtl
-                                            nextMs: token.next ? token.next.timeMs
-                                                    : (root.lines[line.index + 1]?.timeMs ?? word.timeMs + 600)
+                                            // A queued sweep can outlive its ListView row
+                                            // while a new track replaces the lyric model.
+                                            nextMs: token.next?.timeMs
+                                                    ?? (line ? root.lines[line.index + 1]?.timeMs : null)
+                                                    ?? word.timeMs + 600
                                         }
                                     }
                                 }

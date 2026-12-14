@@ -153,6 +153,33 @@ Item {
             tryVerify(() => findChild(view, "lyricSweep") === null);
         }
 
+        function test_rapid_changes_release_the_active_word() {
+            failOnWarning(/TypeError: Cannot read property/);
+            view.motion = true;
+            const list = findChild(view, "syncedViewport");
+            for (let i = 0; i < 12; ++i) {
+                view.trackKey = "change-" + i;
+                view.lyrics = timed([{ timeMs: 0, text: "Uno", words: [
+                    { timeMs: 0, text: "Uno" }
+                ] }]);
+                list.forceLayout();
+                verify(findChild(view, "lyricSweep") !== null);
+                view.lyrics = { text: "", isSynced: false, lines: [] };
+                view.lyrics = timed([{ timeMs: 0, text: "Dos", words: [
+                    { timeMs: 0, text: "Dos" }
+                ] }]);
+                wait(0); // queued release can run between lyric responses
+            }
+            view.lyrics = timed([
+                { timeMs: 0, text: "Sol", words: [{ timeMs: 0, text: "Sol" }] },
+                { timeMs: 400, text: "Mar", words: [] }
+            ]);
+            view.positionMs = 200;
+            tryVerify(() => findChild(view, "lyricSweep") !== null);
+            compare(findChild(view, "lyricSweep").nextMs, 400);
+            compare(view.activeLineIndex, 0);
+        }
+
         function test_track_change_cancels_pause_and_resets_clock() {
             view.lyrics = series(40);
             view.positionMs = 22000;
