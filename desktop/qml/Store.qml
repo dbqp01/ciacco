@@ -1099,6 +1099,17 @@ Item {
         }
     }
 
+    function removeFromPlaylist(playlistPath, track) {
+        if (!track?.path || !customPlaylists.some(p => p.id === playlistPath)) return false;
+        // Pass the raw library path with its ID; only the backend edits the
+        // source, including entries this library cannot resolve.
+        if (!core.removePlaylistTrack(playlistPath, track.id, track.path)) return false;
+        if (selectedPlaylistPath === playlistPath)
+            playlistTracks = core.playlistEntries(playlistPath);
+        showToast(qsTr("Canción quitada de la lista."));
+        return true;
+    }
+
     function renamePlaylist(item, name) {
         if (!item || !name.trim()) return false;
         const origin = playlistOrigin();

@@ -847,6 +847,29 @@ bool CoreBridge::addPlaylistTrack(const QString &playlistPath, qint64 trackId)
     return data.toObject().value(QStringLiteral("added")).toBool();
 }
 
+bool CoreBridge::removePlaylistTrack(const QString &playlistPath, qint64 trackId,
+                                     const QString &expectedTrackPath)
+{
+    if (!m_ready) {
+        return false;
+    }
+    const QByteArray playlistUtf8 = playlistPath.toUtf8();
+    const QByteArray trackUtf8 = expectedTrackPath.toUtf8();
+    const QString raw = rustString(remove_playlist_track_json(
+        **m_core->core, rustStr(playlistUtf8), trackId, rustStr(trackUtf8)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return false;
+    }
+    applyLibraryPayload(data);
+    if (!data.toObject().value(QStringLiteral("removed")).toBool()) {
+        emit errorOccurred(tr("La canción ya no está en la lista."));
+        return false;
+    }
+    return true;
+}
+
 bool CoreBridge::setPlaylistTracks(const QString &playlistPath, const QVariantList &trackIds)
 {
     if (!m_ready) {

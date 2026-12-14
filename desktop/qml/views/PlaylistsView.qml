@@ -111,6 +111,25 @@ Item {
         if (!save || !name || name === item.name || item.id !== currentKey) return;
         store.renamePlaylist(item, name);
     }
+    function removeSong(choice) {
+        const origin = store.playlistOrigin();
+        const song = songs[choice.index];
+        if (origin === null || !custom || choice.list !== currentKey || !song
+                || choice.id !== song.id || choice.path !== song.path) return;
+        // The same song can occur more than once. Anchor focus to the
+        // surviving neighbour, not to a row number that may have shifted.
+        const next = songs.slice(0, choice.index).filter(t => t.path !== song.path).length;
+        if (!store.removeFromPlaylist(choice.list, song)) return;
+        if (!visible || origin !== store.playlistOrigin() || choice.list !== currentKey) return;
+        if (!songs.length) {
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            return;
+        }
+        tracks.currentIndex = Math.min(next, songs.length - 1);
+        tracks.positionViewAtIndex(tracks.currentIndex, ListView.Contain);
+        tracks.forceLayout();
+        if (tracks.currentItem) tracks.currentItem.forceActiveFocus(Qt.TabFocusReason);
+    }
     function togglePicker() {
         picking = !picking;
         if (picking) search.forceActiveFocus(Qt.TabFocusReason);
@@ -563,12 +582,46 @@ Item {
             model: root.songs.length
             ScrollBar.vertical: ScrollBar {}
             delegate: TrackRow {
+                id: line
                 required index
                 objectName: "playlistTrack-" + index
                 width: tracks.width
                 store: root.store
                 track: root.songs[index]
                 playlistDetail: true; showAlbum: false
+                playlistAction: root.custom && !root.external ? removeControl : null
+                Component {
+                    id: removeControl
+                    Action {
+                        id: remove
+                        objectName: "playlistRemove-" + line.index
+                        width: 24; height: 24
+                        text: qsTr("Quitar de la lista")
+                        ToolTip.visible: hovered
+                        ToolTip.text: text
+                        ToolTip.delay: 450
+                        contentItem: Item {
+                            AppIcon {
+                                anchors.centerIn: parent
+                                width: 13; height: 13; name: "close"
+                                color: remove.hovered ? Theme.danger : root.muted
+                            }
+                        }
+                        // A live refresh can recycle a row between press and release.
+                        property var pending: null
+                        function target() {
+                            return {list: root.currentKey, index: line.index,
+                                    id: line.track?.id, path: line.track?.path};
+                        }
+                        onPressed: pending = target()
+                        onCanceled: pending = null
+                        onClicked: {
+                            const choice = pending || target();
+                            pending = null;
+                            root.removeSong(choice);
+                        }
+                    }
+                }
                 currentBackground: root.soft
                 externalPlayback: true
                 onPlayRequested: root.store.playTracksList(root.songs, index)

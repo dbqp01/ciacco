@@ -64,6 +64,18 @@ FolderCase {
                 }
                 function playPlaylistPath(path) { action = "quick:" + path }
                 function addToPlaylist(id, track) { action = "add:" + id + ":" + track.id }
+                property bool refuseRemoval: false
+                property int removes: 0
+                function playlistOrigin() { return selectedPlaylistPath }
+                function removeFromPlaylist(id, track) {
+                    ++removes
+                    action = "remove:" + id + ":" + track.id + ":" + track.path
+                    if (refuseRemoval) return false
+                    // Exercise the row's focus logic when earlier repeats vanish too.
+                    customPlaylists = customPlaylists.map(list => list.id !== id ? list
+                        : Object.assign({}, list, {trackPaths: list.trackPaths.filter(p => p !== track.path)}))
+                    return true
+                }
                 function createPlaylistWithTracks(name, list) {
                     action = "copy:" + name
                     played = list.map(t => t.id)
@@ -140,6 +152,68 @@ FolderCase {
         compare(store.played.join(","), "1,2,1")
     }
 
+    function test_remove_targets_and_focus() {
+        const page = pageAt(960)
+        const store = page.store
+        const [song, other, next] = store.tracks
+        store.refuseRemoval = true
+        const first = child(page,"playlistRemove-0")
+        compare(first.text, "Quitar de la lista")
+        compare(first.width, 24)
+        compare(first.height, 24)
+        mouseClick(first)
+        // The first entry is decomposed and has a different case. Only the
+        // original library path is valid, never the spelling in the M3U.
+        compare(store.action, "remove:a:1:" + song.path)
+        compare(store.removes, 1)
+        compare(ids(page.songs), "1,2,1")
+        compare(store.plays, 0)
+
+        store.refuseRemoval = false
+        store.customPlaylists = [{id:"a",name:"De madrugada",
+            trackPaths:[song.path, other.path, song.path, "D:/Ausente", next.path, other.path]}]
+        tryVerify(() => child(page,"playlistTracks").count === 5)
+        const duplicate = child(page, "playlistRemove-2")
+        duplicate.forceActiveFocus(Qt.TabFocusReason)
+        verify(duplicate.activeFocus)
+        compare(duplicate.parent.opacity, 1)
+        keyClick(Qt.Key_Space)
+        compare(store.removes, 2)
+        compare(ids(page.songs), "2,3,2")
+        compare(page.custom.trackPaths.join("|"), [other.path, "D:/Ausente", next.path, other.path].join("|"))
+        tryVerify(() => child(page,"playlistTrack-1").activeFocus)
+        child(page, "playlistRemove-2").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(ids(page.songs), "3")
+        tryVerify(() => child(page,"playlistTrack-0").activeFocus)
+        mouseClick(child(page, "playlistRemove-0"))
+        compare(ids(page.songs), "")
+        compare(page.custom.trackPaths.join("|"), "D:/Ausente")
+        tryVerify(() => child(page,"playlistPickerToggle").activeFocus)
+        compare(store.removes, 4)
+        compare(store.plays, 0)
+    }
+
+    function test_remove_aborts_recycled_target() {
+        const page = pageAt(960)
+        const store = page.store
+        let remove = child(page,"playlistRemove-0")
+        mousePress(remove)
+        verify(remove.pressed)
+        store.openPlaylist(store.customPlaylists[1])
+        mouseRelease(child(page,"playlistRemove-0"))
+        compare(store.removes, 0)
+        compare(ids(page.songs), "3")
+        remove = child(page,"playlistRemove-0")
+        mousePress(remove)
+        verify(remove.pressed)
+        store.customPlaylists = [{id:"b",name:"Por el valle",trackPaths:[store.tracks[3].path]}]
+        mouseRelease(child(page,"playlistRemove-0"))
+        compare(store.removes, 0)
+        compare(ids(page.songs), "4")
+        compare(store.plays, 0)
+    }
+
     function test_external_is_read_only() {
         const page = pageAt(960)
         const store = page.store
@@ -152,7 +226,7 @@ FolderCase {
         compare(page.currentKey, "disco")
         compare(ids(page.songs), "4,2,4,3")
         compare(child(page,"playlistSummary").text, "4 CANCIONES, LISTAS")
-        for (const name of ["playlistDelete-3","playlistPickerToggle","playlistRename"])
+        for (const name of ["playlistDelete-3","playlistPickerToggle","playlistRename","playlistRemove-0"])
             compare(visibleItem(i => i.objectName === name, page), null)
         mouseClick(child(page,"playlistPlay"))
         compare(store.played.join(","), "4,2,4,3")
@@ -315,6 +389,62 @@ FolderCase {
         checkRecordAndImport(expected)
     }
 
+    function checkNativeRemoval(expected, third) {
+        const store = win.store
+        const page = itemNamed("playlistsView")
+        const remaining = fixture.createEditablePlaylistFixture()
+        const original = fixture.editablePlaylistHex()
+        verify(remaining.startsWith("efbbbf") && original.length > remaining.length)
+        core.refreshAll()
+        const mixed = store.customPlaylists.find(p => p.name === "Prueba de mezcla")
+        verify(!!mixed)
+        store.openPlaylist(mixed)
+        compare(page.currentKey, mixed.id)
+        compare(page.custom.trackPaths.length, 6)
+        const [sur, luz] = expected
+        const before = [sur, luz, sur, third, luz].join(",")
+        const after = [luz, third, luz].join(",")
+        compare(ids(page.songs), before)
+        compare(ids(store.playlistTracks), before)
+        const first = page.songs[0]
+        const notices = []
+        const record = message => notices.push(message)
+        store.toastRequested.connect(record)
+        try {
+            // Simulate a recycled ID: the database still associates it with Sur.
+            verify(!store.removeFromPlaylist(mixed.id, {id: sur, path: page.songs[1].path}))
+            compare(notices.length, 1)
+            verify(notices[0].includes("La pista cambió"))
+            compare(ids(page.songs), before)
+            compare(fixture.editablePlaylistHex(), original)
+            const queue = store.queue.map(t => t.trackId).join(",")
+            mouseClick(child(page, "playlistRemove-2"))
+            compare(notices.length, 2)
+            compare(notices[1], "Canción quitada de la lista.")
+            compare(page.currentKey, mixed.id)
+            compare(ids(page.songs), after)
+            compare(ids(store.playlistTracks), after)
+            compare(ids(core.playlistEntries(mixed.id)), after)
+            compare(store.queue.map(t => t.trackId).join(","), queue)
+            compare(page.custom.trackPaths.length, 4)
+            compare(fixture.editablePlaylistHex(), remaining)
+            tryVerify(() => child(page,"playlistTrack-1").activeFocus)
+            mouseMove(win.contentItem, 3, 3)
+            capture("playlists-removed")
+            verify(!store.removeFromPlaylist(mixed.id, first))
+            compare(notices.length, 3)
+            compare(notices[2], "La canción ya no está en la lista.")
+            compare(fixture.editablePlaylistHex(), remaining)
+        } finally {
+            store.toastRequested.disconnect(record)
+        }
+        core.refreshAll()
+        compare(page.currentKey, mixed.id)
+        compare(ids(page.songs), after)
+        compare(ids(core.playlistEntries(mixed.id)), after)
+        compare(fixture.editablePlaylistHex(), remaining)
+    }
+
     function checkRecordAndImport(expected) {
         const store = win.store
         const page = itemNamed("playlistsView")
@@ -378,6 +508,7 @@ FolderCase {
         const ordered = [expected[0], expected[1], expected[0], third]
         compare(ids(page.songs), ordered.join(","))
         compare(itemNamed("playlistSummary").text, "4 CANCIONES, RUTAS")
+        compare(itemNamed("playlistRemove-0"), null)
         mouseClick(itemNamed("playlistPlay"))
         compare(store.queue.map(t => t.trackId).join(","), ordered.join(","))
         mouseMove(win.contentItem, 3, 3)
@@ -393,6 +524,8 @@ FolderCase {
         compare(ids(core.playlistEntries(store.playlists[0].path)), ordered.join(","))
         compare(fixture.externalPlaylistHex(), bytes)
         capture("playlists-imported")
+        checkNativeRemoval(expected, third)
+        compare(fixture.externalPlaylistHex(), bytes)
 
         // Publishing the library can reenter QML before the write returns.
         // A later choice of list or page always wins over auto-selection.

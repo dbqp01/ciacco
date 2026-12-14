@@ -63,6 +63,40 @@ public:
         return file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.readAll().toHex()) : QString();
     }
 
+    // Opt in to an editable playlist with two copies of each of two tracks.
+    // Return the exact bytes expected after removing only Sur, not a re-encoding.
+    Q_INVOKABLE QString createEditablePlaylistFixture() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        if (!root.mkpath(QStringLiteral("Playlists/Ciacco")))
+            return {};
+        QFile file(root.filePath(QStringLiteral("Playlists/Ciacco/Prueba de mezcla.m3u8")));
+        const QByteArray header = "\xef\xbb\xbf#EXTM3U\r\n#CIACCO-CREATED:1700000000\r\n";
+        const QByteArray first = "#EXTINF:4,Sur\r\n../../Estudio #2 100% +/A solas/Sur.wav\r\n";
+        const QByteArray middle =
+            "#EXTINF:4,Luz\n../../Estudio #2 100% +/Luz.wav\n"
+            "# Sin resolver\r\n../../Estudio #2 100% +/Ausente.wav\r\n";
+        const QByteArray again = "#EXTINF:4,Repetida\r\n../../Estudio #2 100% +/A solas/./Sur.wav\r\n";
+        const QByteArray tail = "# Otro disco\r\n../../Estudio #2 100% +/A solas 2/Mar.wav\r\n"
+                                "../../Estudio #2 100% +/Luz.wav";
+        const QByteArray content = header + first + middle + again + tail;
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+            || file.write(content) != content.size() || !file.flush())
+            return {};
+        return QString::fromLatin1((header + middle + tail).toHex());
+    }
+
+    Q_INVOKABLE QString editablePlaylistHex() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run)));
+        QFile file(root.filePath(QStringLiteral("Playlists/Ciacco/Prueba de mezcla.m3u8")));
+        return file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.readAll().toHex()) : QString();
+    }
+
     // A watched root with a loose file, grandchildren and similar prefixes.
     // Nothing is written next to the source WAV used by the picker journeys.
     Q_INVOKABLE QUrl createFolderTreeFixture() const

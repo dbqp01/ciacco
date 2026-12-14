@@ -92,6 +92,8 @@ public:
     Q_INVOKABLE bool createPlaylist(const QString &name, const QVariantList &trackIds);
     Q_INVOKABLE QVariantMap createPlaylistRecord(const QString &name, const QVariantList &trackIds);
     Q_INVOKABLE bool addPlaylistTrack(const QString &playlistPath, qint64 trackId);
+    Q_INVOKABLE bool removePlaylistTrack(const QString &playlistPath, qint64 trackId,
+                                         const QString &expectedTrackPath);
     Q_INVOKABLE bool setPlaylistTracks(const QString &playlistPath, const QVariantList &trackIds);
     Q_INVOKABLE bool renamePlaylist(const QString &playlistPath, const QString &name);
     Q_INVOKABLE QVariantMap renamePlaylistRecord(const QString &playlistPath, const QString &name);

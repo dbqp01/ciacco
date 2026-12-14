@@ -15,6 +15,7 @@ Item {
     property string albumCredit: ""
     // Both lists use the compact, numbered row with a small sleeve.
     property bool playlistDetail: false
+    property Component playlistAction: null
     property bool folderDetail: playlistDetail
     property bool artistDetail: folderDetail
     // TracksView shares its column measurements with each virtualized row.
@@ -25,7 +26,8 @@ Item {
     property color currentBackground: Theme.accentSoft
     readonly property bool revealActions: rowPointer.containsMouse || activeFocus
         || ((artistDetail || songList) && (actionHover.hovered || loveAction.activeFocus
-                                           || moreAction.activeFocus || addAction.activeFocus))
+                                           || moreAction.activeFocus || addAction.activeFocus
+                                           || removeAction.activeFocus))
     // A live re-sort may recycle this delegate for a different song. Do not
     // leave an open menu bound to the new occupant of the same row.
     readonly property int menuSongId: songList || folderDetail ? track?.id ?? -1 : -1
@@ -337,6 +339,14 @@ Item {
             }
         }
 
+        Loader {
+            id: removeAction
+            active: root.playlistDetail && !!root.playlistAction
+            visible: active
+            sourceComponent: root.playlistAction
+            opacity: root.revealActions ? 1 : 0
+        }
+
         IconButton {
             id: loveAction
             objectName: root.songList ? "songLove" : ""
@@ -410,7 +420,7 @@ Item {
             event.accepted = true;
     }
     Keys.onPressed: function (event) {
-        if (root.songList && !root.activeFocus) return;
+        if ((root.songList || root.playlistAction) && !root.activeFocus) return;
         if (root.songList && (event.key === Qt.Key_Menu ||
                 (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier))) {
             rowMenu.popup();
