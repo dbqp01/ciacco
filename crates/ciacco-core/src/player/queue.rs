@@ -6,7 +6,13 @@ pub const MAX_STORED_QUEUE: usize = 4000;
 
 /// Normalizes a file path identically to the legacy queue store (separator and case insensitive).
 pub fn queue_path_key(path: &str) -> String {
-    path.replace('\\', "/").to_lowercase()
+    // Plugin IDs are validated as lowercase slugs on installation. Everything
+    // after that slug is an opaque provider ID, not a filesystem path.
+    if path.starts_with("plugin://") {
+        path.to_owned()
+    } else {
+        path.replace('\\', "/").to_lowercase()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,6 +329,26 @@ fn splitmix64(mut x: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_identity_preserves_provider_and_opaque_remote_id() {
+        assert_ne!(
+            queue_path_key("plugin://first-provider/Song"),
+            queue_path_key("plugin://second-provider/Song"),
+        );
+        assert_ne!(
+            queue_path_key("plugin://first-provider/Song"),
+            queue_path_key("plugin://first-provider/song"),
+        );
+        assert_ne!(
+            queue_path_key(r"plugin://first-provider/Part\A"),
+            queue_path_key("plugin://first-provider/Part/A"),
+        );
+        assert_eq!(
+            queue_path_key(r"C:\Music\Folder\Song.flac"),
+            queue_path_key("c:/music/folder/song.flac"),
+        );
+    }
 
     fn item(id: i64, path: &str) -> QueueItem {
         QueueItem {
