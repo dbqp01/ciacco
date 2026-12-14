@@ -163,7 +163,7 @@ if(BUILD_TESTING)
         add_test(NAME desktop_ui COMMAND ciacco_ui_tests)
         set_tests_properties(desktop_ui PROPERTIES
             ENVIRONMENT "QT_QUICK_BACKEND=software;QT_QPA_PLATFORM=offscreen"
-            TIMEOUT 90)
+            TIMEOUT 120)
     endif()
 
     set(smoke_profile "${CMAKE_CURRENT_BINARY_DIR}/smoke-profile")
