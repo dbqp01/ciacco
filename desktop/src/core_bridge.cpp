@@ -844,6 +844,15 @@ QVariantMap CoreBridge::createPlaylistRecord(const QString &name, const QVariant
         create_playlist_json(**m_core->core, rustStr(nameUtf8), rustStr(idsUtf8))));
 }
 
+QVariantMap CoreBridge::saveQueuePlaylist(const QString &name)
+{
+    if (!m_ready)
+        return {};
+    const QByteArray nameUtf8 = name.toUtf8();
+    return applyPlaylistRecord(rustString(
+        save_queue_playlist_json(**m_core->core, rustStr(nameUtf8))));
+}
+
 bool CoreBridge::addPlaylistTrack(const QString &playlistPath, qint64 trackId)
 {
     if (!m_ready) {

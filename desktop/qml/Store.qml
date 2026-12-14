@@ -954,6 +954,23 @@ Item {
         return core.queueClearExceptCurrent();
     }
 
+    function saveQueueAsPlaylist(name) {
+        if (!queue.length) return "";
+        let label = (name || "").trim();
+        if (!label) {
+            const locale = Qt.locale();
+            const date = locale.dateFormat(Locale.ShortFormat);
+            const format = date.indexOf("M") < date.indexOf("d") ? "MMM d" : "d MMM";
+            label = "Queue " + new Date().toLocaleDateString(locale, format);
+        }
+        // Keep the live queue and current collection untouched. The backend
+        // snapshots paths once, including unindexed files with trackId 0.
+        const saved = core.saveQueuePlaylist(label);
+        if (!saved?.id) return "";
+        showToast(qsTr("Guardada «%1» (%2 canciones)").arg(saved.name).arg(saved.trackPaths.length));
+        return saved.id;
+    }
+
     // ----- Jobs -----
     function latestJob(kind) {
         // JobManager.list() returns newest first, including completed jobs.

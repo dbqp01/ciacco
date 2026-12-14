@@ -9,6 +9,19 @@ Item {
     required property var store
     property Item backdropSource: null
 
+    property bool savingPlaylist: false
+
+    function saveQueue() {
+        if (!saveForm.visible || playlistName.inputMethodComposing) return;
+        if (!store.saveQueueAsPlaylist(playlistName.text)) {
+            playlistName.forceActiveFocus();
+            return;
+        }
+        playlistName.clear();
+        savingPlaylist = false;
+        saveToggle.forceActiveFocus();
+    }
+
     width: 372
 
     GlassSurface {
@@ -56,6 +69,20 @@ Item {
             spacing: 2
 
             IconButton {
+                id: saveToggle
+                objectName: "queueSaveToggle"
+                visible: root.store.queue.length > 0
+                icon: "list"
+                buttonSize: 28
+                iconSize: 14
+                tooltip: qsTr("Guardar como lista")
+                onClicked: {
+                    root.savingPlaylist = !root.savingPlaylist;
+                    if (root.savingPlaylist) playlistName.forceActiveFocus();
+                }
+            }
+
+            IconButton {
                 objectName: "queueClearRest"
                 icon: "trash"
                 tooltip: qsTr("Vaciar lo que sigue")
@@ -84,12 +111,70 @@ Item {
         }
     }
 
+    Item {
+        id: saveForm
+        anchors.top: header.bottom
+        anchors.left: parent.left
+        anchors.leftMargin: 13
+        anchors.right: parent.right
+        anchors.rightMargin: 12
+        visible: root.savingPlaylist && root.store.queue.length > 0
+        height: visible ? 40 : 0
+
+        TextField {
+            id: playlistName
+            objectName: "queueSaveName"
+            anchors.left: parent.left
+            anchors.right: submit.left
+            anchors.rightMargin: 6
+            height: 30
+            leftPadding: 9; rightPadding: 9
+            font.family: Theme.font; font.pixelSize: 12
+            color: Theme.text
+            placeholderText: qsTr("Nombre de la lista (opcional)…")
+            placeholderTextColor: Theme.muted
+            Accessible.name: qsTr("Nombre de la lista")
+            background: Rectangle {
+                radius: 4; color: Theme.bg
+                border.color: playlistName.activeFocus ? Theme.accent : Theme.border
+            }
+            onAccepted: root.saveQueue()
+        }
+
+        Button {
+            id: submit
+            objectName: "queueSaveSubmit"
+            anchors.right: parent.right
+            width: Math.min(parent.width / 2, Math.max(66, label.implicitWidth + 22))
+            height: 30
+            text: qsTr("Guardar")
+            focusPolicy: Qt.StrongFocus
+            Keys.onReturnPressed: root.saveQueue()
+            Keys.onEnterPressed: root.saveQueue()
+            onClicked: root.saveQueue()
+            contentItem: Text {
+                id: label
+                text: submit.text
+                color: Theme.accentText
+                font.family: Theme.font; font.pixelSize: 12; font.weight: Font.DemiBold
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            background: Rectangle {
+                radius: 4; color: Theme.accent
+                opacity: submit.down ? 0.8 : 1
+                border.color: submit.visualFocus ? Theme.focusRing : "transparent"
+                border.width: 2
+            }
+        }
+    }
+
     ListView {
         id: queueList
         objectName: "queueTracks"
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: header.bottom
+        anchors.top: saveForm.bottom
         anchors.bottom: parent.bottom
         clip: true
         model: root.store.queue

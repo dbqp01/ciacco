@@ -113,4 +113,87 @@ FolderCase {
         compare(entries().join(","), current)
         compare(store.positionMs, 1234)
     }
+
+    function test_empty_queue() {
+        // Full clear remains an independent transport operation. There is
+        // nothing to save, and the drawer must not create an empty playlist.
+        const count = win.store.customPlaylists.length
+        verify(core.queueClear())
+        compare(win.store.queue.length, 0)
+        compare(itemNamed("queueSaveToggle"), null)
+        compare(itemNamed("queueClearRest"), null)
+        compare(win.store.saveQueueAsPlaylist("Empty"), "")
+        compare(win.store.customPlaylists.length, count)
+    }
+
+    function openSave() {
+        press("queueSaveToggle")
+        const field = itemNamed("queueSaveName")
+        tryCompare(field, "activeFocus", true)
+        return field
+    }
+
+    function test_save_order_and_identity() {
+        const store = win.store
+        const prior = core.createPlaylistRecord("Anterior", [])
+        verify(!!prior.id)
+        store.openPlaylist(prior)
+        const original = entries().join(",")
+        const count = store.customPlaylists.length
+        let field = openSave()
+        field.text = "..."
+        keyClick(Qt.Key_Return)
+        compare(store.customPlaylists.length, count)
+        compare(field.text, "...")
+        verify(field.activeFocus && store.queueOpen)
+        field.text = " Noche: azul... "
+        capture("queue-save")
+        keyClick(Qt.Key_Return)
+        compare(store.customPlaylists.length, count + 1)
+        const first = store.customPlaylists.find(p => p.name === "Noche- azul")
+        verify(first && !!first.id)
+        compare(first.trackPaths.join("|"), tracks.map(t => t.path).join("|"))
+        compare(itemNamed("queueSaveName"), null)
+        field = openSave()
+        compare(field.text, "")
+        field.text = "Noche: azul"
+        press("queueSaveSubmit")
+        const second = store.customPlaylists.find(p => p.name === "Noche- azul (2)")
+        verify(second && second.id !== first.id)
+        compare(store.customPlaylists.length, count + 2)
+        compare(store.selectedPlaylistPath, prior.id)
+        compare(store.selectedPlaylistName, "Anterior")
+        compare(store.libraryTab, "playlists")
+        compare(entries().join(","), original)
+        compare(store.currentQueueIndex, 2)
+        compare(store.positionMs, 1234)
+        verify(store.queueOpen && store.paused)
+    }
+
+    function test_save_unindexed_and_mixed() {
+        const store = win.store
+        const outside = shell.localFolderPath(musicFolder).replace(/\\/g, "/") + "/Primer acorde.wav"
+        verify(core.openPaths([tracks[1].path, outside, tracks[0].path, outside]))
+        store.pause()
+        tryCompare(store, "paused", true)
+        compare(store.queue.length, 4)
+        compare(store.queue[1].trackId, 0)
+        compare(store.trackCount, 2)
+        store.toggleShuffle()
+        tryCompare(store, "shuffle", true)
+        const original = entries().join(",")
+        const expected = [...new Set(store.queue.map(t => t.path))]
+        compare(expected.length, 3)
+        const savedId = store.saveQueueAsPlaylist("  ")
+        verify(!!savedId)
+        const saved = store.customPlaylists.find(p => p.id === savedId)
+        verify(!!saved && saved.name.startsWith("Queue ") && saved.name.length > 6)
+        compare(saved.trackPaths.join("|"), expected.join("|"))
+        compare(entries().join(","), original)
+        verify(store.shuffle && store.paused)
+        core.refreshAll()
+        const copy = store.customPlaylists.find(p => p.id === savedId)
+        compare(copy.trackPaths.join("|"), expected.join("|"))
+        compare(store.trackCount, 2)
+    }
 }
