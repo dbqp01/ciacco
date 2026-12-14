@@ -873,7 +873,9 @@ FocusScope {
                         anchors.leftMargin: 10
                         anchors.verticalCenter: wordAction.verticalCenter
                         anchors.right: parent.right
-                        text: qsTr("Los finales de palabra se recalculan al guardar.")
+                        text: root.saveSidecar
+                              ? qsTr("Los finales de palabra se recalculan al guardar; si se reemplaza tu .lrc, se conserva una copia .bak.")
+                              : qsTr("Los finales de palabra se recalculan al guardar.")
                         font.pixelSize: 11
                         wrapMode: Text.Wrap
                     }
