@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="updates" path="updates/" />
+    <files-path name="sync_mirror" path="core/Sync/" />
+    <external-path name="music" path="Music/" />
+</paths>
