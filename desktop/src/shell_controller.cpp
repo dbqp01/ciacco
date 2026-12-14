@@ -462,6 +462,27 @@ QString ShellController::localFolderPath(const QUrl &url) const
     return QDir::isAbsolutePath(path) ? QDir::toNativeSeparators(path) : QString();
 }
 
+QUrl ShellController::localFolderUrl(const QString &input) const
+{
+    // The manual field accepts a native, absolute directory, never a URL.
+    // In particular, do not resolve relative paths against Ciacco's cwd or
+    // probe a network share while validating text. The picker still supports UNC.
+    const QString path = QDir::fromNativeSeparators(input.trimmed());
+    if (!QDir::isAbsolutePath(path) || path.startsWith(QLatin1Char(':'))
+        || path.startsWith(QStringLiteral("//")))
+        return {};
+#ifdef Q_OS_WIN
+    if (path.size() < 3 || !path.at(0).isLetter() || path.at(1) != QLatin1Char(':')
+        || path.at(2) != QLatin1Char('/'))
+        return {};
+#endif
+    const QFileInfo info(path);
+    if (!info.isDir())
+        return {};
+    // Encode literal # and % exactly once, like the native FolderDialog.
+    return QUrl::fromLocalFile(info.absoluteFilePath());
+}
+
 bool ShellController::revealPath(const QString &path)
 {
     const QFileInfo info(path);

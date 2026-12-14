@@ -13,6 +13,7 @@ Item {
     property string currentSubPath: ""
     property bool includeSubfolders: true
     property bool filterOpen: false
+    property bool manualOpen: false
     readonly property string query: fold(filter.text.trim())
     readonly property var watched: store.folders
     readonly property var activeRoot: watched.find(f => f.path === store.selectedFolderPath) || watched[0] || null
@@ -22,6 +23,7 @@ Item {
     onRootPathChanged: {
         currentSubPath = "";
         if (!activeRoot && filterOpen) closeFilter();
+        if (activeRoot && manualOpen) { manualOpen = false; pathInput.clear(); }
     }
     onBaseChanged: {
         if (childrenList) childrenList.positionViewAtBeginning();
@@ -43,7 +45,39 @@ Item {
     function fold(text) {
         return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
     }
+    // Only a successful add initiated here may move this browser. The native
+    // chooser is shared with other views; a new request or navigation wins.
+    property bool pendingAddition: false
+    readonly property bool browsing: visible && store.section === "library"
+        && store.libraryTab === "folders" && !store.searchOpen && !store.nowPlayingOpen
+        && !store.studioOpen && !store.onboardingOpen
+    onBrowsingChanged: if (!browsing) pendingAddition = false
+    onCurrentSubPathChanged: pendingAddition = false
+    function browse() {
+        pendingAddition = store.requestMusicFolder() && browsing;
+    }
+    function submitPath() {
+        if (!add.enabled) return;
+        pendingAddition = true;
+        if (!store.addManualFolder(pathInput.text)) pendingAddition = false;
+    }
+    Connections {
+        target: root.store
+        function onMusicFolderRequested() { root.pendingAddition = false; }
+        function onSelectedFolderPathChanged() { root.pendingAddition = false; }
+        function onMusicFolderAdded(path) {
+            if (!root.pendingAddition || !root.browsing) return;
+            root.pendingAddition = false;
+            const key = root.normalize(path).toLowerCase();
+            const index = root.watched.findIndex(f => root.normalize(f.path).toLowerCase() === key);
+            if (index < 0) return;
+            root.selectRoot(root.watched[index]);
+            roots.forceLayout();
+            roots.positionViewAtIndex(index, ListView.Contain);
+        }
+    }
     function selectRoot(folder) {
+        pendingAddition = false;
         currentSubPath = "";
         store.selectedFolderPath = folder.path;
     }
@@ -250,7 +284,7 @@ Item {
                 glyph: "folder"; text: qsTr("Explorar")
                 Accessible.name: qsTr("Explorar carpetas de música")
                 enabled: !root.store.scanning
-                onClicked: root.store.requestMusicFolder()
+                onClicked: root.browse()
             }
         }
 
@@ -321,13 +355,63 @@ Item {
         }
         Rectangle { x: 16; y: 68; width: parent.width - 30; height: 1; color: Theme.border }
 
+        Item {
+            id: form
+            visible: root.manualOpen && !root.activeRoot
+            x: 12; y: 69; width: parent.width - 24; height: 30
+            TextField {
+                id: pathInput
+                objectName: "folderPathInput"
+                width: form.width - 6 - add.width; height: 30
+                leftPadding: 9; rightPadding: 9
+                placeholderText: Qt.platform.os === "windows" ? qsTr("C:\\Música") : qsTr("/home/usuario/Música")
+                Accessible.name: qsTr("Ruta de la carpeta")
+                color: Theme.text; placeholderTextColor: root.muted
+                selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
+                font.family: "Segoe UI"; font.pixelSize: 12
+                background: Rectangle {
+                    radius: 4; color: Theme.bg
+                    border.color: pathInput.activeFocus ? root.ink : Theme.border
+                }
+                Keys.onShortcutOverride: function(event) {
+                    if (event.key === Qt.Key_Escape || event.key === Qt.Key_Space
+                            || (event.modifiers === Qt.ControlModifier
+                                && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)))
+                        event.accepted = true;
+                }
+                Keys.onEscapePressed: manualToggle.clicked()
+                onAccepted: root.submitPath()
+            }
+            Action {
+                id: add
+                objectName: "folderPathSubmit"
+                anchors.right: parent.right
+                width: Math.max(66, addText.implicitWidth + 22); height: 30
+                text: qsTr("Agregar")
+                enabled: root.store.isReady && !root.store.scanning && pathInput.text.trim().length > 0
+                opacity: enabled ? 1 : 0.4
+                contentItem: LabelText {
+                    id: addText
+                    text: add.text; horizontalAlignment: Text.AlignHCenter
+                    font.pixelSize: 12; font.weight: Font.DemiBold
+                    color: Theme.readableInk(root.accent)
+                }
+                background: Rectangle {
+                    radius: 4; color: add.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
+                    border.width: add.visualFocus ? 2 : 0; border.color: addText.color
+                }
+                onClicked: root.submitPath()
+            }
+        }
+
         Column {
             id: empty
             visible: !root.activeRoot
             anchors.horizontalCenter: parent.horizontalCenter
-            y: 69 + Math.max(0, (pane.height - 69 - height) / 2)
-            width: Math.min(328, parent.width - 24)
-            spacing: 10
+            readonly property real contentTop: form.visible ? 109 : 69
+            y: contentTop + Math.max(0, (pane.height - contentTop - height) / 2)
+            width: Math.min(336, parent.width - 24)
+            topPadding: 32; spacing: 10
             AppIcon {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 34; height: 34; name: "folder"
@@ -342,7 +426,7 @@ Item {
             LabelText {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-                color: Theme.textSecondary
+                color: Theme.textSecondary; font.letterSpacing: -0.18
                 text: root.store.folderFeedback || qsTr("Agrega una carpeta para empezar a armar tu biblioteca.")
             }
             Solid {
@@ -351,7 +435,26 @@ Item {
                 height: 32; size: 13
                 enabled: !root.store.scanning
                 glyph: "folder"; text: qsTr("Agregar carpeta de música")
-                onClicked: root.store.requestMusicFolder()
+                onClicked: root.browse()
+            }
+            Item { height: 24; width: 1 } // v4 EmptyState bottom inset before the link
+            Action {
+                id: manualToggle
+                objectName: "folderManualToggle"
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: link.implicitWidth + 8; height: 22
+                text: root.manualOpen ? qsTr("Ocultar ruta manual") : qsTr("O escribe la ruta manualmente")
+                contentItem: LabelText {
+                    id: link
+                    text: manualToggle.text; horizontalAlignment: Text.AlignHCenter
+                    font.pixelSize: 12; font.underline: true
+                    color: manualToggle.hovered ? Theme.text : root.muted
+                }
+                onClicked: {
+                    root.manualOpen = !root.manualOpen;
+                    if (root.manualOpen) pathInput.forceActiveFocus(Qt.TabFocusReason);
+                    else manualToggle.forceActiveFocus(Qt.TabFocusReason);
+                }
             }
         }
 

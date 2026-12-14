@@ -1012,18 +1012,30 @@ Item {
 
     // ----- Folders / playlists -----
     signal musicFolderRequested()
+    signal musicFolderAdded(string path)
 
     function requestMusicFolder() {
         if (scanning) {
             showToast(qsTr("Espera a que termine el escaneo actual."));
-            return;
+            return false;
         }
         if (!isReady) {
             folderError = bootError || qsTr("La biblioteca todavía no está disponible.");
             showToast(folderError);
-            return;
+            return false;
         }
         musicFolderRequested();
+        return true;
+    }
+
+    function addManualFolder(path) {
+        if (!isReady || scanning) return false;
+        const url = shell.localFolderUrl(path);
+        if (!String(url)) {
+            folderError = qsTr("Escribe la ruta completa de una carpeta local que exista.");
+            return false;
+        }
+        return addFolder(url);
     }
 
     function addFolder(url) {
@@ -1034,7 +1046,9 @@ Item {
             if (!path) showToast(folderError);
             return false;
         }
-        return scanLibrary(false);
+        if (!scanLibrary(false)) return false;
+        musicFolderAdded(path);
+        return true;
     }
 
     function revealPath(path) {

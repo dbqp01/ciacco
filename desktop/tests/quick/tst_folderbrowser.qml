@@ -31,6 +31,16 @@ FolderCase {
                 property var player: ({trackId:-1})
                 property bool playing: false
                 property var customPlaylists: []
+                property bool isReady: true
+                property string section: "library"
+                property string libraryTab: "folders"
+                property bool searchOpen: false
+                property bool nowPlayingOpen: false
+                property bool studioOpen: false
+                property bool onboardingOpen: false
+                signal musicFolderRequested()
+                signal musicFolderAdded(string path)
+                function requestMusicFolder() { musicFolderRequested(); return true }
                 property string selectedFolderPath: ""
                 property var scanJob: null
                 property var analysisJob: null
@@ -83,6 +93,53 @@ FolderCase {
         const item = visibleItem(i => i.objectName === name, page)
         verify(item !== null, name)
         return item
+    }
+
+    function test_only_current_request_selects() {
+        const page = pageAt(960)
+        const store = page.store
+        const add = child(page, "libraryAddFolder")
+        const other = "d:/fonoteca/DISCOS 2/"
+        mouseClick(add)
+        store.musicFolderAdded(other)
+        compare(store.selectedFolderPath, store.folders[1].path)
+        mouseClick(add)
+        mouseClick(child(page, "libraryFolder-1"))
+        store.musicFolderAdded(other)
+        compare(store.selectedFolderPath, store.folders[0].path)
+
+        mouseClick(add)
+        mouseClick(child(page, "subfolder-0"))
+        const childName = page.currentSubPath
+        verify(childName.length > 0)
+        store.musicFolderAdded(other)
+        compare(page.currentSubPath, childName)
+        for (const key of ["section", "libraryTab", "searchOpen"]) {
+            mouseClick(add)
+            const old = store[key]
+            store[key] = key === "searchOpen" ? true : "songs"
+            store[key] = old
+            store.musicFolderAdded(other)
+            compare(page.currentSubPath, childName)
+            compare(store.selectedFolderPath, store.folders[0].path)
+        }
+        mouseClick(add)
+        store.requestMusicFolder() // a fresh chooser opened by another view
+        store.musicFolderAdded(other)
+        compare(page.currentSubPath, childName)
+        mouseClick(add)
+        store.musicFolderAdded(other)
+        compare(page.currentSubPath, "")
+        compare(store.selectedFolderPath, store.folders[1].path)
+        const longList = Array.from({length:40}, (_, i) => ({ id:100 + i, path:"D:/Música/Disco " + i }))
+        mouseClick(add)
+        store.folders = longList
+        store.musicFolderAdded(longList[39].path)
+        compare(store.selectedFolderPath, longList[39].path)
+        const list = child(page, "folderRoots")
+        list.forceLayout()
+        const row = list.itemAtIndex(39)
+        verify(!!row && row.y >= list.contentY && row.y + row.height <= list.contentY + list.height + 1)
     }
 
     function test_windows_and_unc() {
@@ -203,6 +260,48 @@ FolderCase {
         verify(tracks.contentItem.children.length < 50)
     }
 
+    function test_reject_manual_path() {
+        const store = win.store
+        win.width = 960
+        win.height = 620
+        store.setLibraryTab("folders")
+        tryVerify(() => itemNamed("folderManualToggle") !== null)
+        const toggle = itemNamed("folderManualToggle")
+        mouseClick(toggle)
+        const field = itemNamed("folderPathInput")
+        const submit = itemNamed("folderPathSubmit")
+        tryCompare(field, "activeFocus", true)
+        compare(field.Accessible.name, "Ruta de la carpeta")
+        compare(submit.text, "Agregar")
+        verify(!submit.enabled)
+        verify(field.x + field.width < submit.x)
+        capture("folders-manual")
+        keyClick(Qt.Key_Space)
+        compare(field.text, " ")
+        verify(!submit.enabled)
+        const invalid = [".", "relativa", String(musicFolder), ":/Ciacco",
+                         shell.localFolderPath(missingFolder),
+                         shell.localFolderPath(musicFolder) + "/Primer acorde.wav"]
+        if (Qt.platform.os === "windows")
+            invalid.push("C:relativa", "\\directorio", "\\\\NAS\\no-probar")
+        const before = store.selectedFolderPath
+        for (const path of invalid) {
+            field.text = path
+            verify(submit.enabled)
+            mouseClick(submit)
+            compare(store.folders.length, 0)
+            compare(store.selectedFolderPath, before)
+            verify(!store.scanning)
+            compare(field.text, path)
+            compare(store.folderError, "Escribe la ruta completa de una carpeta local que exista.")
+        }
+        field.forceActiveFocus()
+        keyClick(Qt.Key_Escape)
+        tryCompare(toggle, "activeFocus", true)
+        compare(itemNamed("folderPathInput"), null)
+        compare(store.folders.length, 0)
+    }
+
     function test_wav_tree() {
         const store = win.store
         win.width = 960
@@ -212,7 +311,17 @@ FolderCase {
         compare(itemNamed("libraryAddFolder").text, "Agregar carpeta de música")
         capture("folders-empty")
         const tree = fixture.createFolderTreeFixture()
-        verify(String(tree).length > 0 && store.addFolder(tree))
+        const path = shell.localFolderPath(tree)
+        verify(path.includes("Estudio #2 100% +"))
+        mouseClick(itemNamed("folderManualToggle"))
+        const field = itemNamed("folderPathInput")
+        tryCompare(field, "activeFocus", true)
+        field.text = "  " + path + "  "
+        keyClick(Qt.Key_Return)
+        tryCompare(store, "selectedFolderPath", path)
+        compare(store.folders.length, 1)
+        compare(store.folderError, "")
+        compare(itemNamed("folderPathInput"), null)
         tryCompare(store, "trackCount", 4, 10000)
         tryVerify(() => store.scanJob?.state === "done", 10000)
         const page = itemNamed("foldersView")
@@ -275,5 +384,21 @@ FolderCase {
         compare(store.libraryTab, "folders")
         mouseClick(itemNamed("folderCrumb-0"))
         compare(page.songs.length, 4)
+
+        // Real shared picker, not the manual seam. A canceled or rejected
+        // request must not navigate and a successful one selects the new root.
+        const selected = store.selectedFolderPath
+        cancelPicker(openPicker(itemNamed("libraryAddFolder")))
+        compare(store.selectedFolderPath, selected)
+        verify(!store.addManualFolder(shell.localFolderPath(missingFolder)))
+        compare(store.selectedFolderPath, selected)
+        compare(store.folders.length, 1)
+        choose(itemNamed("libraryAddFolder"), musicFolder)
+        tryCompare(store, "selectedFolderPath", shell.localFolderPath(musicFolder))
+        compare(store.folders.length, 2)
+        compare(page.currentSubPath, "")
+        compare(page.crumbs[0].name, "Música #1 100% +")
+        compare(page.songs.length, 1)
+        compare(page.songs[0].fileName, "Primer acorde.wav")
     }
 }

@@ -48,6 +48,7 @@ public:
     Q_INVOKABLE bool captureWindow(QObject *window, const QString &path);
     Q_INVOKABLE void openExternal(const QString &pathOrUrl);
     Q_INVOKABLE QString localFolderPath(const QUrl &url) const;
+    Q_INVOKABLE QUrl localFolderUrl(const QString &input) const;
     Q_INVOKABLE bool revealPath(const QString &path);
     Q_INVOKABLE void notify(const QString &title, const QString &message);
     Q_INVOKABLE QVariantMap loadBounds(const QString &key) const;
