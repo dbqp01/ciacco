@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use ciacco_core::contracts::QueueItem;
 use ciacco_core::models::{AppSettings, EqSettings, Track};
 use ciacco_core::player::PluginPlayCancellation;
 use ciacco_core::plugins::PluginCapability;
@@ -328,7 +329,30 @@ pub fn player_snapshot_json(core: &DesktopCore) -> String {
 }
 
 pub fn player_queue_json(core: &DesktopCore) -> String {
-    serde_json::to_string(&core.inner.player.queue()).unwrap_or_else(|_| "[]".to_string())
+    let queue = core.inner.player.queue();
+    serde_json::to_string(&desktop_queue_rows(core, &queue)).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Desktop's live projection only. The source QueueItem is never edited, so
+/// the marker cannot be written by the session or playlist serializers.
+#[derive(Serialize)]
+struct DesktopQueueRow<'a> {
+    #[serde(flatten)]
+    item: &'a QueueItem,
+    #[serde(rename = "sessionOnly", skip_serializing_if = "Option::is_none")]
+    session_only: Option<bool>,
+}
+
+fn desktop_queue_rows<'a>(core: &DesktopCore, queue: &'a [QueueItem]) -> Vec<DesktopQueueRow<'a>> {
+    let sources = core.inner.plugins.session_only_sources();
+    queue
+        .iter()
+        .map(|item| DesktopQueueRow {
+            item,
+            session_only: ciacco_core::plugins::is_session_only_uri(&item.path, &sources)
+                .then_some(true),
+        })
+        .collect()
 }
 
 pub fn playback_progress_json(core: &DesktopCore) -> String {
@@ -682,9 +706,18 @@ pub fn enqueue_tracks_json(core: &DesktopCore, ids_json: &str) -> String {
 }
 
 fn queue_payload(core: &DesktopCore, snapshot: PlayerSnapshot) -> String {
+    let queue = core.inner.player.queue();
+    queue_payload_with_rows(core, snapshot, &queue)
+}
+
+fn queue_payload_with_rows(
+    core: &DesktopCore,
+    snapshot: PlayerSnapshot,
+    queue: &[QueueItem],
+) -> String {
     ok_json(serde_json::json!({
         "snapshot": snapshot,
-        "queue": core.inner.player.queue(),
+        "queue": desktop_queue_rows(core, queue),
     }))
 }
 
@@ -721,10 +754,7 @@ pub fn queue_clear_json(core: &DesktopCore) -> String {
 
 pub fn queue_clear_except_current_json(core: &DesktopCore) -> String {
     match core.inner.player.clear_queue_except_current() {
-        Ok((snapshot, queue)) => ok_json(serde_json::json!({
-            "snapshot": snapshot,
-            "queue": queue,
-        })),
+        Ok((snapshot, queue)) => queue_payload_with_rows(core, snapshot, &queue),
         Err(ciacco_core::CoreError::Conflict(message)) => err_json(message),
         Err(err) => err_json(err),
     }
@@ -2671,6 +2701,66 @@ mod tests {
             assert!(core.inner.db.get_custom_playlists().unwrap().is_empty());
             assert_eq!(core.inner.player.queue(), expected_queue);
         }
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn desktop_queue_marks_only_session_rows_and_keeps_the_flag_after_uninstall() {
+        let root = temp_root("volatile_projection");
+        let mut core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let source = root.join("fixture_source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("manifest.json"),
+            r#"{"id":"projection-fixture","name":"Temporary","apiVersion":1,
+                "version":"1","entry":"index.js","capabilities":["stream"],
+                "allowLocalhost":true,"sessionOnly":true}"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("index.js"),
+            r#"globalThis.plugin = {
+                resolveStream() { return { url: "http://127.0.0.1:9/synthetic.wav" }; }
+            };"#,
+        )
+        .unwrap();
+        core.inner.plugins.install_from_dir(&source).unwrap();
+
+        let tracks: Vec<_> = [
+            root.join("unindexed.wav").to_string_lossy().into_owned(),
+            "plugin://projection-fixture/Sample".into(),
+            "plugin://internet-radio/station".into(),
+        ]
+        .into_iter()
+        .map(|path| Track {
+            path,
+            ..Track::default()
+        })
+        .collect();
+        core.inner.player.play_queue(tracks, 1).unwrap();
+        assert!(core.inner.player.snapshot().playing);
+        let before: serde_json::Value = serde_json::from_str(&player_queue_json(&core)).unwrap();
+        assert!(before[0].get("sessionOnly").is_none());
+        assert_eq!(before[1]["sessionOnly"], true);
+        assert!(before[2].get("sessionOnly").is_none());
+        let entry_id = before[1]["entryId"].clone();
+
+        core.inner.plugins.uninstall("projection-fixture").unwrap();
+        let moved = ok_envelope(&queue_move_json(&core, 2, 0));
+        assert!(moved["queue"][0].get("sessionOnly").is_none());
+        assert!(moved["queue"][1].get("sessionOnly").is_none());
+        assert_eq!(moved["queue"][2]["sessionOnly"], true);
+        let live: serde_json::Value = serde_json::from_str(&player_queue_json(&core)).unwrap();
+        assert_eq!(live, moved["queue"]);
+        let stored = fs::read_to_string(core.inner.paths.session_path()).unwrap();
+        assert!(!stored.contains("sessionOnly"));
+        assert!(!stored.contains("projection-fixture"));
+        let kept = ok_envelope(&queue_clear_except_current_json(&core));
+        assert_eq!(kept["queue"][0]["entryId"], entry_id);
+        assert_eq!(kept["queue"][0]["sessionOnly"], true);
+        assert!(!core.inner.paths.session_path().exists());
         shutdown_core(&mut core);
         drop(core);
         let _ = fs::remove_dir_all(root);
