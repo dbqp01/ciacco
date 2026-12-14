@@ -47,7 +47,9 @@ Item {
             action.enabled = true
             iconButton.enabled = true
             toggle.enabled = true
-            toggle.checked = false
+            // This standalone fixture has no settings model. Reset the
+            // local value without breaking the public checked binding.
+            toggle.localChecked = false
             seek.enabled = true
             seek.value = 0.5
             actionSpy.clear()
