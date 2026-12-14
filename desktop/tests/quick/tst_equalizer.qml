@@ -169,6 +169,67 @@ FolderCase {
         compare(otherControls(live), before)
     }
 
+    function test_edited_profile_data() {
+        return [
+            {tag: "same", sameProfile: true, reset: false},
+            {tag: "same-reset", sameProfile: true, reset: true},
+            {tag: "different", sameProfile: false, reset: false},
+            {tag: "different-reset", sameProfile: false, reset: true},
+            {tag: "same-name-new-filters", sameProfile: false, reset: false},
+            {tag: "different-preset", sameProfile: false, reset: false}
+        ]
+    }
+
+    function test_edited_profile(data) {
+        const panel = itemNamed("eqDrawer").item
+        const band = reveal("eqBand-4")
+        band.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Up)
+        compare(band.gainDb, 0.5)
+        verify(panel.draftEq !== null)
+        // Mimic a settings refresh arriving before the pending edit is saved.
+        const updated = clone(live)
+        updated.autoEq.preampDb = -8.5
+        updated.autoEqEnabled = false
+        updated.loudness = false
+        updated.bands[7] = -2.5
+        if (data.tag === "same-name-new-filters") updated.autoEq.filters[0].frequency = 630
+        else if (data.tag === "different-preset") updated.preset = "Otro ajuste"
+        else if (!data.sameProfile) updated.autoEq.name = "Otra referencia"
+        verify(win.store.saveEqualizer(updated))
+        const expected = clone(live)
+        changes.clear()
+        if (data.reset) {
+            mouseClick(reveal("eqResetBands"))
+            expected.preset = "Flat"
+            expected.bands = Array(10).fill(0)
+        } else if (data.sameProfile) {
+            expected.preset = "Custom"
+            expected.enabled = true
+            expected.bands[4] = 0.5
+        }
+        tryVerify(() => panel.draftEq === null)
+        compare(changes.count, data.sameProfile || data.reset ? 1 : 0)
+        compare(JSON.stringify(live), JSON.stringify(expected))
+        win.store.eqOpen = false
+        core.refreshAll()
+        compare(JSON.stringify(live), JSON.stringify(expected))
+    }
+
+    function test_deferred_multiband() {
+        const panel = itemNamed("eqDrawer").item
+        panel.updateMultibandBand("mid", "thresholdDb", -24)
+        panel.updateMultiband("enabled", true)
+        const updated = clone(live)
+        updated.multiband.mid.ratio = 2.5
+        verify(win.store.saveEqualizer(updated))
+        tryVerify(() => panel.draftEq === null)
+        compare(live.multiband.mid.thresholdDb, -24)
+        compare(live.multiband.mid.ratio, 2.5)
+        verify(live.multiband.enabled)
+        verify(!live.enabled)
+    }
+
     function test_reset_and_custom() {
         const saved = clone(live)
         saved.preset = "Mi perfil"

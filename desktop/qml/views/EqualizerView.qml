@@ -49,16 +49,21 @@ Item {
         const key = currentEq.preset;
         return !key || key === "Custom" || key === "Personalizada" ? qsTr("Personalizado") : key;
     }
-    readonly property var eq: store.settings.equalizer || ({})
+    readonly property var eq: store.settings.equalizer || ({
+        enabled: false, preset: "Flat", bands: Array(10).fill(0),
+        parametricBands: [], multiband: {}, bassGainDb: 0, bassFrequencyHz: 105,
+        balance: 0, loudness: true, autoEq: null, autoEqEnabled: false
+    })
+    // A new profile can arrive while a slider's save is pending. A preamp
+    // or tone change alone is not a new profile; its value must survive.
+    readonly property string profileIdentity: JSON.stringify([
+        eq.preset, eq.autoEq?.name, eq.autoEq?.path, eq.autoEq?.filters
+    ])
+    onProfileIdentityChanged: {
+        if (draftEq !== null) discardEdits();
+    }
     property var draftEq: null
-    readonly property var currentEq: draftEq !== null ? draftEq
-                                                       : (store.settings.equalizer || ({ enabled: false, preset: "Flat",
-                                                                                         bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                                                                                         parametricBands: [],
-                                                                                         multiband: {}, bassGainDb: 0,
-                                                                                         bassFrequencyHz: 105, balance: 0,
-                                                                                         loudness: true, autoEq: null,
-                                                                                         autoEqEnabled: false }))
+    readonly property var currentEq: draftEq === null ? eq : mergeEdits(eq, draftEq)
     readonly property var bands: currentEq.bands || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     readonly property var multiband: currentEq.multiband || ({})
     readonly property var parametricBands: currentEq.parametricBands || []
@@ -91,39 +96,45 @@ Item {
         return JSON.parse(JSON.stringify(source || {}));
     }
 
-    function editEq(mutator) {
-        const next = cloneEq(currentEq);
-        mutator(next);
-        draftEq = next;
+    // Only the controls edited in this gesture belong to the draft. A band
+    // index and a multiband field are both leaves, not entire stored maps.
+    function mergeEdits(base, edits) {
+        // A QVariantList from C++ has slice() but is not a JS Array.
+        const result = typeof base?.slice === "function" ? base.slice() : Object.assign({}, base);
+        for (const key of Object.keys(edits)) {
+            const value = edits[key];
+            result[key] = value !== null && typeof value === "object"
+                        ? mergeEdits(result[key], value) : value;
+        }
+        return result;
+    }
+
+    function editEq(edits) {
+        draftEq = mergeEdits(draftEq, edits);
         eqTimer.restart();
     }
 
-    function flushEq() {
-        if (draftEq === null) {
-            return;
-        }
-        const pending = draftEq;
+    function discardEdits() {
+        eqTimer.stop();
         draftEq = null;
+    }
+
+    function flushEq() {
+        if (draftEq === null) return;
+        const pending = currentEq;
+        discardEdits();
         store.saveEqualizer(pending);
     }
 
     function saveNow(mutator) {
-        eqTimer.stop();
         const next = cloneEq(currentEq);
+        discardEdits();
         mutator(next);
-        draftEq = null;
         store.saveEqualizer(next);
     }
 
     function setBand(index, gain) {
-        editEq(function (next) {
-            if (!next.bands) {
-                next.bands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-            }
-            next.bands[index] = gain;
-            next.preset = "Custom";
-            next.enabled = true;
-        });
+        editEq({ bands: { [index]: gain }, preset: "Custom", enabled: true });
     }
 
     function applyPreset(index) {
@@ -137,6 +148,7 @@ Item {
     }
 
     function resetBands() {
+        discardEdits();
         saveNow(function (next) {
             next.bands = presets[0].values.slice();
             next.preset = "Flat";
@@ -148,11 +160,11 @@ Item {
     }
 
     function setBass(value) {
-        editEq(function (next) { next.bassGainDb = value; });
+        editEq({ bassGainDb: value });
     }
 
     function setBalance(value) {
-        editEq(function (next) { next.balance = value; });
+        editEq({ balance: value });
     }
 
     function updateParametric(index, key, value) {
@@ -185,24 +197,11 @@ Item {
     }
 
     function updateMultiband(key, value) {
-        editEq(function (next) {
-            if (!next.multiband) {
-                next.multiband = {};
-            }
-            next.multiband[key] = value;
-        });
+        editEq({ multiband: { [key]: value } });
     }
 
     function updateMultibandBand(band, key, value) {
-        editEq(function (next) {
-            if (!next.multiband) {
-                next.multiband = {};
-            }
-            if (!next.multiband[band]) {
-                next.multiband[band] = {};
-            }
-            next.multiband[band][key] = value;
-        });
+        editEq({ multiband: { [band]: { [key]: value } } });
     }
 
     function toNumber(text, fallback, minimum, maximum) {
@@ -585,7 +584,7 @@ Item {
                     value: root.currentEq.bassFrequencyHz ?? 105
                     label: qsTr("Frecuencia del Bass Tuner")
                     valueText: Math.round(value) + " Hz"
-                    onMoved: value => root.editEq(next => next.bassFrequencyHz = value)
+                    onMoved: value => root.editEq({ bassFrequencyHz: value })
                 }
 
                 ValueSlider {
