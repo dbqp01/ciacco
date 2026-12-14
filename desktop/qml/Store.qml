@@ -1522,6 +1522,10 @@ Item {
         return name ? (artistInfoCache[name.toLowerCase()] || null) : null;
     }
 
+    function previewAutoEqFile(url) {
+        return core.previewAutoEqFile(url);
+    }
+
     function searchAutoEq(query) {
         autoEqSearching = true;
         if (core.searchAutoEq(query) < 0) {

@@ -33,6 +33,51 @@ public:
     Q_INVOKABLE QUrl createHighlightsFixture() const { return createAlbumFixture(false); }
     Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
 
+    // Engine-local text files only. No file name, content or directory comes
+    // from QML, and the production reader is exercised even for invalid bytes.
+    Q_INVOKABLE QVariantMap createAutoEqFixtures() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run) + QStringLiteral("/AutoEQPreview")));
+        if (!root.mkpath(QStringLiteral("Directorio.txt"))
+            || !root.mkpath(QStringLiteral("Música #1 100% +")))
+            return {};
+        QVariantMap urls;
+        const auto location = [&](const QString &name) {
+            return QUrl::fromLocalFile(root.filePath(name));
+        };
+        const auto write = [&](const QString &key, const QString &name, const QByteArray &bytes) {
+            QFile file(root.filePath(name));
+            if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+                || file.write(bytes) != bytes.size() || !file.flush())
+                return false;
+            urls.insert(key, location(name));
+            return true;
+        };
+        const QByteArray valid =
+            "\xef\xbb\xbf" "Preamp: -6.25 dB\r\n"
+            "Filter 1: ON LSC Fc 105 Hz Gain 6.5 dB Q 0.75\r\n"
+            "Filter 2: ON PK Fc 8800 Hz Gain 5.25 dB Q 1.5\r\n"
+            "Filter 3: OFF PK Fc 900 Hz Gain 19 dB Q 1.0\r\n";
+        const QByteArray graphic = "GraphicEQ: 20 6; 100 3; 1000 -2; 10000 0; 20000 -6;\r\n";
+        const QByteArray limit = valid.leftJustified(64 * 1024, ' ');
+        if (!write(QStringLiteral("valid"), QStringLiteral("Café #7 100% + ParametricEQ.txt"), valid)
+            || !write(QStringLiteral("nested"), QStringLiteral("Música #1 100% +/Límite.txt"), valid)
+            || !write(QStringLiteral("graphic"), QStringLiteral("Curva GraphicEQ.TXT"), graphic)
+            || !write(QStringLiteral("limit"), QStringLiteral("Límite.txt"), limit)
+            || !write(QStringLiteral("over"), QStringLiteral("Exceso.txt"), limit + " ")
+            || !write(QStringLiteral("badUtf8"), QStringLiteral("Bytes.txt"), valid + "\xc3")
+            || !write(QStringLiteral("empty"), QStringLiteral("Vacío.txt"), {})
+            || !write(QStringLiteral("bad"), QStringLiteral("Texto.txt"), "<b>Texto</b>")
+            || !write(QStringLiteral("wrong"), QStringLiteral("Extensión.csv"), valid))
+            return {};
+        urls.insert(QStringLiteral("folder"), QUrl::fromLocalFile(root.absolutePath()));
+        urls.insert(QStringLiteral("directory"), location(QStringLiteral("Directorio.txt")));
+        urls.insert(QStringLiteral("missing"), location(QStringLiteral("Ausente.txt")));
+        return urls;
+    }
+
     // Read-only source, outside the app-managed subfolder. These hooks are
     // confined to this engine's temporary files and accept no paths from QML.
     Q_INVOKABLE bool createExternalPlaylistFixture() const

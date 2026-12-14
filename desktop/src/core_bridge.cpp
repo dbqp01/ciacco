@@ -3,6 +3,8 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
@@ -1034,6 +1036,65 @@ int CoreBridge::requestArtistInfo(const QString &artist, int refreshDays)
     }
     m_pending.insert(requestId, PendingRequest { QStringLiteral("artistInfo"), -1, artist });
     return int(requestId);
+}
+
+// Parse a local preview only. Do not pass a path to Rust, claim a device,
+// install a model or update settings when the chooser returns.
+QVariantMap CoreBridge::previewAutoEqFile(const QUrl &url) const
+{
+    constexpr qint64 maxBytes = 64 * 1024;
+    const auto failure = [](const QString &message) {
+        return QVariantMap {{ QStringLiteral("error"), message }};
+    };
+    const auto invalidFile = failure(tr("Elige un archivo .txt local de AutoEQ."));
+    if (!url.isValid() || !url.isLocalFile() || !url.authority().isEmpty()
+        || url.hasQuery() || url.hasFragment()) {
+        return invalidFile;
+    }
+    const QString path = QDir::fromNativeSeparators(url.toLocalFile());
+    if (!QDir::isAbsolutePath(path) || path.startsWith(QStringLiteral("//"))
+        || path.contains(QChar::Null) || !path.endsWith(QStringLiteral(".txt"), Qt::CaseInsensitive)) {
+        return invalidFile;
+    }
+#ifdef Q_OS_WIN
+    // Reject UNC, device paths and alternate streams before probing the file.
+    if (path.size() < 4 || !path.at(0).isLetter() || path.mid(1, 2) != QStringLiteral(":/")
+        || path.indexOf(QLatin1Char(':'), 2) != -1) {
+        return invalidFile;
+    }
+#endif
+    const QFileInfo info(path);
+    if (!info.isNativePath() || info.isSymLink() || !info.isFile()) {
+        return invalidFile;
+    }
+    const auto tooLarge = failure(tr("El perfil AutoEQ supera los 64 KiB."));
+    const qint64 size = info.size();
+    if (size > maxBytes) {
+        return tooLarge;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered) || file.isSequential()) {
+        return failure(tr("No se pudo abrir el archivo AutoEQ."));
+    }
+    // Bound the actual read as well, even if the file grew after the stat.
+    const QByteArray text = file.read(maxBytes + 1);
+    if (text.size() > maxBytes) {
+        return tooLarge;
+    }
+    if (file.error() != QFileDevice::NoError || text.size() != size || file.size() != size) {
+        return failure(tr("No se pudo leer el perfil completo. Vuelve a seleccionarlo."));
+    }
+    if (text.isEmpty() || !text.isValidUtf8()) {
+        return failure(tr("El perfil debe contener texto UTF-8."));
+    }
+    const QByteArray name = info.fileName().toUtf8();
+    const QVariantMap result = parseMap(rustString(
+        autoeq_import_profile_text_json(rustStr(name), rustStr(text))));
+    if (!result.value(QStringLiteral("ok")).toBool()) {
+        return failure(result.value(QStringLiteral("error"),
+                                    tr("El archivo no contiene un perfil AutoEQ válido.")).toString());
+    }
+    return result.value(QStringLiteral("data")).toMap();
 }
 
 int CoreBridge::searchAutoEq(const QString &query)

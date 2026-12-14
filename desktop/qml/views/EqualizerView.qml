@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs as Dialogs
 import Ciacco.Desktop
 
 Item {
@@ -31,6 +32,81 @@ Item {
             acceptedButtons: Qt.AllButtons
             onWheel: event => event.accepted = true
         }
+    }
+
+    // Keep file previews separate from asynchronous online search results.
+    // Replacing a profile, closing the dialog or starting another selection
+    // invalidates the old Apply action, even if the next read fails.
+    property var filePreview: null
+    property string fileError: ""
+    readonly property string fileBasis: JSON.stringify([eq.preset, eq.autoEq, eq.autoEqEnabled])
+    onFileBasisChanged: {
+        if (filePreview && filePreview.basis !== fileBasis) {
+            filePreview = null;
+            fileError = qsTr("El perfil cambió. Vuelve a seleccionar el archivo.");
+        }
+    }
+
+    function dismissFilePreview() {
+        filePreview = null;
+        fileError = "";
+    }
+
+    function previewFile(url) {
+        dismissFilePreview();
+        if (!visible) return false;
+        searchOpen = false;
+        const result = store.previewAutoEqFile(url);
+        if (!result?.profile) {
+            fileError = result?.error || qsTr("No se pudo leer el perfil AutoEQ.");
+            return false;
+        }
+        filePreview = { profile: result.profile, basis: fileBasis };
+        return true;
+    }
+
+    function applyFilePreview(selection) {
+        if (!selection || selection !== filePreview || selection.basis !== fileBasis
+                || !visible || importPicker.visible) return false;
+        const next = cloneEq(currentEq);
+        next.autoEq = cloneEq(selection.profile);
+        next.autoEqEnabled = true;
+        dismissFilePreview();
+        if (!store.saveEqualizer(next)) {
+            if (selection.basis === fileBasis) filePreview = selection;
+            fileError = qsTr("No se pudo aplicar el perfil. Inténtalo de nuevo.");
+            return false;
+        }
+        discardEdits();
+        if (!eq.autoEqEnabled || eq.autoEq?.name !== next.autoEq.name
+                || eq.enabled !== next.enabled || eq.autoEq.filters?.length !== next.autoEq.filters.length
+                || Math.abs(eq.autoEq.preampDb - next.autoEq.preampDb) > 0.000001) {
+            fileError = qsTr("No se pudo confirmar el perfil aplicado.");
+            return false;
+        }
+        store.showToast(eq.enabled ? qsTr("Perfil AutoEQ aplicado.")
+                                   : qsTr("Perfil AutoEQ guardado. El ecualizador sigue desactivado."));
+        return true;
+    }
+
+    Dialogs.FileDialog {
+        id: importPicker
+        objectName: "eqAutoPicker"
+        parentWindow: root.Window.window
+        title: qsTr("Importar archivo AutoEQ")
+        fileMode: Dialogs.FileDialog.OpenFile
+        nameFilters: [qsTr("Perfiles AutoEQ (*.txt *.TXT)")]
+        acceptLabel: qsTr("Abrir")
+        rejectLabel: qsTr("Cancelar")
+        property string basisOnOpen
+        onAccepted: {
+            if (basisOnOpen !== root.fileBasis) {
+                root.fileError = qsTr("El perfil cambió. Vuelve a seleccionar el archivo.");
+            } else if (root.previewFile(selectedFile)) {
+                apply.forceActiveFocus(Qt.TabFocusReason);
+            }
+        }
+        onRejected: root.dismissFilePreview()
     }
 
     function formatDb(value) {
@@ -385,6 +461,8 @@ Item {
     onVisibleChanged: {
         if (!visible) {
             flushEq();
+            if (importPicker.visible) importPicker.close();
+            dismissFilePreview();
             searchOpen = false;
             advancedOpen = false;
             scroll.contentY = 0;
@@ -462,6 +540,7 @@ Item {
                 width: parent.width
                 height: autoActions.y + autoActions.height + 13
                         + (root.searchOpen ? searchBox.implicitHeight + 8 : 0)
+                        + (previewRow.visible ? previewRow.implicitHeight + 8 : 0)
                 readonly property var profile: root.currentEq.autoEq
                 readonly property bool stacked: root.sheet && width < 490
 
@@ -538,8 +617,23 @@ Item {
                         buttonSize: root.sheet ? 44 : 28
                         iconSize: 15
                         onClicked: {
+                            root.dismissFilePreview();
                             root.searchOpen = !root.searchOpen;
                             if (root.searchOpen) autoEqQuery.forceActiveFocus(Qt.ShortcutFocusReason);
+                        }
+                    }
+
+                    IconButton {
+                        objectName: "eqAutoImport"
+                        icon: "upload"
+                        tooltip: qsTr("Importar archivo AutoEQ")
+                        buttonSize: root.sheet ? 44 : 28
+                        iconSize: 15
+                        onClicked: {
+                            root.dismissFilePreview();
+                            root.searchOpen = false;
+                            importPicker.basisOnOpen = root.fileBasis;
+                            importPicker.open();
                         }
                     }
 
@@ -564,6 +658,80 @@ Item {
                         text: isOn ? qsTr("Activo") : qsTr("Inactivo")
                         Accessible.name: qsTr("Activar AutoEQ")
                         onClicked: root.setEqValue("autoEqEnabled", !isOn)
+                    }
+                }
+
+                Row {
+                    id: previewRow
+                    objectName: "eqFilePreview"
+                    visible: !!root.filePreview || root.fileError.length > 0
+                    width: parent.width
+                    y: autoActions.y + autoActions.height + 8
+                    spacing: 6
+
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - dismiss.width - 6 - (apply.visible ? apply.width + 6 : 0)
+                        spacing: 3
+                        Text {
+                            objectName: "eqFileName"
+                            width: parent.width
+                            visible: !!root.filePreview
+                            text: root.filePreview?.profile.name ?? ""
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            maximumLineCount: 1
+                            font.family: "Segoe UI"; font.pixelSize: 13; font.weight: Font.DemiBold
+                            color: Theme.text
+                        }
+                        Text {
+                            objectName: "eqFileDetails"
+                            width: parent.width
+                            visible: !!root.filePreview
+                            text: {
+                                const profile = root.filePreview?.profile;
+                                if (!profile) return "";
+                                const count = profile.filters.length;
+                                return qsTr("%1 dB preamp · ").arg(profile.preampDb)
+                                        + (count === 1 ? qsTr("1 filtro") : qsTr("%1 filtros").arg(count));
+                            }
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            font.family: "Segoe UI"; font.pixelSize: 11
+                            color: Theme.textSecondary
+                        }
+                        Text {
+                            objectName: "eqFileError"
+                            width: parent.width
+                            visible: root.fileError.length > 0
+                            text: root.fileError
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            font.family: "Segoe UI"; font.pixelSize: 12
+                            color: Theme.danger
+                        }
+                    }
+
+                    ActionButton {
+                        id: apply
+                        objectName: "eqFileApply"
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: !!root.filePreview
+                        text: qsTr("Aplicar perfil")
+                        Accessible.description: qsTr("Activa AutoEQ sin cambiar el encendido del ecualizador")
+                        primary: true; small: true
+                        onClicked: root.applyFilePreview(root.filePreview)
+                    }
+
+                    IconButton {
+                        id: dismiss
+                        objectName: "eqFileCancel"
+                        anchors.verticalCenter: parent.verticalCenter
+                        icon: "close"
+                        tooltip: qsTr("Descartar vista previa")
+                        buttonSize: root.sheet ? 44 : 28
+                        iconSize: 14
+                        onClicked: root.dismissFilePreview()
                     }
                 }
 

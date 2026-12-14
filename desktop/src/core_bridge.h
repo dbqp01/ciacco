@@ -6,6 +6,7 @@
 #include <QJsonValue>
 #include <QObject>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -106,6 +107,7 @@ public:
     Q_INVOKABLE QVariantMap requestAlignment(qint64 trackId, const QString &optionsJson);
     Q_INVOKABLE bool saveLyrics(qint64 trackId, const QString &lrc, bool saveSidecar);
     Q_INVOKABLE int requestArtistInfo(const QString &artist, int refreshDays);
+    Q_INVOKABLE QVariantMap previewAutoEqFile(const QUrl &url) const;
     Q_INVOKABLE int searchAutoEq(const QString &query);
     Q_INVOKABLE int loadAutoEqProfile(const QString &modelPath);
     Q_INVOKABLE QVariantMap coverPalette(const QString &artworkPath);
