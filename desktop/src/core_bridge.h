@@ -68,6 +68,7 @@ public:
     Q_INVOKABLE bool patchSettings(const QVariantMap &patch);
     Q_INVOKABLE bool replaceSettings(const QVariantMap &settings);
     Q_INVOKABLE void refreshAll();
+    Q_INVOKABLE QVariantMap sampleVisualMeters(qint64 expectedTrackId) const;
 
     Q_INVOKABLE bool addFolder(const QString &path);
     Q_INVOKABLE bool removeFolder(qint64 folderId);

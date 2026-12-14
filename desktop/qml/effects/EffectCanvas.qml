@@ -15,10 +15,39 @@ Item {
 
     readonly property bool isLava: style === "lava" || style === "aurora"
     readonly property bool isRorschach: style === "rorschach"
+    readonly property bool fullSurface: intensity >= 0.5
+    readonly property bool foreground: !!store && !store.studioOpen && !store.onboardingOpen
+                                       && fullSurface === store.nowPlayingOpen
     readonly property bool canRun: synOn && Theme.motion && store !== null
                                   && store.effectsVisible && parent !== null && parent.visible
                                   && Window.window !== null && Window.window.visible
                                   && Window.window.visibility !== Window.Minimized
+                                  && (isRorschach || (foreground && Window.window.active))
+
+    // Both surfaces stay instantiated during the player transition. Only the
+    // foreground one reads the audio envelope. Rorschach uses the legacy feed.
+    property var meterSource: core
+    readonly property string entryKey: !isRorschach && store && store.currentId >= 0
+                                       ? store.currentQueueIndex + "/" + store.playbackInteractionKey : ""
+    readonly property string meterKey: canRun && !isRorschach && store.playing ? entryKey : ""
+    readonly property var visualMeters: isRorschach ? store.meters : sampleClock.sample
+
+    Timer {
+        id: sampleClock
+        property var sample: ({})
+        property string key: root.meterKey
+        interval: root.fullSurface ? 16 : 33
+        repeat: true
+        running: key !== ""
+        onKeyChanged: sample = ({})
+        onTriggered: {
+            const expected = key;
+            if (!expected) return;
+            const packet = root.meterSource.sampleVisualMeters(root.store.currentId);
+            if (key === expected) sample = packet;
+        }
+    }
+
     readonly property bool audible: canRun && store.playing
                                     && Math.max(rawLow, rawMid, rawHigh, rawKick) > 0.012
     readonly property bool settling: Math.max(low, mid, high, kick) > 0.008
@@ -27,11 +56,11 @@ Item {
         return Math.sqrt(Math.max(0, Math.min(1, (Number(value) || 0) * gain)));
     }
 
-    readonly property real rawLow: canRun ? meter(store.meters.low, 2.8) : 0
-    readonly property real rawMid: canRun ? meter(store.meters.mid, 3.4) : 0
-    readonly property real rawHigh: canRun ? meter(store.meters.high, 4.6) : 0
-    readonly property real rawKick: canRun ? Math.max(0, Math.min(1, (store.meters.kick || 0) * 2.4)) : 0
-    readonly property real pan: canRun ? Math.max(-1, Math.min(1, store.meters.pan || 0)) : 0
+    readonly property real rawLow: canRun ? meter(visualMeters.low, 2.8) : 0
+    readonly property real rawMid: canRun ? meter(visualMeters.mid, 3.4) : 0
+    readonly property real rawHigh: canRun ? meter(visualMeters.high, 4.6) : 0
+    readonly property real rawKick: canRun ? Math.max(0, Math.min(1, (visualMeters.kick || 0) * 2.4)) : 0
+    readonly property real pan: canRun ? Math.max(-1, Math.min(1, visualMeters.pan || 0)) : 0
     readonly property real energy: low * 0.50 + mid * 0.32 + high * 0.18
     readonly property real levelScale: intensity * (store && store.settings.bloomIntensity === "subtle" ? 0.43 : 0.86)
 
@@ -45,15 +74,16 @@ Item {
     opacity: canRun ? Math.min(1, Math.max(0, energy - 0.008) * 1.65 + kick * 0.2) * levelScale : 0
     clip: true
 
-    onCanRunChanged: {
-        if (!canRun) {
-            low = 0;
-            mid = 0;
-            high = 0;
-            kick = 0;
-            phase = 0;
-        }
+    function clearEnvelope() {
+        low = 0;
+        mid = 0;
+        high = 0;
+        kick = 0;
+        phase = 0;
     }
+
+    onCanRunChanged: if (!canRun) clearEnvelope()
+    onEntryKeyChanged: if (!isRorschach) clearEnvelope()
 
     Timer {
         interval: 32

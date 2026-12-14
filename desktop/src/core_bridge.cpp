@@ -220,6 +220,31 @@ void CoreBridge::applyPlayerSnapshot(const QVariantMap &snapshot)
     }
 }
 
+// Read the audio callback's latest envelope without advancing the event pump,
+// notifying lyric/seek bindings or publishing an intermediate player snapshot.
+QVariantMap CoreBridge::sampleVisualMeters(qint64 expectedTrackId) const
+{
+    if (!m_ready || expectedTrackId < 0 || !m_player.value(QStringLiteral("playing")).toBool()
+        || m_player.value(QStringLiteral("paused")).toBool()
+        || m_player.value(QStringLiteral("trackId"), -1).toLongLong() != expectedTrackId) {
+        return {};
+    }
+
+    const rust::String raw = playback_progress_json(**m_core->core);
+    const auto bytes = QByteArray::fromRawData(raw.data(), qsizetype(raw.size()));
+    const auto p = QJsonDocument::fromJson(bytes).object();
+    if (!p.value(QStringLiteral("isPlaying")).toBool() || p.value(QStringLiteral("isPaused")).toBool()
+        || p.value(QStringLiteral("trackId")).toInteger(-1) != expectedTrackId) {
+        return {};
+    }
+
+    return {{QStringLiteral("low"), p.value(QStringLiteral("levelLow")).toDouble()},
+            {QStringLiteral("mid"), p.value(QStringLiteral("levelMid")).toDouble()},
+            {QStringLiteral("high"), p.value(QStringLiteral("levelHigh")).toDouble()},
+            {QStringLiteral("kick"), p.value(QStringLiteral("kickImpulse")).toDouble()},
+            {QStringLiteral("pan"), p.value(QStringLiteral("stereoPan")).toDouble()}};
+}
+
 void CoreBridge::refreshProgress()
 {
     const QVariantMap next = parseMap(rustString(playback_progress_json(**m_core->core)));
