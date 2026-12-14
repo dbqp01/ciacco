@@ -1152,11 +1152,44 @@ Window {
     Component { id: onboardingViewComponent; OnboardingView { store: app } }
 
     Loader {
+        id: onboardingLoader
         anchors.fill: parent
         z: 80
         active: app.onboardingOpen
         visible: active
         sourceComponent: onboardingViewComponent
+        property Item previousFocus: null
+        property string originSection: ""
+        readonly property bool ownsKeys: active && visible && status === Loader.Ready && !!item
+                                         && !musicFolderDialog.visible && !win.popupFocused
+        onLoaded: win.focusLayer(onboardingLoader, true, item.entryFocus)
+        onActiveChanged: {
+            if (active) return;
+            const previous = previousFocus;
+            previousFocus = null;
+            // Completing a first run can switch to Settings (empty library).
+            // Wait for that navigation and never focus a dismissed page.
+            Qt.callLater(function () {
+                if (app.onboardingOpen || !win.shortcutsReady || app.eqOpen || app.queueOpen
+                        || app.nowPlayingOpen || app.searchOpen || app.similarOpen) return;
+                if (app.section === onboardingLoader.originSection && previous
+                        && previous !== win.contentItem && previous.visible && previous.enabled)
+                    previous.forceActiveFocus(Qt.ShortcutFocusReason);
+                else if (sidebar.activeEntry && sidebar.activeEntry.active)
+                    sidebar.activeEntry.forceActiveFocus(Qt.TabFocusReason);
+            });
+        }
+
+        Shortcut {
+            sequence: "Tab"
+            enabled: onboardingLoader.ownsKeys
+            onActivated: onboardingLoader.item.cycleFocus(win.activeFocusItem, false)
+        }
+        Shortcut {
+            sequence: "Shift+Tab"
+            enabled: onboardingLoader.ownsKeys
+            onActivated: onboardingLoader.item.cycleFocus(win.activeFocusItem, true)
+        }
     }
 
     // ----- Toast -----

@@ -11,6 +11,7 @@ Rectangle {
     required property var store
     objectName: "onboardingView"
 
+    readonly property alias entryFocus: nextButton
     property int step: 0
     readonly property int lastStep: 5
     property bool editingFromSummary: false
@@ -58,10 +59,10 @@ Rectangle {
     ]
 
     readonly property var engines: [
-        { id: "lite", name: qsTr("Lite"), copy: qsTr("Alinea una letra que ya existe."), specs: "wav2vec2 int8 · ~380 MB" },
-        { id: "basic", name: qsTr("Turbo"), copy: qsTr("Escribe y alinea desde el audio."), specs: "Whisper turbo q8 · ~1.1 GB" },
-        { id: "medium", name: qsTr("Studio"), copy: qsTr("Máxima precisión en mezclas densas."), specs: "Whisper large-v3 f16 · NVIDIA 5 GB" },
-        { id: "auto", name: qsTr("Smart"), copy: qsTr("Lite si hay letra, Whisper si falta."), specs: qsTr("Automático") }
+        { id: "lite", name: qsTr("Lite"), copy: qsTr("Alinea letras existentes."), specs: "wav2vec2 int8 · ~380 MB" },
+        { id: "basic", name: qsTr("Turbo"), copy: qsTr("Transcribe y alinea."), specs: "Whisper turbo q8 · ~1,1 GB" },
+        { id: "medium", name: qsTr("Studio"), copy: qsTr("Para mezclas densas."), specs: "Whisper large-v3 f16\nNVIDIA 5 GB" },
+        { id: "auto", name: qsTr("Smart"), copy: qsTr("Lite si ya hay letra."), specs: qsTr("Whisper si falta.") }
     ]
 
     readonly property var summaryRows: [
@@ -130,7 +131,40 @@ Rectangle {
 
     MouseArea {
         anchors.fill: parent
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        acceptedButtons: Qt.AllButtons
+        onWheel: event => event.accepted = true
+    }
+
+    component TourChoice: Rectangle {
+        id: choice
+        signal selectedByUser()
+        activeFocusOnTab: enabled
+        Accessible.role: Accessible.RadioButton
+        Accessible.checkable: true
+        Accessible.onPressAction: if (enabled) selectedByUser()
+        Keys.onPressed: function (event) {
+            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                event.accepted = true;
+                selectedByUser();
+            }
+        }
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+                choice.forceActiveFocus();
+                choice.selectedByUser();
+            }
+        }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -3
+            radius: choice.radius + 3
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.focusRing
+            visible: choice.activeFocus
+        }
     }
 
     function timedWords(startMs, durationMs, text) {
@@ -266,12 +300,42 @@ Rectangle {
         return qsTr("Paso %1 de %2").arg(step).arg(lastStep);
     }
 
-    function flickToTop() {
-        copyScroll.contentY = 0;
+    // Rebuild the short chain on demand. Folders, permissions and summary
+    // actions can appear or disappear while a step is open.
+    function cycleFocus(current, reverse) {
+        const controls = [];
+        for (let next = root.nextItemInFocusChain(true); next && next !== root && next !== controls[0];
+             next = next.nextItemInFocusChain(true)) {
+            let ancestor = next.parent;
+            while (ancestor && ancestor !== root) ancestor = ancestor.parent;
+            if (!ancestor) break;
+            controls.push(next);
+        }
+        if (!controls.length) return;
+        const index = controls.indexOf(current);
+        const target = controls[reverse ? (index <= 0 ? controls.length - 1 : index - 1)
+                                        : (index + 1) % controls.length];
+        target.forceActiveFocus(reverse ? Qt.BacktabFocusReason : Qt.TabFocusReason);
+        reveal(target);
+    }
+
+    function reveal(target) {
+        let ancestor = target.parent;
+        while (ancestor && ancestor !== copyScroll && ancestor !== root) ancestor = ancestor.parent;
+        if (ancestor !== copyScroll) return;
+        copyScroll.cancelFlick();
+        const y = target.mapToItem(copyScroll.contentItem, 0, 0).y;
+        if (y - 4 < copyScroll.contentY)
+            copyScroll.contentY = Math.max(0, y - 4);
+        else if (y + target.height + 4 > copyScroll.contentY + copyScroll.height)
+            copyScroll.contentY = Math.max(0, Math.min(copyScroll.contentHeight - copyScroll.height,
+                                                       y + target.height + 4 - copyScroll.height));
     }
 
     onStepChanged: {
-        flickToTop();
+        copyScroll.cancelFlick();
+        copyScroll.contentY = 0;
+        nextButton.forceActiveFocus(Qt.TabFocusReason);
         if (step === 4) {
             demoAnchor = Date.now();
             demoPositionMs = Theme.motion ? 0 : 1200;
@@ -354,26 +418,15 @@ Rectangle {
             }
         }
 
-        Text {
-            id: skipButton
+        ActionButton {
             objectName: "onboardingSkip"
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             visible: root.step < root.lastStep
+            small: true
             text: qsTr("Saltar")
-            color: skipPointer.containsMouse ? Theme.text : Theme.muted
-            font.family: Theme.font
-            font.pixelSize: 12
-            font.weight: 500
-
-            MouseArea {
-                id: skipPointer
-                anchors.fill: parent
-                anchors.margins: -8
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.store.completeOnboarding()
-            }
+            Accessible.name: qsTr("Saltar configuración inicial")
+            onClicked: root.store.completeOnboarding()
         }
     }
 
@@ -393,6 +446,7 @@ Rectangle {
 
             Flickable {
                 id: copyScroll
+                objectName: "onboardingScroll"
                 anchors.fill: parent
                 contentWidth: width
                 contentHeight: copyColumn.implicitHeight + 8
@@ -402,7 +456,8 @@ Rectangle {
 
                 Column {
                     id: copyColumn
-                    width: copyScroll.width - 10
+                    x: 3
+                    width: copyScroll.width - 13
                     spacing: 12
 
                     // ===== Step 0: Welcome =====
@@ -579,8 +634,9 @@ Rectangle {
                                 Repeater {
                                     model: root.accents
 
-                                    Rectangle {
+                                    TourChoice {
                                         required property var modelData
+                                        objectName: "onboardingAccent-" + modelData.hex
                                         readonly property bool selected: root.accentHex() === modelData.hex
                                         width: 26
                                         height: 26
@@ -588,18 +644,11 @@ Rectangle {
                                         color: modelData.hex
                                         border.width: selected ? 2 : 1
                                         border.color: selected ? Theme.text : Theme.glassBorderStrong
-                                        Accessible.role: Accessible.RadioButton
                                         Accessible.name: qsTr("Color ") + modelData.name
-                                        Accessible.checkable: true
                                         Accessible.checked: selected
-
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                root.save("accentColor", modelData.hex);
-                                                root.applyThemeNow();
-                                            }
+                                        onSelectedByUser: {
+                                            root.save("accentColor", modelData.hex);
+                                            root.applyThemeNow();
                                         }
                                     }
                                 }
@@ -608,9 +657,11 @@ Rectangle {
 
                         SettingRow {
                             width: parent.width
+                            id: followCoverRow
                             title: qsTr("Seguir la carátula")
                             subtitle: qsTr("El acento cambia con cada disco.")
                             ToggleSwitch {
+                                label: followCoverRow.title
                                 checked: root.settings.followAlbumCoverColor !== false
                                 onToggled: function (value) {
                                     root.save("followAlbumCoverColor", value);
@@ -824,9 +875,11 @@ Rectangle {
 
                             SettingRow {
                                 width: parent.width
+                                id: loudnessRow
                                 title: qsTr("Compensación de volumen")
                                 subtitle: qsTr("Mantiene graves y agudos equilibrados a volumen bajo.")
                                 ToggleSwitch {
+                                    label: loudnessRow.title
                                     checked: !(root.settings.equalizer && root.settings.equalizer.loudness === false)
                                     onToggled: function (value) {
                                         const next = JSON.parse(JSON.stringify(root.settings.equalizer || {}));
@@ -838,9 +891,11 @@ Rectangle {
 
                             SettingRow {
                                 width: parent.width
+                                id: gaplessRow
                                 title: qsTr("Reproducción sin pausas")
                                 subtitle: qsTr("Gapless entre pistas del mismo álbum.")
                                 ToggleSwitch {
+                                    label: gaplessRow.title
                                     checked: root.settings.gaplessPlayback === true
                                     onToggled: function (value) { root.save("gaplessPlayback", value); }
                                 }
@@ -881,7 +936,7 @@ Rectangle {
                     Column {
                         width: parent.width
                         visible: root.step === 4
-                        spacing: 12
+                        spacing: root.height < 700 ? 8 : 12
 
                         Text { text: qsTr("LETRAS E INTEGRACIONES"); color: Theme.accent; font.family: Theme.font; font.pixelSize: 11; font.weight: 700; font.letterSpacing: 1.4 }
                         Text {
@@ -895,7 +950,7 @@ Rectangle {
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("Busca letras, guárdalas junto a tu música y alinéalas en tu equipo. Sin subir nada a la nube.")
+                            text: qsTr("Busca letras y sincronízalas en tu equipo.")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 13
@@ -909,9 +964,11 @@ Rectangle {
 
                             SettingRow {
                                 width: parent.width
+                                id: downloadLyricsRow
                                 title: qsTr("Descargar letras")
                                 subtitle: qsTr("Busca las que faltan en LRCLIB.")
                                 ToggleSwitch {
+                                    label: downloadLyricsRow.title
                                     checked: root.settings.downloadLyricsOnline !== false
                                     onToggled: function (value) { root.save("downloadLyricsOnline", value); }
                                 }
@@ -919,9 +976,11 @@ Rectangle {
 
                             SettingRow {
                                 width: parent.width
+                                id: saveLrcRow
                                 title: qsTr("Guardar letras como .lrc")
                                 subtitle: qsTr("Quedan junto al archivo de audio.")
                                 ToggleSwitch {
+                                    label: saveLrcRow.title
                                     checked: root.settings.saveLyricsToLrc === true
                                     onToggled: function (value) { root.save("saveLyricsToLrc", value); }
                                 }
@@ -952,61 +1011,83 @@ Rectangle {
                             }
 
                             Grid {
+                                id: engineGrid
                                 width: parent.width
                                 columns: 2
                                 columnSpacing: 8
                                 rowSpacing: 8
 
+                                // Let the longest description set the rhythm for
+                                // both rows, even at fractional DPI or in translation.
+                                readonly property real tileHeight: {
+                                    let tallest = 72;
+                                    for (let i = 0; i < engineCards.count; ++i) {
+                                        const tile = engineCards.itemAt(i);
+                                        if (tile) tallest = Math.max(tallest, tile.implicitHeight);
+                                    }
+                                    return Math.ceil(tallest);
+                                }
+
                                 Repeater {
+                                    id: engineCards
                                     model: root.engines
 
-                                    Rectangle {
+                                    TourChoice {
+                                        id: engineCard
                                         required property var modelData
+                                        objectName: "onboardingEngine-" + modelData.id
                                         readonly property bool active: root.activePlan === modelData.id
                                         readonly property bool locked: root.planLocked(modelData.id)
-                                        width: Math.floor((parent.width - 8) / 2)
-                                        height: 64
+                                        width: Math.floor((engineGrid.width - engineGrid.columnSpacing) / 2)
+                                        implicitHeight: engineText.implicitHeight + 14
+                                        height: engineGrid.tileHeight
                                         radius: Theme.radiusMd
                                         color: active ? Theme.accentSoft : Theme.glassCard
                                         border.width: 1
                                         border.color: active ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.5)
                                                              : Theme.glassBorder
-                                        opacity: locked || !root.alignSupported ? 0.55 : 1
-                                        Accessible.role: Accessible.RadioButton
+                                        enabled: !locked && root.alignSupported
                                         Accessible.name: qsTr("Motor ") + modelData.name
-                                        Accessible.checkable: true
+                                        Accessible.description: modelData.copy + " " + modelData.specs
                                         Accessible.checked: active
+                                        onSelectedByUser: root.selectEngine(modelData.id)
 
                                         Column {
+                                            id: engineText
                                             anchors.left: parent.left
-                                            anchors.right: stateTag.left
-                                            anchors.leftMargin: 10
-                                            anchors.rightMargin: 6
-                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            anchors.leftMargin: 9
+                                            anchors.rightMargin: 9
+                                            anchors.topMargin: 7
                                             spacing: 1
 
                                             Text {
-                                                text: modelData.name
+                                                width: parent.width - stateTag.width - 5
+                                                text: engineCard.modelData.name
                                                 color: Theme.text
                                                 font.family: Theme.font
                                                 font.pixelSize: 13
                                                 font.weight: 600
+                                                wrapMode: Text.Wrap
                                             }
                                             Text {
+                                                objectName: engineCard.objectName + "-copy"
                                                 width: parent.width
-                                                text: modelData.copy
+                                                text: engineCard.modelData.copy
                                                 color: Theme.textSecondary
                                                 font.family: Theme.font
                                                 font.pixelSize: 11
-                                                elide: Text.ElideRight
+                                                wrapMode: Text.Wrap
                                             }
                                             Text {
+                                                objectName: engineCard.objectName + "-specs"
                                                 width: parent.width
-                                                text: modelData.specs
-                                                color: Theme.muted
+                                                text: engineCard.modelData.specs
+                                                color: Theme.textSecondary
                                                 font.family: Theme.font
                                                 font.pixelSize: 10
-                                                elide: Text.ElideRight
+                                                wrapMode: Text.Wrap
                                             }
                                         }
 
@@ -1016,18 +1097,13 @@ Rectangle {
                                             anchors.rightMargin: 8
                                             anchors.top: parent.top
                                             anchors.topMargin: 8
-                                            text: locked ? qsTr("GPU") : (active ? qsTr("Activo") : qsTr("Usar"))
-                                            color: active ? Theme.accent : Theme.muted
+                                            text: !root.alignSupported ? qsTr("Windows")
+                                                  : engineCard.locked ? qsTr("GPU")
+                                                  : engineCard.active ? qsTr("Activo") : qsTr("Usar")
+                                            color: engineCard.active ? Theme.accent : Theme.textSecondary
                                             font.family: Theme.font
                                             font.pixelSize: 10
                                             font.weight: 600
-                                        }
-
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            enabled: !locked && root.alignSupported
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.selectEngine(modelData.id)
                                         }
                                     }
                                 }
@@ -1316,9 +1392,11 @@ Rectangle {
 
                         SettingRow {
                             width: parent.width
+                            id: updatesRow
                             title: qsTr("Buscar actualizaciones al iniciar")
                             subtitle: qsTr("Ciacco revisa si hay una versión nueva al abrir.")
                             ToggleSwitch {
+                                label: updatesRow.title
                                 checked: root.settings.autoCheckUpdates !== false
                                 onToggled: function (value) { root.save("autoCheckUpdates", value); }
                             }
@@ -2137,6 +2215,7 @@ Rectangle {
             }
 
             ActionButton {
+                id: nextButton
                 objectName: "onboardingNext"
                 text: {
                     if (root.step === 0) return qsTr("Empezar");
