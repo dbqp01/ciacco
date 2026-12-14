@@ -791,17 +791,46 @@ Window {
         }
     }
 
+    // Give each layer the keyboard while it is open. Otherwise letters can
+    // reach a hidden search field, or a hidden EQ slider can keep the arrows.
+    function focusLayer(layer, open) {
+        if (open) {
+            layer.previousFocus = activeFocusItem;
+            layer.originSection = app.section;
+            layer.item?.forceActiveFocus(Qt.ShortcutFocusReason);
+            return;
+        }
+        const previous = layer.previousFocus;
+        layer.previousFocus = null;
+        if (!layer.activeFocus) return;
+        if (app.section === layer.originSection && previous && previous !== win.contentItem
+                && previous.visible && previous.enabled) {
+            previous.forceActiveFocus(Qt.ShortcutFocusReason);
+        } else if (app.nowPlayingOpen) {
+            nowPlayingLoader.item?.forceActiveFocus();
+        } else {
+            viewLoader.item?.forceActiveFocus();
+        }
+    }
+
+    Connections {
+        target: app
+        function onEqOpenChanged() { win.focusLayer(equalizerLoader, app.eqOpen); }
+        function onNowPlayingOpenChanged() { win.focusLayer(nowPlayingLoader, app.nowPlayingOpen); }
+    }
+
     // ----- Equalizer overlay -----
     Rectangle {
         id: eqScrim
-        anchors.left: sidebar.right
+        objectName: "eqShade"
+        anchors.left: app.nowPlayingOpen ? parent.left : sidebar.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: Math.max(0, win.width - sidebar.width - 472)
-        color: "#000000"
-        opacity: app.eqOpen ? 0.38 : 0
+        width: Math.max(0, equalizerLoader.x - x)
+        color: app.nowPlayingOpen ? Theme.bg : "#000000"
+        opacity: app.eqOpen ? (app.nowPlayingOpen ? 0.60 : 0.38) : 0
         visible: opacity > 0.001
-        z: 44
+        z: app.nowPlayingOpen ? 51 : 44
 
         Behavior on opacity {
             NumberAnimation { duration: Theme.durFast }
@@ -810,6 +839,20 @@ Window {
         MouseArea {
             anchors.fill: parent
             onClicked: app.eqOpen = false
+            onWheel: event => event.accepted = true
+        }
+    }
+
+    // The v4 panel is opaque: neither text nor clicks should leak through
+    // to the player behind the gaps between equalizer controls.
+    Rectangle {
+        anchors.fill: equalizerLoader
+        visible: app.nowPlayingOpen && equalizerLoader.visible
+        z: 51
+        color: Theme.bg
+        MouseArea {
+            anchors.fill: parent
+            onWheel: event => event.accepted = true
         }
     }
 
@@ -817,13 +860,56 @@ Window {
 
     Loader {
         id: equalizerLoader
+        objectName: "eqDrawer"
         x: app.eqOpen ? win.width - 472 : win.width
         y: Theme.titlebarHeight
         width: 472
         height: win.height - Theme.titlebarHeight
         visible: x < win.width - 1
-        z: 46
+        z: app.nowPlayingOpen ? 52 : 46
         sourceComponent: equalizerViewComponent
+
+        property Item previousFocus: null
+        property string originSection: ""
+        readonly property bool modalFocus: app.eqOpen && app.nowPlayingOpen && visible && activeFocus
+                                           && status === Loader.Ready && !!item && win.shortcutsReady && !app.similarOpen
+        Shortcut {
+            sequence: "Tab"
+            enabled: equalizerLoader.modalFocus
+            onActivated: equalizerLoader.cycleFocus(false)
+        }
+        Shortcut {
+            sequence: "Shift+Tab"
+            enabled: equalizerLoader.modalFocus
+            onActivated: equalizerLoader.cycleFocus(true)
+        }
+
+        // Match EqualizerModal: stay within the open sheet, including
+        // dynamically added bands, without changing the EQ itself.
+        function cycleFocus(reverse) {
+            const controls = [];
+            for (let next = item.nextItemInFocusChain(true); next && next !== item && next !== controls[0];
+                 next = next.nextItemInFocusChain(true)) {
+                let parent = next.parent;
+                while (parent && parent !== item) parent = parent.parent;
+                if (!parent) break;
+                controls.push(next);
+            }
+            if (!controls.length) return;
+            const current = controls.indexOf(win.activeFocusItem);
+            const index = reverse ? (current <= 0 ? controls.length - 1 : current - 1)
+                                  : (current + 1) % controls.length;
+            const target = controls[index];
+            target.forceActiveFocus(reverse ? Qt.BacktabFocusReason : Qt.TabFocusReason);
+            for (let view = target.parent; view && view !== item; view = view.parent) {
+                if (!(view instanceof Flickable) || view.contentHeight <= view.height) continue;
+                const top = target.mapToItem(view.contentItem, 0, 0).y;
+                if (top < view.contentY) view.contentY = top;
+                else if (top + target.height > view.contentY + view.height)
+                    view.contentY = top + target.height - view.height;
+                break;
+            }
+        }
 
         Behavior on x {
             NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
@@ -835,6 +921,9 @@ Window {
 
     Loader {
         id: nowPlayingLoader
+        objectName: "nowLayer"
+        property Item previousFocus: null
+        property string originSection: ""
         anchors.fill: parent
         z: 50
         opacity: app.nowPlayingOpen ? 1 : 0
@@ -1090,54 +1179,113 @@ Window {
     }
 
     // ----- Shortcuts -----
+    // Let the focused editor, native chooser or popup handle its own keys.
+    // In particular, Escape in a menu must not also leave the underlying view.
+    readonly property bool editorFocused: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
+                                           || activeFocusItem instanceof ComboBox || activeFocusItem instanceof SpinBox
+    readonly property bool popupFocused: {
+        for (let item = activeFocusItem; item; item = item.parent)
+            if (item === win.Overlay.overlay) return true;
+        return false;
+    }
+    readonly property bool shortcutsReady: !app.onboardingOpen && !app.studioOpen && !app.typing
+                                          && !musicFolderDialog.visible && !popupFocused
+                                          && !(editorFocused && activeFocusItem.inputMethodComposing)
+    readonly property bool playbackKeys: shortcutsReady && !editorFocused && !sidebar.searchFocused
+                                        && !app.queueOpen && !app.similarOpen && !app.eqOpen
+                                        && activeFocusItem?.Accessible.role !== Accessible.Slider
+    readonly property bool controlFocused: activeFocusItem instanceof Button
+                                           || [Accessible.Button, Accessible.CheckBox, Accessible.PageTab,
+                                               Accessible.Slider, Accessible.MenuItem].includes(activeFocusItem?.Accessible.role)
+
+    function leavePlayer() {
+        app.nowPlayingOpen = false;
+        if (app.section === "settings") app.toggleSettings();
+    }
+
     Shortcut {
         sequence: "Space"
-        enabled: !app.typing && !sidebar.searchFocused && !app.onboardingOpen
+        autoRepeat: false
+        enabled: win.playbackKeys && !win.controlFocused
         onActivated: app.togglePlay()
     }
-
     Shortcut {
         sequence: "Escape"
-        enabled: !app.onboardingOpen
+        autoRepeat: false
+        enabled: win.shortcutsReady && (!win.editorFocused || sidebar.searchFocused || equalizerLoader.modalFocus)
         onActivated: {
-            if (app.searchOpen && !app.studioOpen && !app.eqOpen && !app.queueOpen
-                    && !app.nowPlayingOpen && !app.similarOpen) {
-                win.closeSearchAndRestoreFocus();
-            } else {
-                app.closeOverlays();
-            }
+            if (app.similarOpen) app.similarOpen = false;
+            else if (app.eqOpen || app.queueOpen) app.closeOverlays();
+            else if (app.nowPlayingOpen) win.leavePlayer();
+            else if (app.searchOpen) win.closeSearchAndRestoreFocus();
+            else if (app.section === "settings") app.toggleSettings();
         }
     }
-
     Shortcut {
         sequences: ["Ctrl+K", "Ctrl+F"]
         autoRepeat: false
-        enabled: win.searchAvailable && !app.typing && (sidebar.searchFocused
-                 || !(win.activeFocusItem instanceof TextInput || win.activeFocusItem instanceof TextEdit))
+        enabled: win.searchAvailable && win.shortcutsReady && (sidebar.searchFocused || !win.editorFocused)
         onActivated: win.focusSearch()
     }
-
+    Shortcut {
+        sequences: ["E", "Shift+E"]
+        autoRepeat: false
+        enabled: win.playbackKeys || (win.shortcutsReady && app.eqOpen && !app.similarOpen
+                                      && !win.editorFocused && !win.controlFocused)
+        onActivated: app.eqOpen = !app.eqOpen
+    }
+    Shortcut {
+        sequences: ["M", "Shift+M"]
+        autoRepeat: false
+        enabled: win.playbackKeys
+        onActivated: app.toggleMute()
+    }
+    Shortcut {
+        sequences: ["F", "Shift+F"]
+        autoRepeat: false
+        enabled: win.playbackKeys
+        onActivated: {
+            if (app.nowPlayingOpen) win.leavePlayer();
+            else app.openNowPlaying();
+        }
+    }
+    Shortcut {
+        sequences: ["L", "Shift+L"]
+        autoRepeat: false
+        enabled: win.playbackKeys
+        onActivated: {
+            if (!app.nowPlayingOpen) app.openNowPlaying();
+            if (app.nowPlayingOpen && nowPlayingLoader.item) nowPlayingLoader.item.tab = 0;
+        }
+    }
+    Shortcut {
+        sequence: "Shift+Right"
+        enabled: win.playbackKeys && !!app.currentTrack && app.durationMs > 0
+        onActivated: app.seekTo(Math.min(app.durationMs, app.positionMs + 10000))
+    }
+    Shortcut {
+        sequence: "Shift+Left"
+        enabled: win.playbackKeys && !!app.currentTrack
+        onActivated: app.seekTo(Math.max(0, app.positionMs - 10000))
+    }
     Shortcut {
         sequence: "Ctrl+Right"
-        enabled: !app.typing && !sidebar.searchFocused
+        enabled: win.playbackKeys
         onActivated: app.next()
     }
-
     Shortcut {
         sequence: "Ctrl+Left"
-        enabled: !app.typing && !sidebar.searchFocused
+        enabled: win.playbackKeys
         onActivated: app.previous()
     }
-
     Shortcut {
         sequence: "Ctrl+Up"
-        enabled: !app.typing && !sidebar.searchFocused
+        enabled: win.playbackKeys
         onActivated: app.setVolume(Math.min(1, app.player.volume + 0.05))
     }
-
     Shortcut {
         sequence: "Ctrl+Down"
-        enabled: !app.typing && !sidebar.searchFocused
+        enabled: win.playbackKeys
         onActivated: app.setVolume(Math.max(0, app.player.volume - 0.05))
     }
 }

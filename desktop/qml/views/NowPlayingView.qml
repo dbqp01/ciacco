@@ -565,10 +565,8 @@ Item {
                             iconSize: 17
                             tooltip: qsTr("Ecualizador")
                             active: root.store.settings.eqEnabled === true
-                            // The window's EQ sheet lives below this full-screen view.
                             onClicked: {
                                 root.store.queueOpen = false;
-                                root.store.nowPlayingOpen = false;
                                 root.store.eqOpen = true;
                             }
                         }

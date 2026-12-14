@@ -506,7 +506,7 @@ Item {
             text: qsTr("Ajustes")
             glyph: "settings"
             showDot: !!root.store.syncInfo.running
-            onClicked: root.store.openSettings(0)
+            onClicked: root.store.toggleSettings()
         }
     }
 }

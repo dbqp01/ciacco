@@ -7,6 +7,12 @@ Item {
     // ----- Navigation -----
     property string section: "home"
     property string previousSection: "home"
+    // Search has its own return point; opening it in Settings must not erase
+    // the collection (including the selected tab, album, artist or list).
+    property string lastCollectionSection: "home"
+    onSectionChanged: {
+        if (section !== "settings" && section !== "search") lastCollectionSection = section;
+    }
     property string libraryTab: "songs"
     property string selectedFolderPath: ""
     property string libraryLayout: "list"
@@ -639,6 +645,11 @@ Item {
         section = "settings";
         searchOpen = false;
         nowPlayingOpen = false;
+    }
+
+    function toggleSettings() {
+        if (section === "settings") go(lastCollectionSection);
+        else openSettings();
     }
 
     function closeOverlays() {
