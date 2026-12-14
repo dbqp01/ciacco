@@ -844,6 +844,13 @@ Item {
         return core.patchSettings({ ambientVolume: Math.max(0, Math.min(1, value)) });
     }
 
+    function setCrossfade(seconds) {
+        if (!Number.isFinite(seconds)) return false;
+        // Settings expose seconds; the narrow patch accepts milliseconds.
+        const whole = Math.max(0, Math.min(10, Math.round(seconds)));
+        return core.patchSettings({ crossfadeMs: whole * 1000 });
+    }
+
     function toggleShuffle() {
         core.command({ kind: "set_shuffle", enabled: !shuffle });
     }

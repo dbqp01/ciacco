@@ -12,6 +12,8 @@ Item {
     property bool compact: false
 
     signal moved(real value)
+    signal dragStarted()
+    signal dragFinished(bool released)
 
     implicitHeight: compact ? 24 : 34
     height: implicitHeight
@@ -122,8 +124,11 @@ Item {
 
             onPressed: function (mouse) {
                 root.forceActiveFocus();
+                root.dragStarted();
                 root.commit(valueAt(mouse.x));
             }
+            onReleased: root.dragFinished(true)
+            onCanceled: root.dragFinished(false)
             onPositionChanged: function (mouse) {
                 if (pressed) {
                     root.commit(valueAt(mouse.x));

@@ -31,24 +31,42 @@ Item {
     property string syncQr: ""
     property string syncWanQr: ""
     property bool devicesLoaded: false
-    property real crossfadeDraft: -1
-    property real ambientDraft: -1
     property string registryDraft: ""
     property string pluginUrlDraft: ""
     property bool marketplaceAutoLoaded: false
 
-    Timer {
-        id: settingsDebounce
-        interval: 350
-        onTriggered: {
-            if (root.crossfadeDraft >= 0) {
-                root.save("crossfadeSeconds", Math.round(root.crossfadeDraft));
-                root.crossfadeDraft = -1;
-            }
-            if (root.ambientDraft >= 0) {
-                root.setAmbientVolume(root.ambientDraft);
-                root.ambientDraft = -1;
-            }
+    // Match v4's onValueCommit: a held pointer changes the preview only.
+    // Never replay an old drag after another control changed this setting.
+    component AudioSettingSlider: ValueSlider {
+        required property real storedValue
+        signal committed(real amount)
+        property bool editing: false
+        property bool canceled: false
+        property real draft: 0
+        property real initial: 0
+        value: editing && !canceled ? draft : storedValue
+        Accessible.description: valueText
+
+        function different(a, b) { return Math.abs(a - b) > 0.000001; }
+
+        onStoredValueChanged: if (editing && different(initial, storedValue)) canceled = true
+        onVisibleChanged: if (editing && !visible) canceled = true
+        onActiveFocusChanged: if (editing && !activeFocus) canceled = true
+        onDragStarted: {
+            initial = storedValue;
+            draft = storedValue;
+            canceled = false;
+            editing = true;
+        }
+        onMoved: function (amount) {
+            if (editing) draft = amount;
+            else if (different(amount, storedValue)) committed(amount);
+        }
+        onDragFinished: function (released) {
+            const save = editing && released && !canceled && visible && enabled
+                         && !different(initial, storedValue) && different(draft, storedValue);
+            editing = false;
+            if (save) committed(draft);
         }
     }
 
@@ -678,18 +696,16 @@ Item {
                             width: 190
                             height: 34
 
-                            ValueSlider {
+                            AudioSettingSlider {
+                                objectName: "settingsCrossfade"
                                 anchors.fill: parent
+                                Accessible.name: qsTr("Duración del fundido")
                                 minimum: 0
                                 maximum: 10
-                                value: root.crossfadeDraft >= 0 ? root.crossfadeDraft
-                                                                : (root.settings.crossfadeSeconds || 0)
-                                valueText: Math.round(root.crossfadeDraft >= 0 ? root.crossfadeDraft
-                                                                               : (root.settings.crossfadeSeconds || 0)) + qsTr(" s")
-                                onMoved: function (value) {
-                                    root.crossfadeDraft = value;
-                                    settingsDebounce.restart();
-                                }
+                                stepSize: 1
+                                storedValue: root.settings.crossfadeSeconds || 0
+                                valueText: value === 0 ? qsTr("Desactivado") : Math.round(value) + qsTr(" s")
+                                onCommitted: amount => root.store.setCrossfade(amount)
                             }
                         }
                     }
@@ -724,20 +740,16 @@ Item {
                             width: 190
                             height: 34
 
-                            ValueSlider {
+                            AudioSettingSlider {
+                                objectName: "settingsAmbientVolume"
                                 anchors.fill: parent
+                                Accessible.name: qsTr("Volumen del modo ambiente")
                                 minimum: 0.01
-                                maximum: 0.25
-                                value: root.ambientDraft >= 0 ? root.ambientDraft
-                                                              : (root.settings.ambientVolume !== undefined
-                                                                 ? root.settings.ambientVolume : 0.05)
-                                valueText: Math.round((root.ambientDraft >= 0 ? root.ambientDraft
-                                                                              : (root.settings.ambientVolume !== undefined
-                                                                                 ? root.settings.ambientVolume : 0.05)) * 100) + " %"
-                                onMoved: function (value) {
-                                    root.ambientDraft = value;
-                                    settingsDebounce.restart();
-                                }
+                                maximum: 0.30
+                                stepSize: 0.01
+                                storedValue: root.settings.ambientVolume ?? 0.05
+                                valueText: Math.round(value * 100) + " %"
+                                onCommitted: amount => root.store.setAmbientVolume(amount)
                             }
                         }
                     }
