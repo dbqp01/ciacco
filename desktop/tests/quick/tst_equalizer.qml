@@ -6,6 +6,8 @@ import Ciacco.Desktop
 FolderCase {
     id: testCase
     name: "Equalizer"
+    win.minimumWidth: 360
+    win.minimumHeight: 360
     property var fixtureEq
     readonly property var live: win.store.settings.equalizer
 
@@ -43,6 +45,8 @@ FolderCase {
     }
 
     function cleanup() {
+        win.width = 960
+        win.height = 620
         const preset = itemNamed("eqPreset")
         if (preset && preset.popup.visible) preset.popup.close()
         win.store.eqOpen = false
@@ -217,6 +221,7 @@ FolderCase {
     }
 
     function test_deferred_multiband() {
+        showAdvanced()
         const panel = itemNamed("eqDrawer").item
         panel.updateMultibandBand("mid", "thresholdDb", -24)
         panel.updateMultiband("enabled", true)
@@ -230,7 +235,43 @@ FolderCase {
         verify(!live.enabled)
     }
 
+    function showAdvanced() {
+        const more = reveal("eqAdvance")
+        more.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        tryCompare(itemNamed("eqDrawer").item, "advancedOpen", true)
+        waitForPolish(win)
+        tryVerify(() => itemNamed("eqParamFrequency-0") !== null)
+    }
+
+    function test_band_orientation() {
+        const panel = itemNamed("eqDrawer").item
+        const band = reveal("eqBand-0")
+        const thumb = findChild(band, "eqBandThumb")
+        const rail = findChild(band, "eqBandRail")
+        verify(!!rail && !!thumb)
+        compare(rail.height, 126)
+        compare(thumb.width, 13)
+        const center = () => thumb.y + thumb.height / 2
+        compare(center(), rail.height / 2)
+        mousePress(rail, rail.width / 2, 1)
+        compare(band.gainDb, 12)
+        compare(center(), 0)
+        mouseMove(rail, rail.width / 2, rail.height - 1)
+        compare(band.gainDb, -12)
+        compare(center(), rail.height)
+        mouseRelease(rail, rail.width / 2, rail.height - 1)
+        mouseClick(rail, rail.width / 2, 39)
+        compare(band.gainDb, 4.5)
+        fuzzyCompare(center(), 39.375, 0.001)
+        tryVerify(() => panel.draftEq === null)
+        compare(live.bands[0], 4.5)
+        verify(live.enabled)
+        verify(itemNamed("eqPower").isOn)
+    }
+
     function test_advanced_focus() {
+        showAdvanced()
         const next = clone(live)
         next.parametricBands[0].frequency = 850.375
         next.parametricBands[0].gainDb = 2.125
@@ -266,6 +307,7 @@ FolderCase {
     }
 
     function test_advanced_input(data) {
+        showAdvanced()
         const editor = reveal(data.field)
         editor.forceActiveFocus(Qt.TabFocusReason)
         editor.selectAll()
@@ -291,6 +333,156 @@ FolderCase {
         tryVerify(() => itemNamed("eqDrawer").item.draftEq === null)
         compare(changes.count, data.tag === "enter" || data.tag === "tab" ? 1 : 0)
         compare(eqState, JSON.stringify(expected))
+    }
+
+    function test_modal_bounds_data() {
+        return [
+            {tag: "normal", w: 1400, h: 926, mode: "dark"},
+            {tag: "light", w: 1280, h: 800, mode: "light"},
+            {tag: "compact", w: 960, h: 620, mode: "dark"},
+            {tag: "compact-light", w: 960, h: 620, mode: "light"},
+            {tag: "sheet", w: 720, h: 500, mode: "dark"},
+            {tag: "narrow", w: 432, h: 480, mode: "light"}
+        ]
+    }
+
+    function test_modal_bounds(data) {
+        // Widths below the desktop limit exercise only the narrow EQ fallback.
+        win.width = data.w
+        win.height = data.h
+        verify(win.store.setSetting("theme", data.mode))
+        verify(win.store.setSetting("accentColor", data.mode === "light" ? "#2563eb" : "#ededed"))
+        const next = clone(live)
+        next.enabled = true
+        next.preset = "Rock"
+        next.bands = test_presets_data()[2].bands
+        next.bassGainDb = 3
+        next.bassFrequencyHz = 110
+        next.balance = -0.2
+        verify(win.store.saveEqualizer(next))
+        core.refreshAll()
+        tryCompare(win, "width", data.w)
+        tryCompare(win, "height", data.h)
+        tryCompare(Theme, "light", data.mode === "light")
+        waitForPolish(win)
+        const panel = itemNamed("eqDrawer")
+        const scroll = itemNamed("eqScroll")
+        const shade = itemNamed("eqShade")
+        const small = data.w <= 768
+        compare(panel.width, small ? data.w : 640)
+        compare(panel.x, (data.w - panel.width) / 2)
+        compare(panel.height, small ? Math.floor(data.h * 0.86) : Math.min(541, data.h - 126))
+        compare(panel.y + panel.height, data.h - (small ? 0 : 102))
+        compare(shade.width, data.w)
+        compare(shade.height, data.h)
+        verify(panel.activeFocus)
+        const px = name => itemNamed(name).mapToItem(panel, 0, 0)
+        if (!small) {
+            compare(px("eqHeader").y, 19)
+            compare(px("eqAuto").y, 63)
+            compare(px("eqPreset").y, 120)
+            compare(px("eqBands").y, 166)
+            compare(itemNamed("eqBands").height, 193)
+            compare(itemNamed("eqBand-0").width, 51.5)
+            compare(px("eqBassGain").x, 163)
+            compare(itemNamed("eqBassGain").width, 221)
+        }
+        for (const name of ["eqHeader", "eqAuto", "eqPreset", "eqResetBands", "eqAdvance"]) {
+            const pos = px(name)
+            verify(pos.x >= 0 && pos.x + itemNamed(name).width <= panel.width, name)
+        }
+        verify(px("eqPreset").x + itemNamed("eqPreset").width < px("eqResetBands").x)
+        verify(px("eqLoudness").x + itemNamed("eqLoudness").width < px("eqAdvance").x)
+        if (!small) capture("eq-" + data.tag)
+        const before = eqState
+        if (small) {
+            itemNamed("eqBand-0").forceActiveFocus(Qt.TabFocusReason)
+            for (let i = 1; i < 10; ++i) {
+                keyClick(Qt.Key_Tab)
+                compare(win.activeFocusItem, itemNamed("eqBand-" + i))
+            }
+            const rail = itemNamed("eqBands")
+            const last = win.activeFocusItem
+            const end = last.mapToItem(rail, last.width, last.height)
+            verify(end.x <= rail.width + 1 && end.y <= rail.height + 1)
+        }
+        keyClick(Qt.Key_Escape)
+        tryCompare(win.store, "eqOpen", false)
+        compare(eqState, before)
+    }
+
+    function test_switches() {
+        const autoPower = itemNamed("eqAutoPower")
+        const power = itemNamed("eqPower")
+        mouseClick(power)
+        verify(power.isOn && live.enabled)
+        mouseClick(autoPower)
+        verify(!autoPower.isOn && !live.autoEqEnabled && power.isOn)
+        mouseClick(reveal("eqLoudness"))
+        verify(!live.loudness)
+        mouseClick(reveal("eqAutoRemove"))
+        verify(!autoPower.enabled && !live.autoEqEnabled && !live.autoEq)
+        verify(live.enabled)
+        mouseClick(reveal("eqPower"))
+        verify(!live.enabled)
+        mouseClick(itemNamed("eqClose"))
+        tryCompare(win.store, "eqOpen", false)
+    }
+
+    function test_advanced_keyboard() {
+        const before = eqState
+        verify(itemNamed("eqMultiband") === null)
+        showAdvanced()
+        const panel = itemNamed("eqDrawer")
+        const scroll = itemNamed("eqScroll")
+        const advance = itemNamed("eqAdvance")
+        verify(!itemNamed("eqTrackSave").enabled)
+        const compressor = itemNamed("eqMultiband")
+        tryVerify(() => {
+            const y = compressor.mapToItem(scroll, 0, 0).y
+            return y >= 0 && y + compressor.height <= scroll.height
+        })
+        capture("eq-advanced")
+        keyClick(Qt.Key_Tab)
+        compare(win.activeFocusItem, itemNamed("eqMultiband"))
+        keyClick(Qt.Key_Tab)
+        compare(win.activeFocusItem, itemNamed("eqLowFrequency"))
+        advance.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        tryCompare(panel.item, "advancedOpen", false)
+        verify(itemNamed("eqMultiband") === null)
+        verify(advance.activeFocus)
+        compare(eqState, before)
+    }
+
+    function test_collection_and_escape() {
+        win.store.eqOpen = false
+        const route = itemNamed("rail-artists")
+        route.forceActiveFocus(Qt.TabFocusReason)
+        const section = win.store.section
+        keyClick(Qt.Key_E)
+        const modal = itemNamed("eqDrawer")
+        tryCompare(modal, "activeFocus", true)
+        keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+        compare(win.activeFocusItem, itemNamed("eqAdvance"))
+        keyClick(Qt.Key_Tab)
+        compare(win.activeFocusItem, itemNamed("eqPower"))
+        mouseClick(route)
+        tryCompare(win.store, "eqOpen", false)
+        compare(win.store.section, section)
+        tryCompare(win, "activeFocusItem", route)
+        keyClick(Qt.Key_E)
+        const search = itemNamed("eqAutoSearch")
+        mouseClick(search)
+        const editor = itemNamed("eqAutoQuery")
+        tryCompare(win, "activeFocusItem", editor)
+        keyClick("m")
+        keyClick("e")
+        compare(editor.text, "me")
+        verify(!win.store.autoEqSearching)
+        keyClick(Qt.Key_Escape)
+        tryCompare(win.store, "eqOpen", false)
+        tryCompare(win, "activeFocusItem", route)
     }
 
     function test_reset_and_custom() {

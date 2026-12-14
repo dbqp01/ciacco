@@ -825,59 +825,62 @@ Window {
         function onNowPlayingOpenChanged() { win.focusLayer(nowPlayingLoader, app.nowPlayingOpen); }
     }
 
-    // ----- Equalizer overlay -----
+    // EqualizerModal in 4.6.2 covers the collection and the player, with
+    // the panel centered above the 88 px transport. Outside clicks dismiss.
     Rectangle {
         id: eqScrim
         objectName: "eqShade"
-        anchors.left: app.nowPlayingOpen ? parent.left : sidebar.right
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        width: Math.max(0, equalizerLoader.x - x)
-        color: app.nowPlayingOpen ? Theme.bg : "#000000"
-        opacity: app.eqOpen ? (app.nowPlayingOpen ? 0.60 : 0.38) : 0
-        visible: opacity > 0.001
+        anchors.fill: parent
+        color: Theme.bg
+        opacity: app.eqOpen ? 0.60 : 0
+        visible: app.eqOpen
         z: app.nowPlayingOpen ? 51 : 44
 
         Behavior on opacity {
-            NumberAnimation { duration: Theme.durFast }
+            enabled: app.eqOpen && Theme.motion
+            NumberAnimation { duration: 170; easing.type: Easing.OutQuart }
         }
-
         MouseArea {
             anchors.fill: parent
-            onClicked: app.eqOpen = false
+            acceptedButtons: Qt.AllButtons
+            onClicked: mouse => { if (mouse.button === Qt.LeftButton) app.eqOpen = false; }
             onWheel: event => event.accepted = true
         }
     }
 
-    // The v4 panel is opaque: neither text nor clicks should leak through
-    // to the player behind the gaps between equalizer controls.
-    Rectangle {
-        anchors.fill: equalizerLoader
-        visible: app.nowPlayingOpen && equalizerLoader.visible
-        z: 51
-        color: Theme.bg
-        MouseArea {
-            anchors.fill: parent
-            onWheel: event => event.accepted = true
-        }
+    Component {
+        id: equalizerViewComponent
+        EqualizerView { store: app; sheet: equalizerLoader.sheet }
     }
-
-    Component { id: equalizerViewComponent; EqualizerView { store: app; backdropSource: stageBackdrop } }
 
     Loader {
         id: equalizerLoader
         objectName: "eqDrawer"
-        x: app.eqOpen ? win.width - 472 : win.width
-        y: Theme.titlebarHeight
-        width: 472
-        height: win.height - Theme.titlebarHeight
-        visible: x < win.width - 1
+        readonly property bool sheet: win.width <= 768
+        readonly property int bottomGap: sheet ? 0 : Theme.footerHeight + 14
+        readonly property real limit: sheet ? win.height * 0.86 : win.height - bottomGap - 24
+        width: sheet ? win.width : Math.min(640, win.width * 0.94)
+        height: Math.min(item?.implicitHeight || 0, Math.max(0, Math.floor(limit)))
+        x: Math.round((win.width - width) / 2)
+        y: win.height - height - bottomGap
+        visible: app.eqOpen
         z: app.nowPlayingOpen ? 52 : 46
         sourceComponent: equalizerViewComponent
+        opacity: visible ? 1 : 0
+        scale: visible ? 1 : 0.97
+
+        Behavior on opacity {
+            enabled: app.eqOpen && Theme.motion
+            NumberAnimation { duration: 170; easing.type: Easing.OutQuart }
+        }
+        Behavior on scale {
+            enabled: app.eqOpen && Theme.motion
+            NumberAnimation { duration: 170; easing.type: Easing.OutQuart }
+        }
 
         property Item previousFocus: null
         property string originSection: ""
-        readonly property bool modalFocus: app.eqOpen && app.nowPlayingOpen && visible && activeFocus
+        readonly property bool modalFocus: app.eqOpen && visible && activeFocus
                                            && status === Loader.Ready && !!item && win.shortcutsReady && !app.similarOpen
         Shortcut {
             sequence: "Tab"
@@ -908,17 +911,18 @@ Window {
             const target = controls[index];
             target.forceActiveFocus(reverse ? Qt.BacktabFocusReason : Qt.TabFocusReason);
             for (let view = target.parent; view && view !== item; view = view.parent) {
-                if (!(view instanceof Flickable) || view.contentHeight <= view.height) continue;
-                const top = target.mapToItem(view.contentItem, 0, 0).y;
-                if (top < view.contentY) view.contentY = top;
-                else if (top + target.height > view.contentY + view.height)
-                    view.contentY = top + target.height - view.height;
-                break;
+                if (!(view instanceof Flickable)) continue;
+                const pos = target.mapToItem(view.contentItem, 0, 0);
+                if (view.contentWidth > view.width) {
+                    if (pos.x < view.contentX) view.contentX = pos.x;
+                    else if (pos.x + target.width > view.contentX + view.width)
+                        view.contentX = pos.x + target.width - view.width;
+                }
+                if (view.contentHeight <= view.height) continue;
+                if (pos.y < view.contentY) view.contentY = pos.y;
+                else if (pos.y + target.height > view.contentY + view.height)
+                    view.contentY = pos.y + target.height - view.height;
             }
-        }
-
-        Behavior on x {
-            NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
         }
     }
 

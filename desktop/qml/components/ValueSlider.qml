@@ -9,14 +9,16 @@ Item {
     property real maximum: 1
     property string label: ""
     property string valueText: ""
+    property bool compact: false
 
     signal moved(real value)
 
-    implicitHeight: 34
-    height: 34
+    implicitHeight: compact ? 24 : 34
+    height: implicitHeight
     activeFocusOnTab: true
     Accessible.role: Accessible.Slider
     Accessible.name: label
+    Accessible.description: compact ? valueText : ""
     Accessible.onIncreaseAction: root.commit(Math.min(maximum, value + step))
     Accessible.onDecreaseAction: root.commit(Math.max(minimum, value - step))
 
@@ -35,6 +37,7 @@ Item {
 
     Text {
         id: labelText
+        visible: !root.compact
         anchors.left: parent.left
         anchors.top: parent.top
         text: root.label
@@ -46,6 +49,7 @@ Item {
     Text {
         anchors.right: parent.right
         anchors.top: parent.top
+        visible: !root.compact
         text: root.valueText
         color: Theme.muted
         font.family: Theme.mono
@@ -57,36 +61,41 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: 16
+        height: root.compact ? root.height : 16
 
         Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            height: 3
-            radius: 1
-            color: Theme.active
+            height: root.compact ? 4 : 3
+            radius: root.compact ? 2 : 1
+            color: root.compact ? Theme.borderStrong : Theme.active
         }
 
         Rectangle {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width * root.normalized
-            height: 3
-            radius: 1
+            height: root.compact ? 4 : 3
+            radius: root.compact ? 2 : 1
             color: Theme.accent
         }
 
         Rectangle {
-            width: 10
-            height: 10
-            radius: 2
-            color: Theme.accent
-            border.width: 1
+            width: root.compact ? (area.height >= 44 ? 18 : 13) : 10
+            height: width
+            radius: root.compact ? width / 2 : 2
+            color: root.compact ? Theme.text : Theme.accent
+            border.width: root.compact ? 0 : 1
             border.color: Theme.borderStrong
-            x: Math.max(0, Math.min(area.width - width, area.width * root.normalized - width / 2))
+            x: root.compact ? area.width * root.normalized - width / 2
+                            : Math.max(0, Math.min(area.width - width, area.width * root.normalized - width / 2))
             anchors.verticalCenter: parent.verticalCenter
-            visible: pointer.containsMouse || pointer.pressed || root.activeFocus
+            visible: root.compact || pointer.containsMouse || pointer.pressed || root.activeFocus
+            scale: root.compact && (pointer.containsMouse || root.activeFocus) ? 1.2 : 1
+            Behavior on scale {
+                NumberAnimation { duration: Theme.motion ? 120 : 0; easing.type: Easing.OutQuart }
+            }
         }
 
         Rectangle {

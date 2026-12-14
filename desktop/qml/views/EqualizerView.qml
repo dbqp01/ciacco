@@ -6,20 +6,121 @@ Item {
     id: root
 
     required property var store
-    property Item backdropSource: null
+    property bool sheet: false
+    property bool searchOpen: false
+    property bool advancedOpen: false
 
-    width: 472
+    readonly property color muted: Theme.dark ? "#949494" : Theme.muted
 
-    GlassSurface {
+    implicitWidth: 640
+    implicitHeight: Math.ceil(controls.implicitHeight + (sheet ? 35 : 39))
+    Accessible.role: Accessible.Dialog
+    Accessible.name: qsTr("Ecualizador")
+
+    Rectangle {
         anchors.fill: parent
-        backdropSource: root.backdropSource
-        backdropX: parent ? parent.x : root.x
-        backdropY: parent ? parent.y : root.y
-        tint: Theme.glassDrawer
-        borderColor: Theme.glassBorderStrong
-        leftBorder: true
-        leftHighlight: true
-        topHighlight: true
+        radius: root.sheet ? 16 : 12
+        bottomLeftRadius: root.sheet ? 0 : radius
+        bottomRightRadius: root.sheet ? 0 : radius
+        color: Theme.bg
+        border.color: Theme.border
+
+        // Empty space belongs to the dialog, not to the dismissing backdrop.
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onWheel: event => event.accepted = true
+        }
+    }
+
+    function formatDb(value) {
+        return (value > 0 ? "+" : "") + value.toFixed(value % 1 ? 1 : 0) + " dB";
+    }
+
+    component EqSwitch: AbstractButton {
+        id: control
+        required property bool isOn
+        implicitWidth: caption.implicitWidth + 8 + track.width
+        implicitHeight: root.sheet ? 44 : 28
+        padding: 0
+        Accessible.role: Accessible.CheckBox
+        Accessible.checkable: true
+        Accessible.checked: isOn
+        Accessible.onToggleAction: if (enabled) clicked()
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+
+        contentItem: Row {
+            spacing: 8
+            Text {
+                id: caption
+                anchors.verticalCenter: parent.verticalCenter
+                text: control.text
+                color: Theme.textSecondary
+                font.family: "Segoe UI"; font.pixelSize: 12; font.weight: Font.DemiBold
+            }
+            Rectangle {
+                id: track
+                anchors.verticalCenter: parent.verticalCenter
+                width: root.sheet ? 44 : 36
+                height: root.sheet ? 26 : 20
+                radius: height / 2
+                color: control.isOn ? Theme.accent : Theme.searchBg
+                border.color: control.isOn ? Theme.accent : Theme.borderStrong
+                opacity: control.enabled ? 1 : 0.4
+                Behavior on color {
+                    ColorAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutQuart }
+                }
+                Rectangle {
+                    width: parent.height - 6; height: width; radius: width / 2
+                    y: 3
+                    x: control.isOn ? parent.width - width - 3 : 3
+                    color: control.isOn ? Theme.accentText : Theme.textSecondary
+                    Behavior on x {
+                        NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutQuart }
+                    }
+                }
+            }
+        }
+        background: Rectangle {
+            radius: 4; color: "transparent"
+            border.color: control.visualFocus ? Theme.focusRing : "transparent"
+        }
+    }
+
+    component ToneRow: Item {
+        id: tone
+        required property string title
+        required property string detail
+        default property alias widgets: body.data
+        width: parent.width
+        height: root.sheet ? note.y + note.height + 4 + 44 : Math.max(note.y + note.height, 24)
+
+        Text {
+            id: label
+            text: tone.title
+            font.family: "Segoe UI"; font.pixelSize: 12; font.weight: Font.DemiBold
+            color: Theme.textSecondary
+        }
+        Text {
+            id: note
+            x: root.sheet ? label.width + 8 : 0
+            y: root.sheet ? 1 : 19
+            width: root.sheet ? parent.width - x : 130
+            height: lineCount * 16
+            horizontalAlignment: root.sheet ? Text.AlignRight : Text.AlignLeft
+            wrapMode: Text.WordWrap
+            text: tone.detail
+            font.family: "Segoe UI"; font.pixelSize: 11
+            color: root.muted
+        }
+        Item {
+            id: body
+            x: root.sheet ? 0 : 142
+            y: root.sheet ? note.y + note.height + 4 : Math.round((tone.height - height) / 2)
+            width: parent.width - x
+            height: root.sheet ? 44 : 24
+        }
     }
 
     readonly property var frequencies: ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
@@ -284,152 +385,293 @@ Item {
     onVisibleChanged: {
         if (!visible) {
             flushEq();
-        }
-    }
-
-    Item {
-        id: header
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        height: 64
-
-        Text {
-            x: 19
-            y: 15
-            text: qsTr("Ecualizador")
-            color: Theme.text
-            font.family: Theme.display
-            font.pixelSize: 24
-            font.weight: 600
-        }
-
-        Row {
-            anchors.right: parent.right
-            anchors.rightMargin: 10
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
-
-            ToggleSwitch {
-                checked: root.currentEq.enabled === true
-                label: qsTr("Activar ecualizador")
-                anchors.verticalCenter: parent.verticalCenter
-                onToggled: function (value) {
-                    root.setEqValue("enabled", value);
-                }
-            }
-
-            IconButton {
-                icon: "close"
-                tooltip: qsTr("Cerrar ecualizador")
-                buttonSize: 28
-                iconSize: 13
-                onClicked: {
-                    root.flushEq();
-                    root.store.eqOpen = false;
-                }
-            }
-        }
-
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 1
-            color: Theme.border
+            searchOpen = false;
+            advancedOpen = false;
+            scroll.contentY = 0;
+            bandStage.contentX = 0;
         }
     }
 
     Flickable {
+        id: scroll
         objectName: "eqScroll"
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: header.bottom
-        anchors.bottom: parent.bottom
+        anchors.fill: parent
+        anchors.topMargin: 1
+        anchors.bottomMargin: 1
         contentWidth: width
-        contentHeight: controls.height + 40
+        contentHeight: root.implicitHeight - 2
         clip: true
+        // The software shape renderer can paint transformed icons past a
+        // scrolling clip. Composite just this viewport when it overflows.
+        layer.enabled: root.visible && GraphicsInfo.api === GraphicsInfo.Software && contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         Column {
             id: controls
-            x: 20
-            y: 18
-            width: parent.width - 40
-            spacing: 20
-
-            Text {
-                width: parent.width
-                text: qsTr("Se aplica en el motor de audio en tiempo real. Editar aquí guarda el perfil predeterminado; tu biblioteca no se modifica.")
-                color: Theme.muted
-                font.family: Theme.font
-                font.pixelSize: 12
-                wrapMode: Text.WordWrap
-            }
-
-            // Per-track override (keyed by the audio hash in the core DB)
-            Column {
-                width: parent.width
-                spacing: 8
-
-                SectionLabel { caption: qsTr("Ajuste para esta canción") }
-
-                Text {
-                    width: parent.width
-                    text: root.store.currentTrack
-                          ? qsTr("Se aplica solo al reproducir «") + root.store.currentTrack.title + "»."
-                          : qsTr("Reproduce una canción para guardar un ajuste solo para ella.")
-                    color: Theme.muted
-                    font.family: Theme.font
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                }
-
-                Flow {
-                    width: parent.width
-                    spacing: 8
-
-                    ActionButton {
-                        text: qsTr("Guardar para esta canción")
-                        icon: "check"
-                        small: true
-                        enabled: root.store.currentId >= 0
-                        onClicked: root.saveTrackOverride()
-                    }
-
-                    ActionButton {
-                        text: qsTr("Quitar ajuste")
-                        icon: "trash"
-                        small: true
-                        destructive: true
-                        visible: root.hasTrackOverride
-                        onClicked: root.removeTrackOverride()
-                    }
-
-                    Text {
-                        height: 28
-                        verticalAlignment: Text.AlignVCenter
-                        text: root.hasTrackOverride ? qsTr("Ajuste propio activo") : qsTr("Sin ajuste propio")
-                        color: root.hasTrackOverride ? Theme.success : Theme.faint
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                    }
-                }
-            }
-
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
+            x: root.sheet ? 14 : 21
+            y: root.sheet ? 15 : 18
+            width: scroll.width - 2 * x
+            spacing: 16
 
             Item {
+                objectName: "eqHeader"
                 width: parent.width
-                height: 30
+                height: root.sheet ? 44 : 28
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.right: headerActions.left
+                    anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Ecualizador")
+                    elide: Text.ElideRight
+                    color: Theme.text
+                    font.family: "Segoe UI"
+                    font.pixelSize: 17
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: -0.17
+                }
+
+                Row {
+                    id: headerActions
+                    anchors.right: parent.right
+                    spacing: 12
+
+                    EqSwitch {
+                        objectName: "eqPower"
+                        isOn: root.currentEq.enabled === true
+                        text: isOn ? qsTr("Activado") : qsTr("Desactivado")
+                        Accessible.name: qsTr("Activar ecualizador")
+                        onClicked: root.setEqValue("enabled", !isOn)
+                    }
+                    IconButton {
+                        objectName: "eqClose"
+                        icon: "close"
+                        tooltip: qsTr("Cerrar ecualizador")
+                        buttonSize: root.sheet ? 44 : 28
+                        iconSize: 14
+                        onClicked: root.store.eqOpen = false
+                    }
+                }
+            }
+
+            Item {
+                id: autoSection
+                objectName: "eqAuto"
+                width: parent.width
+                height: autoActions.y + autoActions.height + 13
+                        + (root.searchOpen ? searchBox.implicitHeight + 8 : 0)
+                readonly property var profile: root.currentEq.autoEq
+                readonly property bool stacked: root.sheet && width < 490
+
+                Item {
+                    id: autoIdentity
+                    width: autoSection.stacked ? parent.width : autoActions.x - 10
+                    height: autoSection.stacked ? 20 : autoActions.height
+                    Text {
+                        id: autoCaption
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "AUTOEQ"
+                        color: root.muted
+                        font.family: "Segoe UI"; font.pixelSize: 12; font.weight: Font.DemiBold
+                        font.letterSpacing: 0.75
+                    }
+                    Text {
+                        id: profileName
+                        objectName: "eqProfileName"
+                        anchors.left: autoCaption.right
+                        anchors.leftMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, Math.min(implicitWidth, parent.width - x - (preamp.visible ? preamp.width + 8 : 0)))
+                        text: autoSection.profile?.name ?? qsTr("Sin perfil")
+                        color: autoSection.profile ? Theme.text : Theme.textSecondary
+                        font.family: "Segoe UI"; font.pixelSize: 13
+                        font.weight: autoSection.profile ? Font.DemiBold : Font.Normal
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                        readonly property int filterCount: autoSection.profile?.filters?.length ?? 0
+                        Accessible.description: filterCount === 1 ? qsTr("1 filtro") : qsTr("%1 filtros").arg(filterCount)
+                        HoverHandler { id: profileHover }
+                        ToolTip {
+                            visible: !!autoSection.profile && profileHover.hovered
+                            delay: 480
+                            contentItem: Text {
+                                text: profileName.text + " · " + profileName.Accessible.description
+                                textFormat: Text.PlainText
+                                font.family: "Segoe UI"; font.pixelSize: 12
+                                color: Theme.text
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                            }
+                            width: Math.min(root.width - 24, contentItem.implicitWidth + 20)
+                            background: Rectangle {
+                                radius: 6; color: Theme.elevated; border.color: Theme.border
+                            }
+                        }
+                    }
+                    Text {
+                        id: preamp
+                        visible: !!autoSection.profile && parent.width > 205
+                        anchors.left: profileName.right
+                        anchors.leftMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("%1 preamp").arg(root.formatDb(autoSection.profile?.preampDb ?? 0))
+                        color: root.muted
+                        font.family: "Segoe UI"; font.pixelSize: 11
+                    }
+                }
+
+                Row {
+                    id: autoActions
+                    anchors.right: parent.right
+                    y: autoSection.stacked ? autoIdentity.height + 6 : 0
+                    spacing: 4
+
+                    IconButton {
+                        objectName: "eqAutoSearch"
+                        icon: "search"
+                        active: root.searchOpen
+                        tooltip: qsTr("Buscar perfiles AutoEQ")
+                        Accessible.expanded: root.searchOpen
+                        buttonSize: root.sheet ? 44 : 28
+                        iconSize: 15
+                        onClicked: {
+                            root.searchOpen = !root.searchOpen;
+                            if (root.searchOpen) autoEqQuery.forceActiveFocus(Qt.ShortcutFocusReason);
+                        }
+                    }
+
+                    IconButton {
+                        objectName: "eqAutoRemove"
+                        visible: !!autoSection.profile
+                        icon: "trash"
+                        tooltip: qsTr("Quitar perfil AutoEQ")
+                        buttonSize: root.sheet ? 44 : 28
+                        iconSize: 15
+                        onClicked: root.saveNow(next => {
+                            next.autoEq = null;
+                            next.autoEqEnabled = false;
+                        })
+                    }
+
+                    Item { width: 2; height: 1 }
+                    EqSwitch {
+                        objectName: "eqAutoPower"
+                        enabled: !!autoSection.profile
+                        isOn: root.currentEq.autoEqEnabled === true
+                        text: isOn ? qsTr("Activo") : qsTr("Inactivo")
+                        Accessible.name: qsTr("Activar AutoEQ")
+                        onClicked: root.setEqValue("autoEqEnabled", !isOn)
+                    }
+                }
+
+                Column {
+                    id: searchBox
+                    visible: root.searchOpen
+                    width: parent.width
+                    y: autoActions.y + autoActions.height + 8
+                    spacing: 8
+
+                    Row {
+                        width: parent.width
+                        spacing: 8
+                        TextField {
+                            id: autoEqQuery
+                            objectName: "eqAutoQuery"
+                            width: parent.width - searchButton.width - 8
+                            height: 30
+                            placeholderText: qsTr("Buscar modelo de auriculares…")
+                            Accessible.name: qsTr("Buscar modelos AutoEQ")
+                            color: Theme.text
+                            placeholderTextColor: Theme.muted
+                            selectionColor: Theme.accent
+                            selectedTextColor: Theme.accentText
+                            font.family: "Segoe UI"
+                            font.pixelSize: 12
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                color: Theme.searchBg
+                                border.color: autoEqQuery.activeFocus ? Theme.focusRing : Theme.border
+                            }
+                            onAccepted: if (searchButton.enabled) root.store.searchAutoEq(text)
+                        }
+                        ActionButton {
+                            id: searchButton
+                            objectName: "eqAutoSubmit"
+                            text: root.store.autoEqSearching ? qsTr("Buscando…") : qsTr("Buscar")
+                            icon: "search"; small: true
+                            enabled: !root.store.autoEqSearching && autoEqQuery.text.trim().length > 0
+                            onClicked: root.store.searchAutoEq(autoEqQuery.text)
+                        }
+                    }
+
+                    Repeater {
+                        model: root.searchOpen ? root.store.autoEqModels.slice(0, 8) : []
+                        ItemDelegate {
+                            id: modelRow
+                            required property var modelData
+                            width: parent.width
+                            height: 30
+                            text: modelData.name
+                            hoverEnabled: true
+                            contentItem: Text {
+                                text: modelRow.text
+                                textFormat: Text.PlainText
+                                color: Theme.text
+                                font.family: "Segoe UI"; font.pixelSize: 12
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: Theme.radiusSm
+                                border.color: modelRow.visualFocus ? Theme.focusRing : "transparent"
+                                color: modelRow.hovered ? Theme.hover : "transparent"
+                            }
+                            onClicked: root.store.loadAutoEqProfile(modelData.path)
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: 8
+                        visible: !!root.store.autoEqProfile
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - applyProfile.width - 8
+                            text: qsTr("Cargado: %1").arg(root.store.autoEqProfile?.name || "")
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: Theme.textSecondary
+                            font.family: "Segoe UI"; font.pixelSize: 11
+                        }
+                        ActionButton {
+                            id: applyProfile
+                            text: qsTr("Aplicar")
+                            icon: "check"; small: true; primary: true
+                            onClicked: root.store.applyAutoEqProfile(root.store.autoEqProfile)
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width; height: 1; color: Theme.border
+                    anchors.bottom: parent.bottom
+                }
+            }
+
+            Item {
+                objectName: "eqToolbar"
+                width: parent.width
+                height: root.sheet ? 44 : 30
 
                 Text {
                     id: presetTitle
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("Ajuste")
                     color: Theme.textSecondary
-                    font.family: Theme.font
+                    font.family: "Segoe UI"
                     font.pixelSize: 12
                 }
 
@@ -439,7 +681,7 @@ Item {
                     anchors.left: presetTitle.right
                     anchors.leftMargin: 8
                     height: parent.height
-                    width: Math.min(204, Math.max(128, presetCaption.implicitWidth + 40))
+                    width: Math.min(204, parent.width - reset.width - x - 10, Math.max(128, presetCaption.implicitWidth + 40))
                     model: root.presets
                     textRole: "label"
                     valueRole: "key"
@@ -463,7 +705,7 @@ Item {
                         color: Theme.text
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
-                        font.family: Theme.font; font.pixelSize: 12
+                        font.family: "Segoe UI"; font.pixelSize: 12
                     }
                     indicator: AppIcon {
                         name: "chevron-down"
@@ -491,7 +733,7 @@ Item {
                         contentItem: Text {
                             text: choice.text
                             color: Theme.text
-                            font.family: Theme.font; font.pixelSize: 12
+                            font.family: "Segoe UI"; font.pixelSize: 12
                             font.weight: choice.Accessible.selected ? Font.DemiBold : Font.Normal
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -529,316 +771,272 @@ Item {
                     }
                 }
 
-                ActionButton {
+                Button {
+                    id: reset
                     objectName: "eqResetBands"
                     anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
+                    width: resetLabel.implicitWidth + 40
+                    height: parent.height
                     text: qsTr("Restablecer")
                     Accessible.description: qsTr("Poner todas las bandas en 0 dB")
-                    icon: "refresh"
-                    small: true
+                    leftPadding: 11; rightPadding: 11; verticalPadding: 0
+                    hoverEnabled: true
+                    contentItem: Row {
+                        spacing: 5
+                        AppIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "refresh"; width: 13; height: 13; color: resetLabel.color
+                        }
+                        Text {
+                            id: resetLabel
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: reset.text
+                            font.family: "Segoe UI"; font.pixelSize: 13
+                            color: reset.hovered ? Theme.text : Theme.textSecondary
+                        }
+                    }
+                    background: Rectangle {
+                        radius: 4
+                        color: reset.hovered ? Theme.hover : "transparent"
+                        border.color: reset.visualFocus ? Theme.focusRing : "transparent"
+                    }
                     onClicked: root.resetBands()
                 }
             }
 
-            // Bands
-            Column {
+            Flickable {
+                id: bandStage
+                objectName: "eqBands"
                 width: parent.width
-                spacing: 10
+                height: root.sheet ? 231 : 193
+                contentWidth: root.sheet ? Math.max(width, 526) : width
+                contentHeight: height
+                flickableDirection: Flickable.HorizontalFlick
+                boundsBehavior: Flickable.StopAtBounds
+                interactive: contentWidth > width
+                clip: true
+                opacity: root.currentEq.enabled ? 1 : 0.48
+                Behavior on opacity {
+                    NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutQuart }
+                }
 
-                Item {
-                    width: parent.width
-                    height: 18
-
-                    SectionLabel {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        caption: qsTr("10 BANDAS")
-                    }
-
+                Rectangle { width: parent.width; height: 1; color: Theme.border }
+                Repeater {
+                    model: root.sheet ? [] : ["+12 dB", "0 dB", "-12 dB"]
                     Text {
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("−12 / +12 dB")
-                        color: Theme.faint
-                        font.family: Theme.mono
-                        font.pixelSize: 10
+                        required property int index
+                        required property string modelData
+                        width: 35
+                        y: 33 + index * 60
+                        text: modelData
+                        horizontalAlignment: Text.AlignRight
+                        color: root.muted
+                        font.family: "Segoe UI"; font.pixelSize: 11
                     }
                 }
-
-                Item {
-                    width: parent.width
-                    height: 174
-
-                    Row {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        spacing: 5
-
-                        Repeater {
-                            model: 10
-
-                            EqBandSlider {
-                                required property int index
-                                objectName: "eqBand-" + index
-                                gainDb: root.bands[index] !== undefined ? root.bands[index] : 0
-                                label: root.frequencies[index]
-                                onMoved: function (value) { root.setBand(index, value); }
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    width: parent.width
-                    text: root.currentEq.enabled
-                          ? qsTr("Activo: el motor aplica esta curva a la reproducción actual.")
-                          : qsTr("Desactivado: los valores se guardan pero no se aplican.")
-                    color: root.currentEq.enabled ? Theme.textSecondary : Theme.muted
-                    font.family: Theme.font
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                }
-            }
-
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
-
-            // Bass / balance / loudness
-            Column {
-                width: parent.width
-                spacing: 12
-
-                SectionLabel { caption: qsTr("Tono") }
-
-                ValueSlider {
-                    objectName: "eqBassGain"
-                    width: parent.width
-                    minimum: -12
-                    maximum: 12
-                    stepSize: 1
-                    value: root.currentEq.bassGainDb || 0
-                    label: qsTr("Graves")
-                    valueText: (root.currentEq.bassGainDb > 0 ? "+" : "")
-                               + (root.currentEq.bassGainDb !== undefined ? root.currentEq.bassGainDb.toFixed(1) : "0.0") + " dB"
-                    onMoved: function (value) { root.setBass(value); }
-                }
-
-                ValueSlider {
-                    objectName: "eqBassFrequency"
-                    width: parent.width
-                    minimum: 40
-                    maximum: 250
-                    stepSize: 5
-                    value: root.currentEq.bassFrequencyHz ?? 105
-                    label: qsTr("Frecuencia del Bass Tuner")
-                    valueText: Math.round(value) + " Hz"
-                    onMoved: value => root.editEq({ bassFrequencyHz: value })
-                }
-
-                ValueSlider {
-                    objectName: "eqBalance"
-                    width: parent.width
-                    minimum: -1
-                    maximum: 1
-                    stepSize: 0.05
-                    value: root.currentEq.balance || 0
-                    label: qsTr("Balance")
-                    valueText: Math.abs(root.currentEq.balance || 0) < 0.02
-                               ? qsTr("Centro")
-                               : (root.currentEq.balance < 0
-                                  ? qsTr("Izquierda ") + Math.round(Math.abs(root.currentEq.balance) * 100) + "%"
-                                  : qsTr("Derecha ") + Math.round(root.currentEq.balance * 100) + "%")
-                    onMoved: function (value) { root.setBalance(value); }
-                }
-
-                SettingRow {
-                    width: parent.width
-                    title: qsTr("Sonoridad")
-                    subtitle: qsTr("Compensa el oído a volúmenes bajos.")
-
-                    ToggleSwitch {
-                        checked: root.currentEq.loudness === true
-                        label: qsTr("Sonoridad")
-                        onToggled: function (value) { root.setEqValue("loudness", value); }
-                    }
-                }
-            }
-
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
-
-            // AutoEQ
-            Column {
-                width: parent.width
-                spacing: 10
-
-                SectionLabel { caption: qsTr("AUTO EQ") }
-
                 Row {
-                    width: parent.width
-                    spacing: 8
-
-                    TextField {
-                        id: autoEqQuery
-                        width: parent.width - searchButton.width - 8
-                        height: 30
-                        placeholderText: qsTr("Buscar modelo de auriculares…")
-                        color: Theme.text
-                        placeholderTextColor: Theme.muted
-                        selectionColor: Theme.accent
-                        selectedTextColor: Theme.accentText
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        background: Rectangle {
-                            radius: Theme.radiusSm
-                            color: Theme.searchBg
-                            border.width: 1
-                            border.color: autoEqQuery.activeFocus ? Theme.accentRing : Theme.border
-                        }
-                        onAccepted: root.store.searchAutoEq(text)
-                    }
-
-                    ActionButton {
-                        id: searchButton
-                        text: root.store.autoEqSearching ? qsTr("Buscando…") : qsTr("Buscar")
-                        icon: "search"
-                        small: true
-                        enabled: !root.store.autoEqSearching && autoEqQuery.text.trim().length > 0
-                        onClicked: root.store.searchAutoEq(autoEqQuery.text)
-                    }
-                }
-
-                Column {
-                    width: parent.width
-                    spacing: 2
-                    visible: root.store.autoEqModels.length > 0
-
+                    id: bandGrid
+                    x: root.sheet ? 10 : 47
+                    y: root.sheet ? 15 : 13
+                    spacing: root.sheet ? 6 : 4
                     Repeater {
-                        model: root.store.autoEqModels.slice(0, 8)
-
-                        Rectangle {
-                            id: modelRow
-                            required property var modelData
-                            width: parent.width
-                            height: 30
-                            radius: Theme.radiusSm
-                            color: modelPointer.containsMouse ? Theme.hover : "transparent"
-
-                            Text {
-                                x: 8
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: parent.width - 24
-                                text: modelRow.modelData.name
-                                color: Theme.text
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
-                            }
-
-                            MouseArea {
-                                id: modelPointer
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.store.loadAutoEqProfile(modelRow.modelData.path)
-                            }
+                        model: root.frequencies.length
+                        EqBandSlider {
+                            required property int index
+                            objectName: "eqBand-" + index
+                            gainDb: root.bands[index] ?? 0
+                            label: root.frequencies[index] + "Hz"
+                            largeTargets: root.sheet
+                            width: root.sheet ? 44 : (bandStage.width - bandGrid.x - 9 * bandGrid.spacing) / 10
+                            onMoved: value => root.setBand(index, value)
                         }
                     }
                 }
+                ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+            }
 
-                Rectangle {
+            Item {
+                width: parent.width
+                height: toneControls.implicitHeight + 5
+
+                Rectangle { width: parent.width; height: 1; color: Theme.border }
+                Column {
+                    id: toneControls
                     width: parent.width
-                    height: 78
-                    radius: Theme.radiusSm
-                    color: Theme.cardBg
-                    border.width: 1
-                    border.color: Theme.border
-                    visible: root.currentEq.autoEq !== null && root.currentEq.autoEq !== undefined
+                    y: 5
+                    spacing: 10
 
-                    Column {
-                        x: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 3
-
-                        Text {
-                            text: root.currentEq.autoEq ? root.currentEq.autoEq.name : ""
-                            color: Theme.text
-                            font.family: Theme.font
-                            font.pixelSize: 13
-                            font.weight: 600
+                    ToneRow {
+                        title: qsTr("Bass Tuner")
+                        detail: root.formatDb(bass.value) + " · " + frequency.valueText
+                        ValueSlider {
+                            id: bass
+                            objectName: "eqBassGain"
+                            width: (parent.width - 14) / 2; height: parent.height
+                            compact: true
+                            minimum: -12; maximum: 12; stepSize: 1
+                            value: root.currentEq.bassGainDb ?? 0
+                            label: qsTr("Ganancia del Bass Tuner")
+                            valueText: root.formatDb(value)
+                            onMoved: value => root.setBass(value)
                         }
-
-                        Text {
-                            text: {
-                                if (!root.currentEq.autoEq) {
-                                    return "";
-                                }
-                                const filters = root.currentEq.autoEq.filters || [];
-                                return qsTr("Preamp ") + (root.currentEq.autoEq.preampDb || 0).toFixed(1)
-                                        + qsTr(" dB  /  ") + filters.length
-                                        + (filters.length === 1 ? qsTr(" filtro") : qsTr(" filtros"));
-                            }
-                            color: Theme.muted
-                            font.family: Theme.font
-                            font.pixelSize: 11
+                        ValueSlider {
+                            id: frequency
+                            objectName: "eqBassFrequency"
+                            anchors.right: parent.right
+                            width: (parent.width - 14) / 2; height: parent.height
+                            compact: true
+                            minimum: 40; maximum: 250; stepSize: 5
+                            value: root.currentEq.bassFrequencyHz ?? 105
+                            label: qsTr("Frecuencia del Bass Tuner")
+                            valueText: Math.round(value) + " Hz"
+                            onMoved: value => root.editEq({ bassFrequencyHz: value })
                         }
+                    }
 
-                        Row {
-                            spacing: 8
+                    ToneRow {
+                        title: qsTr("Balance")
+                        detail: balance.valueText
+                        ValueSlider {
+                            id: balance
+                            objectName: "eqBalance"
+                            anchors.fill: parent
+                            compact: true
+                            minimum: -1; maximum: 1; stepSize: 0.05
+                            value: root.currentEq.balance ?? 0
+                            label: qsTr("Balance izquierda derecha")
+                            valueText: Math.abs(value) < 0.01 ? qsTr("Centro")
+                                : Math.round(Math.abs(value) * 100) + (value < 0 ? "% L" : "% R")
+                            onMoved: value => root.setBalance(value)
+                        }
+                    }
 
-                            ToggleSwitch {
-                                checked: root.currentEq.autoEqEnabled === true
-                                label: qsTr("Usar AutoEQ")
-                                onToggled: function (value) { root.setEqValue("autoEqEnabled", value); }
+                    ToneRow {
+                        title: qsTr("Sonoridad")
+                        detail: qsTr("Graves y agudos a bajo volumen")
+                        EqSwitch {
+                            objectName: "eqLoudness"
+                            anchors.verticalCenter: parent.verticalCenter
+                            isOn: root.currentEq.loudness === true
+                            text: isOn ? qsTr("Activa") : qsTr("Inactiva")
+                            Accessible.name: qsTr("Compensación de sonoridad")
+                            onClicked: root.setEqValue("loudness", !isOn)
+                        }
+                        Button {
+                            id: expand
+                            objectName: "eqAdvance"
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: root.sheet ? 44 : 28
+                            width: advancedLabel.implicitWidth + 6
+                            padding: 0
+                            text: qsTr("Avanzado")
+                            Accessible.expanded: root.advancedOpen
+                            Accessible.description: qsTr("Ajuste por canción, multibanda y paramétrico")
+                            hoverEnabled: true
+                            contentItem: Text {
+                                id: advancedLabel
+                                leftPadding: 6
+                                rightPadding: 20
+                                text: expand.text
+                                color: expand.hovered ? Theme.text : Theme.textSecondary
+                                verticalAlignment: Text.AlignVCenter
+                                font.family: "Segoe UI"; font.pixelSize: 12
                             }
-
-                            ActionButton {
-                                text: qsTr("Quitar")
-                                small: true
-                                destructive: true
-                                onClicked: root.saveNow(function (next) {
-                                    next.autoEq = null;
-                                    next.autoEqEnabled = false;
-                                })
+                            AppIcon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.right: parent.right; anchors.rightMargin: 6
+                                width: 12; height: 12
+                                name: "chevron-down"
+                                color: advancedLabel.color
+                                rotation: root.advancedOpen ? 180 : 0
+                                Behavior on rotation { NumberAnimation { duration: Theme.durFast } }
+                            }
+                            background: Rectangle {
+                                radius: 4
+                                color: expand.hovered ? Theme.hover : "transparent"
+                                border.color: expand.visualFocus ? Theme.focusRing : "transparent"
+                            }
+                            onClicked: {
+                                root.advancedOpen = !root.advancedOpen;
+                                controls.forceLayout();
+                                const y = expand.mapToItem(scroll.contentItem, 0, 0).y;
+                                scroll.contentY = Math.max(0, Math.min(y - 8, scroll.contentHeight - scroll.height));
                             }
                         }
                     }
                 }
+            }
+
+            Text {
+                visible: root.advancedOpen
+                width: parent.width
+                text: qsTr("Se aplica en el motor de audio en tiempo real. Editar aquí guarda el perfil predeterminado; tu biblioteca no se modifica.")
+                color: Theme.muted
+                font.family: Theme.font
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            // Per-track override (keyed by the audio hash in the core DB)
+            Column {
+                visible: root.advancedOpen
+                width: parent.width
+                spacing: 8
+
+                SectionLabel { caption: qsTr("Ajuste para esta canción") }
 
                 Text {
                     width: parent.width
-                    visible: root.currentEq.autoEq === null || root.currentEq.autoEq === undefined
-                    text: qsTr("Busca el perfil de tus auriculares y aplícalo aquí. El archivo original no se modifica.")
+                    textFormat: Text.PlainText
+                    text: root.store.currentTrack
+                          ? qsTr("Se aplica solo al reproducir «") + root.store.currentTrack.title + "»."
+                          : qsTr("Reproduce una canción para guardar un ajuste solo para ella.")
                     color: Theme.muted
                     font.family: Theme.font
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
                 }
 
-                Row {
+                Flow {
+                    width: parent.width
                     spacing: 8
-                    visible: root.store.autoEqProfile !== null
 
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Cargado: ") + (root.store.autoEqProfile ? root.store.autoEqProfile.name : "")
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 11
+                    ActionButton {
+                        objectName: "eqTrackSave"
+                        text: qsTr("Guardar para esta canción")
+                        icon: "check"
+                        small: true
+                        enabled: root.store.currentId >= 0
+                        onClicked: root.saveTrackOverride()
                     }
 
                     ActionButton {
-                        text: qsTr("Aplicar")
-                        icon: "check"
+                        objectName: "eqTrackClear"
+                        text: qsTr("Quitar ajuste")
+                        icon: "trash"
                         small: true
-                        primary: true
-                        onClicked: root.store.applyAutoEqProfile(root.store.autoEqProfile)
+                        destructive: true
+                        visible: root.hasTrackOverride
+                        onClicked: root.removeTrackOverride()
+                    }
+
+                    Text {
+                        height: 28
+                        verticalAlignment: Text.AlignVCenter
+                        text: root.hasTrackOverride ? qsTr("Ajuste propio activo") : qsTr("Sin ajuste propio")
+                        color: root.hasTrackOverride ? Theme.success : Theme.faint
+                        font.family: Theme.font
+                        font.pixelSize: 11
                     }
                 }
             }
 
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
+            Rectangle { visible: root.advancedOpen; width: parent.width; height: 1; color: Theme.border }
 
             // Multiband compressor
             Column {
+                visible: root.advancedOpen
                 width: parent.width
                 spacing: 10
 
@@ -849,12 +1047,11 @@ Item {
 
                     Item { width: parent.width - 170; height: 1 }
 
-                    ToggleSwitch {
-                        checked: root.multiband.enabled === true
-                        label: qsTr("Compresor multibanda")
-                        onToggled: function (value) {
-                            root.updateMultiband("enabled", value);
-                        }
+                    EqSwitch {
+                        objectName: "eqMultiband"
+                        isOn: root.multiband.enabled === true
+                        Accessible.name: qsTr("Compresor multibanda")
+                        onClicked: root.updateMultiband("enabled", !isOn)
                     }
                 }
 
@@ -919,7 +1116,7 @@ Item {
                     Row {
                         required property var modelData
                         readonly property var bandConfig: root.multiband[modelData.key] || ({})
-                        width: controls.width - 40
+                        width: controls.width
                         spacing: 8
 
                         Text {
@@ -970,10 +1167,11 @@ Item {
                 }
             }
 
-            Rectangle { width: parent.width; height: 1; color: Theme.border }
+            Rectangle { visible: root.advancedOpen; width: parent.width; height: 1; color: Theme.border }
 
             // Parametric bands
             Column {
+                visible: root.advancedOpen
                 width: parent.width
                 spacing: 8
 
@@ -994,6 +1192,7 @@ Item {
                     Item { width: 8; height: 1 }
 
                     ActionButton {
+                        objectName: "eqAddParametric"
                         text: qsTr("Añadir")
                         icon: "plus"
                         small: true
@@ -1009,7 +1208,7 @@ Item {
                         id: paramRow
                         required property var modelData
                         required property int index
-                        width: controls.width - 40
+                        width: controls.width
                         spacing: 6
 
                         ActionButton {
