@@ -4,7 +4,10 @@ import Ciacco.Desktop
 Item {
     id: root
 
-    property bool checked: false
+    // Never assign the public property from here: doing so detaches a
+    // caller's Settings binding, even when saving is rejected.
+    property bool checked: localChecked
+    property bool localChecked: false
     property string label: ""
 
     signal toggled(bool value)
@@ -22,8 +25,9 @@ Item {
         if (!enabled) {
             return;
         }
-        root.checked = !root.checked;
-        root.toggled(root.checked);
+        const requested = !checked;
+        localChecked = requested;
+        root.toggled(requested);
     }
 
     Rectangle {
