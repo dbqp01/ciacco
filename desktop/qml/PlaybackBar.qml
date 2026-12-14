@@ -702,6 +702,7 @@ Item {
 
         IconButton {
             id: queueButton
+            objectName: "dockQueue"
             icon: "queue"
             motion: "queue"
             visible: root.store.hasControl("queue")
@@ -715,11 +716,7 @@ Item {
             baseColor: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
             onClicked: {
                 root.store.eqOpen = false;
-                if (root.store.queue.length > 0 || root.store.currentTrack) {
-                    root.store.queueOpen = !root.store.queueOpen;
-                } else {
-                    root.store.showToast(qsTr("La cola está vacía."));
-                }
+                root.store.queueOpen = !root.store.queueOpen;
             }
         }
 

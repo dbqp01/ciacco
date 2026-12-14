@@ -754,55 +754,60 @@ Window {
         }
     }
 
-    // ----- Queue scrim -----
-    Rectangle {
-        anchors.left: sidebar.right
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        color: "#000000"
-        opacity: app.queueOpen ? 0.44 : 0
-        visible: opacity > 0.001
-        z: 30
+    // The desktop drawer overlays the stage, not the transport or title bar.
+    // Dismiss on an outside press without taking it from the actual control.
+    MouseArea {
+        anchors.left: app.nowPlayingOpen ? parent.left : sidebar.right
+        anchors.right: queuePanel.left
+        anchors.top: titleBar.bottom
+        anchors.bottom: app.nowPlayingOpen ? parent.bottom : footer.top
+        visible: app.queueOpen
+        z: app.nowPlayingOpen ? 51 : 30
 
-        Behavior on opacity {
-            NumberAnimation { duration: Theme.durFast }
-        }
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: app.queueOpen = false
+        onPressed: mouse => {
+            mouse.accepted = false;
+            app.queueOpen = false;
         }
     }
 
     QueuePanel {
         id: queuePanel
-        x: app.queueOpen ? win.width - width : win.width
+        property Item previousFocus: null
+        property string originSection: ""
+        property real slide: app.queueOpen || !Theme.motion ? 0 : 36
+        x: win.width - width + slide
         y: Theme.titlebarHeight
-        width: 372
-        height: win.height - Theme.titlebarHeight
-        visible: x < win.width - 1
+        width: implicitWidth
+        height: win.height - y - (app.nowPlayingOpen ? 0 : Theme.footerHeight)
+        opacity: app.queueOpen ? 1 : 0
+        visible: app.queueOpen || opacity > 0.001
+        enabled: app.queueOpen
         store: app
-        backdropSource: stageBackdrop
-        z: 40
+        z: app.nowPlayingOpen ? 52 : 40
 
-        Behavior on x {
-            NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
+        Behavior on slide {
+            NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutCubic }
+        }
+        Behavior on opacity {
+            NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutCubic }
         }
     }
 
     // Give each layer the keyboard while it is open. Otherwise letters can
     // reach a hidden search field, or a hidden EQ slider can keep the arrows.
-    function focusLayer(layer, open) {
+    function focusLayer(layer, open, initial) {
         if (open) {
             layer.previousFocus = activeFocusItem;
             layer.originSection = app.section;
-            layer.item?.forceActiveFocus(Qt.ShortcutFocusReason);
+            const target = initial || layer.item;
+            target?.forceActiveFocus(Qt.ShortcutFocusReason);
             return;
         }
         const previous = layer.previousFocus;
         layer.previousFocus = null;
-        if (!layer.activeFocus) return;
+        // Disabling the drawer releases its focus to the root before this
+        // signal. Do not steal it from a control just clicked outside.
+        if (!layer.activeFocus && !(layer === queuePanel && activeFocusItem === win.contentItem)) return;
         if (app.section === layer.originSection && previous && previous !== win.contentItem
                 && previous.visible && previous.enabled) {
             previous.forceActiveFocus(Qt.ShortcutFocusReason);
@@ -816,6 +821,7 @@ Window {
     Connections {
         target: app
         function onEqOpenChanged() { win.focusLayer(equalizerLoader, app.eqOpen); }
+        function onQueueOpenChanged() { win.focusLayer(queuePanel, app.queueOpen, queuePanel.entryFocus); }
         function onNowPlayingOpenChanged() { win.focusLayer(nowPlayingLoader, app.nowPlayingOpen); }
     }
 

@@ -27,6 +27,8 @@ FolderCase {
 
     function init() {
         const store = win.store
+        win.width = 1400
+        win.height = 926
         store.go("home")
         if (store.shuffle) store.toggleShuffle()
         store.playTracksList([tracks[0], tracks[1], tracks[0], tracks[1]], 2)
@@ -41,7 +43,13 @@ FolderCase {
     }
 
     function cleanup() {
+        const field = itemNamed("queueSaveName")
+        if (field) {
+            field.clear()
+            press("queueSaveToggle")
+        }
         win.store.queueOpen = false
+        win.store.nowPlayingOpen = false
     }
 
     function entries() {
@@ -53,6 +61,7 @@ FolderCase {
         const action = itemNamed(name)
         verify(action.enabled)
         waitForPolish(win)
+        mouseMove(action, action.width / 2, action.height / 2)
         mouseClick(action)
     }
 
@@ -76,14 +85,24 @@ FolderCase {
         const original = entries()
         compare(new Set(original).size, 4)
         verify(!itemNamed("queueUp-0").enabled && !itemNamed("queueDown-3").enabled)
+        // Inactive arrows are not part of the adjacent play target.
+        for (const name of ["queueUp-0", "queueDown-3"]) {
+            const arrow = itemNamed(name)
+            mouseMove(arrow, arrow.width / 2, arrow.height / 2)
+            mouseClick(arrow)
+            compare(store.currentQueueIndex, 2)
+            verify(store.paused)
+        }
         press("queueUp-2")
         const moved = [original[0], original[2], original[1], original[3]]
         tryCompare(store, "currentQueueIndex", 1)
         compare(entries().join(","), moved.join(","))
+        tryCompare(itemNamed("queueTrack-1"), "activeFocus", true)
         press("queueDown-0")
         compare(store.currentQueueIndex, 0)
         compare(entries()[0], original[2])
         press("queueRemove-1")
+        tryCompare(itemNamed("queueTrack-1"), "activeFocus", true)
         compare(entries().join(","), [original[2], original[1], original[3]].join(","))
         compare(store.currentQueueIndex, 0)
         compare(store.positionMs, 1234)
@@ -95,6 +114,9 @@ FolderCase {
         tryCompare(store, "currentQueueIndex", 2)
         compare(store.currentId, tracks[1].id)
         verify(store.playing)
+        press("queueCover-1")
+        tryCompare(store, "currentQueueIndex", 1)
+        compare(entries()[1], original[1])
         store.pause()
     }
 
@@ -124,6 +146,130 @@ FolderCase {
         compare(itemNamed("queueClearRest"), null)
         compare(win.store.saveQueueAsPlaylist("Empty"), "")
         compare(win.store.customPlaylists.length, count)
+        press("queueClose")
+        press("dockQueue")
+        verify(itemNamed("queueEmpty") !== null)
+        capture("queue-empty")
+        press("queueLibrary")
+        tryCompare(win.store, "section", "library")
+        verify(!win.store.queueOpen)
+    }
+
+    function test_drawer_and_dock_data() {
+        return [{tag: "compact", w: 960, h: 620}, {tag: "normal", w: 1400, h: 926}]
+    }
+
+    function test_drawer_and_dock(data) {
+        const store = win.store
+        win.width = data.w
+        win.height = data.h
+        waitForPolish(win)
+        press("queueClose")
+        press("dockQueue")
+        const drawer = itemNamed("queueDrawer")
+        tryCompare(itemNamed("queueClose"), "activeFocus", true)
+        compare(drawer.width, 326)
+        compare(drawer.x + drawer.width, win.width)
+        compare(drawer.y, Theme.titlebarHeight)
+        compare(drawer.y + drawer.height, win.height - Theme.footerHeight)
+        const heading = itemNamed("queueHeading")
+        verify(!heading.truncated && heading.text === "A continuación")
+        compare(itemNamed("queueSubtitle").text, "4 canciones")
+        compare(itemNamed("queueTrack-2").height, 48)
+        compare(itemNamed("queueCover-2").width, 36)
+        compare(itemNamed("queueTrack-3").y - itemNamed("queueTrack-2").y, 50)
+        verify(itemNamed("queueTrack-2").current && !itemNamed("queueTrack-0").current)
+        capture("queue-" + data.tag)
+
+        // The drawer must not consume actions on the bar below it.
+        const volume = store.player.volume
+        verify(volume > 0)
+        press("dock-mute")
+        compare(store.player.volume, 0)
+        verify(store.queueOpen)
+        press("dock-mute")
+        compare(store.player.volume, volume)
+        press("dockQueue")
+        verify(!store.queueOpen)
+        press("dockQueue")
+        const field = openSave()
+        keyClick(Qt.Key_M)
+        compare(field.text, "m")
+        compare(store.player.volume, volume)
+        keyClick(Qt.Key_Escape)
+        tryCompare(store, "queueOpen", false)
+        tryCompare(itemNamed("dockQueue"), "activeFocus", true)
+        press("dockQueue")
+        compare(field.text, "m")
+        field.clear()
+        press("queueSaveToggle")
+        verify(!field.visible)
+        press("dockCover")
+        tryCompare(store, "nowPlayingOpen", true)
+        verify(!store.queueOpen)
+        press("nowTab1")
+        press("nowFullQueue")
+        tryCompare(itemNamed("queueClose"), "activeFocus", true)
+        verify(store.queueOpen && store.nowPlayingOpen)
+        compare(drawer.y + drawer.height, win.height)
+        verify(drawer.z > itemNamed("nowLayer").z)
+        if (data.w === 960) capture("queue-now")
+        keyClick(Qt.Key_Escape)
+        tryCompare(store, "queueOpen", false)
+        verify(store.nowPlayingOpen && itemNamed("nowTab1").Accessible.selected)
+        tryCompare(itemNamed("nowFullQueue"), "activeFocus", true)
+        keyClick(Qt.Key_Escape)
+        tryCompare(store, "nowPlayingOpen", false)
+
+        // A tap on a visible masthead control must also reach its target.
+        press("dockQueue")
+        const songs = itemNamed("homeSongs")
+        const exposed = drawer.x - songs.mapToItem(win.contentItem, 0, 0).x
+        verify(exposed > 10)
+        mouseClick(songs, Math.min(songs.width, exposed) / 2, songs.height / 2)
+        tryCompare(store, "section", "library")
+        compare(store.libraryTab, "songs")
+        verify(!store.queueOpen)
+    }
+
+    function test_fly_and_focus() {
+        const store = win.store
+        const drawer = itemNamed("queueDrawer")
+        verify(store.setSetting("reducedMotion", false))
+        try {
+            verify(Theme.motion)
+            press("queueClose")
+            tryCompare(drawer, "visible", false)
+            compare(drawer.slide, 36)
+            press("dockQueue")
+            tryCompare(drawer, "slide", 0)
+            tryCompare(drawer, "opacity", 1)
+            press("queueClose")
+            tryCompare(itemNamed("dockQueue"), "activeFocus", true)
+            tryCompare(drawer, "visible", false)
+        } finally {
+            verify(store.setSetting("reducedMotion", true))
+        }
+    }
+
+    function test_virtual_rows() {
+        const store = win.store
+        const list = itemNamed("queueTracks")
+        const songs = Array.from({length: 48}, (_, i) => tracks[i % 2])
+        store.playTracksList(songs, 0)
+        store.pause()
+        tryCompare(list, "count", 48)
+        waitForPolish(list)
+        compare(list.itemAtIndex(47), null)
+        list.positionViewAtIndex(47, ListView.Contain)
+        tryVerify(() => itemNamed("queueTrack-47") !== null)
+        const last = entries()[47]
+        verify(!itemNamed("queueDown-47").enabled)
+        press("queueUp-47")
+        compare(entries()[46], last)
+        tryCompare(itemNamed("queueTrack-46"), "activeFocus", true)
+        compare(store.currentQueueIndex, 0)
+        list.positionViewAtBeginning()
     }
 
     function openSave() {

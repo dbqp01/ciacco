@@ -737,7 +737,6 @@ Item {
                 tooltip: qsTr("Abrir cola completa")
                 onClicked: {
                     root.store.eqOpen = false;
-                    root.store.nowPlayingOpen = false;
                     root.store.queueOpen = true;
                 }
             }
