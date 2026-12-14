@@ -182,8 +182,11 @@ funcionando con la CLI. Las reglas que debe respetar un agente están en
 - `align` usa el motor local y solo funciona en Windows; el motor remoto llega
   con la fase de cómputo en la nube. No sobrescribe un `.lrc` escrito a mano
   (devuelve 409): para reemplazarlo, `lyrics set --overwrite` primero.
-- `jobs cancel` detiene los análisis en curso; `index` no se puede cancelar una
-  vez arrancado (409) y `align` solo cancela antes de empezar el trabajo pesado.
+- Con la app o `ciacco daemon`, `jobs cancel` detiene análisis e indexados
+  en curso. Si se acepta la cancelación de `index`, no se publican cambios
+  parciales en la biblioteca. Una vez iniciada la confirmación de cambios o
+  terminado el trabajo, devuelve 409. El indexado local one-shot es síncrono.
+  `align` solo cancela antes de empezar el trabajo pesado.
 - `compute peers` lista peers, pero el emparejamiento (`compute pair`) todavía
   no está implementado (fase de cómputo remoto).
 - Playlists: `delete`, `add` y `remove` solo tocan la carpeta gestionada por

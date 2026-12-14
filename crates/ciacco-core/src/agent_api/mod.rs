@@ -698,23 +698,21 @@ async fn dispatch(
                 .jobs
                 .get(id)
                 .ok_or_else(|| ApiError::conflict("Job not found or already finished"))?;
-            if job.kind == "index" {
-                // The scanner has no cooperative stop yet; do not claim it stopped.
-                return Err(ApiError::conflict(
-                    "Index jobs cannot be cancelled once started",
-                ));
+            if !ctx.jobs.cancel(id) {
+                // Preserve legacy 409 payloads for clients retrying cancellation
+                // after an index job has finished or claimed its final commit.
+                return Err(ApiError::conflict(if job.kind == "index" {
+                    "Index jobs cannot be cancelled once started"
+                } else {
+                    "Job not found or already finished"
+                }));
             }
             #[cfg(target_os = "windows")]
             if job.kind == "align" {
-                // The local aligner checks this token between phases and never
-                // writes the .lrc sidecar after a cancel.
+                // Never signal the Windows aligner for an already finished job.
                 crate::integrations::request_cancel();
             }
-            if ctx.jobs.cancel(id) {
-                Ok(json!({ "cancelled": true, "jobId": id }))
-            } else {
-                Err(ApiError::conflict("Job not found or already finished"))
-            }
+            Ok(json!({ "cancelled": true, "jobId": id }))
         }
         ("GET" | "HEAD", ["v1", "compute", "peers"]) => {
             let path = ctx.paths.app_data.join("compute-peers.json");
@@ -1031,16 +1029,26 @@ fn index_library(ctx: &AgentApiContext) -> Result<Value, ApiError> {
     {
         return Err(ApiError::conflict("An index job is already running"));
     }
-    let (job_id, _token) = ctx.jobs.create("index", None, None);
+    let (job_id, token) = ctx.jobs.create("index", None, None);
     let jobs = Arc::clone(&ctx.jobs);
     let db = Arc::clone(&ctx.db);
+    let sink = Arc::clone(&ctx.sink);
     let worker = job_id.clone();
     tokio::spawn(async move {
-        jobs.start(&worker);
-        jobs.progress(&worker, 0.0, "indexando biblioteca");
-        let result = tokio::task::spawn_blocking(move || Indexer::new().index_all_sync(&db)).await;
+        if !jobs.start(&worker) {
+            return;
+        }
+        let progress_jobs = Arc::clone(&jobs);
+        let progress_id = worker.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            Indexer::new().scan_library_sync(&db, false, &token, |fraction, message| {
+                progress_jobs.progress(&progress_id, fraction, message)
+            })
+        })
+        .await;
         match result {
             Ok(Ok(count)) => {
+                sink.emit(CoreEvent::LibraryUpdated);
                 jobs.progress(&worker, 1.0, &format!("{count} pistas actualizadas"));
                 jobs.complete(&worker);
             }
@@ -1786,6 +1794,7 @@ mod tests {
         settings: Arc<SettingsStore>,
         player: Arc<Player>,
         sink: Arc<CountingSink>,
+        jobs: Arc<JobManager>,
         api: Option<RunningAgentApi>,
     }
 
@@ -1869,6 +1878,7 @@ mod tests {
             paths: paths.clone(),
             sink: sink.clone(),
         };
+        let jobs = Arc::clone(&ctx.jobs);
         let api = spawn(ctx).await.unwrap();
         TestServer {
             root,
@@ -1877,6 +1887,7 @@ mod tests {
             settings,
             player,
             sink,
+            jobs,
             api: Some(api),
         }
     }
@@ -2096,6 +2107,83 @@ mod tests {
             .and_then(|value| value.parse::<u16>().ok())
             .unwrap_or(0);
         (status, body_json(&raw))
+    }
+
+    #[tokio::test]
+    async fn index_cancel_acknowledges_only_before_commit_and_success_updates_library() {
+        let server = spawn_server().await;
+        let api = server.api.as_ref().unwrap();
+        let cancel_route = |id: &str| format!("/v1/jobs/{id}/cancel");
+        let music = server.root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        server.db.add_folder(music.to_str().unwrap()).unwrap();
+        write_test_wav(&music, "Reference.wav");
+
+        // Hold the test connection on a blocking thread so that the real scan
+        // has announced progress but cannot finish before the cancellation.
+        let db = Arc::clone(&server.db);
+        let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _conn = db.lock_conn().unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        });
+        locked_rx.await.unwrap();
+        let (_, scan) = request_json(api, "200", "/v1/library/index", Some(json!({}))).await;
+        let id = scan["jobId"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while server.jobs.get(id).unwrap().progress == 0.0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("scan should have started");
+        request_json(api, "409", "/v1/library/index", Some(json!({}))).await;
+        let (_, reply) = request_json(api, "200", &cancel_route(id), Some(json!({}))).await;
+        assert_eq!(reply, json!({ "cancelled": true, "jobId": id }));
+        assert!(server.jobs.is_cancelled(id));
+        let (_, finished) = request_json(api, "409", &cancel_route(id), Some(json!({}))).await;
+        assert_eq!(
+            finished,
+            json!({ "error": "Index jobs cannot be cancelled once started" })
+        );
+        let (_, missing) =
+            request_json(api, "409", &cancel_route("unknown"), Some(json!({}))).await;
+        assert_eq!(
+            missing,
+            json!({ "error": "Job not found or already finished" })
+        );
+        release_tx.send(()).unwrap();
+        blocker.await.unwrap();
+
+        let (id, token) = server.jobs.create("index", None, None);
+        assert!(server.jobs.start(&id));
+        assert!(token.begin_commit());
+        let (_, committing) = request_json(api, "409", &cancel_route(&id), Some(json!({}))).await;
+        assert_eq!(committing, finished);
+        assert!(!token.is_cancelled());
+        assert!(server.jobs.complete(&id));
+        assert_eq!(server.sink.library_updates.load(Ordering::Relaxed), 0);
+
+        // The second scan waits behind the cancelled worker and must still
+        // discover the new track. A false acknowledgement would return zero.
+        let (_, scan) = request_json(api, "200", "/v1/library/index", Some(json!({}))).await;
+        let id = scan["jobId"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !server.jobs.get(id).unwrap().state.is_terminal() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("index should finish");
+        let done = server.jobs.get(id).unwrap();
+        assert_eq!(done.state, crate::jobs::JobState::Done);
+        assert!(done.message.starts_with("1 "), "{done:?}");
+        assert_eq!(server.db.get_tracks(None).unwrap().len(), 1);
+        assert_eq!(server.sink.library_updates.load(Ordering::Relaxed), 1);
+        let (_, already_done) = request_json(api, "409", &cancel_route(id), Some(json!({}))).await;
+        assert_eq!(already_done, finished);
     }
 
     #[tokio::test]

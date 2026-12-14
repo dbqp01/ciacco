@@ -94,7 +94,9 @@ La API v1 **no puede** (y el agente no debe intentarlo por fuera):
     recibe 404. No asumas que un `jobId` sobrevive.
 20. Para trabajos largos, preferí `--no-wait` (o `POST /v1/analysis`) y
     consultá con `jobs get`. No bloquees un turno durante horas.
-21. `jobs cancel` detiene análisis en curso. `index` no se puede cancelar (409).
+21. `jobs cancel` detiene análisis en curso. En `index`, una cancelación aceptada
+    no publica cambios parciales en la biblioteca. Si ya se están confirmando
+    los cambios o el trabajo terminó, la API responde 409.
     `align` cancela solo si todavía no empezó el trabajo pesado.
 22. Un job en estado `failed` devuelve código de salida 4. Leé el mensaje de
     error; no reintentes en loop.
@@ -116,8 +118,8 @@ La API v1 **no puede** (y el agente no debe intentarlo por fuera):
 - `403 Host must be loopback`: la request no vino por loopback o el header Host
   está mal. No se "arregla" desactivando el chequeo.
 - `401 Missing or invalid Bearer token`: token viejo o app reiniciada.
-- `409`: conflicto de estado (job terminado, index no cancelable, sidecar
-  manual). No es un error de red.
+- `409`: conflicto de estado (job terminado, indexado en fase de confirmación,
+  sidecar manual). No es un error de red.
 - `422`: contenido inválido (LRC sin timestamps).
 - `501`: función planificada pero no implementada en esta fase.
 
