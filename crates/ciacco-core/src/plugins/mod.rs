@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::contracts::{CoreError, CoreResult};
-use crate::db::Database;
+use crate::db::{Database, PluginStateRow};
 use crate::settings::SettingsStore;
 
 pub use manifest::{
@@ -381,8 +381,9 @@ impl PluginManager {
         kind: &str,
         page: u32,
     ) -> CoreResult<PluginSearchResult> {
-        let provider = self.load_enabled_provider(plugin_id)?;
-        provider.search(query, kind, page)
+        self.prepare_operation(plugin_id, PluginCapability::Search)?
+            .into_provider()?
+            .search(query, kind, page)
     }
 
     pub fn resolve_stream(
@@ -391,8 +392,9 @@ impl PluginManager {
         remote_id: &str,
         quality: Option<&str>,
     ) -> CoreResult<ResolvedStream> {
-        let provider = self.load_enabled_provider(plugin_id)?;
-        provider.resolve_stream(remote_id, quality)
+        self.prepare_operation(plugin_id, PluginCapability::Stream)?
+            .into_provider()?
+            .resolve_stream(remote_id, quality)
     }
 
     pub fn resolve_uri(
@@ -406,39 +408,80 @@ impl PluginManager {
         self.resolve_stream(plugin_id, remote_id, quality)
     }
 
-    pub fn load_enabled_provider(&self, plugin_id: &str) -> CoreResult<Box<dyn PluginProvider>> {
-        let (provider, enabled) = self.load_provider(plugin_id)?;
-        if !enabled {
+    /// Early rejection for callers scheduling asynchronous requests. The
+    /// operation itself checks again before constructing a provider.
+    pub fn check_capability(
+        &self,
+        plugin_id: &str,
+        capability: PluginCapability,
+    ) -> CoreResult<()> {
+        self.prepare_operation(plugin_id, capability).map(|_| ())
+    }
+
+    fn prepare_operation(
+        &self,
+        plugin_id: &str,
+        capability: PluginCapability,
+    ) -> CoreResult<AuthorizedPlugin> {
+        validate_plugin_id(plugin_id)?;
+        let dir = self.plugins_dir.join(plugin_id);
+        let manifest = load_manifest(&dir)?;
+        if manifest.id != plugin_id {
+            return Err(CoreError::Conflict(format!(
+                "Plugin '{plugin_id}' does not match its installed manifest"
+            )));
+        }
+        let state = self
+            .db
+            .get_plugin_state(plugin_id)
+            .map_err(CoreError::from)?;
+        if state.as_ref().is_some_and(|row| !row.enabled) {
             return Err(CoreError::Conflict(format!(
                 "Plugin '{plugin_id}' is disabled"
             )));
         }
-        Ok(provider)
+        if !manifest.capabilities.contains(&capability) {
+            return Err(CoreError::Conflict(format!(
+                "Plugin '{plugin_id}' must declare '{}' in manifest.json capabilities",
+                capability.as_str()
+            )));
+        }
+        Ok(AuthorizedPlugin {
+            dir,
+            manifest,
+            state,
+        })
     }
+}
 
-    pub fn load_provider(&self, plugin_id: &str) -> CoreResult<(Box<dyn PluginProvider>, bool)> {
-        validate_plugin_id(plugin_id)?;
-        let dir = self.plugins_dir.join(plugin_id);
-        let manifest = load_manifest(&dir)?;
-        let state = self
-            .db
-            .get_plugin_state(&manifest.id)
-            .map_err(CoreError::from)?;
-        let enabled = state.as_ref().map(|s| s.enabled).unwrap_or(true);
-        let config_map: HashMap<String, Value> = state
+/// The manifest and state inspected for this one operation. No runtime or
+/// network request exists until the caller explicitly consumes this snapshot.
+struct AuthorizedPlugin {
+    dir: PathBuf,
+    manifest: PluginManifest,
+    state: Option<PluginStateRow>,
+}
+
+impl AuthorizedPlugin {
+    fn into_provider(self) -> CoreResult<Box<dyn PluginProvider>> {
+        let Self {
+            dir,
+            manifest,
+            state,
+        } = self;
+        let config: HashMap<String, Value> = state
             .as_ref()
             .and_then(|s| serde_json::from_str(&s.config_json).ok())
             .unwrap_or_default();
-
         let provider: Box<dyn PluginProvider> = match manifest.runtime {
-            PluginRuntimeKind::Js => Box::new(runtime_js::JsPluginProvider::new(
-                dir, manifest, config_map,
-            )?),
+            PluginRuntimeKind::Js => {
+                Box::new(runtime_js::JsPluginProvider::new(dir, manifest, config)?)
+            }
             PluginRuntimeKind::Http => {
-                Box::new(runtime_http::HttpPluginAdapter::new(manifest, config_map)?)
+                Box::new(runtime_http::HttpPluginAdapter::new(manifest, config)?)
             }
         };
-        Ok((provider, enabled))
+        Ok(provider)
     }
 }
 

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ciacco_core::models::{AppSettings, EqSettings, Track};
+use ciacco_core::plugins::PluginCapability;
 use ciacco_core::{
     AppPaths, CiaccoCore, CoreBootConfig, CoreEvent, EventSink, PlayerCommand, PlayerSnapshot,
     SettingsPatch,
@@ -1672,7 +1673,11 @@ pub fn plugin_search_request(
     kind: &str,
     page: u32,
 ) -> String {
-    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Search)
+    {
         return err_json(err);
     }
     let plugin_id = plugin_id.to_string();
@@ -1710,7 +1715,11 @@ pub fn plugin_download_request(
     duration_ms: i64,
     artwork_url: &str,
 ) -> String {
-    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Download)
+    {
         return err_json(err);
     }
     let remote = remote_id.trim();
@@ -1740,7 +1749,11 @@ pub fn plugin_import_playlist_request(
     plugin_id: &str,
     remote_id: &str,
 ) -> String {
-    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::ImportPlaylists)
+    {
         return err_json(err);
     }
     let remote = remote_id.trim().to_string();
@@ -1765,7 +1778,11 @@ pub fn plugin_import_playlist_request(
 }
 
 pub fn plugin_import_likes_request(core: &DesktopCore, plugin_id: &str) -> String {
-    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::ImportLikes)
+    {
         return err_json(err);
     }
     let plugin_id = plugin_id.to_string();
@@ -2915,6 +2932,29 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert_eq!(search_data["items"][0]["title"], "Station ambient");
+
+        let requests_before = core.requests.load(Ordering::Relaxed);
+        for (raw, capability) in [
+            (
+                plugin_download_request(&core, "demo-radio", "ambient", "", "", "", 0, ""),
+                "download",
+            ),
+            (
+                plugin_import_playlist_request(&core, "demo-radio", "album"),
+                "import_playlists",
+            ),
+            (
+                plugin_import_likes_request(&core, "demo-radio"),
+                "import_likes",
+            ),
+        ] {
+            let denied: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(denied["ok"], false);
+            assert!(denied["error"].as_str().unwrap().contains(capability));
+        }
+        assert_eq!(core.requests.load(Ordering::Relaxed), requests_before);
+        assert!(core.inner.jobs.list().is_empty());
+        assert_eq!(poll_responses_json(&core), "[]");
 
         assert!(plugin_uninstall_json(&core, "demo-radio").contains("\"ok\":true"));
         assert_eq!(

@@ -20,8 +20,8 @@ use crate::db::schema::canonicalize_clean;
 use crate::db::{Database, Indexer, PluginTrackMapRow};
 use crate::jobs::{CancelToken, JobManager};
 
-use super::manifest::{is_safe_stream_url, validate_plugin_id};
-use super::{format_plugin_uri, plugin_runtime, PluginManager, PluginTrack};
+use super::manifest::is_safe_stream_url;
+use super::{format_plugin_uri, plugin_runtime, PluginCapability, PluginManager, PluginTrack};
 
 const CHUNK_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// A single track download is capped so a hostile or broken host cannot fill
@@ -74,7 +74,7 @@ pub fn download_plugin_track(
     track: &PluginTrack,
     quality: Option<&str>,
 ) -> CoreResult<DownloadResult> {
-    validate_plugin_id(plugin_id)?;
+    let operation = plugins.prepare_operation(plugin_id, PluginCapability::Download)?;
     let remote_id = track.remote_id.trim();
     if remote_id.is_empty() {
         return Err(CoreError::InvalidArgument(
@@ -101,7 +101,12 @@ pub fn download_plugin_track(
         }
     }
 
-    let resolved = plugins.resolve_stream(plugin_id, remote_id, quality)?;
+    // Download is an independent grant. The provider's stream resolution
+    // transport can also be used for this operation without granting playback.
+    let allow_localhost = operation.manifest.allow_localhost;
+    let resolved = operation
+        .into_provider()?
+        .resolve_stream(remote_id, quality)?;
     let mut header_map = HeaderMap::new();
     for (k, v) in &resolved.headers {
         let name = HeaderName::from_bytes(k.trim().as_bytes())
@@ -137,12 +142,6 @@ pub fn download_plugin_track(
         .join(plugin_id)
         .join(artist_dir)
         .join(album_dir);
-
-    // Redirect hops are validated against the same local/private-host policy
-    // that `resolve_stream` applied to the initial URL.
-    let allow_localhost = super::load_manifest(&plugins.plugins_dir().join(plugin_id))
-        .map(|manifest| manifest.allow_localhost)
-        .unwrap_or(false);
 
     let download_outcome = run_stream_download(
         resolved.url,

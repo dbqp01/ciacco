@@ -27,6 +27,19 @@ pub enum PluginCapability {
     Auth,
 }
 
+impl PluginCapability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Search => "search",
+            Self::Stream => "stream",
+            Self::Download => "download",
+            Self::ImportPlaylists => "import_playlists",
+            Self::ImportLikes => "import_likes",
+            Self::Auth => "auth",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginConfigField {

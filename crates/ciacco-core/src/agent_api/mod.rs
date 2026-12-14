@@ -37,7 +37,7 @@ use crate::jobs::JobManager;
 use crate::ml::{find_similar_tracks_scored, MoodAnalyzer};
 use crate::models::{CustomPlaylist, LocalSyncPlan, Track};
 use crate::player::Player;
-use crate::plugins::{downloader, importer, PluginManager, PluginTrack};
+use crate::plugins::{downloader, importer, PluginCapability, PluginManager, PluginTrack};
 use crate::settings::SettingsStore;
 use crate::sync::discovery::device_name;
 use crate::sync::server::generate_sync_token;
@@ -1685,6 +1685,9 @@ fn default_page_one() -> u32 {
 
 async fn plugins_download(id: &str, body: &[u8], ctx: &AgentApiContext) -> Result<Value, ApiError> {
     let req: PluginDownloadBody = parse_json(body)?;
+    ctx.plugins
+        .check_capability(id, PluginCapability::Download)
+        .map_err(ApiError::from_core)?;
     let plugin_id = id.to_string();
     let track = PluginTrack {
         remote_id: req.remote_id.clone(),
@@ -1724,6 +1727,9 @@ async fn plugins_import_playlist(
     ctx: &AgentApiContext,
 ) -> Result<Value, ApiError> {
     let req: PluginImportPlaylistBody = parse_json(body)?;
+    ctx.plugins
+        .check_capability(id, PluginCapability::ImportPlaylists)
+        .map_err(ApiError::from_core)?;
     let plugin_id = id.to_string();
     let plugins = Arc::clone(&ctx.plugins);
     let db = Arc::clone(&ctx.db);
@@ -1753,6 +1759,9 @@ async fn plugins_import_likes(
     } else {
         parse_json(body)?
     };
+    ctx.plugins
+        .check_capability(id, PluginCapability::ImportLikes)
+        .map_err(ApiError::from_core)?;
     let plugin_id = id.to_string();
     let plugins = Arc::clone(&ctx.plugins);
     let db = Arc::clone(&ctx.db);

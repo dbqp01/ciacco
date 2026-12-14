@@ -10,8 +10,7 @@ use crate::contracts::{CoreError, CoreResult};
 use crate::db::{Database, PluginTrackMapRow};
 use crate::models::Track;
 
-use super::manifest::validate_plugin_id;
-use super::{format_plugin_uri, PluginManager, PluginTrack};
+use super::{format_plugin_uri, PluginCapability, PluginManager, PluginTrack};
 
 const DURATION_TOLERANCE_MS: u64 = 10_000;
 
@@ -44,8 +43,9 @@ pub fn import_playlist(
     remote_playlist_id: &str,
     custom_name: Option<&str>,
 ) -> CoreResult<ImportPlaylistReport> {
-    validate_plugin_id(plugin_id)?;
-    let provider = plugins.load_enabled_provider(plugin_id)?;
+    let provider = plugins
+        .prepare_operation(plugin_id, PluginCapability::ImportPlaylists)?
+        .into_provider()?;
     let detail = provider.get_playlist(remote_playlist_id)?;
 
     let local_tracks = db.get_tracks(None).map_err(CoreError::from)?;
@@ -103,8 +103,9 @@ pub fn import_likes(
     plugin_id: &str,
     page: u32,
 ) -> CoreResult<ImportLikesReport> {
-    validate_plugin_id(plugin_id)?;
-    let provider = plugins.load_enabled_provider(plugin_id)?;
+    let provider = plugins
+        .prepare_operation(plugin_id, PluginCapability::ImportLikes)?
+        .into_provider()?;
     let likes = provider.get_likes(page)?;
 
     let local_tracks = db.get_tracks(None).map_err(CoreError::from)?;

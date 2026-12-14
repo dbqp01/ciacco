@@ -14,14 +14,14 @@ use zip::ZipWriter;
 
 use crate::audio::decoder::SymphoniaDecoder;
 use crate::audio::HttpStreamOptions;
-use crate::contracts::{AppPaths, NullEventSink, SettingsPatch};
+use crate::contracts::{AppPaths, CoreError, NullEventSink, SettingsPatch};
 use crate::db::Database;
 use crate::settings::SettingsStore;
 
 use super::manifest::{is_url_allowed, PluginConfigField, PluginManifest, PluginRuntimeKind};
 use super::registry::sha256_hex;
 use super::runtime_js::JsPluginProvider;
-use super::{plugin_runtime, PluginManager, PluginProvider, PluginSearchItem};
+use super::{plugin_runtime, PluginCapability, PluginManager, PluginProvider, PluginSearchItem};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -304,7 +304,8 @@ fn manifest_validation_and_url_allowlist() {
 fn js_sandbox_blocks_unlisted_domain_terminates_infinite_loop_and_masks_secrets() {
     let env = TestEnv::new("sandbox");
     let src = env.root.join("src_sandbox");
-    let manifest = sample_js_manifest("sandbox-test", vec!["allowed.example".into()], false);
+    let mut manifest = sample_js_manifest("sandbox-test", vec!["allowed.example".into()], false);
+    manifest.capabilities = vec![PluginCapability::Search];
     let script = r#"
         globalThis.plugin = {
             search(q) {
@@ -412,7 +413,8 @@ fn js_plugin_end_to_end_audio_stream_decodes_real_wav() {
 
     let env = TestEnv::new("e2e_wav");
     let src = env.root.join("src_e2e");
-    let manifest = sample_js_manifest("mock-stream", vec![], true);
+    let mut manifest = sample_js_manifest("mock-stream", vec![], true);
+    manifest.capabilities = vec![PluginCapability::Search, PluginCapability::Stream];
     let script = r#"
         globalThis.plugin = {
             search(query) {
@@ -483,8 +485,48 @@ fn js_plugin_end_to_end_audio_stream_decodes_real_wav() {
 }
 
 #[test]
+fn legacy_manifest_without_capabilities_remains_configurable_but_cannot_call_a_provider() {
+    let env = TestEnv::new("legacy_permissions");
+    let src = env.root.join("src_legacy");
+    let manifest = sample_js_manifest("empty-permissions", vec![], false);
+    write_test_plugin(&src, &manifest, "globalThis.plugin = {};");
+    let manifest_path = src.join("manifest.json");
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    raw.as_object_mut().unwrap().remove("capabilities");
+    fs::write(&manifest_path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    assert!(env.plugins.install_from_dir(&src).unwrap().enabled);
+    assert!(env
+        .plugins
+        .set_config("empty-permissions", json!({}), Some(true))
+        .unwrap()
+        .manifest
+        .capabilities
+        .is_empty());
+    for cap in [
+        PluginCapability::Search,
+        PluginCapability::Stream,
+        PluginCapability::Download,
+        PluginCapability::ImportPlaylists,
+        PluginCapability::ImportLikes,
+    ] {
+        assert!(matches!(
+            env.plugins.check_capability("empty-permissions", cap),
+            Err(CoreError::Conflict(message)) if message.contains(cap.as_str())
+        ));
+    }
+    assert!(matches!(
+        env.plugins.search("empty-permissions", "fixture", "track", 1),
+        Err(CoreError::Conflict(message)) if message.contains("'search'")
+    ));
+}
+
+#[test]
 fn http_plugin_adapter_against_mock_json_server() {
-    let server = spawn_test_server(|target, headers, body| {
+    let count = Arc::new(AtomicU64::new(0));
+    let observed = Arc::clone(&count);
+    let server = spawn_test_server(move |target, headers, body| {
+        observed.fetch_add(1, Ordering::Relaxed);
         if headers.get("authorization").map(String::as_str) != Some("Bearer external-token") {
             return (401, vec![], b"unauthorized".to_vec());
         }
@@ -527,7 +569,7 @@ fn http_plugin_adapter_against_mock_json_server() {
         runtime: PluginRuntimeKind::Http,
         entry: String::new(),
         endpoint: None,
-        capabilities: Vec::new(),
+        capabilities: vec![PluginCapability::Search, PluginCapability::Stream],
         allowed_domains: Vec::new(),
         allow_localhost: true,
         config_schema: vec![PluginConfigField {
@@ -548,6 +590,36 @@ fn http_plugin_adapter_against_mock_json_server() {
         )
         .unwrap();
 
+    let track = super::PluginTrack {
+        remote_id: "ext-99".into(),
+        title: "Fixture".into(),
+        artists: vec![],
+        album: String::new(),
+        duration_ms: 1_000,
+        artwork_url: None,
+    };
+    let jobs = crate::jobs::JobManager::new();
+    let indexer = crate::db::Indexer::new();
+    assert!(matches!(
+        super::downloader::download_plugin_track(
+            &env.plugins, &env.db, &indexer, &jobs, &env.paths.downloads_dir(),
+            "external-daemon", &track, None,
+        ),
+        Err(CoreError::Conflict(message)) if message.contains("'download'")
+    ));
+    assert!(matches!(
+        super::importer::import_playlist(&env.plugins, &env.db, "external-daemon", "sample", None),
+        Err(CoreError::Conflict(message)) if message.contains("'import_playlists'")
+    ));
+    assert!(matches!(
+        super::importer::import_likes(&env.plugins, &env.db, "external-daemon", 0),
+        Err(CoreError::Conflict(message)) if message.contains("'import_likes'")
+    ));
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    assert!(jobs.list().is_empty());
+    assert!(env.db.get_tracks(None).unwrap().is_empty());
+    assert!(env.db.get_custom_playlists().unwrap().is_empty());
+
     let search = env
         .plugins
         .search("external-daemon", "daemon", "track", 1)
@@ -560,6 +632,15 @@ fn http_plugin_adapter_against_mock_json_server() {
         .expect("HTTP resolve");
     assert_eq!(resolved.url, "https://cdn.example.com/audio/ext-99.flac");
     assert_eq!(resolved.mime.as_deref(), Some("audio/flac"));
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    env.plugins
+        .set_config("external-daemon", json!({}), Some(false))
+        .unwrap();
+    assert!(matches!(
+        env.plugins.search("external-daemon", "fixture", "track", 1),
+        Err(CoreError::Conflict(message)) if message.contains("disabled")
+    ));
+    assert_eq!(count.load(Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -706,7 +787,8 @@ fn downloader_streams_tags_indexes_and_reuses_existing_track() {
 
     let env = TestEnv::new("downloader");
     let src = env.root.join("src_dl");
-    let manifest = sample_js_manifest("dl-plugin", vec![], true);
+    let mut manifest = sample_js_manifest("dl-plugin", vec![], true);
+    manifest.capabilities = vec![PluginCapability::Download];
     let script = r#"
         globalThis.plugin = {
             resolveStream() {
@@ -815,7 +897,11 @@ fn importer_deduplicates_local_tracks_preserves_plugin_uris_and_marks_likes() {
     }
 
     let src = env.root.join("src_import");
-    let manifest = sample_js_manifest("import-plugin", vec![], false);
+    let mut manifest = sample_js_manifest("import-plugin", vec![], false);
+    manifest.capabilities = vec![
+        PluginCapability::ImportPlaylists,
+        PluginCapability::ImportLikes,
+    ];
     let script = r#"
         globalThis.plugin = {
             getPlaylist(id) {
@@ -911,7 +997,8 @@ fn player_prefers_local_download_for_plugin_uri_and_resolves_remote() {
 
     let env = TestEnv::new("player_plugin");
     let src = env.root.join("src_player");
-    let manifest = sample_js_manifest("player-plugin", vec![], true);
+    let mut manifest = sample_js_manifest("player-plugin", vec![], true);
+    manifest.capabilities = vec![PluginCapability::Stream];
     let script = r#"
         globalThis.plugin = {
             resolveStream(remoteId) {

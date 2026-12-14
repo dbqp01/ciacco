@@ -103,6 +103,28 @@ Contrato pequeño (6 operaciones opcionales declaradas según `capabilities`):
 
 - **Identificadores namespaced:** los elementos remotos usan la URI `plugin://<plugin_id>/<remote_id>`, evitando colisiones con rutas de disco y con `TrackID` numérico de SQLite.
 
+### Permisos del manifiesto v1
+
+`capabilities` es una lista de permisos del host, no solo informativa. Una lista
+omitida o vacía permite instalar, listar y configurar el plugin, pero no ejecutar
+operaciones de proveedor. Los plugins v1 existentes deben declarar explícitamente
+los permisos que implementan en `manifest.json` y reinstalar la versión corregida.
+No cambia `apiVersion` (sigue siendo 1).
+
+| Permiso | Operación autorizada |
+|---|---|
+| `search` | Buscar en el catálogo remoto. |
+| `stream` | Resolver una pista para escucharla. |
+| `download` | Descargar una copia local. Usa el método `resolveStream` del proveedor, pero no concede reproducción por streaming. |
+| `import_playlists` | Leer e importar una lista remota con `getPlaylist`. |
+| `import_likes` | Leer e importar favoritos con `getLikes`. |
+
+Un proveedor de radio normal declara `["search", "stream"]`, sin permisos de
+descarga ni importación. `auth` indica que usa autenticación y no concede las
+operaciones anteriores. El host rechaza operaciones que carecen de permiso antes
+de crear el runtime o iniciar la petición y el error indica qué permiso falta.
+Las copias locales ya indexadas siguen reproduciéndose sin conexión al proveedor.
+
 ---
 
 ## 5. Integración con `ciacco-core` (cambios mínimos)
