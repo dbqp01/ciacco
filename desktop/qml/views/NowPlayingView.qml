@@ -509,6 +509,15 @@ Item {
                         readonly property bool localOnly: root.store.settings.downloadLyricsOnline === false
                         readonly property string modelNotice: qsTr("La primera vez puede descargarse el modelo local.")
                         readonly property string trackKey: root.store.playbackInteractionKey
+                        // Basic's ListView defers layout and culls the last added
+                        // row. Resolve all four hit targets before the first click.
+                        onAboutToShow: {
+                            const rows = contentItem as ListView;
+                            if (rows) {
+                                rows.displayMarginEnd = count * itemAt(0).height;
+                                rows.forceLayout();
+                            }
+                        }
                         onTrackKeyChanged: if (visible) close()
                         background: Rectangle {
                             radius: 10
