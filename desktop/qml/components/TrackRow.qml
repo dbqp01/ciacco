@@ -440,6 +440,7 @@ Item {
 
     Popup {
         id: playlistPicker
+        objectName: "trackPlaylistPicker"
         width: 280
         modal: true
         focus: true
@@ -487,8 +488,12 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            root.store.addToPlaylist(modelData.id, root.track);
+                            // Updating the library can destroy this delegate synchronously.
+                            const store = root.store;
+                            const playlistId = modelData.id;
+                            const song = root.track;
                             playlistPicker.close();
+                            store.addToPlaylist(playlistId, song);
                         }
                     }
                 }

@@ -57,5 +57,30 @@ FolderCase {
         keyClick(Qt.Key_Space)
         tryCompare(store, "playing", false, 1500)
         compare(store.currentId, second.id)
+
+        // A playlist update rebuilds the picker's delegates. Closing the menu
+        // must not depend on the old delegate surviving that refresh.
+        store.createPlaylistWithTracks("Para luego", [first])
+        tryVerify(() => store.customPlaylists.length === 1)
+        const target = store.customPlaylists[0].id
+        compare(core.playlistEntries(target).map(t => t.id).join(","), String(first.id))
+        tryVerify(() => itemNamed("libraryTrack-1") !== null)
+        const row = itemNamed("libraryTrack-1")
+        const more = visibleItem(i => i.tooltip === "Acciones de la pista", row)
+        verify(more)
+        more.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => withText("Añadir a una lista…") !== null, 1000)
+        mouseClick(withText("Añadir a una lista…"))
+        const picker = findChild(row, "trackPlaylistPicker")
+        verify(picker)
+        tryCompare(picker, "visible", true)
+        const choice = visibleItem(i => i.text === "Para luego", picker.contentItem)
+        verify(choice)
+        mouseClick(choice)
+        tryCompare(picker, "visible", false, 1000)
+        compare(core.playlistEntries(target).map(t => t.id).join(","), queue)
+        compare(store.queue.map(t => t.trackId).join(","), queue)
+        compare(store.currentId, second.id)
     }
 }
