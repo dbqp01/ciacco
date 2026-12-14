@@ -5,7 +5,8 @@
 
 pub mod discord;
 pub mod media_controls;
-pub mod updater;
+pub mod studio_sidecar;
+mod updater;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -1063,34 +1064,24 @@ pub fn save_lyrics_json(
             }
         }
     };
-    if let Err(err) = core
-        .inner
-        .db
-        .save_app_lyrics(&audio_hash, &track.path, lrc, "manual")
-    {
-        return err_json(err);
+    let store_in_app = || {
+        core.inner
+            .db
+            .save_app_lyrics(&audio_hash, &track.path, lrc, "manual")
+            .map_err(|err| err.to_string())
+    };
+    let saved_path = save_sidecar
+        .then(|| ciacco_core::integrations::lyrics::lrc_path_for_track(&track.path))
+        .flatten();
+    let result = match &saved_path {
+        Some(path) => studio_sidecar::save(Path::new(&track.path), path, lrc, store_in_app),
+        None => store_in_app(),
+    };
+    if let Err(error) = result {
+        return err_json(error);
     }
     let _ = core.inner.db.set_has_lyrics(track_id, true);
-
-    let mut saved_path: Option<String> = None;
-    if save_sidecar {
-        if let Some(path) = ciacco_core::integrations::lyrics::lrc_path_for_track(&track.path) {
-            if let Some(parent) = path.parent() {
-                if let Err(err) = std::fs::create_dir_all(parent) {
-                    return err_json(err);
-                }
-            }
-            let tmp = path.with_extension("lrc.tmp");
-            if let Err(err) = std::fs::write(&tmp, lrc.as_bytes()) {
-                return err_json(err);
-            }
-            if let Err(err) = std::fs::rename(&tmp, &path) {
-                let _ = std::fs::remove_file(&tmp);
-                return err_json(err);
-            }
-            saved_path = Some(path.to_string_lossy().to_string());
-        }
-    }
+    let saved_path = saved_path.map(|path| path.to_string_lossy().into_owned());
     core.inner.sink.emit(CoreEvent::LibraryUpdated);
     ok_json(serde_json::json!({
         "audioHash": audio_hash,
@@ -2162,7 +2153,32 @@ mod tests {
         let saved = ok_envelope(&save_lyrics_json(&core, track_id, lrc, true));
         let saved_path = saved["savedPath"].as_str().expect("sidecar path saved");
         assert_eq!(fs::read_to_string(saved_path).unwrap(), lrc);
-        assert!(saved["audioHash"].as_str().unwrap().len() > 10);
+        let hash = saved["audioHash"].as_str().unwrap();
+        assert!(hash.len() > 10);
+
+        let edited = "[00:00.60]<00:00.60>Hola <00:00.80>mundo\n";
+        let rewritten = ok_envelope(&save_lyrics_json(&core, track_id, edited, true));
+        assert_eq!(rewritten["savedPath"], saved_path);
+        assert_eq!(fs::read_to_string(saved_path).unwrap(), edited);
+        let backup = wav.with_extension("lrc.bak");
+        assert_eq!(fs::read(&backup).unwrap(), lrc.as_bytes());
+        assert_eq!(
+            core.inner.db.get_app_lyrics(hash).unwrap().unwrap().lrc,
+            edited
+        );
+
+        let neighbor = wav.with_extension("flac");
+        fs::write(&neighbor, b"other local audio path").unwrap();
+        let refused: serde_json::Value =
+            serde_json::from_str(&save_lyrics_json(&core, track_id, lrc, true)).unwrap();
+        assert_eq!(refused["ok"], false);
+        assert_eq!(fs::read_to_string(saved_path).unwrap(), edited);
+        assert_eq!(fs::read(&backup).unwrap(), lrc.as_bytes());
+        assert_eq!(fs::read(&neighbor).unwrap(), b"other local audio path");
+        assert_eq!(
+            core.inner.db.get_app_lyrics(hash).unwrap().unwrap().lrc,
+            edited
+        );
 
         let mut settings: AppSettings = serde_json::from_str(&settings_json(&core)).unwrap();
         settings.equalizer.enabled = true;
