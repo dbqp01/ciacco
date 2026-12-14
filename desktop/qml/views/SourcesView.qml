@@ -15,6 +15,11 @@ Item {
     readonly property var settings: store.settings || ({})
     readonly property var installedPlugins: store.plugins || []
     readonly property var bundled: store.bundledPlugins || []
+    // Group by the payload installed on disk, not the embedded ID alone.
+    readonly property var included: bundled.filter(function (entry) {
+        const info = root.findPlugin(entry.id);
+        return !info || info.matchesBundled === true;
+    })
     readonly property var registries: settings.pluginRegistries || []
     readonly property var marketplace: store.marketplacePlugins || []
     readonly property int activeCount: installedPlugins.filter(p => p.enabled === true).length
@@ -38,7 +43,7 @@ Item {
     }
 
     function extraInstalled() {
-        return installedPlugins.filter(p => p.manifest && !isBundled(p.manifest.id));
+        return installedPlugins.filter(p => p.manifest && (!isBundled(p.manifest.id) || p.matchesBundled !== true));
     }
 
     function iconFor(manifest) {
@@ -48,9 +53,10 @@ Item {
     }
 
     function domainSummary(manifest) {
-        const domains = manifest.allowedDomains || [];
-        if (domains.length === 0) return qsTr("No se conecta a ningún servidor externo.");
-        return qsTr("Solo se conecta a ") + domains.join(", ");
+        const domains = (manifest.allowedDomains || []).slice();
+        if (manifest.allowLocalhost === true) domains.push("localhost");
+        if (domains.length === 0) return qsTr("Sin dominios externos declarados.");
+        return qsTr("Acceso a %1.").arg(domains.join(", "));
     }
 
     function capabilityList(capabilities) {
@@ -141,7 +147,12 @@ Item {
         readonly property bool isActive: installed && info.enabled === true
         readonly property bool installingThis: root.store.pluginInstalling === true
                                                 && root.store.pluginInstallingId === manifest.id
-        readonly property var capabilities: manifest.capabilities || []
+        objectName: "pluginCard-" + manifest.id
+        readonly property bool replacement: installed && info.matchesBundled !== true && root.isBundled(manifest.id)
+        readonly property bool needsConsent: manifest.sessionOnly === true && !isActive
+        readonly property var capabilities: (manifest.capabilities || []).filter(function (cap) {
+            return card.manifest.sessionOnly !== true || !["download", "import_playlists", "import_likes"].includes(cap);
+        })
         readonly property var domains: manifest.allowedDomains || []
         readonly property var configSchema: manifest.configSchema || []
         readonly property var currentConfig: info ? (info.config || ({})) : ({})
@@ -159,7 +170,8 @@ Item {
         border.color: isActive ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.34)
                               : Theme.glassBorder
 
-        onInstalledChanged: {
+        // Never carry a prior checkmark or draft to another package.
+        onInfoChanged: {
             editingConfig = false;
             armedUninstall = false;
             consent = false;
@@ -254,7 +266,7 @@ Item {
                             anchors.centerIn: parent
                             width: 18
                             height: 18
-                            name: root.iconFor(card.manifest)
+                            name: card.replacement ? "external" : root.iconFor(card.manifest)
                             color: Theme.textSecondary
                         }
                     }
@@ -266,6 +278,7 @@ Item {
 
                         Text {
                             width: parent.width
+                            textFormat: Text.PlainText
                             text: card.manifest.name || card.manifest.id
                             color: Theme.text
                             font.family: Theme.display
@@ -277,11 +290,12 @@ Item {
                         Text {
                             width: parent.width
                             text: {
-                                const parts = ["v" + (card.manifest.version || "0.1.0")];
+                                const parts = ["v" + card.manifest.version];
                                 if (card.manifest.author) parts.push(card.manifest.author);
                                 if (card.manifest.license) parts.push(card.manifest.license);
                                 return parts.join(" · ");
                             }
+                            textFormat: Text.PlainText
                             color: Theme.muted
                             font.family: Theme.font
                             font.pixelSize: 11
@@ -307,13 +321,25 @@ Item {
 
             Text {
                 width: parent.width
+                visible: card.replacement
+                text: qsTr("Paquete instalado en lugar de la copia incluida (%1).").arg(card.manifest.id)
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                width: parent.width
+                textFormat: Text.PlainText
                 visible: (card.manifest.description || "").length > 0
                 text: card.manifest.description || ""
                 color: Theme.textSecondary
                 font.family: Theme.font
                 font.pixelSize: 12
                 lineHeight: 1.25
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
             }
 
             Flow {
@@ -362,21 +388,23 @@ Item {
                             text: {
                                 let lines = root.domainSummary(card.manifest);
                                 if (card.manifest.sessionOnly === true) {
-                                    lines += " " + qsTr("Modo sesión: lo que suene o importes no se guarda al cerrar la app.");
+                                    lines += " " + qsTr("Sin descargas ni importaciones. Las pistas no se guardan al cerrar.");
                                 }
                                 return lines;
                             }
+                            textFormat: Text.PlainText
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 11
-                            wrapMode: Text.WordWrap
+                            wrapMode: Text.Wrap
                         }
                     }
 
                     Flow {
                         width: parent.width
                         spacing: 6
-                        visible: card.domains.indexOf("api.audius.co") >= 0
+                        visible: !card.replacement && card.manifest.id === "audius"
+                                 && card.domains.indexOf("api.audius.co") >= 0
 
                         ActionButton {
                             small: true
@@ -400,7 +428,7 @@ Item {
             // Consent for session-only external catalogs (Audius).
             Rectangle {
                 width: parent.width
-                visible: !card.installed && card.manifest.sessionOnly === true
+                visible: card.needsConsent
                 height: consentItem.height + 20
                 radius: Theme.radiusSm
                 color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
@@ -423,7 +451,11 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         checked: card.consent
                         label: qsTr("Acepto usar el catálogo externo de ") + (card.manifest.name || card.manifest.id)
-                        onToggled: function (value) { card.consent = value; }
+                        enabled: !root.store.pluginInstalling
+                        onToggled: function (value) {
+                            card.consent = value;
+                            checked = Qt.binding(function () { return card.consent; });
+                        }
                     }
 
                     Column {
@@ -435,7 +467,10 @@ Item {
                         spacing: 2
 
                         Text {
-                            text: qsTr("Antes de activar ") + (card.manifest.name || card.manifest.id)
+                            width: parent.width
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            text: qsTr("Acepto usar %1").arg(card.manifest.name || card.manifest.id)
                             color: Theme.text
                             font.family: Theme.font
                             font.pixelSize: 12
@@ -443,7 +478,7 @@ Item {
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("Es un catálogo público externo. Se busca en línea y solo se reproduce durante esta sesión: no se descarga, importa ni guarda nada al cerrar Ciacco.")
+                            text: qsTr("Al activarla, esta fuente podrá consultar los servidores indicados.")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 11
@@ -459,10 +494,15 @@ Item {
 
                 ToggleSwitch {
                     anchors.verticalCenter: parent.verticalCenter
+                    objectName: "pluginEnabled-" + card.manifest.id
+                    enabled: !root.store.pluginInstalling && (!card.needsConsent || card.consent)
                     checked: card.isActive
                     label: card.manifest.name || card.manifest.id
                     onToggled: function (value) {
-                        root.store.setPluginEnabled(card.manifest.id, value);
+                        const accepted = card.consent;
+                        card.consent = false;
+                        checked = Qt.binding(function () { return card.isActive; });
+                        root.store.setPluginEnabled(card.manifest.id, value, accepted);
                     }
                 }
                 Text {
@@ -481,12 +521,17 @@ Item {
                 ActionButton {
                     objectName: "pluginInstall-" + card.manifest.id
                     visible: !card.installed
-                    text: card.installingThis ? qsTr("Instalando…") : qsTr("Instalar")
+                    text: card.installingThis ? qsTr("Instalando…")
+                          : card.needsConsent ? qsTr("Instalar y activar") : qsTr("Instalar")
                     icon: "plus"
                     primary: true
                     enabled: !root.store.pluginInstalling
                              && (card.manifest.sessionOnly !== true || card.consent)
-                    onClicked: root.store.installBundledPlugin(card.manifest.id)
+                    onClicked: {
+                        const accepted = card.consent;
+                        card.consent = false;
+                        root.store.installBundledPlugin(card.manifest.id, accepted);
+                    }
                 }
 
                 ActionButton {
@@ -510,7 +555,7 @@ Item {
 
                 ActionButton {
                     visible: card.installed && card.capabilities.indexOf("import_likes") >= 0
-                    text: qsTr("Importar Me gustos")
+                    text: qsTr("Importar Me gusta")
                     icon: "heart"
                     small: true
                     enabled: card.isActive
@@ -523,11 +568,13 @@ Item {
                     icon: "trash"
                     destructive: true
                     small: true
+                    enabled: !root.store.pluginInstalling
                     onClicked: card.requestUninstall()
                 }
             }
 
             Column {
+                id: configForm
                 width: parent.width
                 spacing: 8
                 visible: card.editingConfig
@@ -537,10 +584,13 @@ Item {
 
                     Column {
                         required property var modelData
-                        width: parent.width
+                        width: configForm.width
                         spacing: 3
 
                         Text {
+                            width: parent.width
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
                             text: modelData.label + (modelData.required ? " *" : "")
                             color: Theme.textSecondary
                             font.family: Theme.font
@@ -727,7 +777,7 @@ Item {
 
                     Text {
                         width: parent.width
-                        text: qsTr("Instálalas con un clic. Se ejecutan aisladas y solo acceden a los dominios indicados.")
+                        text: qsTr("Revisa los permisos y elige qué fuentes activar.")
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 12
@@ -740,20 +790,20 @@ Item {
                     spacing: 16
 
                     Repeater {
-                        model: root.bundled
+                        model: root.included
 
                         PluginCard {
                             required property var modelData
-                            manifest: modelData
+                            manifest: info ? info.manifest : modelData
                             info: root.findPlugin(modelData.id)
                         }
                     }
                 }
 
                 Text {
-                    visible: root.bundled.length === 0
+                    visible: root.included.length === 0
                     width: parent.width
-                    text: qsTr("No hay fuentes incluidas disponibles en esta versión.")
+                    text: qsTr("No hay más fuentes incluidas disponibles.")
                     color: Theme.muted
                     font.family: Theme.font
                     font.pixelSize: 12
@@ -860,7 +910,8 @@ Item {
                         FieldInput {
                             id: urlInput
                             width: Math.max(140, parent.width - installUrlBtn.width - shaInput.width - 16)
-                            placeholder: qsTr("URL a paquete .zip o manifest.json")
+                            objectName: "pluginPackageUrl"
+                            placeholder: qsTr("URL de un paquete .zip")
                             edited: function (value) { root.urlDraft = value; }
                         }
 
@@ -873,12 +924,13 @@ Item {
 
                         ActionButton {
                             id: installUrlBtn
+                            objectName: "pluginInstallUrl"
                             text: qsTr("Instalar")
                             primary: true
                             small: true
                             enabled: root.urlDraft.trim().length > 0 && !root.store.pluginInstalling
                             onClicked: {
-                                root.store.installPlugin(root.urlDraft, root.shaDraft);
+                                if (!root.store.installPlugin(root.urlDraft, root.shaDraft)) return;
                                 urlInput.clear();
                                 shaInput.clear();
                                 root.urlDraft = "";
@@ -1043,6 +1095,7 @@ Item {
 
                                     Text {
                                         width: parent.width
+                                        textFormat: Text.PlainText
                                         text: (modelData.name || modelData.id) + "  ·  v" + (modelData.version || "")
                                         color: Theme.text
                                         font.family: Theme.font
@@ -1054,6 +1107,7 @@ Item {
                                     Text {
                                         visible: (modelData.description || "").length > 0
                                         width: parent.width
+                                        textFormat: Text.PlainText
                                         text: modelData.description || ""
                                         color: Theme.textSecondary
                                         font.family: Theme.font
@@ -1063,6 +1117,7 @@ Item {
 
                                     Text {
                                         width: parent.width
+                                        textFormat: Text.PlainText
                                         text: root.capabilityList(modelData.capabilities).join(" · ")
                                               + ((modelData.allowedDomains || []).length > 0
                                                  ? (" · " + modelData.allowedDomains.join(", ")) : "")
@@ -1075,6 +1130,7 @@ Item {
 
                                 ActionButton {
                                     id: marketInstall
+                                    objectName: "pluginInstallCatalog-" + modelData.id
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
                                     small: true

@@ -198,13 +198,15 @@ Item {
     property string marketplaceError: ""
     property bool pluginInstalling: false
     property string pluginInstallingId: ""
+    // One-shot opt-in for the exact included source, never for package URLs.
+    property string pendingBundledConsent: ""
     property var bundledPlugins: []
     readonly property var searchSources: (plugins || []).filter(p => p.enabled && p.manifest
         && (p.manifest.capabilities || []).includes("search")).map(p => p.manifest)
     readonly property var streamingSources: (plugins || []).filter(p => p.enabled && p.manifest
         && (p.manifest.capabilities || []).some(c => c === "search" || c === "stream" || c === "download" || c === "import_playlists" || c === "import_likes")).map(p => p.manifest)
     readonly property var likesImportSources: (plugins || []).filter(p => p.enabled && p.manifest
-        && (p.manifest.capabilities || []).includes("import_likes")).map(p => p.manifest)
+        && p.manifest.sessionOnly !== true && (p.manifest.capabilities || []).includes("import_likes")).map(p => p.manifest)
     readonly property var activeSource: searchSources.find(p => p.id === pluginSearchPluginId) || null
     property var pluginSearchResults: []
     onTrimmedQueryChanged: clearSourceResults()
@@ -577,15 +579,30 @@ Item {
         }
 
         function onPluginInstalled(info) {
+            // The bridge refreshes plugins before this signal. A different
+            // package with a matching ID may not consume a bundled opt-in.
+            const accepted = store.pendingBundledConsent;
+            store.pendingBundledConsent = "";
             store.pluginInstalling = false;
             store.pluginInstallingId = "";
-            const label = info && info.manifest && info.manifest.name
-                          ? info.manifest.name
-                          : (info && info.id ? info.id : "");
-            store.showToast("Plugin instalado: " + label);
+            const manifest = info && info.manifest;
+            const label = manifest ? (manifest.name || manifest.id) : "";
+            if (manifest && manifest.sessionOnly === true && info.enabled !== true) {
+                const installed = store.pluginById(manifest.id);
+                if (accepted && accepted === manifest.id && info.matchesBundled === true
+                        && installed && installed.matchesBundled === true
+                        && store.setPluginEnabled(accepted, true, true)) {
+                    store.showToast(qsTr("Fuente activada: %1").arg(label));
+                    return;
+                }
+                store.showToast(qsTr("%1 instalada sin activar. Revisa los permisos en Fuentes.").arg(label));
+                return;
+            }
+            store.showToast(qsTr("Fuente instalada: %1").arg(label));
         }
 
         function onPluginInstallFailed(error) {
+            store.pendingBundledConsent = "";
             store.pluginInstalling = false;
             store.pluginInstallingId = "";
             store.showToast(error);
@@ -1367,7 +1384,7 @@ Item {
             stream: "Escuchar en streaming",
             download: "Descargar",
             import_playlists: "Importar listas",
-            import_likes: "Importar Me gustos",
+            import_likes: "Importar Me gusta",
             auth: "Conectar cuenta"
         };
         return (capabilities || []).map(function (cap) {
@@ -1375,15 +1392,19 @@ Item {
         });
     }
 
-    function installBundledPlugin(pluginId) {
-        if (pluginInstalling) return false;
+    function installBundledPlugin(pluginId, accepted) {
+        if (pluginInstalling || pluginById(pluginId)) return false;
+        const source = bundledPlugins.find(item => item.id === pluginId);
+        if (!source || (source.sessionOnly === true && accepted !== true)) return false;
         if (typeof core.installBundledPlugin !== "function") {
             showToast("Esta versión no permite instalar fuentes incluidas.");
             return false;
         }
         pluginInstalling = true;
         pluginInstallingId = pluginId;
+        pendingBundledConsent = source.sessionOnly === true ? pluginId : "";
         if (core.installBundledPlugin(pluginId) < 0) {
+            pendingBundledConsent = "";
             pluginInstalling = false;
             pluginInstallingId = "";
             showToast("No se pudo instalar la fuente.");
@@ -1414,10 +1435,9 @@ Item {
         return true;
     }
 
-    function setPluginEnabled(pluginId, enabled) {
-        const info = pluginById(pluginId);
-        if (!info) return false;
-        return setPluginConfig(pluginId, enabled, info.config || ({}));
+    function setPluginEnabled(pluginId, enabled, accepted) {
+        // Config is a merge patch. Never write back redacted credentials.
+        return setPluginConfig(pluginId, enabled, {}, accepted);
     }
 
     function fetchMarketplace() {
@@ -1429,17 +1449,20 @@ Item {
     }
 
     function installPlugin(url, sha256) {
+        if (pluginInstalling) return false;
         const cleanUrl = String(url || "").trim();
         if (cleanUrl.length === 0) {
-            showToast("Introduce una URL de plugin.");
-            return;
+            showToast("Introduce la URL de un paquete .zip.");
+            return false;
         }
         pluginInstalling = true;
         pluginInstallingId = cleanUrl;
         if (core.installPlugin(cleanUrl, String(sha256 || "").trim()) < 0) {
             pluginInstalling = false;
             pluginInstallingId = "";
+            return false;
         }
+        return true;
     }
 
     function uninstallPlugin(pluginId) {
@@ -1453,7 +1476,14 @@ Item {
         }
     }
 
-    function setPluginConfig(pluginId, enabled, config) {
+    function setPluginConfig(pluginId, enabled, config, accepted) {
+        const info = pluginById(pluginId);
+        if (!info || pluginInstalling) return false;
+        if (enabled === true && info.enabled !== true && info.manifest.sessionOnly === true
+                && accepted !== true) {
+            showToast(qsTr("Revisa y acepta los permisos de la fuente antes de activarla."));
+            return false;
+        }
         if (core.setPluginConfig(pluginId, enabled === true, config || ({}))) {
             showToast("Configuración del plugin guardada.");
             return true;

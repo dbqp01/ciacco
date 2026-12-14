@@ -27,6 +27,20 @@ TestCase {
                 property var jobs: []
                 property var syncInfo: ({})
                 property var plugins: []
+                property var changes: []
+                function installPluginPath(path) { return 100 }
+                property var lastInstall: ({})
+                function installPlugin(url, sha) {
+                    lastInstall = {url: url, sha: sha}
+                    return 101
+                }
+                function installBundledPlugin(id) { return 102 }
+                function setPluginConfig(id, enabled, patch) {
+                    changes = changes.concat([{id: id, enabled: enabled, patch: patch}])
+                    plugins = plugins.map(p => p.manifest.id !== id ? p
+                                            : Object.assign({}, p, {enabled: enabled}))
+                    return true
+                }
                 property var marketplacePlugins: []
                 property string bootError: ""
                 property bool ready: true
@@ -60,6 +74,8 @@ TestCase {
                 signal autoEqProfileFailed(var error)
                 signal coverPaletteReady(var artworkPath, var palette)
                 signal moodInstallFinished(var analysisJobId, var error)
+                signal localAlignPrepareFinished(var error)
+                signal localAlignRemoveFinished(var error)
                 signal updateReady(var info)
                 signal updateFailed(var error)
                 signal marketplaceFailed(var error)
@@ -132,6 +148,116 @@ TestCase {
 
     function button(root, label) {
         return item(root, child => child.text === label && typeof child.triggerAction === "function")
+    }
+
+    Component {
+        id: sourcePanel
+        SourcesView { anchors.fill: parent; store: qa.app }
+    }
+
+    function test_replaced_package_uses_installed_permissions() {
+        app.bundledPlugins = [{id: "audius", name: "Audius", version: "1",
+                               allowedDomains: ["api.audius.co"], sessionOnly: true}]
+        const manifest = {id: "audius", name: "Alternativa", version: "2", sessionOnly: true,
+                          capabilities: ["stream", "import_likes"], allowedDomains: ["example.invalid"]}
+        const info = {manifest: manifest, enabled: false, matchesBundled: false, config: {token: "***"}}
+        verify(app.installPluginPath("fixture.zip"))
+        api.plugins = [info]
+        api.pluginInstalled(info)
+        const panel = createTemporaryObject(sourcePanel, frame.contentItem)
+        verify(!!panel)
+        compare(panel.included.length, 0)
+        const named = name => item(panel, el => el.visible && el.objectName === name)
+        const card = named("pluginCard-audius")
+        verify(!!card && card.replacement)
+        compare(card.manifest.name, "Alternativa")
+        compare(card.manifest.version, "2")
+        compare(card.domains.join(","), "example.invalid")
+        compare(card.capabilities.join(","), "stream")
+        verify(!button(card, "Privacidad").visible)
+        compare(named("pluginPackageUrl").placeholder, "URL de un paquete .zip")
+        const enable = named("pluginEnabled-audius")
+        verify(!enable.enabled)
+        enable.activate()
+        verify(!app.setPluginEnabled("audius", true))
+        verify(!app.setPluginConfig("audius", true, {value: 1}))
+        compare(api.changes.length, 0)
+        named("pluginConsent-audius").activate()
+        verify(enable.enabled)
+        enable.activate()
+        compare(api.changes.length, 1)
+        compare(Object.keys(api.changes[0].patch).length, 0)
+        compare(app.likesImportSources.length, 0)
+        verify(app.pluginById("audius").enabled)
+        named("pluginEnabled-audius").activate()
+        verify(!app.pluginById("audius").enabled)
+        verify(!named("pluginEnabled-audius").enabled)
+        verify(!named("pluginConsent-audius").checked)
+        // Dispose the view before its temporary Store.
+        panel.destroy()
+        wait(0)
+    }
+
+    function test_zip_url_and_marketplace_never_auto_activate() {
+        const url = "https://example.invalid/fixture.zip"
+        const hash = "a".repeat(64)
+        const entry = {id: "fixture", name: "Fixture", version: "1", downloadUrl: url, sha256: hash}
+        const packageInfo = {manifest: {id: "fixture", version: "2", name: "Session", sessionOnly: true},
+                             enabled: false, matchesBundled: false}
+        api.plugins = []
+        api.marketplacePlugins = [entry]
+        const panel = createTemporaryObject(sourcePanel, frame.contentItem)
+        const named = name => item(panel, el => el.visible && el.objectName === name)
+        panel.urlDraft = url
+        named("pluginInstallUrl").triggerAction()
+        compare(api.lastInstall.url, url)
+        compare(api.lastInstall.sha, "")
+        api.plugins = [packageInfo]
+        api.pluginInstalled(packageInfo)
+        compare(api.changes.length, 0)
+        verify(!named("pluginEnabled-fixture").enabled)
+        verify(!named("pluginInstallCatalog-fixture").enabled)
+        api.plugins = []
+        named("pluginInstallCatalog-fixture").triggerAction()
+        compare(api.lastInstall.sha, hash)
+        api.plugins = [packageInfo]
+        api.pluginInstalled(packageInfo)
+        compare(api.changes.length, 0)
+        compare(named("pluginCard-fixture").manifest.version, "2")
+        verify(!named("pluginEnabled-fixture").enabled)
+        panel.destroy()
+        wait(0)
+    }
+
+    function test_install_consent_is_bound_to_one_bundled_request() {
+        const source = {id: "audius", name: "Audius", sessionOnly: true}
+        const pending = {manifest: source, enabled: false, matchesBundled: true}
+        api.plugins = []
+        app.bundledPlugins = [source]
+        verify(!app.installBundledPlugin(source.id))
+        verify(app.installBundledPlugin(source.id, true))
+        verify(!app.installPlugin("https://example.invalid/fixture.zip", ""))
+        api.pluginInstallFailed("Fixture")
+        compare(app.pendingBundledConsent, "")
+        for (const hash of ["", "f".repeat(64)]) {
+            verify(app.installPlugin("https://example.invalid/fixture.zip", hash))
+            api.plugins = [pending]
+            api.pluginInstalled(pending)
+            compare(api.changes.length, 0)
+            api.plugins = []
+        }
+        verify(app.installBundledPlugin(source.id, true))
+        const replacement = Object.assign({}, pending, {matchesBundled: false})
+        api.plugins = [replacement]
+        api.pluginInstalled(replacement)
+        compare(api.changes.length, 0)
+        api.plugins = []
+        verify(app.installBundledPlugin(source.id, true))
+        api.plugins = [pending]
+        api.pluginInstalled(pending)
+        compare(api.changes.length, 1)
+        compare(api.changes[0].enabled, true)
+        compare(app.pendingBundledConsent, "")
     }
 
     function test_no_secondary_profile_or_image_lookup_after_uninstall() {

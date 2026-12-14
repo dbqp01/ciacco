@@ -40,6 +40,7 @@ FolderCase {
         // The catalog is embedded; opening the hub never touches registries.
         compare(app.marketplacePlugins.length, 0)
         compare(app.marketplaceLoading, false)
+        capture("sources-included")
     }
 
     function test_session_only_source_needs_consent() {
@@ -62,5 +63,21 @@ FolderCase {
         mouseClick(consent)
         tryCompare(consent, "checked", true)
         tryCompare(install, "enabled", true)
+        install.triggerAction()
+        tryCompare(app, "pluginInstalling", false)
+        tryVerify(() => app.pluginById("audius")?.enabled === true)
+        const toggle = () => itemNamed("pluginEnabled-audius")
+        tryVerify(() => !!toggle() && toggle().checked)
+        toggle().activate()
+        tryVerify(() => !app.pluginById("audius").enabled)
+        tryVerify(() => !!toggle() && !toggle().enabled)
+        capture("sources-disabled")
+        verify(!app.setPluginEnabled("audius", true))
+        itemNamed("pluginConsent-audius").activate()
+        tryVerify(() => toggle().enabled)
+        toggle().activate()
+        tryVerify(() => app.pluginById("audius").enabled)
+        app.uninstallPlugin("audius")
+        tryVerify(() => !app.pluginById("audius"))
     }
 }
