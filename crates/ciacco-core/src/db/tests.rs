@@ -617,6 +617,209 @@ fn partial_settings_file_keeps_defaults_for_missing_fields() {
 }
 
 #[test]
+fn nested_folders_link_each_root_and_detach_the_parent_first() {
+    let tmp = unique_temp_dir("scan-nested");
+    let child = tmp.join("Music").join("Album");
+    fs::create_dir_all(&child).unwrap();
+    write_minimal_wav(&child.join("Nested.wav"));
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    let parent = db.add_folder(tmp.join("Music").to_str().unwrap()).unwrap();
+    let nested = db.add_folder(child.to_str().unwrap()).unwrap();
+    let indexer = Indexer::new();
+    assert_eq!(indexer.index_all_sync(&db).unwrap(), 1);
+    assert_eq!(indexer.index_all_sync(&db).unwrap(), 0);
+    let link_count = db
+        .lock_conn()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM FolderTrack", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap();
+    assert_eq!(link_count, 2);
+    // Removing the parent first must not strand the file without a link.
+    db.remove_folder(parent.id).unwrap();
+    assert_eq!(db.get_tracks(None).unwrap().len(), 1);
+    db.remove_folder(nested.id).unwrap();
+    assert!(db.get_tracks(None).unwrap().is_empty());
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn full_scan_rereads_sidecars_without_resetting_usage() {
+    let tmp = unique_temp_dir("full-scan");
+    let music = tmp.join("Music");
+    fs::create_dir_all(&music).unwrap();
+    let wav = music.join("Fixture.wav");
+    write_minimal_wav(&wav);
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    db.add_folder(music.to_str().unwrap()).unwrap();
+    let indexer = Indexer::new();
+    assert_eq!(indexer.index_all_sync(&db).unwrap(), 1);
+    let before = db.get_tracks(None).unwrap().remove(0);
+    assert!(!before.has_lyrics);
+    db.set_track_rating(before.id, 8).unwrap();
+    db.record_track_play(before.id).unwrap();
+    fs::write(wav.with_extension("lrc"), "[00:00.00]Texto\n").unwrap();
+    assert_eq!(indexer.index_all_sync(&db).unwrap(), 0);
+    assert!(!db.get_track_by_id(before.id).unwrap().unwrap().has_lyrics);
+
+    let jobs = crate::jobs::JobManager::new();
+    let (_, token) = jobs.create("index", None, None);
+    let last = std::cell::Cell::new(0.0);
+    let count = indexer
+        .scan_library_sync(&db, true, &token, |progress, _| {
+            assert!(progress > last.get());
+            last.set(progress);
+        })
+        .unwrap();
+    assert_eq!(count, 1);
+    let after = db.get_track_by_id(before.id).unwrap().unwrap();
+    assert!(after.has_lyrics);
+    assert_eq!(after.rating, 8);
+    assert_eq!(after.play_count, 1);
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn full_scan_preserves_existing_tags_if_drive_goes_offline_after_walk() {
+    let tmp = unique_temp_dir("scan-unplug");
+    let music = tmp.join("Music");
+    fs::create_dir_all(&music).unwrap();
+    write_minimal_wav(&music.join("One.wav"));
+    write_minimal_wav(&music.join("Two.wav"));
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    db.add_folder(music.to_str().unwrap()).unwrap();
+    let indexer = Indexer::new();
+    indexer.index_all_sync(&db).unwrap();
+    let tracks = db.get_tracks(None).unwrap();
+    let hash = db.get_audio_hash(tracks[0].id).unwrap().unwrap();
+    fs::remove_file(music.join("Two.wav")).unwrap();
+    let jobs = crate::jobs::JobManager::new();
+    let (_, token) = jobs.create("index", None, None);
+    let indexed = indexer
+        .scan_library_sync(&db, true, &token, |fraction, _| {
+            if fraction == 0.25 {
+                fs::rename(&music, tmp.join("Offline")).unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(indexed, 0);
+    assert_eq!(db.get_tracks(None).unwrap().len(), 2);
+    for track in tracks {
+        assert_eq!(db.get_audio_hash(track.id).unwrap().as_ref(), Some(&hash));
+    }
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn cancelled_scan_neither_publishes_new_files_nor_prunes_old_ones() {
+    let tmp = unique_temp_dir("cancel-scan");
+    let old = tmp.join("Old.wav");
+    write_minimal_wav(&old);
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    db.add_folder(tmp.to_str().unwrap()).unwrap();
+    let indexer = Indexer::new();
+    indexer.index_all_sync(&db).unwrap();
+    let old_id = db.get_tracks(None).unwrap()[0].id;
+    fs::remove_file(old).unwrap();
+    for i in 0..6 {
+        write_minimal_wav(&tmp.join(format!("{i}.wav")));
+    }
+    let jobs = crate::jobs::JobManager::new();
+    let (id, token) = jobs.create("index", None, None);
+    jobs.start(&id);
+    let result = indexer.scan_library_sync(&db, true, &token, |progress, _| {
+        if progress >= 0.70 {
+            jobs.cancel(&id);
+        }
+    });
+    assert!(token.is_cancelled());
+    assert!(result.is_err());
+    let tracks = db.get_tracks(None).unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, old_id);
+    assert_eq!(indexer.index_all_sync(&db).unwrap(), 6);
+    assert_eq!(db.get_tracks(None).unwrap().len(), 6);
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn cancelling_inside_catalog_transaction_rolls_back_partial_removals() {
+    let tmp = unique_temp_dir("scan-rollback");
+    write_minimal_wav(&tmp.join("One.wav"));
+    write_minimal_wav(&tmp.join("Two.wav"));
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    db.add_folder(tmp.to_str().unwrap()).unwrap();
+    Indexer::new().index_all_sync(&db).unwrap();
+    let missing: Vec<_> = db
+        .load_existing_track_index()
+        .unwrap()
+        .into_iter()
+        .map(|(sp, row)| (row.track_id, row.path, sp))
+        .collect();
+    let checks = std::cell::Cell::new(0);
+    let result = db.commit_indexed_batch(
+        &[],
+        &std::collections::HashMap::new(),
+        &[],
+        &missing,
+        || {
+            // The entry checkpoint and first removal pass. Cancel before the next.
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                return Err(crate::db::DbError::Message("Cancelled".into()));
+            }
+            Ok(())
+        },
+        || Ok(()),
+    );
+    assert!(result.is_err());
+    assert_eq!(db.get_tracks(None).unwrap().len(), 2);
+    let conn = db.lock_conn().unwrap();
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM FolderTrack", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM RemovedTrack", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(conn);
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn removed_folder_cannot_be_restored_by_a_scan_in_progress() {
+    let tmp = unique_temp_dir("scan-removed-folder");
+    write_minimal_wav(&tmp.join("Fixture.wav"));
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    let folder = db.add_folder(tmp.to_str().unwrap()).unwrap();
+    let jobs = crate::jobs::JobManager::new();
+    let (_, token) = jobs.create("index", None, None);
+    let count = Indexer::new()
+        .scan_library_sync(&db, true, &token, |fraction, _| {
+            if fraction >= 0.90 {
+                db.remove_folder(folder.id).unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+    assert!(db.get_tracks(None).unwrap().is_empty());
+    assert!(db.get_folders().unwrap().is_empty());
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn incremental_indexer_scans_skips_unchanged_and_prunes_deleted() {
     let tmp = unique_temp_dir("indexer");
     let music_dir = tmp.join("Music");
@@ -1216,6 +1419,11 @@ fn sibling_folders_are_strictly_isolated_by_path_boundary() {
     }
     assert_eq!(indexer.index_all_sync(&db).expect("reindex Music only"), 0);
     assert_eq!(db.get_tracks(None).expect("still 2 tracks").len(), 2);
+
+    // A hidden root that goes offline is not part of this scan.
+    fs::rename(&music2_dir, tmp.join("Offline")).unwrap();
+    assert_eq!(indexer.index_all_sync(&db).unwrap(), 0);
+    assert_eq!(db.get_tracks(None).unwrap().len(), 2);
 
     db.remove_folder(f_music2.id).expect("remove Music2");
     let remaining = db.get_tracks(None).expect("1 track remaining");

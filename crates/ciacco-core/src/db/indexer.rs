@@ -27,6 +27,7 @@ use crate::db::schema::{
     PER_TRACK_ART_PREFIX,
 };
 use crate::db::{Database, DbError, DbResult};
+use crate::jobs::CancelToken;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &[
     "flac", "mp3", "ogg", "opus", "wav", "m4a", "mp4", "aac", "wma",
@@ -56,7 +57,6 @@ const MAX_SCAN_THREADS: usize = 6;
 
 #[derive(Debug, Clone)]
 pub(crate) struct IndexedTrackData {
-    pub folder_id: i64,
     pub path: String,
     pub safe_path: String,
     pub file_name: String,
@@ -89,7 +89,6 @@ pub(crate) struct IndexedTrackData {
 
 struct ScanJob {
     path: PathBuf,
-    folder_id: i64,
     file_size: i64,
     date_created: i64,
     date_modified: i64,
@@ -118,39 +117,134 @@ impl Indexer {
     pub fn index_all_sync(&self, db: &Database) -> DbResult<usize> {
         index_all_sync(db)
     }
+
+    /// A full scan rereads tags, sidecars and hashes even when a file's
+    /// timestamp and byte count match. Progress is reported outside SQLite
+    /// transactions; callbacks must not synchronously re-enter this scan.
+    pub fn scan_library_sync(
+        &self,
+        db: &Database,
+        full: bool,
+        token: &CancelToken,
+        progress: impl Fn(f32, &str),
+    ) -> DbResult<usize> {
+        scan_library(db, full, Some(token), &progress)
+    }
 }
 
 fn index_all_sync(db: &Database) -> DbResult<usize> {
+    scan_library(db, false, None, &|_, _| {})
+}
+
+/// One worker pool for metadata and cover extraction. Errors cannot silently
+/// drop a worker's results and publish an incomplete catalog.
+fn map_scan_jobs<T: Sync, R: Send>(
+    jobs: &[T],
+    workers: usize,
+    token: Option<&CancelToken>,
+    extract: impl Fn(&T) -> Option<R> + Sync,
+) -> DbResult<Vec<R>> {
+    let next = AtomicUsize::new(0);
+    let run = || -> DbResult<Vec<R>> {
+        let mut out = Vec::new();
+        while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+            check_scan(token)?;
+            if let Some(item) = extract(job) {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    };
+    if jobs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let count = workers.max(1).min(jobs.len());
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(count);
+        let mut error = None;
+        for _ in 0..count {
+            match std::thread::Builder::new().spawn_scoped(scope, &run) {
+                Ok(handle) => handles.push(handle),
+                Err(err) => {
+                    error = Some(DbError::Io(err));
+                    break;
+                }
+            }
+        }
+        let mut results = Vec::with_capacity(jobs.len());
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(rows)) => results.extend(rows),
+                Ok(Err(err)) => error = Some(err),
+                Err(_) => error = Some(DbError::Message("Indexer worker failed".into())),
+            }
+        }
+        match error {
+            Some(err) => Err(err),
+            None => Ok(results),
+        }
+    })
+}
+
+fn check_scan(token: Option<&CancelToken>) -> DbResult<()> {
+    if token.is_some_and(CancelToken::is_cancelled) {
+        return Err(DbError::Message("Escaneo cancelado".into()));
+    }
+    Ok(())
+}
+
+fn scan_library(
+    db: &Database,
+    full: bool,
+    token: Option<&CancelToken>,
+    progress: &dyn Fn(f32, &str),
+) -> DbResult<usize> {
+    check_scan(token)?;
+    // Clones used by desktop, plugins, sync and the local API share this lock.
+    // Keep the SQLite connection free while walking and extracting metadata.
+    let _scan = db.scan_lock.lock().unwrap_or_else(|p| p.into_inner());
+    check_scan(token)?;
+    progress(
+        0.05,
+        if full {
+            "Releyendo la biblioteca"
+        } else {
+            "Buscando cambios"
+        },
+    );
+    check_scan(token)?;
     let folders = db.get_folders()?;
-    let active_folders: Vec<_> = folders
-        .into_iter()
-        .filter(|f| f.show_in_collection)
-        .collect();
 
     let existing = db.load_existing_track_index()?;
-    let existing_artwork = db.load_existing_album_artwork_keys()?;
+    let existing_artwork = db.load_existing_album_artwork_keys(|| check_scan(token))?;
     let cover_art_dir = db.cover_art_dir();
 
-    let mut seen_safe_paths: HashSet<String> = HashSet::new();
-    let mut unchanged_links: Vec<(i64, i64)> = Vec::new();
+    // A nested file has one set of tags but may belong to several active roots.
+    let mut folder_links: HashMap<String, Vec<i64>> = HashMap::new();
     let mut artwork_candidates: Vec<(String, PathBuf)> = Vec::new();
     let mut scan_jobs: Vec<ScanJob> = Vec::new();
     // Folders actually walked may prune unseen tracks; tracks under missing folders or
     // unreadable paths are kept (unplugged drive, revoked permission).
     let mut walked_prefixes: Vec<String> = Vec::new();
-    let mut protected_prefixes: Vec<String> = Vec::new();
+    let mut protected_prefixes: Vec<String> = folders
+        .iter()
+        .filter(|folder| !folder.show_in_collection)
+        .map(|folder| safe_path(&folder.path))
+        .collect();
 
     // Phase 1: Walk active folders and stat audio files.
-    for folder in &active_folders {
+    for folder in folders.iter().filter(|folder| folder.show_in_collection) {
+        check_scan(token)?;
         let folder_path = Path::new(&folder.path);
-        if !folder_path.exists() {
-            log::warn!("[Indexer] Folder does not exist, skipping: {}", folder.path);
+        if !folder_path.is_dir() {
+            log::warn!("[Indexer] Folder unavailable, skipping: {}", folder.path);
             protected_prefixes.push(safe_path(&folder.path));
             continue;
         }
         walked_prefixes.push(safe_path(&folder.path));
 
         for entry in WalkDir::new(folder_path).follow_links(true) {
+            check_scan(token)?;
             let entry = match entry {
                 Ok(e) => e,
                 Err(err) => {
@@ -176,9 +270,14 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
                 continue;
             };
             let sp = safe_path(path_str);
-            // A path already yielded (nested folder) or a case-differing duplicate shares
-            // one SafePath; keep the first deterministically instead of re-scanning it.
-            if !seen_safe_paths.insert(sp.clone()) {
+            let roots = folder_links
+                .entry(sp.clone())
+                .or_insert_with(|| Vec::with_capacity(1));
+            if roots.last() == Some(&folder.id) {
+                continue;
+            }
+            roots.push(folder.id);
+            if roots.len() > 1 {
                 continue;
             }
 
@@ -194,11 +293,10 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
             let date_modified = system_time_to_millis(metadata.modified().ok());
             let date_created = system_time_to_millis(metadata.created().ok());
 
-            if let Some(existing_entry) = existing.get(&sp) {
+            if let Some(existing_entry) = existing.get(&sp).filter(|_| !full) {
                 if existing_entry.date_file_modified == date_modified
                     && existing_entry.file_size == file_size
                 {
-                    unchanged_links.push((folder.id, existing_entry.track_id));
                     let art_key = if existing_entry.album_key.is_empty() {
                         format!("{PER_TRACK_ART_PREFIX}{sp}")
                     } else {
@@ -213,7 +311,6 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
 
             scan_jobs.push(ScanJob {
                 path: path.to_path_buf(),
-                folder_id: folder.id,
                 file_size,
                 date_created,
                 date_modified,
@@ -233,59 +330,21 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
     let artwork_workers = num_workers;
 
     // Phase 2: Parallel tag scanning (without reading cover art bytes on every track).
-    let mut scanned_tracks: Vec<IndexedTrackData> = if scan_jobs.is_empty() {
-        Vec::new()
-    } else if scan_jobs.len() < 4 || num_workers == 1 {
-        scan_jobs
-            .iter()
-            .map(|job| {
-                extract_track_metadata(
-                    &job.path,
-                    job.folder_id,
-                    job.file_size,
-                    job.date_created,
-                    job.date_modified,
-                )
-            })
-            .collect()
-    } else {
-        let workers = num_workers.min(scan_jobs.len());
-        let next_idx = AtomicUsize::new(0);
-        let jobs_ref = &scan_jobs;
-        let next_idx_ref = &next_idx;
-
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                handles.push(scope.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let idx = next_idx_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= jobs_ref.len() {
-                            break;
-                        }
-                        let job = &jobs_ref[idx];
-                        local.push(extract_track_metadata(
-                            &job.path,
-                            job.folder_id,
-                            job.file_size,
-                            job.date_created,
-                            job.date_modified,
-                        ));
-                    }
-                    local
-                }));
-            }
-
-            let mut all = Vec::with_capacity(jobs_ref.len());
-            for handle in handles {
-                if let Ok(part) = handle.join() {
-                    all.extend(part);
-                }
-            }
-            all
-        })
-    };
+    progress(0.25, "Leyendo metadatos de audio");
+    check_scan(token)?;
+    let metadata_workers = if scan_jobs.len() < 4 { 1 } else { num_workers };
+    let scanned_tracks = map_scan_jobs(&scan_jobs, metadata_workers, token, |job| {
+        let track = extract_track_metadata(
+            &job.path,
+            job.file_size,
+            job.date_created,
+            job.date_modified,
+        );
+        // The file may have disappeared between stat and extraction. Don't
+        // replace an existing recording's tags with a fallback and a NULL hash.
+        track.audio_hash.is_some().then_some(track)
+    })?;
+    check_scan(token)?;
 
     // Phase 3: Deduplicate unseen albums and extract cover art ONCE per unique album_key.
     // Collect several candidate tracks per album: one file may carry no embedded art while
@@ -302,9 +361,11 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
         }
     };
     for (album_key, sample_path) in artwork_candidates {
+        check_scan(token)?;
         push_candidate(&mut artwork_jobs, &album_key, sample_path);
     }
     for track in &scanned_tracks {
+        check_scan(token)?;
         // Untagged files have no AlbumKey; key their embedded art by path so singles
         // still get a cover instead of the placeholder.
         let key = if track.album_key.is_empty() {
@@ -316,68 +377,32 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
     }
     let unique_artwork_jobs: Vec<(String, Vec<PathBuf>)> = artwork_jobs.into_iter().collect();
 
-    let new_artworks: Vec<(String, String)> = if unique_artwork_jobs.is_empty() {
-        Vec::new()
-    } else if unique_artwork_jobs.len() == 1 || artwork_workers == 1 {
-        unique_artwork_jobs
-            .iter()
-            .filter_map(|(album_key, paths)| {
-                extract_album_cover(album_key, paths, &cover_art_dir)
-                    .map(|artwork_id| (album_key.clone(), artwork_id))
-            })
-            .collect()
-    } else {
-        let workers = artwork_workers.min(unique_artwork_jobs.len());
-        let next_idx = AtomicUsize::new(0);
-        let jobs_ref = &unique_artwork_jobs;
-        let next_idx_ref = &next_idx;
-        let cover_dir_ref = &cover_art_dir;
+    progress(0.70, "Procesando carátulas");
+    check_scan(token)?;
+    let new_artworks = map_scan_jobs(
+        &unique_artwork_jobs,
+        artwork_workers,
+        token,
+        |(album_key, paths)| {
+            extract_album_cover(album_key, paths, &cover_art_dir)
+                .map(|artwork_id| (album_key.clone(), artwork_id))
+        },
+    )?;
+    check_scan(token)?;
 
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                handles.push(scope.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let idx = next_idx_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= jobs_ref.len() {
-                            break;
-                        }
-                        let (album_key, paths) = &jobs_ref[idx];
-                        if let Some(artwork_id) =
-                            extract_album_cover(album_key, paths, cover_dir_ref)
-                        {
-                            local.push((album_key.clone(), artwork_id));
-                        }
-                    }
-                    local
-                }));
-            }
-
-            let mut all = Vec::new();
-            for handle in handles {
-                if let Ok(part) = handle.join() {
-                    all.extend(part);
-                }
-            }
-            all
-        })
-    };
-
-    // A folder removed while the scan ran must not get its tracks/links resurrected
-    // (FolderTrack has no foreign key): re-read the live IDs and drop stale entries.
-    let live_folder_ids: HashSet<i64> = db.get_folders()?.into_iter().map(|f| f.id).collect();
-    scanned_tracks.retain(|track| live_folder_ids.contains(&track.folder_id));
-    unchanged_links.retain(|(folder_id, _)| live_folder_ids.contains(folder_id));
-
-    // Phase 4: Commit all track upserts, folder links, and album artwork in ONE transaction.
-    let indexed_count =
-        db.commit_indexed_batch(&scanned_tracks, &unchanged_links, &new_artworks)?;
-
-    // Phase 5: Remove missing files that belong to scanned folders (or no longer exist on disk).
+    // Plan removals before opening a transaction. Do not hold a SQLite lock
+    // while checking the filesystem or calling a progress callback.
+    // A removable drive may have gone offline since the initial walkthrough.
+    for folder in folders.iter().filter(|folder| folder.show_in_collection) {
+        check_scan(token)?;
+        if !Path::new(&folder.path).is_dir() {
+            protected_prefixes.push(safe_path(&folder.path));
+        }
+    }
     let mut to_remove: Vec<(i64, String, String)> = Vec::new();
     for (sp, entry) in &existing {
-        if seen_safe_paths.contains(sp) {
+        check_scan(token)?;
+        if folder_links.contains_key(sp) {
             continue;
         }
         if protected_prefixes
@@ -394,9 +419,21 @@ fn index_all_sync(db: &Database) -> DbResult<usize> {
         }
     }
 
-    if !to_remove.is_empty() {
-        db.remove_missing_tracks(&to_remove)?;
-    }
+    progress(0.90, "Actualizando la biblioteca");
+    check_scan(token)?;
+    let indexed_count = db.commit_indexed_batch(
+        &scanned_tracks,
+        &folder_links,
+        &new_artworks,
+        &to_remove,
+        || check_scan(token),
+        || {
+            if token.is_some_and(|token| !token.begin_commit()) {
+                return Err(DbError::Message("Escaneo cancelado".into()));
+            }
+            Ok(())
+        },
+    )?;
 
     log::info!(
         "[Indexer] Completed scan: {} indexed/updated, {} artworks cached, {} removed",
@@ -438,7 +475,6 @@ fn mime_type_for_path(path: &Path) -> &'static str {
 
 fn extract_track_metadata(
     path: &Path,
-    folder_id: i64,
     file_size: i64,
     date_file_created: i64,
     date_file_modified: i64,
@@ -543,7 +579,6 @@ fn extract_track_metadata(
     let genres_delimited = format_delimited(&genres);
 
     IndexedTrackData {
-        folder_id,
         path: path_str,
         safe_path: sp,
         file_name,

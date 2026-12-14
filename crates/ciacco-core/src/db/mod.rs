@@ -31,6 +31,19 @@ pub use crate::db::indexer::Indexer;
 
 pub const DB_FILE: &str = "ciacco-v5.db";
 const MAX_OPENED_PATHS: usize = 128;
+// Let SQLite use TrackAlbumKeyIndex and TrackSafePathIndex instead of
+// evaluating a CASE expression for every track for each removed album.
+const TRACK_USES_ART: &str = "SELECT 1 FROM Track WHERE AlbumKey = ?1
+    OR (COALESCE(AlbumKey, '') = '' AND SafePath = ?2) LIMIT 1";
+
+fn uses_art_key(stmt: &mut rusqlite::Statement<'_>, key: &str) -> DbResult<bool> {
+    Ok(stmt
+        .query_row(params![key, key.strip_prefix(PER_TRACK_ART_PREFIX)], |_| {
+            Ok(())
+        })
+        .optional()?
+        .is_some())
+}
 
 /// Partial SHA-256 (first + last 64 KiB + length) used as the path-independent
 /// identity for a recording: a folder rename keeps the same hash.
@@ -209,6 +222,7 @@ const ANALYSIS_COLUMNS: &str = "a.AudioHash, a.TrackPath, a.FileSize, a.FileMtim
 pub struct Database {
     paths: AppPaths,
     conn: Arc<Mutex<Connection>>,
+    scan_lock: Arc<Mutex<()>>,
     opened_paths: Arc<Mutex<Vec<String>>>,
 }
 
@@ -225,6 +239,7 @@ impl Database {
         Ok(Self {
             paths: paths.clone(),
             conn: Arc::new(Mutex::new(conn)),
+            scan_lock: Arc::new(Mutex::new(())),
             opened_paths: Arc::new(Mutex::new(Vec::new())),
         })
     }
@@ -304,6 +319,7 @@ impl Database {
         Ok(Self {
             paths,
             conn: Arc::new(Mutex::new(conn)),
+            scan_lock: Arc::new(Mutex::new(())),
             opened_paths: Arc::new(Mutex::new(Vec::new())),
         })
     }
@@ -568,7 +584,8 @@ impl Database {
             }
         }
 
-        let stale_cover_paths = self.prune_orphan_album_artwork(&tx, &removed_art_keys)?;
+        let stale_cover_paths =
+            self.prune_orphan_album_artwork(&tx, &removed_art_keys, &|| Ok(()))?;
         tx.commit()?;
         for cover_path in stale_cover_paths {
             let _ = fs::remove_file(cover_path);
@@ -1294,9 +1311,10 @@ impl Database {
                 },
             ))
         })?;
-        for row in rows.flatten() {
-            if !row.0.is_empty() {
-                map.insert(row.0, row.1);
+        for row in rows {
+            let (path, entry) = row?;
+            if !path.is_empty() {
+                map.insert(path, entry);
             }
         }
         Ok(map)
@@ -1851,37 +1869,56 @@ impl Database {
         Ok(map)
     }
 
-    pub(crate) fn load_existing_album_artwork_keys(&self) -> DbResult<HashSet<String>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT COALESCE(AlbumKey, ''), COALESCE(ArtworkID, '') FROM AlbumArtwork WHERE ArtworkID IS NOT NULL AND ArtworkID != ''",
-        )?;
+    pub(crate) fn load_existing_album_artwork_keys(
+        &self,
+        check_scan: impl Fn() -> DbResult<()>,
+    ) -> DbResult<HashSet<String>> {
+        // Thousands of metadata() calls on a slow disk must not stall playback
+        // statistics or UI queries sharing the same SQLite connection.
+        let rows = {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare(
+                "SELECT COALESCE(AlbumKey, ''), ArtworkID FROM AlbumArtwork WHERE ArtworkID IS NOT NULL AND ArtworkID != ''",
+            )?;
+            let rows = stmt
+                .query_map([], |row| Ok((col_string(row, 0)?, col_string(row, 1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
         let cover_dir = self.cover_art_dir();
-        let keys = stmt
-            .query_map([], |row| Ok((col_string(row, 0)?, col_string(row, 1)?)))?
-            .filter_map(Result::ok)
-            .filter(|(key, artwork_id)| {
-                !key.is_empty()
-                    && cover_dir
-                        .join(cover_art_filename(artwork_id))
-                        .metadata()
-                        .map(|m| m.len() > 0)
-                        .unwrap_or(false)
-            })
-            .map(|(key, _)| key)
-            .collect();
+        let mut keys = HashSet::new();
+        for (key, artwork_id) in rows {
+            check_scan()?;
+            if !key.is_empty()
+                && cover_dir
+                    .join(cover_art_filename(&artwork_id))
+                    .metadata()
+                    .is_ok_and(|m| m.len() > 0)
+            {
+                keys.insert(key);
+            }
+        }
         Ok(keys)
     }
 
-    /// Commits all newly scanned/updated tracks, unchanged `FolderTrack` links, and
-    /// newly extracted `AlbumArtwork` rows inside a single SQLite transaction.
+    /// Commit tracks, folder links, artwork and removals together. Cancellation
+    /// before commit rolls back the entire catalog change.
     pub(crate) fn commit_indexed_batch(
         &self,
         tracks: &[IndexedTrackData],
-        unchanged_links: &[(i64, i64)],
+        folder_links: &HashMap<String, Vec<i64>>,
         new_artworks: &[(String, String)],
+        missing: &[(i64, String, String)],
+        check_scan: impl Fn() -> DbResult<()>,
+        begin_commit: impl FnOnce() -> DbResult<()>,
     ) -> DbResult<usize> {
-        if tracks.is_empty() && unchanged_links.is_empty() && new_artworks.is_empty() {
+        check_scan()?;
+        if tracks.is_empty()
+            && folder_links.is_empty()
+            && new_artworks.is_empty()
+            && missing.is_empty()
+        {
+            begin_commit()?;
             return Ok(0);
         }
 
@@ -1889,6 +1926,17 @@ impl Database {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
 
+        // FolderTrack has no foreign key. Never reinsert tracks owned solely
+        // by a folder that was detached during tag extraction.
+        let mut indexed = 0;
+        let live_folders = {
+            let mut stmt =
+                tx.prepare("SELECT FolderID FROM Folder WHERE COALESCE(ShowInCollection, 1) != 0")?;
+            let ids = stmt
+                .query_map([], |row| col_i64(row, 0))?
+                .collect::<Result<HashSet<_>, _>>()?;
+            ids
+        };
         {
             let mut find_track_stmt =
                 tx.prepare("SELECT TrackID FROM Track WHERE SafePath = ?1")?;
@@ -1974,11 +2022,12 @@ impl Database {
                     ?27, ?28, ?29, ?30
                 )",
             )?;
-            let mut check_link_stmt = tx.prepare(
-                "SELECT 1 FROM FolderTrack WHERE FolderID = ?1 AND TrackID = ?2 LIMIT 1",
+            let mut insert_link_stmt = tx.prepare(
+                "INSERT INTO FolderTrack (FolderID, TrackID)
+                 SELECT ?1, t.TrackID FROM (SELECT TrackID FROM Track WHERE SafePath = ?2 LIMIT 1) t
+                 WHERE NOT EXISTS (SELECT 1 FROM FolderTrack WHERE FolderID = ?1 AND TrackID = t.TrackID)",
             )?;
-            let mut insert_link_stmt =
-                tx.prepare("INSERT INTO FolderTrack (FolderID, TrackID) VALUES (?1, ?2)")?;
+            let mut has_album_stmt = tx.prepare(TRACK_USES_ART)?;
             let mut find_art_stmt = tx.prepare(
                 "SELECT AlbumArtworkID, COALESCE(IsManuallySet, 0)
                  FROM AlbumArtwork WHERE AlbumKey = ?1 LIMIT 1",
@@ -1991,11 +2040,18 @@ impl Database {
             )?;
 
             for data in tracks {
+                check_scan()?;
+                if !folder_links
+                    .get(&data.safe_path)
+                    .is_some_and(|roots| roots.iter().any(|id| live_folders.contains(id)))
+                {
+                    continue;
+                }
                 let existing_id: Option<i64> = find_track_stmt
                     .query_row(params![data.safe_path], |row| col_i64(row, 0))
                     .optional()?;
 
-                let track_id = if let Some(id) = existing_id {
+                if let Some(id) = existing_id {
                     update_track_stmt.execute(params![
                         data.artists_delimited,
                         data.genres_delimited,
@@ -2027,7 +2083,6 @@ impl Database {
                         data.artists_key,
                         id,
                     ])?;
-                    id
                 } else {
                     insert_track_stmt.execute(params![
                         data.artists_delimited,
@@ -2061,29 +2116,24 @@ impl Database {
                         data.artists_key,
                         data.audio_hash,
                     ])?;
-                    tx.last_insert_rowid()
-                };
-
-                let link_exists: bool = check_link_stmt
-                    .query_row(params![data.folder_id, track_id], |_| Ok(true))
-                    .optional()?
-                    .unwrap_or(false);
-                if !link_exists {
-                    insert_link_stmt.execute(params![data.folder_id, track_id])?;
                 }
+                indexed += 1;
             }
 
-            for &(folder_id, track_id) in unchanged_links {
-                let link_exists: bool = check_link_stmt
-                    .query_row(params![folder_id, track_id], |_| Ok(true))
-                    .optional()?
-                    .unwrap_or(false);
-                if !link_exists {
-                    insert_link_stmt.execute(params![folder_id, track_id])?;
+            for (safe_path, roots) in folder_links {
+                check_scan()?;
+                for root in roots {
+                    if live_folders.contains(root) {
+                        insert_link_stmt.execute(params![root, safe_path])?;
+                    }
                 }
             }
 
             for (album_key, artwork_id) in new_artworks {
+                check_scan()?;
+                if !uses_art_key(&mut has_album_stmt, album_key)? {
+                    continue;
+                }
                 let existing: Option<(i64, i64)> = find_art_stmt
                     .query_row(params![album_key], |row| {
                         Ok((col_i64(row, 0)?, col_i64(row, 1)?))
@@ -2101,8 +2151,14 @@ impl Database {
             }
         }
 
+        let stale_covers = self.remove_missing_tracks(&tx, missing, &check_scan)?;
+        begin_commit()?;
         tx.commit()?;
-        Ok(tracks.len())
+        drop(conn);
+        for cover in stale_covers {
+            let _ = fs::remove_file(cover);
+        }
+        Ok(indexed)
     }
 
     /// Deletes non-manual `AlbumArtwork` rows whose album key no longer has any track and
@@ -2111,21 +2167,13 @@ impl Database {
         &self,
         conn: &Connection,
         album_keys: &HashSet<String>,
+        check_scan: &impl Fn() -> DbResult<()>,
     ) -> DbResult<Vec<PathBuf>> {
         let mut stale_cover_paths = Vec::new();
+        let mut has_album_stmt = conn.prepare(TRACK_USES_ART)?;
         for album_key in album_keys {
-            let still_used: bool = conn
-                .query_row(
-                    "SELECT 1 FROM Track t
-                     WHERE CASE WHEN COALESCE(t.AlbumKey, '') = '' THEN ?1 || COALESCE(t.SafePath, '')
-                                ELSE t.AlbumKey END = ?2
-                     LIMIT 1",
-                    params![PER_TRACK_ART_PREFIX, album_key],
-                    |_| Ok(true),
-                )
-                .optional()?
-                .unwrap_or(false);
-            if still_used {
+            check_scan()?;
+            if uses_art_key(&mut has_album_stmt, album_key)? {
                 continue;
             }
             let artwork_ids: Vec<String> = {
@@ -2155,25 +2203,30 @@ impl Database {
         Ok(stale_cover_paths)
     }
 
-    pub(crate) fn remove_missing_tracks(&self, tracks: &[(i64, String, String)]) -> DbResult<()> {
+    fn remove_missing_tracks(
+        &self,
+        tx: &Connection,
+        tracks: &[(i64, String, String)],
+        check_scan: &impl Fn() -> DbResult<()>,
+    ) -> DbResult<Vec<PathBuf>> {
         let now = now_millis();
-        let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
 
         let mut removed_art_keys: HashSet<String> = HashSet::new();
         for (track_id, path, sp) in tracks {
-            if let Some(art_key) = tx
+            check_scan()?;
+            let Some(art_key) = tx
                 .query_row(
                     "SELECT CASE WHEN COALESCE(AlbumKey, '') = '' THEN ?1 || COALESCE(SafePath, '')
                                  ELSE AlbumKey END
-                     FROM Track WHERE TrackID = ?2",
-                    params![PER_TRACK_ART_PREFIX, track_id],
+                     FROM Track WHERE TrackID = ?2 AND SafePath = ?3",
+                    params![PER_TRACK_ART_PREFIX, track_id, sp],
                     |row| col_string(row, 0),
                 )
                 .optional()?
-            {
-                removed_art_keys.insert(art_key);
-            }
+            else {
+                continue;
+            };
+            removed_art_keys.insert(art_key);
             tx.execute(
                 "DELETE FROM FolderTrack WHERE TrackID = ?1",
                 params![track_id],
@@ -2186,13 +2239,7 @@ impl Database {
             )?;
         }
 
-        let stale_cover_paths = self.prune_orphan_album_artwork(&tx, &removed_art_keys)?;
-
-        tx.commit()?;
-        for cover_path in stale_cover_paths {
-            let _ = fs::remove_file(cover_path);
-        }
-        Ok(())
+        self.prune_orphan_album_artwork(tx, &removed_art_keys, check_scan)
     }
 }
 

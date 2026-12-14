@@ -2,7 +2,7 @@
 //! cooperative cancellation, and `EventSink` progress events.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -57,11 +57,27 @@ pub struct Job {
 
 /// Cooperative cancellation handle handed to the task that runs a job.
 #[derive(Debug, Clone)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<AtomicU8>);
 
 impl CancelToken {
+    const OPEN: u8 = 0;
+    const CANCELLED: u8 = 1;
+    const COMMITTING: u8 = 2;
+
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.load(Ordering::Acquire) == Self::CANCELLED
+    }
+
+    // Cancellation and the catalog's final COMMIT must have exactly one
+    // winner. A plain check followed by commit would leave a race in between.
+    pub(crate) fn begin_commit(&self) -> bool {
+        self.close(Self::COMMITTING)
+    }
+
+    fn close(&self, state: u8) -> bool {
+        self.0
+            .compare_exchange(Self::OPEN, state, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
 }
 
@@ -69,12 +85,12 @@ const HISTORY_LIMIT: usize = 256;
 
 struct JobEntry {
     job: Job,
-    cancel: Arc<AtomicBool>,
+    cancel: CancelToken,
 }
 
 /// Thread-safe job registry. A job starts queued, a worker calls `start` and
-/// reports progress; cancellation only flips the token, the worker decides when
-/// to stop and calls `complete`/`fail`.
+/// reports progress, and finishes it. Accepted cancellation is terminal;
+/// workers check the shared token before publishing any changes.
 pub struct JobManager {
     entries: Mutex<HashMap<String, JobEntry>>,
     seq: AtomicU64,
@@ -109,7 +125,7 @@ impl JobManager {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let now = now_ms();
         let id = format!("job-{now}-{seq:020}");
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = CancelToken(Arc::new(AtomicU8::new(CancelToken::OPEN)));
         let job = Job {
             id: id.clone(),
             kind: kind.to_string(),
@@ -139,12 +155,12 @@ impl JobManager {
                 id.clone(),
                 JobEntry {
                     job,
-                    cancel: Arc::clone(&cancel),
+                    cancel: cancel.clone(),
                 },
             );
         }
         self.sink.emit(event);
-        (id, CancelToken(cancel))
+        (id, cancel)
     }
 
     pub fn start(&self, id: &str) -> bool {
@@ -186,7 +202,8 @@ impl JobManager {
 
     pub fn fail(&self, id: &str, error: &str) -> bool {
         self.update_entry(id, |job| {
-            if job.state != JobState::Running {
+            // A worker which cannot be spawned never reaches Running.
+            if job.state.is_terminal() {
                 return false;
             }
             job.state = JobState::Failed;
@@ -196,17 +213,16 @@ impl JobManager {
     }
 
     /// Marks a queued/running job cancelled and flips its token. Returns false
-    /// when the job is unknown or already terminal.
+    /// when the job is unknown, terminal or past the point of no return.
     pub fn cancel(&self, id: &str) -> bool {
         let event = {
             let mut entries = self.lock();
             let Some(entry) = entries.get_mut(id) else {
                 return false;
             };
-            if entry.job.state.is_terminal() {
+            if entry.job.state.is_terminal() || !entry.cancel.close(CancelToken::CANCELLED) {
                 return false;
             }
-            entry.cancel.store(true, Ordering::Relaxed);
             entry.job.state = JobState::Cancelled;
             entry.job.updated_at = now_ms();
             job_progress_event(&entry.job)
@@ -218,7 +234,7 @@ impl JobManager {
     pub fn is_cancelled(&self, id: &str) -> bool {
         self.lock()
             .get(id)
-            .is_some_and(|entry| entry.cancel.load(Ordering::Relaxed))
+            .is_some_and(|entry| entry.cancel.is_cancelled())
     }
 
     pub fn get(&self, id: &str) -> Option<Job> {
@@ -346,6 +362,44 @@ mod tests {
         let job = jobs.get(&id).unwrap();
         assert_eq!(job.state, JobState::Cancelled);
         assert_eq!(job.progress, 0.0);
+    }
+
+    #[test]
+    fn cancelling_and_claiming_commit_are_mutually_exclusive() {
+        let jobs = JobManager::new();
+        let (id, token) = jobs.create("index", None, None);
+        assert!(jobs.start(&id));
+        assert!(jobs.cancel(&id));
+        assert!(!token.begin_commit());
+        assert!(!jobs.fail(&id, "cancelled"));
+        assert_eq!(jobs.get(&id).unwrap().state, JobState::Cancelled);
+
+        let (id, token) = jobs.create("index", None, None);
+        assert!(jobs.start(&id));
+        assert!(token.begin_commit());
+        assert!(!jobs.cancel(&id));
+        assert!(!token.is_cancelled());
+        assert!(jobs.complete(&id));
+
+        let (id, token) = jobs.create("index", None, None);
+        assert!(jobs.start(&id));
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                gate.wait();
+                token.begin_commit()
+            });
+            gate.wait();
+            let accepted = jobs.cancel(&id);
+            assert_ne!(accepted, worker.join().unwrap());
+            assert_eq!(accepted, token.is_cancelled());
+            assert_ne!(accepted, jobs.complete(&id));
+        });
+
+        let (id, _) = jobs.create("index", None, None);
+        assert!(jobs.fail(&id, "worker unavailable"));
+        assert_eq!(jobs.get(&id).unwrap().state, JobState::Failed);
+        assert!(!jobs.start(&id));
     }
 
     #[test]

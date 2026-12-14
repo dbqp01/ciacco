@@ -396,7 +396,6 @@ pub fn library_remove_folder_json(core: &DesktopCore, folder_id: i64) -> String 
 }
 
 pub fn start_library_scan(core: &DesktopCore, full: bool) -> String {
-    // shortcut: full reuses the incremental indexer, switch when the core exposes a force-reindex API.
     let (job_id, token) = core.inner.jobs.create("library-scan", None, None);
     let db = Arc::clone(&core.inner.db);
     let indexer = Arc::clone(&core.inner.indexer);
@@ -404,26 +403,18 @@ pub fn start_library_scan(core: &DesktopCore, full: bool) -> String {
     let sink = Arc::clone(&core.inner.sink);
     let inner = Arc::clone(&core.inner);
     let worker_job_id = job_id.clone();
-    let message = if full {
-        "Rescatando metadatos"
-    } else {
-        "Buscando cambios"
-    };
     let spawn = std::thread::Builder::new()
         .name("ciacco-library-scan".to_string())
         .spawn(move || {
-            jobs.start(&worker_job_id);
-            jobs.progress(&worker_job_id, 0.05, message);
-            if token.is_cancelled() {
-                jobs.cancel(&worker_job_id);
+            if !jobs.start(&worker_job_id) {
                 return;
             }
-            match indexer.index_all_sync(&db) {
+            let result = indexer.scan_library_sync(&db, full, &token, |fraction, message| {
+                jobs.progress(&worker_job_id, fraction, message)
+            });
+            match result {
                 Ok(count) => {
-                    if token.is_cancelled() {
-                        jobs.cancel(&worker_job_id);
-                        return;
-                    }
+                    sink.emit(CoreEvent::LibraryUpdated);
                     jobs.progress(
                         &worker_job_id,
                         0.95,
@@ -437,7 +428,6 @@ pub fn start_library_scan(core: &DesktopCore, full: bool) -> String {
                             log::warn!("[DesktopFFI] Failed to queue library analysis: {err}");
                         }
                     }
-                    sink.emit(CoreEvent::LibraryUpdated);
                     jobs.complete(&worker_job_id);
                 }
                 Err(err) => {
@@ -2062,6 +2052,52 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    fn run_scan(core: &DesktopCore, full: bool) {
+        let scan = ok_envelope(&start_library_scan(core, full));
+        let id = scan["jobId"].as_str().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let jobs: Vec<serde_json::Value> = serde_json::from_str(&jobs_json(core)).unwrap();
+            let job = jobs.iter().find(|job| job["id"] == id).unwrap();
+            match job["state"].as_str() {
+                Some("done") => return,
+                Some("failed" | "cancelled") => panic!("library scan failed: {job}"),
+                _ => assert!(Instant::now() < deadline, "scan timeout: {job}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn desktop_full_scan_refreshes_a_new_sidecar_for_an_unchanged_file() {
+        let root = temp_root("full-rescan");
+        let music = root.join("Música");
+        fs::create_dir_all(&music).unwrap();
+        let wav = write_test_wav(&music, "Demo.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        core.inner.indexer.index_all_sync(&core.inner.db).unwrap();
+        let track = core
+            .inner
+            .db
+            .get_track_by_path(wav.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(!track.has_lyrics);
+        fs::write(wav.with_extension("lrc"), "[00:00.00]Demo\n").unwrap();
+        run_scan(&core, true);
+        assert!(
+            core.inner
+                .db
+                .get_track_by_id(track.id)
+                .unwrap()
+                .unwrap()
+                .has_lyrics
+        );
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn library_scan_playback_queue_stats_playlist_and_lyrics_roundtrip() {
         let root = temp_root("roundtrip");
@@ -2074,19 +2110,7 @@ mod tests {
         let added = library_add_folder_json(&core, music.to_str().unwrap());
         assert!(added.contains("\"ok\":true"), "{added}");
 
-        let scan = ok_envelope(&start_library_scan(&core, false));
-        let job_id = scan["jobId"].as_str().unwrap().to_string();
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let jobs: Vec<serde_json::Value> =
-                serde_json::from_str(&jobs_json(&core)).unwrap_or_default();
-            let job = jobs.iter().find(|job| job["id"] == job_id.as_str());
-            if job.is_some_and(|job| job["state"] == "done") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "library scan did not finish");
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
+        run_scan(&core, false);
 
         let library = ok_envelope(&library_snapshot_json_fixed(&core));
         let tracks = library["tracks"].as_array().unwrap();
