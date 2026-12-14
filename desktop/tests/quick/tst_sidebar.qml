@@ -8,10 +8,18 @@ FolderCase {
 
     function initTestCase() {
         verify(win.store.isReady, win.store.bootError)
-        win.store.finishOnboarding()
-        Theme.motion = false
         win.requestActivate()
         tryVerify(() => itemNamed("collectionRail") !== null)
+        // Use the real first-run tour. The saved settings event following
+        // finishOnboarding() may legitimately close a simulated second tour.
+        verify(win.store.onboardingOpen)
+        for (const key of [Qt.Key_K, Qt.Key_F]) {
+            keyClick(key, Qt.ControlModifier)
+            verify(win.store.onboardingOpen && !win.store.searchOpen)
+        }
+        win.store.finishOnboarding()
+        tryCompare(win.store, "onboardingOpen", false)
+        Theme.motion = false
     }
 
     function init() {
@@ -284,18 +292,22 @@ FolderCase {
         TextInput { text: "Edición en curso" }
     }
 
-    function test_editors_tour_and_studio_are_not_search_targets() {
+    function test_editors_and_studio_are_not_search_targets() {
         const editor = createTemporaryObject(draft, win.contentItem)
         editor.forceActiveFocus()
         for (const key of [Qt.Key_K, Qt.Key_F]) keyClick(key, Qt.ControlModifier)
         verify(editor.activeFocus && !win.store.searchOpen)
         compare(editor.text, "Edición en curso")
         win.contentItem.forceActiveFocus()
-        for (const overlay of ["onboardingOpen", "studioOpen"]) {
-            win.store[overlay] = true
-            for (const key of [Qt.Key_K, Qt.Key_F]) keyClick(key, Qt.ControlModifier)
-            verify(win.store[overlay] && !win.store.searchOpen)
-            win.store[overlay] = false
+        win.store.studioOpen = true
+        tryVerify(() => itemNamed("lyricsStudio") !== null)
+        for (const key of [Qt.Key_K, Qt.Key_F]) {
+            keyClick(key, Qt.ControlModifier)
+            verify(win.store.studioOpen && !win.store.searchOpen)
         }
+        win.store.studioOpen = false
+        // A settings refresh can re-enable motion. Don't let the next test
+        // click through a Studio overlay that's still fading out.
+        tryVerify(() => itemNamed("lyricsStudio") === null)
     }
 }
