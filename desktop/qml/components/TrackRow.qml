@@ -13,7 +13,9 @@ Item {
     // AlbumsView already displays the sleeve and primary credit in the header.
     property bool albumDetail: false
     property string albumCredit: ""
-    property bool artistDetail: false
+    // The folder browser uses the compact artist layout with a small sleeve.
+    property bool folderDetail: false
+    property bool artistDetail: folderDetail
     // TracksView shares its column measurements with each virtualized row.
     property var songColumns: null
     readonly property bool songList: !!songColumns
@@ -25,16 +27,19 @@ Item {
                                            || moreAction.activeFocus || addAction.activeFocus))
     // A live re-sort may recycle this delegate for a different song. Do not
     // leave an open menu bound to the new occupant of the same row.
-    readonly property int menuSongId: songList ? track?.id ?? -1 : -1
+    readonly property int menuSongId: songList || folderDetail ? track?.id ?? -1 : -1
     onMenuSongIdChanged: {
         if (rowMenu?.visible) rowMenu.close();
         if (playlistPicker?.visible) playlistPicker.close();
     }
-    readonly property int number: detailRow && track?.trackNumber > 0 ? track.trackNumber : index + 1
+    readonly property int number: detailRow && !folderDetail && track?.trackNumber > 0 ? track.trackNumber : index + 1
     readonly property string artistLine: {
         if (!track) return "";
         const artists = (track.artists || []).join(", ");
-        if (artistDetail || songList) return artists || track.albumArtists?.join(", ") || qsTr("Artista desconocido");
+        if (artistDetail || songList) {
+            const line = artists || track.albumArtists?.join(", ") || qsTr("Artista desconocido");
+            return folderDetail && track.albumTitle ? line + ", " + track.albumTitle : line;
+        }
         const credit = albumDetail && artists === albumCredit ? "" : artists;
         const mood = track.moodLabel || "";
         return mood && credit ? credit + "   /   " + mood : (credit || mood);
@@ -46,10 +51,10 @@ Item {
     readonly property bool loved: track && track.love > 0
     readonly property int ratingStars: track ? Math.round(track.rating / 2) : 0
 
-    height: songList ? 56 : artistDetail ? 48 : albumDetail ? (artistLine.length ? 56 : 40) : 60
+    height: songList ? 56 : folderDetail ? 46 : artistDetail ? 48 : albumDetail ? (artistLine.length ? 56 : 40) : 60
     activeFocusOnTab: true
     Accessible.role: Accessible.ListItem
-    Accessible.name: songList ? titleText.text + " — " + artistLine
+    Accessible.name: songList || folderDetail ? titleText.text + " — " + artistLine
         : track ? (track.title + " — " + (track.artists || []).join(", ")) : ""
     Accessible.onPressAction: play()
 
@@ -149,22 +154,22 @@ Item {
 
     CoverArt {
         id: cover
-        visible: !root.detailRow
+        visible: !root.detailRow || root.folderDetail
         anchors.left: marker.right
-        anchors.leftMargin: root.songList ? 12 : 8
+        anchors.leftMargin: root.songList || root.folderDetail ? 12 : 8
         anchors.verticalCenter: parent.verticalCenter
-        width: root.songList ? 40 : 42
+        width: root.songList ? 40 : root.folderDetail ? 32 : 42
         height: width
-        radius: root.songList ? 5 : 6
+        radius: root.songList || root.folderDetail ? 5 : 6
         masked: true
         title: root.track ? root.track.albumTitle : ""
-        source: (!root.detailRow && root.store && root.track && root.track.artworkId) ? root.store.fileUrl(root.track.artworkId) : ""
+        source: ((!root.detailRow || root.folderDetail) && root.store && root.track && root.track.artworkId) ? root.store.fileUrl(root.track.artworkId) : ""
     }
 
     Rectangle {
         anchors.fill: cover
         radius: cover.radius
-        visible: root.songList && !root.track?.artworkId
+        visible: (root.songList || root.folderDetail) && !root.track?.artworkId
         color: Theme.coverBg
         AppIcon {
             anchors.centerIn: parent
@@ -213,7 +218,7 @@ Item {
 
     Item {
         id: titleColumn
-        anchors.left: root.detailRow ? marker.right : cover.right
+        anchors.left: root.detailRow && !root.folderDetail ? marker.right : cover.right
         anchors.leftMargin: 12
         anchors.right: albumColumn.visible ? albumColumn.left : controls.left
         anchors.rightMargin: root.albumDetail ? 6 : root.artistDetail || root.songList ? 12 : 16
@@ -417,7 +422,8 @@ Item {
 
     Menu {
         id: rowMenu
-        objectName: root.albumDetail ? "albumTrackMenu" : root.artistDetail ? "artistTrackMenu"
+        objectName: root.albumDetail ? "albumTrackMenu" : root.folderDetail ? "folderTrackMenu"
+            : root.artistDetail ? "artistTrackMenu"
             : root.songList ? "songTrackMenu" : ""
         width: 226
 

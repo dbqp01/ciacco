@@ -33,6 +33,23 @@ public:
     Q_INVOKABLE QUrl createHighlightsFixture() const { return createAlbumFixture(false); }
     Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
 
+    // A watched root with a loose file, grandchildren and similar prefixes.
+    // Nothing is written next to the source WAV used by the picker journeys.
+    Q_INVOKABLE QUrl createFolderTreeFixture() const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir root(m_profiles.filePath(QString::number(m_run) + QStringLiteral("/Estudio #2 100% +")));
+        if (!root.mkpath(QStringLiteral("A solas/En vivo")) || !root.mkpath(QStringLiteral("A solas 2")))
+            return {};
+        for (const QString &name : {QStringLiteral("Luz.wav"), QStringLiteral("A solas/Sur.wav"),
+                                    QStringLiteral("A solas/En vivo/Norte.wav"), QStringLiteral("A solas 2/Mar.wav")}) {
+            if (!QFile::copy(m_silentWav, root.filePath(name)))
+                return {};
+        }
+        return QUrl::fromLocalFile(root.absolutePath());
+    }
+
 private:
     // Opt into mixed tags in a separate directory, never on the shared WAV.
     QUrl createAlbumFixture(bool withGenres) const
