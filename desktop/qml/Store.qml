@@ -373,7 +373,10 @@ Item {
         target: core
 
         function onSettingsChanged() {
-            store.applyTheme();
+            // Switching to cover color must work on the song already playing.
+            if (store.settings.followAlbumCoverColor && store.currentTrack?.artworkId)
+                store.loadCoverPalette();
+            else store.applyTheme();
             if (store.settings.onboardingVersion >= 1) {
                 store.onboardingOpen = false;
             }
@@ -584,6 +587,7 @@ Item {
     }
 
     onCurrentTrackChanged: {
+        if (settings.followAlbumCoverColor) applyTheme();
         paletteTimer.restart();
         if (nowPlayingOpen || studioOpen) {
             ensureLyrics(false);
@@ -1572,23 +1576,6 @@ Item {
     }
 
     // ----- Theme -----
-    function colorLuminance(value) {
-        let hex = String(value || "").replace("#", "");
-        if (hex.length === 8) {
-            hex = hex.substring(2);
-        }
-        if (hex.length !== 6) {
-            return 0.5;
-        }
-        const red = parseInt(hex.substring(0, 2), 16) / 255;
-        const green = parseInt(hex.substring(2, 4), 16) / 255;
-        const blue = parseInt(hex.substring(4, 6), 16) / 255;
-        if (isNaN(red) || isNaN(green) || isNaN(blue)) {
-            return 0.5;
-        }
-        return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-    }
-
     function applyTheme() {
         const config = settings || {};
         const mode = config.theme === "light"
@@ -1597,7 +1584,9 @@ Item {
         Theme.light = mode === "light";
         Theme.motion = !config.reducedMotion && !config.liteMode;
         Theme.glassBlur = !config.liteMode;
-        let accent = config.accentColor || String(Theme.defaultAccent);
+        // In v4 the fallback belongs to follow mode, not to the light theme.
+        let accent = (config.followAlbumCoverColor ? config.fallbackAccentColor : config.accentColor)
+                     || String(Theme.defaultAccent);
         let ambient = Theme.light ? "#e6e6eb" : "#18181b";
         let hasAmbient = false;
         if (currentTrack && currentTrack.artworkId) {
@@ -1609,9 +1598,6 @@ Item {
                     accent = cached.accent;
                 }
             }
-        }
-        if (Theme.light && colorLuminance(accent) > 0.72) {
-            accent = config.fallbackAccentColor || String(Theme.defaultAccent);
         }
         Theme.accentColor = accent;
         Theme.accentTextColor = Theme.readableInk(Theme.accent);
@@ -1647,15 +1633,12 @@ Item {
     }
 
     function cachePalette(artworkPath, palette) {
-        if (!artworkPath) {
+        if (!settings.followAlbumCoverColor || !artworkPath || currentTrack?.artworkId !== artworkPath)
             return;
-        }
         const next = Object.assign({}, coverPaletteCache);
-        next[artworkPath] = palette && palette.accent ? palette : null;
+        next[artworkPath] = /^#[0-9a-f]{6}$/i.test(palette?.accent || "") ? palette : null;
         coverPaletteCache = next;
-        if (currentTrack && currentTrack.artworkId === artworkPath) {
-            applyTheme();
-        }
+        applyTheme();
     }
 
     function loadCoverPalette() {
@@ -1664,12 +1647,18 @@ Item {
             return;
         }
         const key = currentTrack.artworkId;
-        if (Object.prototype.hasOwnProperty.call(coverPaletteCache, key)) {
+        // The index resolves artwork IDs to local, absolute filesystem paths.
+        // Never ask the reader to follow a remote URL or network share.
+        const native = String(key).trim().replace(/\\/g, "/");
+        if (!/^(?:[a-z]:\/|\/(?!\/)|\/\/\?\/[a-z]:\/)/i.test(native)
+                || Object.prototype.hasOwnProperty.call(coverPaletteCache, key)) {
             applyTheme();
             return;
         }
         const palette = core.coverPalette(key);
-        cachePalette(key, palette);
+        // The native bridge normally emits coverPaletteReady synchronously.
+        if (!Object.prototype.hasOwnProperty.call(coverPaletteCache, key))
+            cachePalette(key, palette);
     }
 
     // ----- Search -----
