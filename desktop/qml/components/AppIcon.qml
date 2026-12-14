@@ -1,11 +1,13 @@
 import QtQuick
 import QtQuick.Shapes
 import Ciacco.Desktop
+import "IconArtwork.js" as Artwork
 
 Item {
     id: root
 
     property string name: "music"
+    property string family: Theme.iconFamily
     property color color: Theme.text
     property real strokeWidth: 1.8
     property bool filled: false
@@ -13,6 +15,11 @@ Item {
     implicitWidth: 20
     implicitHeight: 20
 
+    // The original line family keeps its exact geometry and filled controls.
+    // Solid uses pierced silhouettes, Duo a single contour with a tinted inlay.
+    readonly property bool isSolidFamily: family === "solid"
+    readonly property bool isDuoFamily: family === "duo"
+    readonly property bool selectedMark: filled && (name === "heart" || name === "star")
     readonly property string pathData: iconPath(name)
 
     Shape {
@@ -23,9 +30,12 @@ Item {
         preferredRendererType: Shape.CurveRenderer
 
         ShapePath {
-            strokeColor: root.color
-            fillColor: root.filled ? root.color : "transparent"
-            strokeWidth: root.filled ? 0 : root.strokeWidth
+            strokeColor: root.isSolidFamily ? "transparent" : root.color
+            fillColor: root.isSolidFamily || root.selectedMark ? root.color
+                     : root.isDuoFamily ? Qt.rgba(root.color.r, root.color.g, root.color.b, root.color.a * 0.36)
+                     : root.filled ? root.color : "transparent"
+            strokeWidth: root.isSolidFamily ? -1 : root.isDuoFamily ? root.strokeWidth * 0.9
+                       : root.filled ? 0 : root.strokeWidth
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
 
@@ -34,6 +44,8 @@ Item {
     }
 
     function iconPath(icon) {
+        if (isSolidFamily) return Artwork.solid(icon, filled)
+        if (isDuoFamily) return Artwork.duo(icon)
         switch (icon) {
         case "home":
             return "M4 11.2 12 4l8 7.2M6.5 9.6V20h11V9.6"

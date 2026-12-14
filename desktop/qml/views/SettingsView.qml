@@ -1129,6 +1129,19 @@ Item {
 
                 Card {
                     width: parent.width
+                    heading: qsTr("Iconos")
+
+                    SettingsIcons {
+                        width: parent.width
+                        onChosen: family => {
+                            if (!shell.saveIconFamily(family))
+                                root.store.showToast(qsTr("No se pudo guardar el estilo de iconos."));
+                        }
+                    }
+                }
+
+                Card {
+                    width: parent.width
                     heading: qsTr("Efectos visuales")
                     detail: qsTr("Bokeh, Lava y Rorschach reaccionan en tiempo real a tu música. El modo Lite y el movimiento reducido los apagan.")
 

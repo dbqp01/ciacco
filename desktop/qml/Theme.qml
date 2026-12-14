@@ -4,6 +4,7 @@ import QtQuick
 QtObject {
     id: theme
 
+    readonly property string iconFamily: shell.iconFamily
     property bool light: false
     property bool glassBlur: true
     readonly property color defaultAccent: light ? "#18181b" : "#f2f2f2"
