@@ -23,22 +23,31 @@ Window {
     property bool smokeDone: false
     property Item focusBeforeSearch: null
 
+    readonly property bool searchAvailable: !app.onboardingOpen && !app.studioOpen
+                                            && !app.eqOpen && !app.queueOpen && !app.similarOpen
+
     function focusSearch() {
-        if (!app.searchOpen && !sidebar.searchFocused) {
-            focusBeforeSearch = activeFocusItem;
-        }
-        app.openSearch();
+        if (!searchAvailable) return;
+        if (!app.searchOpen)
+            focusBeforeSearch = app.nowPlayingOpen || sidebar.searchFocused ? null : activeFocusItem;
+        // Search lives in the collection; never give focus to a field under the player.
+        if (app.nowPlayingOpen) app.nowPlayingOpen = false;
+        if (!app.searchOpen) app.openSearch();
         sidebar.focusSearch(true);
     }
 
     function closeSearchAndRestoreFocus() {
+        if (!app.searchOpen || !searchAvailable || app.nowPlayingOpen) return;
         const previous = focusBeforeSearch;
         focusBeforeSearch = null;
         app.closeSearch();
         Qt.callLater(function () {
-            if (app.searchOpen) return;
+            if (app.searchOpen || !win.searchAvailable || app.nowPlayingOpen) return;
             if (previous && previous.visible && previous.enabled) {
-                previous.forceActiveFocus();
+                previous.forceActiveFocus(Qt.TabFocusReason);
+            } else if (sidebar.activeEntry && sidebar.activeEntry.active) {
+                // Loading SearchView destroys the old page; restore its navigation target.
+                sidebar.activeEntry.forceActiveFocus(Qt.TabFocusReason);
             } else if (viewLoader.item) {
                 viewLoader.item.forceActiveFocus();
             }
@@ -647,6 +656,7 @@ Window {
         store: app
         backdropSource: stageBackdrop
         z: 2
+        onOpenSearchRequested: win.focusSearch()
         onCloseSearchRequested: win.closeSearchAndRestoreFocus()
         onSearchResultsRequested: {
             if (viewLoader.item && typeof viewLoader.item.focusFirstResult === "function") {
@@ -1094,7 +1104,9 @@ Window {
 
     Shortcut {
         sequences: ["Ctrl+K", "Ctrl+F"]
-        enabled: !app.onboardingOpen
+        autoRepeat: false
+        enabled: win.searchAvailable && !app.typing && (sidebar.searchFocused
+                 || !(win.activeFocusItem instanceof TextInput || win.activeFocusItem instanceof TextEdit))
         onActivated: win.focusSearch()
     }
 

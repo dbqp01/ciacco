@@ -15,7 +15,10 @@ FolderCase {
     }
 
     function init() {
+        Theme.motion = false
         win.contentItem.forceActiveFocus()
+        win.store.searchQuery = ""
+        win.store.queueOpen = false
         win.store.go("home")
         win.width = 1280
         win.height = 800
@@ -164,5 +167,129 @@ FolderCase {
         tryVerify(() => rail.activeEntry && rail.activeEntry.route === "playlists")
         rail.width = 216
         tryVerify(() => rail.activeEntry && rail.activeEntry.route === "playlist-disk")
+    }
+
+    SignalSpy {
+        id: searchTransitions
+        target: win.store
+        signalName: "searchOpenChanged"
+    }
+
+    function test_shortcut_once_data() {
+        return [
+            {tag: "Ctrl+K wide", width: 1001, key: Qt.Key_K},
+            {tag: "Ctrl+F wide", width: 1280, key: Qt.Key_F},
+            {tag: "Ctrl+K compact", width: 1000, key: Qt.Key_K},
+            {tag: "Ctrl+F compact", width: 960, key: Qt.Key_F}
+        ]
+    }
+
+    function test_shortcut_once(data) {
+        win.width = data.width
+        tryCompare(itemNamed("collectionRail"), "compact", data.width <= 1000)
+        win.store.setLibraryTab("albums")
+        const origin = itemNamed("rail-albums")
+        origin.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(origin, "activeFocus", true)
+        searchTransitions.clear()
+        keyClick(data.key, Qt.ControlModifier)
+        compare(searchTransitions.count, 1)
+        const field = itemNamed("railSearchField")
+        verify(field && field.activeFocus)
+        keyClick("a")
+        keyClick("b")
+        compare(win.store.searchQuery, "ab")
+        keyClick(data.key, Qt.ControlModifier)
+        compare(searchTransitions.count, 1)
+        compare(field.selectedText, "ab")
+        keyClick(Qt.Key_Escape)
+        tryCompare(origin, "activeFocus", true)
+        compare(searchTransitions.count, 2)
+        compare(win.store.section, "library")
+        compare(win.store.libraryTab, "albums")
+        compare(win.store.searchQuery, "")
+    }
+
+    function test_resize_while_editing_and_select_first_result() {
+        win.width = 1000
+        tryVerify(() => itemNamed("railSearchButton") !== null)
+        const launcher = itemNamed("railSearchButton")
+        mouseClick(launcher)
+        const field = itemNamed("railSearchField")
+        verify(field && field.activeFocus)
+        keyClick(">")
+        for (const c of "settings") keyClick(c)
+        compare(win.store.searchCommandResults.length, 1)
+        field.select(1, 5)
+        for (const w of [1001, 1000]) {
+            win.width = w
+            tryCompare(itemNamed("collectionRail"), "compact", w <= 1000)
+            waitForPolish(win)
+            compare(itemNamed("railSearchField"), field)
+            verify(field.activeFocus && field.width > 30)
+            compare(field.selectedText, "sett")
+            compare(win.store.searchQuery, ">settings")
+        }
+        capture("rail-search-compact")
+        keyClick(Qt.Key_Return)
+        tryVerify(() => win.activeFocusItem && win.activeFocusItem.modelData?.id === "settings", 800)
+        compare(win.store.section, "search")
+        keyClick(Qt.Key_Escape)
+        compare(win.store.section, "home")
+        tryCompare(launcher, "activeFocus", true, 700)
+    }
+
+    function test_escapes_close_queue_then_search() {
+        win.width = 960
+        tryCompare(itemNamed("collectionRail"), "compact", true)
+        const origin = itemNamed("rail-home")
+        origin.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_K, Qt.ControlModifier)
+        keyClick("x")
+        win.store.queueOpen = true
+        keyClick(Qt.Key_Escape)
+        verify(!win.store.queueOpen && win.store.searchOpen)
+        compare(win.store.searchQuery, "x")
+        tryVerify(() => visibleItem(item => item instanceof QueuePanel) === null)
+        mouseClick(itemNamed("railClearSearch"))
+        compare(win.store.searchQuery, "")
+        verify(itemNamed("railSearchField").activeFocus)
+        mouseClick(itemNamed("railCancelSearch"))
+        tryCompare(origin, "activeFocus", true, 700)
+        verify(!win.store.searchOpen)
+    }
+
+    function test_return_from_now_playing_and_detached_origin() {
+        const start = itemNamed("homeAddFolder")
+        start.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_K, Qt.ControlModifier)
+        verify(win.store.searchOpen)
+        keyClick(Qt.Key_Escape)
+        // The page was unloaded, so its old button cannot be focused.
+        tryCompare(itemNamed("rail-home"), "activeFocus", true, 700)
+        win.store.nowPlayingOpen = true
+        keyClick(Qt.Key_K, Qt.ControlModifier)
+        verify(win.store.searchOpen && !win.store.nowPlayingOpen)
+        verify(itemNamed("railSearchField").activeFocus)
+    }
+
+    Component {
+        id: draft
+        TextInput { text: "Edición en curso" }
+    }
+
+    function test_editors_tour_and_studio_are_not_search_targets() {
+        const editor = createTemporaryObject(draft, win.contentItem)
+        editor.forceActiveFocus()
+        for (const key of [Qt.Key_K, Qt.Key_F]) keyClick(key, Qt.ControlModifier)
+        verify(editor.activeFocus && !win.store.searchOpen)
+        compare(editor.text, "Edición en curso")
+        win.contentItem.forceActiveFocus()
+        for (const overlay of ["onboardingOpen", "studioOpen"]) {
+            win.store[overlay] = true
+            for (const key of [Qt.Key_K, Qt.Key_F]) keyClick(key, Qt.ControlModifier)
+            verify(win.store[overlay] && !win.store.searchOpen)
+            win.store[overlay] = false
+        }
     }
 }

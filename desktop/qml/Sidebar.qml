@@ -9,7 +9,8 @@ Item {
     required property var store
     objectName: "collectionRail"
     property Item backdropSource: null
-    readonly property bool searchFocused: searchField.activeFocus
+    readonly property bool searchFocused: searchField.activeFocus || clearButton.activeFocus || cancel.activeFocus
+    signal openSearchRequested()
     signal closeSearchRequested()
     signal searchResultsRequested()
 
@@ -129,10 +130,7 @@ Item {
         }
         Keys.onReturnPressed: clicked()
         Keys.onEnterPressed: clicked()
-        onClicked: {
-            root.store.openSearch();
-            root.focusSearch(true);
-        }
+        onClicked: root.openSearchRequested()
         background: Rectangle {
             radius: 4
             color: searchLauncher.hovered ? Theme.hover : "transparent"
@@ -249,6 +247,8 @@ Item {
             padding: 0
             visible: searchField.text.length > 0
             Accessible.name: qsTr("Borrar búsqueda")
+            Keys.onReturnPressed: clicked()
+            Keys.onEnterPressed: clicked()
             onClicked: {
                 root.store.searchQuery = "";
                 root.focusSearch(false);
@@ -279,6 +279,8 @@ Item {
         height: 44
         padding: 8
         text: qsTr("Cancelar")
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
         onClicked: root.closeSearchRequested()
         background: Rectangle {
             color: cancel.hovered ? Theme.hover : "transparent"
