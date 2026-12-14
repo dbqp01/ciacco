@@ -38,7 +38,11 @@ Item {
         return hash / 997;
     }
 
-    readonly property bool useMask: root.masked && Theme.glassBlur && cover.status === Image.Ready
+    // Shader masks drop the loaded image on the Qt Quick software backend.
+    // GraphicsInfo updates when the item is attached to a rendering window.
+    readonly property bool useMask: root.masked && Theme.glassBlur
+                                    && GraphicsInfo.api !== GraphicsInfo.Software
+                                    && cover.status === Image.Ready
 
     Rectangle {
         id: frame
