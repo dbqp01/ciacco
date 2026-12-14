@@ -22,6 +22,14 @@ class UiSetup final : public QObject
 public:
     QUrl openedFolder() const { return m_openedFolder; }
 
+    // Tests can inspect bytes only for this engine's own silent fixture.
+    Q_INVOKABLE QString studioFixtureSidecarHex(bool backup) const
+    {
+        QFile fixture(m_studioSidecar + (backup ? QStringLiteral(".bak") : QString()));
+        return fixture.open(QIODevice::ReadOnly) ? QString::fromLatin1(fixture.readAll().toHex())
+                                                : QString();
+    }
+
 signals:
     void openedFolderChanged();
 
@@ -51,6 +59,7 @@ public slots:
             || !root.mkpath(music))
             qFatal("Cannot create music fixture");
 
+        m_studioSidecar = QDir(music).filePath(QStringLiteral("Primer acorde.lrc"));
         QFile audio(QDir(music).filePath(QStringLiteral("Primer acorde.wav")));
         if (!audio.open(QIODevice::WriteOnly))
             qFatal("Cannot create WAV fixture");
@@ -94,6 +103,7 @@ private:
     QTemporaryDir m_profiles;
     int m_run = 0;
     QUrl m_openedFolder;
+    QString m_studioSidecar;
 };
 
 QUICK_TEST_MAIN_WITH_SETUP(ciacco_ui, UiSetup)
