@@ -1080,3 +1080,208 @@ fn player_prefers_local_download_for_plugin_uri_and_resolves_remote() {
         .expect("disabled plugin falls back to local downloaded copy");
     assert!(local_snap.playing);
 }
+
+#[test]
+fn transactional_plugin_play_prepares_media_once_and_preserves_the_local_session() {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use crate::audio::AudioEngine;
+    use crate::contracts::{CoreError, PlayerCommand};
+    use crate::db::Indexer;
+    use crate::models::Track;
+    use crate::player::Player;
+    use crate::plugins::PluginCapability;
+
+    let env = TestEnv::new("transactional_play");
+    let paths = env.paths.clone();
+    let plugins = Arc::new(PluginManager::new(
+        paths.plugins_dir(),
+        paths.plugin_registry_cache_dir(),
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+    ));
+    let sink: Arc<dyn crate::contracts::EventSink> = Arc::new(NullEventSink);
+    let audio = Arc::new(AudioEngine::new_with_options(Arc::clone(&sink), false));
+    let player = Player::new(
+        Arc::clone(&audio),
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+        sink,
+        paths.clone(),
+    );
+    player.set_plugins(Arc::clone(&plugins));
+    let local_dir = env.root.join("local");
+    fs::create_dir_all(&local_dir).unwrap();
+    fs::write(local_dir.join("one.wav"), build_wav_bytes(8_000, 1, 3.0)).unwrap();
+    fs::write(local_dir.join("two.wav"), build_wav_bytes(8_000, 1, 4.0)).unwrap();
+    env.db.add_folder(&local_dir.to_string_lossy()).unwrap();
+    Indexer::new().index_all_sync(&env.db).unwrap();
+    let tracks = env.db.get_tracks(None).unwrap();
+    assert_eq!(tracks.len(), 2);
+    player
+        .play_queue(
+            vec![tracks[0].clone(), tracks[1].clone(), tracks[0].clone()],
+            2,
+        )
+        .unwrap();
+    player.dispatch(PlayerCommand::Pause).unwrap();
+    player
+        .dispatch(PlayerCommand::Seek { position_ms: 1234 })
+        .unwrap();
+    let old_queue = player.queue();
+    let old_session = fs::read(paths.session_path()).unwrap();
+    let old_epoch = audio.transport_epoch();
+    let remote = |provider, id| Track {
+        path: super::format_plugin_uri(provider, id),
+        title: "Fixture provider".into(),
+        ..Track::default()
+    };
+    assert!(player
+        .begin_plugin_play(remote("missing-provider", "test"))
+        .unwrap()
+        .finish()
+        .is_err());
+    assert_eq!(player.queue(), old_queue);
+    assert_eq!(audio.transport_epoch(), old_epoch);
+    assert_eq!(fs::read(paths.session_path()).unwrap(), old_session);
+
+    let resolve_count = Arc::new(AtomicU64::new(0));
+    let server_resolves = Arc::clone(&resolve_count);
+    let open_count = Arc::new(AtomicU64::new(0));
+    let server_open = Arc::clone(&open_count);
+    let (wait_entered, at_media) = mpsc::sync_channel(1);
+    let (release, wait_release) = mpsc::sync_channel(1);
+    let wait_release = Mutex::new(wait_release);
+    let wav = build_wav_bytes(8_000, 1, 2.0);
+    let server = spawn_test_server(move |target, headers, body| {
+        if target == "/v1/streams/resolve" {
+            server_resolves.fetch_add(1, Ordering::Relaxed);
+            let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let file = match req["remoteId"].as_str() {
+                Some("invalid") => "invalid.wav",
+                Some("slow") => "slow.wav",
+                _ => "good.wav",
+            };
+            let response = json!({ "url": format!("http://{}/{}", headers["host"], file), "mime": "audio/wav" });
+            return (200, vec![], serde_json::to_vec(&response).unwrap());
+        }
+        server_open.fetch_add(1, Ordering::Relaxed);
+        if target == "/invalid.wav" {
+            return (200, vec![], b"no audio in this fixture".to_vec());
+        }
+        if target == "/slow.wav" {
+            wait_entered.send(()).unwrap();
+            wait_release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(4))
+                .unwrap();
+        }
+        (
+            200,
+            vec![("Content-Type".into(), "audio/wav".into())],
+            wav.clone(),
+        )
+    });
+    let src = env.root.join("http_fixture");
+    let mut manifest = sample_js_manifest("transactional-fixture", vec![], true);
+    manifest.runtime = PluginRuntimeKind::Http;
+    manifest.entry.clear();
+    manifest.endpoint = Some(server.base_url.clone());
+    manifest.capabilities = vec![PluginCapability::Stream];
+    write_test_plugin(&src, &manifest, "");
+    plugins.install_from_dir(&src).unwrap();
+    let abandoned = player
+        .begin_plugin_play(remote("transactional-fixture", "good"))
+        .unwrap();
+    assert!(abandoned.cancellation().cancel());
+    assert!(
+        matches!(abandoned.finish(), Err(CoreError::Conflict(message)) if message.contains("canceló"))
+    );
+    assert_eq!(resolve_count.load(Ordering::Relaxed), 0);
+    assert!(player
+        .begin_plugin_play(remote("transactional-fixture", "invalid"))
+        .unwrap()
+        .finish()
+        .is_err());
+    let still_local = player.snapshot();
+    assert!(still_local.paused && !still_local.playing);
+    assert_eq!(still_local.position_ms, 1234);
+    assert_eq!(still_local.queue_index, 2);
+    assert_eq!(player.queue(), old_queue);
+    assert_eq!(audio.transport_epoch(), old_epoch);
+    assert_eq!(fs::read(paths.session_path()).unwrap(), old_session);
+
+    let slow = player
+        .begin_plugin_play(remote("transactional-fixture", "slow"))
+        .unwrap();
+    let waiting = std::thread::spawn(move || slow.finish());
+    at_media.recv_timeout(Duration::from_secs(4)).unwrap();
+    player
+        .dispatch(PlayerCommand::Seek { position_ms: 2345 })
+        .unwrap();
+    let latest_session = fs::read(paths.session_path()).unwrap();
+    let newest = player
+        .begin_plugin_play(remote("transactional-fixture", "good"))
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        waiting.join().unwrap(),
+        Err(CoreError::Conflict(_))
+    ));
+    assert_eq!(player.queue(), old_queue);
+    assert_eq!(player.snapshot().position_ms, 2345);
+    assert_eq!(fs::read(paths.session_path()).unwrap(), latest_session);
+
+    let late_cancel = newest.cancellation();
+    let success = newest.finish().unwrap();
+    assert!(!late_cancel.cancel());
+    assert!(success.playing && !success.paused);
+    assert_eq!(success.queue_len, 1);
+    assert_eq!(
+        player.queue()[0].path,
+        "plugin://transactional-fixture/good"
+    );
+    assert_eq!(resolve_count.load(Ordering::Relaxed), 3);
+    assert_eq!(open_count.load(Ordering::Relaxed), 3);
+    let persisted = fs::read_to_string(paths.session_path()).unwrap();
+    assert!(persisted.contains("plugin://transactional-fixture/good"));
+    assert!(!persisted.contains(&server.base_url));
+
+    let active_remote = player.queue();
+    let pending = player
+        .begin_plugin_play(remote("transactional-fixture", "slow"))
+        .unwrap();
+    let cancellation = pending.cancellation();
+    let waiting = std::thread::spawn(move || pending.finish());
+    at_media.recv_timeout(Duration::from_secs(4)).unwrap();
+    assert!(cancellation.cancel());
+    release.send(()).unwrap();
+    assert!(
+        matches!(waiting.join().unwrap(), Err(CoreError::Conflict(message)) if message.contains("canceló"))
+    );
+    assert_eq!(player.queue(), active_remote);
+    assert_eq!(fs::read_to_string(paths.session_path()).unwrap(), persisted);
+
+    // Losing a provider inside a mixed queue may stop the selected entry, but
+    // must retain the other occurrences and allow continuing with local audio.
+    plugins.set_enabled("transactional-fixture", false).unwrap();
+    player
+        .play_queue(
+            vec![
+                tracks[0].clone(),
+                remote("transactional-fixture", "good"),
+                tracks[1].clone(),
+            ],
+            0,
+        )
+        .unwrap();
+    let mixed_queue = player.queue();
+    assert!(player.dispatch(PlayerCommand::Next).is_err());
+    assert_eq!(player.queue(), mixed_queue);
+    let local = player.dispatch(PlayerCommand::Next).unwrap();
+    assert!(local.playing);
+    assert_eq!(local.track_id, Some(tracks[1].id));
+    assert_eq!(resolve_count.load(Ordering::Relaxed), 4);
+}

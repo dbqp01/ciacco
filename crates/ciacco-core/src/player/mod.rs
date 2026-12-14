@@ -6,13 +6,13 @@ pub mod queue;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::audio::{sanitize_volume, AudioEngine, HttpStreamOptions};
+use crate::audio::{sanitize_volume, AudioEngine, HttpStreamOptions, PreparedPlayback};
 use crate::contracts::{
     AppPaths, CoreError, CoreEvent, CoreResult, EventSink, LoopMode, PlayerCommand, PlayerSnapshot,
     QueueItem, SettingsPatch, SleepTimerMode,
@@ -223,7 +223,7 @@ struct PlayerInner {
     // Serialize complete transport operations (UI, sync, EOF and sleep watcher).
     // The state mutex stays short-lived: never hold it across an audio request
     // because output-device callbacks can read state on the audio worker.
-    transport: Mutex<()>,
+    transport: Mutex<u64>,
     state: Mutex<PlayerState>,
 }
 
@@ -238,6 +238,97 @@ impl Drop for PlayerInner {
 #[derive(Clone)]
 pub struct Player {
     inner: Arc<PlayerInner>,
+}
+
+/// A desktop request whose generation is captured at the user's action, not
+/// when a background worker happens to start.
+pub struct PluginPlayRequest {
+    player: Player,
+    track: Track,
+    generation: u64,
+    epoch: u64,
+    cancellation: PluginPlayCancellation,
+}
+
+const PLUGIN_PLAY_PENDING: u8 = 0;
+const PLUGIN_PLAY_CANCELLED: u8 = 1;
+const PLUGIN_PLAY_COMMITTING: u8 = 2;
+
+#[derive(Clone, Default)]
+pub struct PluginPlayCancellation(Arc<AtomicU8>);
+
+impl PluginPlayCancellation {
+    /// Returns true only while the prepared selection can still be discarded.
+    pub fn cancel(&self) -> bool {
+        self.0
+            .compare_exchange(
+                PLUGIN_PLAY_PENDING,
+                PLUGIN_PLAY_CANCELLED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    fn check(&self) -> CoreResult<()> {
+        if self.0.load(Ordering::Acquire) == PLUGIN_PLAY_CANCELLED {
+            Err(plugin_play_cancelled())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn claim_commit(&self) -> CoreResult<()> {
+        self.0
+            .compare_exchange(
+                PLUGIN_PLAY_PENDING,
+                PLUGIN_PLAY_COMMITTING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map(|_| ())
+            .map_err(|_| plugin_play_cancelled())
+    }
+}
+
+impl PluginPlayRequest {
+    pub fn cancellation(&self) -> PluginPlayCancellation {
+        self.cancellation.clone()
+    }
+
+    /// Call on a worker that may block on provider and media I/O.
+    pub fn finish(self) -> CoreResult<PlayerSnapshot> {
+        let Self {
+            player,
+            track,
+            generation,
+            epoch,
+            cancellation,
+        } = self;
+        cancellation.check()?;
+        player.check_plugin_play(generation)?;
+        let item = queue_item(&track);
+        // The old session is untouched during resolution and the first decode.
+        let resolved = player.resolve_playback_input(track);
+        cancellation.check()?;
+        player.check_plugin_play(generation)?;
+        let (track, options) = resolved?;
+        let prepared = PreparedPlayback::open(&track.path, options);
+        cancellation.check()?;
+        player.check_plugin_play(generation)?;
+        let prepared = prepared.map_err(|err| CoreError::Internal(err.to_string()))?;
+        player.commit_plugin_play(generation, epoch, item, track, prepared, cancellation)
+    }
+}
+
+fn plugin_play_cancelled() -> CoreError {
+    CoreError::Conflict("Se canceló la preparación de la pista.".into())
+}
+
+fn plugin_play_conflict() -> CoreError {
+    CoreError::Conflict(
+        "La reproducción cambió mientras se preparaba la pista. Vuelve a intentarlo.".into(),
+    )
 }
 
 impl Player {
@@ -266,7 +357,7 @@ impl Player {
             sink,
             paths,
             plugins: Mutex::new(None),
-            transport: Mutex::new(()),
+            transport: Mutex::new(0),
             state: Mutex::new(state),
         });
 
@@ -423,6 +514,103 @@ impl Player {
     pub fn play_queue(&self, tracks: Vec<Track>, start_index: usize) -> CoreResult<PlayerSnapshot> {
         let _transport = self.lock_transport();
         self.replace_queue(tracks, start_index)
+    }
+
+    pub fn begin_plugin_play(&self, track: Track) -> CoreResult<PluginPlayRequest> {
+        if crate::plugins::parse_plugin_uri(&track.path).is_none() {
+            return Err(CoreError::InvalidArgument(
+                "La pista remota no es válida".into(),
+            ));
+        }
+        let mut state = match self.inner.transport.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(err)) => err.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(plugin_play_conflict()),
+        };
+        *state = state.wrapping_add(1);
+        Ok(PluginPlayRequest {
+            player: self.clone(),
+            track,
+            generation: *state,
+            epoch: self.inner.audio.transport_epoch(),
+            cancellation: PluginPlayCancellation::default(),
+        })
+    }
+
+    fn check_plugin_play(&self, generation: u64) -> CoreResult<()> {
+        let transport = self
+            .inner
+            .transport
+            .try_lock()
+            .map_err(|_| plugin_play_conflict())?;
+        if *transport == generation {
+            Ok(())
+        } else {
+            Err(plugin_play_conflict())
+        }
+    }
+
+    fn commit_plugin_play(
+        &self,
+        generation: u64,
+        epoch: u64,
+        mut item: QueueItem,
+        track: Track,
+        prepared: PreparedPlayback,
+        cancellation: PluginPlayCancellation,
+    ) -> CoreResult<PlayerSnapshot> {
+        // A stale completion must not bump the counter and invalidate a newer
+        // request that has not completed yet.
+        let mut transport = self
+            .inner
+            .transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if *transport != generation {
+            return Err(plugin_play_conflict());
+        }
+        cancellation.claim_commit()?;
+        let fallback_duration = if track.duration_ms > 0 {
+            track.duration_ms
+        } else {
+            prepared.duration_ms()
+        };
+        let track_id = track.id;
+        let (playing, paused, duration_ms) =
+            match self.inner.audio.play_prepared(track, prepared, epoch) {
+                Ok(Some(state)) => (state.is_playing, state.is_paused, state.duration_ms),
+                Ok(None) => return Err(plugin_play_conflict()),
+                // Headless runs validate the stream but never open an audio device.
+                Err(err) if err.to_string().contains("Audio output is disabled") => {
+                    (true, false, fallback_duration)
+                }
+                Err(err) => return Err(CoreError::Internal(err.to_string())),
+            };
+        *transport = transport.wrapping_add(1);
+        self.apply_track_audio_settings(track_id);
+        if item.duration_ms == 0 {
+            item.duration_ms = duration_ms;
+        }
+        {
+            let mut state = self.lock_state();
+            state.original_queue = if state.shuffle {
+                vec![item.clone()]
+            } else {
+                Vec::new()
+            };
+            state.queue = vec![item];
+            state.queue_index = Some(0);
+            state.playing = playing;
+            state.paused = paused;
+            state.position_ms = 0;
+            state.duration_ms = duration_ms;
+            state.restored_pending_seek_ms = None;
+        }
+        // The worker discarded its old preload. A single remote row cannot
+        // be preloaded, and waiting for the now-playing network decoder would
+        // extend the transport lock unnecessarily.
+        self.persist_session();
+        Ok(self.emit_snapshot())
     }
 
     fn replace_queue(&self, tracks: Vec<Track>, start_index: usize) -> CoreResult<PlayerSnapshot> {
@@ -1276,7 +1464,10 @@ impl Player {
         result
     }
 
-    fn try_start_track(&self, mut track: Track, seek_ms: u64) -> CoreResult<PlayerSnapshot> {
+    fn resolve_playback_input(
+        &self,
+        mut track: Track,
+    ) -> CoreResult<(Track, Option<HttpStreamOptions>)> {
         let mut http_options = None;
         if track.path.starts_with("plugin://") {
             let resolved_local = self.resolve_plugin_local_track(&track.path);
@@ -1304,12 +1495,20 @@ impl Player {
             }
         }
 
+        Ok((track, http_options))
+    }
+
+    fn apply_track_audio_settings(&self, track_id: i64) {
         let cfg = self.inner.settings.get();
-        let eq = self.equalizer_for_track_id(track.id);
+        let eq = self.equalizer_for_track_id(track_id);
         self.inner.audio.set_equalizer(eq);
         self.inner.audio.set_crossfade(cfg.crossfade_seconds);
         self.inner.audio.set_replay_gain_mode(cfg.replay_gain_mode);
+    }
 
+    fn try_start_track(&self, track: Track, seek_ms: u64) -> CoreResult<PlayerSnapshot> {
+        let (track, http_options) = self.resolve_playback_input(track)?;
+        self.apply_track_audio_settings(track.id);
         let (playing, paused, position_ms, duration_ms) = match self
             .inner
             .audio
@@ -1511,11 +1710,14 @@ impl Player {
         }
     }
 
-    fn lock_transport(&self) -> MutexGuard<'_, ()> {
-        self.inner
+    fn lock_transport(&self) -> MutexGuard<'_, u64> {
+        let mut guard = self
+            .inner
             .transport
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = guard.wrapping_add(1);
+        guard
     }
 
     fn lock_state(&self) -> MutexGuard<'_, PlayerState> {

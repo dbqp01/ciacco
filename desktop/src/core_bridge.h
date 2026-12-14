@@ -28,6 +28,7 @@ class CoreBridge final : public QObject
     Q_PROPERTY(QVariantMap syncInfo READ syncInfo NOTIFY syncInfoChanged)
     Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged)
     Q_PROPERTY(QVariantList marketplacePlugins READ marketplacePlugins NOTIFY marketplacePluginsChanged)
+    Q_PROPERTY(bool pluginPlayPending READ pluginPlayPending NOTIFY pluginPlayPendingChanged)
     Q_PROPERTY(QString bootError READ bootError CONSTANT)
     Q_PROPERTY(QString coreVersion READ coreVersion CONSTANT)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
@@ -55,6 +56,7 @@ public:
     QVariantMap syncInfo() const { return m_syncInfo; }
     QVariantList plugins() const { return m_plugins; }
     QVariantList marketplacePlugins() const { return m_marketplacePlugins; }
+    bool pluginPlayPending() const { return m_pluginPlayRequestId != 0; }
     QString bootError() const { return m_bootProblem.title; }
     StartupProblem bootProblem() const { return m_bootProblem; }
     QString coreVersion() const { return m_coreVersion; }
@@ -137,6 +139,7 @@ public:
                                      const QString &album,
                                      qint64 durationMs,
                                      const QString &artworkUrl);
+    Q_INVOKABLE bool cancelPluginPlay();
     Q_INVOKABLE int downloadPluginTrack(const QString &pluginId,
                                         const QString &remoteId,
                                         const QString &title,
@@ -153,6 +156,7 @@ signals:
     void playerChanged();
     void queueChanged();
     void progressChanged();
+    void pluginPlayPendingChanged();
     void settingsChanged();
     void libraryChanged();
     void jobsChanged();
@@ -235,5 +239,6 @@ private:
     QVariantList m_plugins;
     QVariantList m_marketplacePlugins;
     QHash<qint64, PendingRequest> m_pending;
+    qint64 m_pluginPlayRequestId = 0;
     int m_tick = 0;
 };

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ciacco_core::models::{AppSettings, EqSettings, Track};
+use ciacco_core::player::PluginPlayCancellation;
 use ciacco_core::plugins::PluginCapability;
 use ciacco_core::{
     AppPaths, CiaccoCore, CoreBootConfig, CoreEvent, EventSink, PlayerCommand, PlayerSnapshot,
@@ -66,6 +67,7 @@ pub struct DesktopCore {
     events: Arc<BufferedEventSink>,
     responses: Arc<Mutex<VecDeque<AsyncResponse>>>,
     requests: AtomicU64,
+    plugin_play_cancel: Mutex<Option<(u64, PluginPlayCancellation)>>,
     http: reqwest::Client,
     media_controls: Mutex<Option<OsMediaControls>>,
     discord: Arc<DiscordPresence>,
@@ -178,7 +180,7 @@ mod ffi {
             config_json: &str,
         ) -> String;
         fn plugin_uninstall_json(core: &DesktopCore, plugin_id: &str) -> String;
-        fn play_plugin_track_json(
+        fn plugin_play_request(
             core: &DesktopCore,
             plugin_id: &str,
             remote_id: &str,
@@ -188,6 +190,7 @@ mod ffi {
             duration_ms: i64,
             artwork_url: &str,
         ) -> String;
+        fn cancel_plugin_play(core: &DesktopCore, request_id: u64) -> bool;
         fn plugins_marketplace_request(core: &DesktopCore) -> String;
         fn plugin_install_request(core: &DesktopCore, url: &str, sha256: &str) -> String;
         fn plugin_search_request(
@@ -277,6 +280,7 @@ pub fn boot_core(
         events,
         responses: Arc::new(Mutex::new(VecDeque::new())),
         requests: AtomicU64::new(0),
+        plugin_play_cancel: Mutex::new(None),
         http,
         media_controls: Mutex::new(None),
         discord: Arc::new(DiscordPresence::new()),
@@ -288,6 +292,14 @@ pub fn agent_api_running(core: &DesktopCore) -> bool {
 }
 
 pub fn shutdown_core(core: &mut DesktopCore) {
+    if let Some((_, cancellation)) = core
+        .plugin_play_cancel
+        .get_mut()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+    {
+        cancellation.cancel();
+    }
     let _ = core.discord.clear();
     *core
         .media_controls
@@ -849,6 +861,26 @@ pub fn poll_responses_json(core: &DesktopCore) -> String {
         let mut guard = core.responses.lock().unwrap_or_else(|p| p.into_inner());
         guard.drain(..).collect::<Vec<_>>()
     };
+    {
+        let mut pending = core
+            .plugin_play_cancel
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if pending
+            .as_ref()
+            .is_some_and(|(id, _)| drained.iter().any(|reply| reply.id == *id))
+        {
+            pending.take();
+        }
+    }
+    if drained
+        .iter()
+        .any(|reply| reply.kind == "plugin_play" && reply.error.is_none())
+    {
+        // Update Windows media metadata on the UI thread from the current
+        // snapshot, not from a delayed result that may now be stale.
+        sync_media_controls(core, &core.inner.snapshot());
+    }
     serde_json::to_string(&drained).unwrap_or_else(|_| "[]".to_string())
 }
 
@@ -1583,7 +1615,7 @@ pub fn plugin_uninstall_json(core: &DesktopCore, plugin_id: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn play_plugin_track_json(
+pub fn plugin_play_request(
     core: &DesktopCore,
     plugin_id: &str,
     remote_id: &str,
@@ -1619,12 +1651,46 @@ pub fn play_plugin_track_json(
         duration_ms: meta.duration_ms,
         ..Track::default()
     };
-    match core.inner.player.play_queue(vec![track], 0) {
-        Ok(snapshot) => {
-            sync_media_controls(core, &snapshot);
-            ok_json(snapshot)
+    let request = match core.inner.player.begin_plugin_play(track) {
+        Ok(request) => request,
+        Err(err) => return err_json(err),
+    };
+    let cancellation = request.cancellation();
+    let result = spawn_async(core, "plugin_play", async move {
+        tokio::task::spawn_blocking(move || request.finish())
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        Ok(serde_json::Value::Null)
+    });
+    match result {
+        Ok(id) => {
+            let mut pending = core
+                .plugin_play_cancel
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some((_, previous)) = pending.replace((id, cancellation)) {
+                previous.cancel();
+            }
+            request_started(id, "plugin_play")
         }
         Err(err) => err_json(err),
+    }
+}
+
+pub fn cancel_plugin_play(core: &DesktopCore, request_id: u64) -> bool {
+    let mut pending = core
+        .plugin_play_cancel
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if pending
+        .as_ref()
+        .is_some_and(|(id, cancellation)| *id == request_id && cancellation.cancel())
+    {
+        pending.take();
+        true
+    } else {
+        false
     }
 }
 
@@ -2965,6 +3031,84 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
             0
         );
 
+        shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn plugin_play_async_delivers_one_error_without_a_new_selection() {
+        let root = temp_root("plugin-play-errors");
+        let mut core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let local = Track {
+            path: root
+                .join("headless-local.wav")
+                .to_string_lossy()
+                .into_owned(),
+            title: "Existing local selection".into(),
+            duration_ms: 6_000,
+            ..Track::default()
+        };
+        core.inner
+            .player
+            .play_queue(vec![local.clone(), local], 1)
+            .unwrap();
+        core.inner.player.dispatch(PlayerCommand::Pause).unwrap();
+        core.inner
+            .player
+            .dispatch(PlayerCommand::Seek { position_ms: 1350 })
+            .unwrap();
+        let queue = core.inner.player.queue();
+        let session = fs::read(core.inner.paths.session_path()).unwrap();
+        let _ = poll_events_json(&core);
+
+        let src = root.join("catalog_only");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("manifest.json"),
+            r#"{"id":"catalog-only","name":"Catalog fixture","version":"1",
+                "apiVersion":1,"entry":"index.js","capabilities":["search"]}"#,
+        )
+        .unwrap();
+        fs::write(src.join("index.js"), "globalThis.plugin = {};").unwrap();
+        core.inner.plugins.install_from_dir(&src).unwrap();
+        for (provider, expected) in [
+            ("missing-fixture", "manifest"),
+            ("catalog-only", "'stream'"),
+        ] {
+            let started = ok_envelope(&plugin_play_request(
+                &core,
+                provider,
+                "sample",
+                "Remote sample",
+                "",
+                "",
+                5_000,
+                "",
+            ));
+            let id = started["requestId"].as_u64().unwrap();
+            let start = Instant::now();
+            loop {
+                let responses: Vec<serde_json::Value> =
+                    serde_json::from_str(&poll_responses_json(&core)).unwrap();
+                if !responses.is_empty() {
+                    assert_eq!(responses.len(), 1);
+                    assert_eq!(responses[0]["id"], id);
+                    assert_eq!(responses[0]["kind"], "plugin_play");
+                    assert!(responses[0]["data"].is_null());
+                    assert!(responses[0]["error"].as_str().unwrap().contains(expected));
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(4));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!cancel_plugin_play(&core, id));
+            assert_eq!(core.inner.player.queue(), queue);
+            assert_eq!(core.inner.player.snapshot().position_ms, 1350);
+            assert_eq!(fs::read(core.inner.paths.session_path()).unwrap(), session);
+            assert!(!poll_events_json(&core).contains("playback_changed"));
+            assert_eq!(poll_responses_json(&core), "[]");
+        }
         shutdown_core(&mut core);
         drop(core);
         let _ = fs::remove_dir_all(root);

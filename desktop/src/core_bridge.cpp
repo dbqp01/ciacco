@@ -417,6 +417,17 @@ void CoreBridge::handleResponse(qint64 requestId,
         } else {
             emit pluginSearchReady(pending.subject, data.toObject().toVariantMap());
         }
+    } else if (kind == QStringLiteral("plugin_play")) {
+        if (pending.kind == kind && requestId == m_pluginPlayRequestId) {
+            m_pluginPlayRequestId = 0;
+            emit pluginPlayPendingChanged();
+            if (!error.isEmpty()) {
+                emit errorOccurred(error);
+            } else {
+                refreshPlayer();
+                refreshQueue();
+            }
+        }
     } else if (kind == QStringLiteral("plugin_download")) {
         if (!error.isEmpty()) {
             emit pluginDownloadFailed(error);
@@ -1516,7 +1527,7 @@ bool CoreBridge::playPluginTrack(const QString &pluginId,
     const QByteArray artistUtf8 = artist.toUtf8();
     const QByteArray albumUtf8 = album.toUtf8();
     const QByteArray artworkUtf8 = artworkUrl.toUtf8();
-    const QString raw = rustString(play_plugin_track_json(
+    const QString raw = rustString(plugin_play_request(
         **m_core->core,
         rustStr(idUtf8),
         rustStr(remoteUtf8),
@@ -1525,13 +1536,27 @@ bool CoreBridge::playPluginTrack(const QString &pluginId,
         rustStr(albumUtf8),
         qint64(qMax<qint64>(0, durationMs)),
         rustStr(artworkUtf8)));
-    QJsonValue data;
-    QString error;
-    if (!applyEnvelope(raw, &data, &error, true)) {
+    const int requestId = trackAsyncRequest(raw, QStringLiteral("plugin_play"), pluginId);
+    if (requestId <= 0) {
         return false;
     }
-    applyPlayerSnapshot(data.toObject().toVariantMap());
-    refreshQueue();
+    const bool wasPending = pluginPlayPending();
+    m_pluginPlayRequestId = requestId;
+    if (!wasPending) {
+        emit pluginPlayPendingChanged();
+    }
+    return true;
+}
+
+bool CoreBridge::cancelPluginPlay()
+{
+    if (!m_ready || !pluginPlayPending()
+        || !cancel_plugin_play(**m_core->core, quint64(m_pluginPlayRequestId))) {
+        return false;
+    }
+    m_pending.remove(m_pluginPlayRequestId);
+    m_pluginPlayRequestId = 0;
+    emit pluginPlayPendingChanged();
     return true;
 }
 

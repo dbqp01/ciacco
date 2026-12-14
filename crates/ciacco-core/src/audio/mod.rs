@@ -578,6 +578,12 @@ enum EngineCommand {
         http_options: Option<HttpStreamOptions>,
         reply: Sender<AudioResult<PlaybackState>>,
     },
+    PlayPrepared {
+        track: Track,
+        media: PreparedPlayback,
+        epoch: u64,
+        reply: Sender<AudioResult<Option<PlaybackState>>>,
+    },
     Pause {
         reply: Sender<AudioResult<PlaybackState>>,
     },
@@ -624,6 +630,27 @@ enum EngineCommand {
         reply: Sender<AudioResult<()>>,
     },
     Shutdown,
+}
+
+/// A decoder that has already produced a packet, without touching the live
+/// transport. Its first samples are reused when it is installed.
+pub(crate) struct PreparedPlayback {
+    decoder: SymphoniaDecoder,
+}
+
+impl PreparedPlayback {
+    pub(crate) fn open(path: &str, http_options: Option<HttpStreamOptions>) -> AudioResult<Self> {
+        let mut decoder = match http_options {
+            Some(options) => SymphoniaDecoder::open_url(path, options)?,
+            None => SymphoniaDecoder::open(path)?,
+        };
+        decoder.prefetch_audio_packet()?;
+        Ok(Self { decoder })
+    }
+
+    pub(crate) fn duration_ms(&self) -> u64 {
+        self.decoder.duration_ms()
+    }
 }
 
 /// Native Rust audio playback engine with dedicated decoder/output worker thread,
@@ -804,6 +831,20 @@ impl AudioEngine {
         self.request(|reply| EngineCommand::Play {
             track,
             http_options,
+            reply,
+        })
+    }
+
+    pub(crate) fn play_prepared(
+        &self,
+        track: Track,
+        media: PreparedPlayback,
+        epoch: u64,
+    ) -> AudioResult<Option<PlaybackState>> {
+        self.request(|reply| EngineCommand::PlayPrepared {
+            track,
+            media,
+            epoch,
             reply,
         })
     }
@@ -1875,7 +1916,7 @@ impl WorkerContext {
 
     fn handle_play(
         &mut self,
-        mut track: Track,
+        track: Track,
         http_options: Option<HttpStreamOptions>,
     ) -> AudioResult<PlaybackState> {
         if !self.enable_audio {
@@ -1892,6 +1933,39 @@ impl WorkerContext {
                 return Err(err);
             }
         };
+        self.install_decoder(track, dec, false)
+    }
+
+    fn handle_play_prepared(
+        &mut self,
+        track: Track,
+        media: PreparedPlayback,
+        epoch: u64,
+    ) -> AudioResult<Option<PlaybackState>> {
+        // Check in the worker as well: a gapless promotion may have happened
+        // while the Player was waiting for its turn on this worker.
+        if self.shared.transport_epoch.load(Ordering::Acquire) != epoch
+            || self.shared.awaiting_frontend.load(Ordering::Acquire)
+            || self.shared.promotion_notices.load(Ordering::Acquire) != 0
+            || self.active_crossfade.is_some()
+            || self.pending_gapless_track.is_some()
+        {
+            return Ok(None);
+        }
+        self.shared.transport_epoch.fetch_add(1, Ordering::AcqRel);
+        if !self.enable_audio {
+            return Err(AudioError::Message("Audio output is disabled".into()));
+        }
+        self.preloaded = None;
+        self.install_decoder(track, media.decoder, true).map(Some)
+    }
+
+    fn install_decoder(
+        &mut self,
+        mut track: Track,
+        dec: SymphoniaDecoder,
+        prevalidated: bool,
+    ) -> AudioResult<PlaybackState> {
         if track.duration_ms == 0 {
             track.duration_ms = dec.duration_ms();
         }
@@ -1915,6 +1989,8 @@ impl WorkerContext {
         self.decoder = Some(dec);
         self.replay_gain = ReplayGainValues::from_track(&track);
 
+        // Prepared decoders reuse the buffered packet here; if the ring has
+        // no room yet, they retain the packet for the next pump.
         self.pump_decoder_once();
 
         let state = {
@@ -1932,7 +2008,11 @@ impl WorkerContext {
 
         self.fade_output_in();
         self.shared.is_playing.store(true, Ordering::Release);
-        self.emit_playback_changed(&state);
+        // The Player will publish the prepared selection together with its
+        // committed queue, not an intermediate snapshot with the old rows.
+        if !prevalidated {
+            self.emit_playback_changed(&state);
+        }
 
         Ok(state)
     }
@@ -2837,6 +2917,14 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
             reply,
         } => {
             let _ = reply.send(ctx.handle_play(track, http_options));
+        }
+        EngineCommand::PlayPrepared {
+            track,
+            media,
+            epoch,
+            reply,
+        } => {
+            let _ = reply.send(ctx.handle_play_prepared(track, media, epoch));
         }
         EngineCommand::Pause { reply } => {
             let _ = reply.send(ctx.handle_pause());

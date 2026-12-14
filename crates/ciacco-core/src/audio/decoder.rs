@@ -26,6 +26,7 @@ pub struct SymphoniaDecoder {
     duration_ms: u64,
     time_base: Option<TimeBase>,
     sample_buf: Option<SampleBuffer<f32>>,
+    prefetched_samples: Vec<f32>,
     eof: bool,
     #[cfg(test)]
     test_panic_on_seek: bool,
@@ -162,6 +163,7 @@ impl SymphoniaDecoder {
             duration_ms,
             time_base,
             sample_buf: None,
+            prefetched_samples: Vec::new(),
             eof: false,
             #[cfg(test)]
             test_panic_on_seek: false,
@@ -196,6 +198,10 @@ impl SymphoniaDecoder {
     /// A panic in symphonia would unwind the audio worker thread and kill playback for the
     /// session, so contain it and mark the stream ended instead.
     pub fn decode_next(&mut self, out: &mut Vec<f32>) -> AudioResult<bool> {
+        if !self.prefetched_samples.is_empty() {
+            out.append(&mut self.prefetched_samples);
+            return Ok(true);
+        }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.decode_next_inner(out)))
         {
             Ok(result) => result,
@@ -207,6 +213,17 @@ impl SymphoniaDecoder {
                 )))
             }
         }
+    }
+
+    pub(crate) fn prefetch_audio_packet(&mut self) -> AudioResult<()> {
+        let mut samples = Vec::new();
+        if !self.decode_next(&mut samples)? || samples.is_empty() {
+            return Err(AudioError::Message(
+                "La fuente no contiene audio reproducible".into(),
+            ));
+        }
+        self.prefetched_samples = samples;
+        Ok(())
     }
 
     fn decode_next_inner(&mut self, out: &mut Vec<f32>) -> AudioResult<bool> {
@@ -352,6 +369,7 @@ impl SymphoniaDecoder {
 
         self.decoder.reset();
         self.eof = false;
+        self.prefetched_samples.clear();
 
         let actual_ms = if let Some(tb) = self.time_base {
             let t = tb.calc_time(seeked.actual_ts);
