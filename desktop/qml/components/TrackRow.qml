@@ -578,6 +578,7 @@ Item {
         id: playlistPicker
         objectName: "trackPlaylistPicker"
         width: 280
+        margins: 8
         modal: true
         focus: true
         padding: 12
@@ -603,17 +604,52 @@ Item {
 
                 SectionLabel { caption: qsTr("Añadir a una lista") }
 
-                Repeater {
-                    model: root.store ? root.store.customPlaylists : []
+                Connections {
+                    target: playlistPicker
+                    function onOpened() {
+                        if (choices.count > 0) choices.forceActiveFocus(Qt.TabFocusReason);
+                        else newPlaylistName.forceActiveFocus(Qt.TabFocusReason);
+                    }
+                }
 
-                    Button {
+                // Only the choices scroll; the title and Create stay in reach.
+                ListView {
+                    id: choices
+                    width: parent.width
+                    visible: count > 0
+                    objectName: "trackPlaylistChoices"
+                    readonly property int optionHeight: 30
+                    readonly property int pageSize: 6
+                    spacing: 8
+                    implicitHeight: Math.max(0, Math.min(count, pageSize) * (optionHeight + spacing) - spacing)
+                    model: root.store?.customPlaylists ?? []
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    focus: true
+                    activeFocusOnTab: true
+                    keyNavigationEnabled: true
+                    highlightMoveDuration: 0
+                    Keys.onPressed: function(event) {
+                        if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                            currentIndex = event.key === Qt.Key_Home ? 0 : count - 1;
+                            positionViewAtIndex(currentIndex, ListView.Contain);
+                            event.accepted = true;
+                        }
+                    }
+                    ScrollBar.vertical: ScrollBar {
+                        policy: choices.count > choices.pageSize ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                    }
+
+                    delegate: Button {
                         id: choice
                         required property var modelData
-                        width: playlistPicker.width - 24
-                        height: 30
+                        required property int index
+                        width: choices.width - (choices.count > choices.pageSize ? 12 : 0)
+                        height: choices.optionHeight
                         padding: 0
                         horizontalPadding: 6
-                        focusPolicy: Qt.StrongFocus
+                        focusPolicy: Qt.ClickFocus
+                        onActiveFocusChanged: if (activeFocus) choices.currentIndex = index
                         hoverEnabled: true
                         text: modelData.name
                         Accessible.name: text
@@ -622,7 +658,7 @@ Item {
                         background: Rectangle {
                             radius: Theme.radiusSm
                             color: choice.down ? Theme.active : choice.hovered ? Theme.hover : "transparent"
-                            border.width: choice.visualFocus ? 2 : 0
+                            border.width: choice.activeFocus ? 2 : 0
                             border.color: Theme.focusRing
                             Behavior on color { ColorAnimation { duration: Theme.controlFade } }
                         }

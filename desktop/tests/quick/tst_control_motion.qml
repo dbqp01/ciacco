@@ -7,7 +7,7 @@ import Ciacco.Desktop
 TestCase {
     id: test
     name: "ControlMotion"
-    width: 900; height: 560
+    width: 960; height: 620
     visible: true
     when: windowShown
 
@@ -47,6 +47,7 @@ TestCase {
                 function playTrack(song) { played++ }
                 function toggleLove(song) { loves++ }
                 function addToPlaylist(id, song) { adds++; added = id + ":" + song.id }
+                function createPlaylistWithTracks(name, tracks) { adds++; added = name + ":" + tracks[0].id }
             }
         }
     }
@@ -246,6 +247,79 @@ TestCase {
         compare(control.clicks, expected + actions.length)
     }
 
+    function test_many_playlists_stay_on_screen_and_navigate() {
+        const row = create(songSample, { x: 80, y: 270, width: 864 })
+        row.store.customPlaylists = Array.from({length: 96}, (_, i) => ({
+            id: "id-" + i, name: "Lista " + (i + 1)
+        }))
+        const add = findChild(row, "songAdd")
+        const popup = findChild(row, "trackPlaylistPicker")
+        verify(!findChild(popup, "trackPlaylistChoices"))
+        inputOpen(add, popup)
+        const choices = findChild(popup, "trackPlaylistChoices")
+        verify(choices && choices.count === 96)
+        const creator = findChild(popup, "trackPlaylistCreate")
+        verify(creator)
+        const corner = creator.mapToItem(test, 0, 0)
+        verify(corner.y >= 0 && corner.y + creator.height <= test.height)
+        verify(choices.height >= 6 * 30 && choices.height < 7 * 30 + 6 * 8)
+        verify(!choices.itemAtIndex(60))
+        tryVerify(() => choices.currentItem?.activeFocus)
+        keyClick(Qt.Key_Down)
+        tryCompare(choices, "currentIndex", 1)
+        keyClick(Qt.Key_End)
+        tryCompare(choices, "currentIndex", 95)
+        tryVerify(() => choices.currentItem?.activeFocus)
+        const last = choices.currentItem
+        verify(last.background.border.width > 0)
+        const topEdge = last.mapToItem(choices, 0, 0).y
+        verify(topEdge >= 0 && topEdge + last.height <= choices.height)
+        compare(creator.mapToItem(test, 0, 0), corner)
+        keyClick(Qt.Key_Return)
+        tryCompare(popup, "visible", false)
+        compare(row.store.added, "id-95:1")
+        compare(row.store.adds, 1)
+        compare(row.store.played, 0)
+        tryVerify(() => !findChild(popup, "trackPlaylistChoices"))
+    }
+
+    function inputOpen(add, popup) {
+        add.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        tryCompare(popup, "opened", true)
+        waitForPolish(popup.contentItem)
+    }
+
+    function test_playlist_create_and_cancel() {
+        const row = create(songSample)
+        row.store.customPlaylists = Array.from({length: 24}, (_, i) => ({
+            id: "id-" + i, name: "Lista " + i
+        }))
+        const add = findChild(row, "songAdd")
+        const popup = findChild(row, "trackPlaylistPicker")
+        inputOpen(add, popup)
+        keyClick(Qt.Key_End)
+        keyClick(Qt.Key_Home)
+        const choices = findChild(popup, "trackPlaylistChoices")
+        tryCompare(choices, "currentIndex", 0)
+        keyClick(Qt.Key_Escape)
+        tryCompare(popup, "visible", false)
+        compare(row.store.adds, 0)
+        inputOpen(add, popup)
+        const field = findChild(popup, "trackPlaylistName")
+        const creator = findChild(popup, "trackPlaylistCreate")
+        keyClick(Qt.Key_Tab)
+        tryCompare(field, "activeFocus", true)
+        field.text = "  A solas  "
+        keyClick(Qt.Key_Tab)
+        tryCompare(creator, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        tryCompare(popup, "visible", false)
+        compare(row.store.added, "A solas:1")
+        compare(row.store.adds, 1)
+        compare(row.store.played, 0)
+    }
+
     function test_picker_draft_belongs_to_the_same_song() {
         const row = create(songSample)
         const popup = findChild(row, "trackPlaylistPicker")
@@ -367,7 +441,9 @@ TestCase {
         keyClick(Qt.Key_Space)
         const popup = findChild(row, "trackPlaylistPicker")
         tryCompare(popup, "opened", true)
-        const option = popup.contentItem.item.children.find(item => item.text === "Para luego")
+        const choices = findChild(popup, "trackPlaylistChoices")
+        verify(choices)
+        const option = choices.currentItem
         verify(option && option.Accessible.name === "Para luego")
         option.forceActiveFocus(Qt.TabFocusReason)
         keyClick(data.key)
