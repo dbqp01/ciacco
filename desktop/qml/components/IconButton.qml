@@ -208,6 +208,9 @@ Item {
         }
     }
 
+    Keys.onShortcutOverride: function (event) {
+        if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+    }
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             root.triggerAction();
