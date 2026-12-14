@@ -1,0 +1,13 @@
+{
+  "id": "audius",
+  "name": "Audius",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "runtime": "js",
+  "entry": "index.js",
+  "capabilities": ["search", "stream"],
+  "allowedDomains": ["api.audius.co"],
+  "allowLocalhost": false,
+  "sessionOnly": true,
+  "configSchema": []
+}
