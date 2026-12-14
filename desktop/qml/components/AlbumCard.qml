@@ -11,16 +11,20 @@ Item {
     property bool rounded: false
     property bool openOnClick: false
     property int badgeIndex: 0
+    // Only the collection browser uses the 4.6 sleeve treatment.
+    property bool albumBrowser: false
+    property string credit: album ? (album.artists || []).join(", ") : ""
+    readonly property bool blankSleeve: albumBrowser && !album?.artworkId
 
     signal activated()
 
     width: cardWidth
-    height: cardWidth + 54
+    height: cardWidth + (albumBrowser ? 48 : 54)
     activeFocusOnTab: true
     scale: !Theme.motion ? 1 : pointer.pressed ? 0.985 : 1
     Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
     Accessible.role: Accessible.Button
-    Accessible.name: album ? (album.title + " — " + (album.artists || []).join(", ")) : ""
+    Accessible.name: album ? (album.title + " — " + credit) : ""
     Accessible.onPressAction: activate()
 
     function playAlbum() {
@@ -39,8 +43,8 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        anchors.margins: -8
-        radius: Theme.radiusMd
+        anchors.margins: root.albumBrowser ? -7 : -8
+        radius: root.albumBrowser ? 8 : Theme.radiusMd
         color: hover.hovered ? Theme.glassCardHover : "transparent"
         border.width: 1
         border.color: hover.hovered ? Theme.glassBorder : "transparent"
@@ -61,7 +65,8 @@ Item {
         height: width
         title: album ? album.title : ""
         source: (store && album && album.artworkId) ? store.fileUrl(album.artworkId) : ""
-        radius: Theme.coverRadius
+        visible: !root.blankSleeve
+        radius: root.albumBrowser ? 5 : Theme.coverRadius
         masked: root.rounded
         scale: Theme.motion && hover.hovered ? 1.015 : 1
 
@@ -93,17 +98,60 @@ Item {
         }
     }
 
+    Rectangle {
+        anchors.fill: cover
+        visible: root.blankSleeve
+        radius: 5
+        color: Theme.coverBg
+        AppIcon {
+            anchors.centerIn: parent
+            name: "album"
+            width: 30
+            height: 30
+            strokeWidth: 1.35
+            color: Theme.muted
+        }
+    }
+
+    Rectangle {
+        id: playingBadge
+        objectName: "albumPlaying"
+        visible: root.albumBrowser && !!root.album && root.store?.currentTrack?.albumKey === root.album.albumKey
+        x: 8; y: 8
+        width: 32; height: 22
+        radius: 5
+        color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.8)
+        border.color: Theme.borderStrong
+        Row {
+            anchors.centerIn: parent
+            height: 12
+            spacing: 2
+            Repeater {
+                model: playingBadge.visible ? 3 : 0
+                Rectangle {
+                    required property int index
+                    anchors.bottom: parent.bottom
+                    width: 3
+                    height: root.store?.playing && Theme.motion
+                            ? 3 + 9 * ([root.store.meters.low, root.store.meters.mid, root.store.meters.high][index] || 0) : 3
+                    color: Theme.textSecondary
+                }
+            }
+        }
+    }
+
     Text {
         id: titleText
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: cover.bottom
-        anchors.topMargin: 9
-        text: album ? album.title : ""
+        anchors.topMargin: root.albumBrowser ? 6 : 9
+        text: root.albumBrowser ? (album?.title || qsTr("Álbum desconocido")) : (album ? album.title : "")
+        textFormat: root.albumBrowser ? Text.PlainText : Text.AutoText
         color: Theme.text
-        font.family: Theme.font
+        font.family: root.albumBrowser ? "Segoe UI" : Theme.font
         font.pixelSize: 14
-        font.weight: 600
+        font.weight: root.albumBrowser ? Font.DemiBold : 600
         elide: Text.ElideRight
     }
 
@@ -111,11 +159,12 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: titleText.bottom
-        anchors.topMargin: 2
-        text: album ? (album.artists && album.artists.length > 0 ? album.artists.join(", ") : "") : ""
-        color: Theme.muted
-        font.family: Theme.font
-        font.pixelSize: 12
+        anchors.topMargin: root.albumBrowser ? 6 : 2
+        text: root.credit
+        textFormat: root.albumBrowser ? Text.PlainText : Text.AutoText
+        color: root.albumBrowser ? Theme.textSecondary : Theme.muted
+        font.family: root.albumBrowser ? "Segoe UI" : Theme.font
+        font.pixelSize: root.albumBrowser ? 13 : 12
         elide: Text.ElideRight
     }
 

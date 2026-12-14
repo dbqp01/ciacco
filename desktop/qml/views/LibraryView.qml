@@ -7,9 +7,6 @@ Item {
 
     required property var store
 
-    readonly property bool albumSelected: store.selectedAlbumKey.length > 0 && store.selectedAlbum !== null
-    readonly property bool albumSplit: width >= 950 && albumSelected
-    readonly property int albumInspectorWidth: Math.min(400, Math.max(332, Math.round(width * 0.32)))
     readonly property bool folderSelected: store.libraryTab === "songs" && store.selectedFolderPath.length > 0
     readonly property var visibleSongContext: store.libraryTab === "favorites" ? store.favoriteTracks
         : folderSelected ? store.tracksInFolder(store.selectedFolderPath, store.sortedTracks) : store.sortedTracks
@@ -49,6 +46,7 @@ Item {
 
     Item {
         id: header
+        visible: root.store.libraryTab !== "albums"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -219,7 +217,7 @@ Item {
         id: content
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: header.bottom
+        anchors.top: header.visible ? header.bottom : parent.top
         anchors.bottom: parent.bottom
 
         // ----- Song / favorite list -----
@@ -454,298 +452,10 @@ Item {
             }
         }
 
-        // ----- Albums grid -----
-        Item {
-            id: albumsView
+        Loader {
             anchors.fill: parent
-            anchors.rightMargin: root.albumSplit ? root.albumInspectorWidth : 0
-            visible: store.libraryTab === "albums" && (!root.albumSelected || root.albumSplit)
-
-            Row {
-                x: Theme.pagePadding + 8
-                y: 12
-                spacing: 8
-
-                ActionButton {
-                    id: albumSortButton
-                    text: root.store.albumSort === "year" ? qsTr("Año")
-                                                          : (root.store.albumSort === "added" ? qsTr("Añadido") : qsTr("Título"))
-                    icon: "chevron-down"
-                    small: true
-                    onClicked: albumSortMenu.popup(albumSortButton, 0, albumSortButton.height + 4)
-                }
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.store.albumCount + (root.store.albumCount === 1 ? qsTr(" álbum") : qsTr(" álbumes"))
-                    color: Theme.muted
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                }
-            }
-
-            Menu {
-                id: albumSortMenu
-                width: 170
-
-                MenuItem {
-                    text: qsTr("Título")
-                    checkable: true
-                    checked: root.store.albumSort === "title"
-                    onTriggered: root.store.albumSort = "title"
-                }
-                MenuItem {
-                    text: qsTr("Año")
-                    checkable: true
-                    checked: root.store.albumSort === "year"
-                    onTriggered: root.store.albumSort = "year"
-                }
-                MenuItem {
-                    text: qsTr("Añadido")
-                    checkable: true
-                    checked: root.store.albumSort === "added"
-                    onTriggered: root.store.albumSort = "added"
-                }
-            }
-
-            GridView {
-                id: albumGrid
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.topMargin: 55
-                anchors.bottom: parent.bottom
-                anchors.leftMargin: Theme.pagePadding
-                anchors.rightMargin: root.albumSplit ? 12 : Theme.pagePadding
-                readonly property int columns: Math.max(1, Math.min(7, Math.floor((width + 14) / 160)))
-                cellWidth: Math.max(1, Math.floor(width / columns))
-                cellHeight: cellWidth + 58
-                cacheBuffer: cellHeight
-                model: root.store.sortedAlbums
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                delegate: Item {
-                    id: albumCell
-                    required property var modelData
-                    readonly property bool selected: root.albumSelected
-                                                     && root.store.selectedAlbumKey === modelData.albumKey
-                    width: albumGrid.cellWidth
-                    height: albumGrid.cellHeight
-
-                    Rectangle {
-                        anchors.fill: tile
-                        anchors.margins: -4
-                        radius: Theme.radiusMd + 4
-                        color: Theme.navActive
-                        border.color: Theme.accentRing
-                        border.width: 1
-                        visible: albumCell.selected
-                    }
-
-                    AlbumCard {
-                        id: tile
-                        x: 8
-                        y: 8
-                        store: root.store
-                        album: albumCell.modelData
-                        rounded: true
-                        openOnClick: true
-                        cardWidth: Math.max(1, Math.min(204, albumCell.width - 20))
-                        onActivated: root.store.openAlbum(albumCell.modelData.albumKey)
-                    }
-                }
-            }
-
-            EmptyState {
-                visible: root.store.albumCount === 0
-                width: parent.width - Theme.pagePadding * 2
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.verticalCenter: parent.verticalCenter
-                icon: "album"
-                title: qsTr("Sin álbumes")
-                body: qsTr("Cuando tu música tenga metadatos de álbum aparecerá aquí.")
-                actionText: !root.store.scanning && root.store.trackCount === 0 ? qsTr("Añadir carpeta") : ""
-                onAction: root.store.requestMusicFolder()
-            }
-        }
-
-        // On a wide stage the catalog stays visible beside the selected sleeve.
-        Item {
-            id: albumDetail
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            anchors.right: parent.right
-            width: root.albumSplit ? root.albumInspectorWidth : parent.width
-            visible: store.libraryTab === "albums" && root.albumSelected
-
-            Rectangle {
-                anchors.fill: parent
-                visible: root.albumSplit
-                color: Theme.glassPanel
-            }
-
-            Rectangle {
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                width: 1
-                visible: root.albumSplit
-                color: Theme.border
-            }
-
-            ListView {
-                id: albumTrackList
-                anchors.fill: parent
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                model: root.store.selectedAlbumTracks
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                footer: Item { width: 1; height: 16 }
-
-                Connections {
-                    target: root.store
-                    function onSelectedAlbumKeyChanged() { albumTrackList.positionViewAtBeginning(); }
-                }
-
-                header: Item {
-                    width: albumTrackList.width
-                    height: sleeve.implicitHeight + 36
-
-                    Column {
-                        id: sleeve
-                        x: root.albumSplit ? 20 : Theme.pagePadding
-                        y: 16
-                        width: parent.width - x * 2
-                        spacing: 14
-
-                        Row {
-                            width: parent.width
-                            spacing: 10
-
-                            ActionButton {
-                                text: root.albumSplit ? qsTr("Cerrar detalle") : qsTr("Todos los álbumes")
-                                icon: root.albumSplit ? "close" : "chevron-left"
-                                small: true
-                                onClicked: root.store.selectedAlbumKey = ""
-                            }
-                        }
-
-                        Row {
-                            id: sleeveInfo
-                            width: parent.width
-                            spacing: root.albumSplit ? 14 : 24
-
-                            CoverArt {
-                                id: sleeveArt
-                                width: root.albumSplit ? 92 : Math.min(172, sleeveInfo.width * 0.27)
-                                height: width
-                                radius: Theme.radiusMd
-                                masked: true
-                                title: root.store.selectedAlbum ? root.store.selectedAlbum.title : ""
-                                source: root.store.selectedAlbum && root.store.selectedAlbum.artworkId
-                                        ? root.store.fileUrl(root.store.selectedAlbum.artworkId) : ""
-                            }
-
-                            Column {
-                                width: Math.max(1, parent.width - sleeveArt.width - sleeveInfo.spacing)
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 5
-
-                                Text {
-                                    width: parent.width
-                                    text: root.store.selectedAlbum ? root.store.selectedAlbum.title : ""
-                                    textFormat: Text.PlainText
-                                    color: Theme.text
-                                    font.family: Theme.display
-                                    font.pixelSize: root.albumSplit ? 22 : 34
-                                    font.weight: 700
-                                    font.letterSpacing: -0.5
-                                    wrapMode: Text.WordWrap
-                                    maximumLineCount: 2
-                                    elide: Text.ElideRight
-                                }
-
-                                Text {
-                                    width: parent.width
-                                    text: root.store.selectedAlbum ? (root.store.selectedAlbum.artists || []).join(", ") : ""
-                                    textFormat: Text.PlainText
-                                    color: Theme.textSecondary
-                                    font.family: Theme.font
-                                    font.pixelSize: 13
-                                    elide: Text.ElideRight
-                                }
-
-                                Text {
-                                    width: parent.width
-                                    text: {
-                                        const album = root.store.selectedAlbum;
-                                        if (!album) return "";
-                                        const record = qsTr("%1 pistas").arg(album.trackCount);
-                                        return album.year > 0 ? qsTr("%1  ·  %2").arg(album.year).arg(record) : record;
-                                    }
-                                    color: Theme.muted
-                                    font.family: Theme.font
-                                    font.pixelSize: 12
-                                    elide: Text.ElideRight
-                                }
-
-                                Text {
-                                    text: root.store.selectedAlbum ? root.store.formatTime(root.store.selectedAlbum.durationMs) : ""
-                                    color: Theme.muted
-                                    font.family: Theme.mono
-                                    font.pixelSize: 11
-                                }
-                            }
-                        }
-
-                        Row {
-                            spacing: 8
-
-                            ActionButton {
-                                text: qsTr("Reproducir")
-                                icon: "play"
-                                primary: true
-                                enabled: root.store.selectedAlbumTracks.length > 0
-                                onClicked: root.store.playAlbum(root.store.selectedAlbum)
-                            }
-
-                            ActionButton {
-                                text: qsTr("Aleatorio")
-                                icon: "shuffle"
-                                enabled: root.store.selectedAlbumTracks.length > 0
-                                onClicked: root.store.shuffleTracksList(root.store.selectedAlbumTracks)
-                            }
-                        }
-
-                        Rectangle {
-                            width: parent.width
-                            height: 1
-                            color: Theme.border
-                        }
-                    }
-                }
-
-                delegate: Item {
-                    id: albumTrackDelegate
-                    required property var modelData
-                    required property int index
-                    width: ListView.view.width
-                    height: 54
-
-                    TrackRow {
-                        x: root.albumSplit ? 8 : Theme.pagePadding
-                        width: parent.width - x * 2
-                        store: root.store
-                        track: albumTrackDelegate.modelData
-                        index: albumTrackDelegate.index
-                        externalPlayback: true
-                        onPlayRequested: root.store.playTracksList(root.store.selectedAlbumTracks, albumTrackDelegate.index)
-                        showAlbum: false
-                    }
-                }
-            }
+            active: root.store.libraryTab === "albums"
+            sourceComponent: AlbumsView { store: root.store }
         }
 
         // ----- Playlists -----

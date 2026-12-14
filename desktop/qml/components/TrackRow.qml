@@ -10,6 +10,17 @@ Item {
     property int index: 0
     property bool showAlbum: true
     property bool externalPlayback: false
+    // AlbumsView already displays the sleeve and primary credit in the header.
+    property bool albumDetail: false
+    property string albumCredit: ""
+    readonly property int number: albumDetail && track?.trackNumber > 0 ? track.trackNumber : index + 1
+    readonly property string artistLine: {
+        if (!track) return "";
+        const artists = (track.artists || []).join(", ");
+        const credit = albumDetail && artists === albumCredit ? "" : artists;
+        const mood = track.moodLabel || "";
+        return mood && credit ? credit + "   /   " + mood : (credit || mood);
+    }
     signal playRequested()
 
     readonly property bool current: store && track && store.player.trackId === track.id
@@ -17,7 +28,7 @@ Item {
     readonly property bool loved: track && track.love > 0
     readonly property int ratingStars: track ? Math.round(track.rating / 2) : 0
 
-    height: 60
+    height: albumDetail ? (artistLine.length ? 56 : 40) : 60
     activeFocusOnTab: true
     Accessible.role: Accessible.ListItem
     Accessible.name: track ? (track.title + " — " + (track.artists || []).join(", ")) : ""
@@ -48,9 +59,11 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: {
+        acceptedButtons: root.albumDetail ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
+        onClicked: function (mouse) {
             root.forceActiveFocus();
-            root.play();
+            if (mouse.button === Qt.RightButton) rowMenu.popup();
+            else root.play();
         }
     }
 
@@ -64,11 +77,11 @@ Item {
 
         Text {
             anchors.centerIn: parent
-            text: root.index + 1
+            text: root.number
             visible: !rowPointer.containsMouse && !root.current
             color: Theme.muted
-            font.family: Theme.mono
-            font.pixelSize: 11
+            font.family: root.albumDetail ? "Segoe UI" : Theme.mono
+            font.pixelSize: root.albumDetail ? 13 : 11
         }
 
         AppIcon {
@@ -98,7 +111,8 @@ Item {
                                          : root.store.meters.level)
                                       : 0.2)
                     radius: 1
-                    anchors.bottom: parent.bottom
+                    // Repeater detaches the meter before destroying a recycled row.
+                    anchors.bottom: parent ? parent.bottom : undefined
                     color: root.playing ? Theme.accent : Theme.faint
                 }
             }
@@ -107,6 +121,7 @@ Item {
 
     CoverArt {
         id: cover
+        visible: !root.albumDetail
         anchors.left: marker.right
         anchors.leftMargin: 8
         anchors.verticalCenter: parent.verticalCenter
@@ -115,7 +130,7 @@ Item {
         radius: 6
         masked: true
         title: root.track ? root.track.albumTitle : ""
-        source: (root.store && root.track && root.track.artworkId) ? root.store.fileUrl(root.track.artworkId) : ""
+        source: (!root.albumDetail && root.store && root.track && root.track.artworkId) ? root.store.fileUrl(root.track.artworkId) : ""
     }
 
     Item {
@@ -140,12 +155,12 @@ Item {
 
     Item {
         id: titleColumn
-        anchors.left: cover.right
+        anchors.left: root.albumDetail ? marker.right : cover.right
         anchors.leftMargin: 12
         anchors.right: albumColumn.visible ? albumColumn.left : controls.left
-        anchors.rightMargin: 16
+        anchors.rightMargin: root.albumDetail ? 6 : 16
         anchors.verticalCenter: parent.verticalCenter
-        height: 40
+        height: root.albumDetail && !root.artistLine.length ? 22 : 40
 
         Text {
             id: titleText
@@ -153,11 +168,12 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.topMargin: 2
-            text: root.track ? root.track.title : ""
+            text: root.albumDetail ? root.track?.title || root.track?.fileName || "" : (root.track ? root.track.title : "")
+            textFormat: root.albumDetail ? Text.PlainText : Text.AutoText
             color: root.current ? Theme.accent : Theme.text
-            font.family: Theme.font
+            font.family: root.albumDetail ? "Segoe UI" : Theme.font
             font.pixelSize: 14
-            font.weight: 600
+            font.weight: root.albumDetail ? Font.DemiBold : 600
             elide: Text.ElideRight
         }
 
@@ -166,27 +182,19 @@ Item {
             anchors.right: parent.right
             anchors.top: titleText.bottom
             anchors.topMargin: 2
-            text: {
-                if (!root.track) {
-                    return "";
-                }
-                const artists = (root.track.artists || []).join(", ");
-                const mood = root.track.moodLabel || "";
-                return mood.length > 0 && artists.length > 0
-                        ? artists + "   /   " + mood
-                        : (artists.length > 0 ? artists : mood);
-            }
+            text: root.artistLine
+            textFormat: root.albumDetail ? Text.PlainText : Text.AutoText
             color: Theme.textSecondary
-            font.family: Theme.font
-            font.pixelSize: 12
+            font.family: root.albumDetail ? "Segoe UI" : Theme.font
+            font.pixelSize: root.albumDetail ? 13 : 12
             elide: Text.ElideRight
         }
     }
 
     Item {
         id: duration
-        anchors.right: controls.left
-        anchors.rightMargin: 12
+        anchors.right: root.albumDetail ? parent.right : controls.left
+        anchors.rightMargin: root.albumDetail ? 8 : 12
         anchors.verticalCenter: parent.verticalCenter
         width: 52
         height: 24
@@ -195,8 +203,8 @@ Item {
             anchors.fill: parent
             text: root.track ? root.store.formatTime(root.track.durationMs) : ""
             color: Theme.muted
-            font.family: Theme.mono
-            font.pixelSize: 11
+            font.family: root.albumDetail ? "Segoe UI" : Theme.mono
+            font.pixelSize: root.albumDetail ? 13 : 11
             horizontalAlignment: Text.AlignRight
             verticalAlignment: Text.AlignVCenter
         }
@@ -205,7 +213,7 @@ Item {
     Row {
         id: controls
         anchors.right: parent.right
-        anchors.rightMargin: 8
+        anchors.rightMargin: root.albumDetail ? 56 : 8
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
 
@@ -278,6 +286,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
+        visible: !root.albumDetail
         height: 1
         color: Theme.border
     }
@@ -290,6 +299,10 @@ Item {
         visible: root.activeFocus
     }
 
+    Keys.onShortcutOverride: function (event) {
+        if (root.albumDetail && event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier)
+            event.accepted = true;
+    }
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             root.play();
@@ -299,6 +312,7 @@ Item {
 
     Menu {
         id: rowMenu
+        objectName: root.albumDetail ? "albumTrackMenu" : ""
         width: 226
 
         MenuItem {

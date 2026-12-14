@@ -1,0 +1,406 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import Ciacco.Desktop
+
+Item {
+    id: root
+    objectName: "albumsView"
+    required property var store
+
+    // Show the first ordered sleeve without manufacturing a user selection.
+    readonly property var album: store.selectedAlbum || store.sortedAlbums[0] || null
+    readonly property var tracks: !album ? [] : album === store.selectedAlbum
+                                  ? store.selectedAlbumTracks : store.albumTracks(album.albumKey)
+    readonly property string selectedKey: album?.albumKey || ""
+    readonly property string by: artist(album)
+    readonly property color accentInk: (Theme.luminance(Theme.accent) > 0.2) === Theme.dark
+                                       ? Theme.accent : Theme.text
+    function artist(item) {
+        if (item?.albumArtists?.length) return item.albumArtists.join(", ");
+        if (item?.artists?.length) return item.artists.join(", ");
+        return qsTr("Artista desconocido");
+    }
+
+    component LabelText: Text {
+        font.family: "Segoe UI"
+        color: Theme.text
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        verticalAlignment: Text.AlignVCenter
+    }
+
+    component AlbumAction: Button {
+        id: action
+        required property string glyph
+        property bool primary: false
+        height: 28
+        padding: 0
+        horizontalPadding: 0
+        enabled: root.tracks.length > 0
+        opacity: enabled ? 1 : 0.45
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: text
+        ToolTip.visible: (hovered || visualFocus) && caption.truncated
+        ToolTip.text: text
+        background: Rectangle {
+            radius: height / 2
+            color: action.primary ? Theme.accent : action.hovered ? Theme.active : Theme.elevated
+            border.width: action.visualFocus ? 2 : 0
+            border.color: action.primary ? Theme.accentText : Theme.focusRing
+        }
+        contentItem: Item {
+            Row {
+                anchors.centerIn: parent
+                spacing: 5
+                AppIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: action.glyph
+                    filled: action.primary
+                    width: 13
+                    height: 13
+                    color: caption.color
+                }
+                LabelText {
+                    id: caption
+                    width: Math.min(implicitWidth, action.width - 24)
+                    text: action.text
+                    font.pixelSize: 12
+                    font.weight: action.primary ? Font.DemiBold : Font.Medium
+                    color: action.primary ? Theme.accentText : Theme.textSecondary
+                }
+            }
+        }
+        Keys.onShortcutOverride: function(event) {
+            if (event.key === Qt.Key_Space) event.accepted = true;
+        }
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+    }
+
+    Item {
+        id: collection
+        width: parent.width - detail.width
+        height: parent.height
+
+        Row {
+            x: 20; y: 13
+            spacing: 7
+            LabelText {
+                height: 17
+                text: qsTr("Tu música").toUpperCase()
+                font.pixelSize: 10
+                font.letterSpacing: 1.6
+                font.weight: Font.DemiBold
+                color: root.accentInk
+            }
+            LabelText {
+                height: 17
+                text: "01"
+                font.family: Theme.editorial
+                font.italic: true
+                font.pixelSize: 12
+                color: root.accentInk
+            }
+        }
+
+        Row {
+            x: 20; y: 31
+            spacing: 8
+            LabelText {
+                height: 26
+                text: qsTr("Álbumes")
+                font.pixelSize: 22
+                font.weight: Font.Bold
+                font.letterSpacing: -0.6
+            }
+            LabelText {
+                y: 5
+                height: 22
+                text: String(grid.count)
+                font.family: Theme.editorial
+                font.italic: true
+                font.pixelSize: 14
+                color: Theme.muted
+            }
+        }
+
+        ComboBox {
+            id: sort
+            objectName: "albumSort"
+            anchors.right: parent.right
+            anchors.rightMargin: 20
+            y: 29
+            width: root.store.albumSort === "added" ? 178 : 128
+            height: 30
+            model: [
+                { key: "title", label: qsTr("Por título") },
+                { key: "year", label: qsTr("Por año") },
+                { key: "added", label: qsTr("Agregado recientemente") }
+            ]
+            textRole: "label"
+            valueRole: "key"
+            currentIndex: Math.max(0, model.findIndex(item => item.key === root.store.albumSort))
+            Accessible.name: qsTr("Ordenar álbumes")
+            onActivated: {
+                root.store.albumSort = currentValue;
+                grid.positionViewAtBeginning();
+            }
+            leftPadding: 12; rightPadding: 30
+            contentItem: LabelText { text: sort.displayText; font.pixelSize: 12 }
+            indicator: AppIcon {
+                name: "chevron-down"
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                width: 13; height: 13
+                color: Theme.textSecondary
+            }
+            background: Rectangle {
+                radius: 4
+                color: sort.hovered ? Theme.active : Theme.hover
+                border.color: sort.visualFocus ? Theme.focusRing : "transparent"
+            }
+        }
+
+        Rectangle {
+            x: 20; y: 69
+            width: parent.width - 40
+            height: 1
+            color: Theme.border
+        }
+
+        GridView {
+            id: grid
+            objectName: "albumGrid"
+            x: 24; y: 74
+            width: parent.width - 48 + gap
+            height: parent.height - y
+            readonly property int gap: 20
+            readonly property int columns: Math.max(1, Math.floor(width / (156 + gap)))
+            cellWidth: width / columns
+            cellHeight: cellWidth - gap + 52 + 24
+            // A stats update replaces the arrays, not the controls being used.
+            model: root.store.sortedAlbums.length
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            bottomMargin: 26
+            ScrollBar.vertical: ScrollBar {}
+            delegate: Item {
+                id: cell
+                required property int index
+                readonly property var sleeve: root.store.sortedAlbums[index]
+                width: grid.cellWidth
+                height: grid.cellHeight
+                readonly property bool selected: root.selectedKey === cell.sleeve?.albumKey
+
+                Rectangle {
+                    anchors.fill: tile
+                    anchors.margins: -7
+                    radius: 8
+                    color: Theme.accentSoft
+                    border.color: Theme.accentRing
+                    visible: cell.selected
+                }
+                AlbumCard {
+                    id: tile
+                    objectName: "albumTile-" + cell.index
+                    x: 7; y: 7
+                    store: root.store
+                    album: cell.sleeve
+                    credit: root.artist(album)
+                    albumBrowser: true
+                    rounded: true
+                    openOnClick: true
+                    cardWidth: Math.max(1, grid.cellWidth - grid.gap - 14)
+                    Accessible.selected: cell.selected
+                    onActivated: if (album) root.store.openAlbum(album.albumKey)
+                    onActiveFocusChanged: if (activeFocus) grid.positionViewAtIndex(cell.index, GridView.Contain)
+                }
+            }
+        }
+
+        Column {
+            visible: grid.count === 0
+            x: 24
+            width: parent.width - 48
+            y: 70 + (parent.height - 70 - height) / 2
+            spacing: 10
+            AppIcon {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 34; height: 34
+                name: "album"; strokeWidth: 1.3; color: Theme.muted
+            }
+            LabelText {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: root.store.scanning ? qsTr("Buscando música…") : qsTr("Todavía no hay álbumes")
+                font.pixelSize: 16; font.weight: Font.DemiBold
+            }
+            LabelText {
+                visible: !root.store.scanning
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                font.pixelSize: 13
+                color: Theme.textSecondary
+                text: qsTr("Agrega una carpeta de música para explorar tus álbumes.")
+            }
+            AlbumAction {
+                objectName: "albumAddFolder"
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: !root.store.scanning
+                enabled: visible
+                primary: true
+                glyph: "folder"
+                width: 202; height: 34
+                text: qsTr("Agregar carpeta de música")
+                onClicked: root.store.requestMusicFolder()
+            }
+        }
+    }
+
+    Rectangle {
+        id: detail
+        objectName: "albumInspector"
+        anchors.right: parent.right
+        width: Math.max(320, parent.width * 0.4)
+        height: parent.height
+        color: Theme.side
+
+        LabelText {
+            anchors.centerIn: parent
+            visible: !root.album
+            font.pixelSize: 13
+            color: Theme.muted
+            text: qsTr("Elige un álbum para ver sus canciones.")
+        }
+
+        Item {
+            id: hero
+            visible: !!root.album
+            width: parent.width; height: 142
+
+            Item {
+                id: sleeve
+                objectName: "albumSleeve"
+                x: 18; y: 24
+                width: 96; height: 96
+                Rectangle {
+                    x: 6; y: 7; width: parent.width; height: parent.height
+                    radius: 5; rotation: 1.8
+                    color: Theme.accentGlow
+                }
+                Rectangle {
+                    x: -4; y: 9; width: parent.width; height: parent.height
+                    radius: 5; rotation: -1.4
+                    color: "transparent"; border.color: Theme.borderStrong
+                }
+                CoverArt {
+                    anchors.fill: parent
+                    radius: 5
+                    masked: true
+                    animateReveal: true
+                    visible: !!source.toString()
+                    source: root.album?.artworkId ? root.store.fileUrl(root.album.artworkId) : ""
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    visible: !root.album?.artworkId
+                    radius: 5; color: Theme.coverBg
+                    AppIcon { anchors.centerIn: parent; width: 30; height: 30; name: "album"; color: Theme.muted }
+                }
+            }
+
+            Item {
+                x: sleeve.x + sleeve.width + 18
+                width: parent.width - x - 18
+                height: parent.height
+                LabelText {
+                    objectName: "albumTitle"
+                    y: 19
+                    width: parent.width; height: 24
+                    text: root.album?.title || qsTr("Álbum desconocido")
+                    font.pixelSize: 20
+                    font.weight: Font.Bold
+                    font.letterSpacing: -0.48
+                }
+                LabelText {
+                    y: 46
+                    height: 18; width: parent.width
+                    text: root.by
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                    color: Theme.textSecondary
+                }
+                LabelText {
+                    y: 68
+                    height: 16; width: parent.width
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.9
+                    color: Theme.muted
+                    text: {
+                        const parts = [];
+                        if (root.album?.year > 0) parts.push(root.album.year);
+                        parts.push(root.tracks.length === 1 ? qsTr("1 canción") : qsTr("%1 canciones").arg(root.tracks.length));
+                        if (root.album?.durationMs > 0) parts.push(root.store.formatTime(root.album.durationMs));
+                        return parts.join("  ·  ").toUpperCase();
+                    }
+                }
+                Row {
+                    y: 97
+                    spacing: width < 200 ? 5 : 8
+                    width: Math.min(parent.width + (parent.width < 194 ? 10 : 0), 207)
+                    AlbumAction {
+                        objectName: "albumPlayAll"
+                        primary: true
+                        glyph: "play"
+                        width: Math.ceil((parent.width - parent.spacing) * 0.54)
+                        text: qsTr("Reproducir")
+                        onClicked: root.store.playAlbum(root.album)
+                    }
+                    AlbumAction {
+                        objectName: "albumShuffle"
+                        glyph: "shuffle"
+                        width: Math.floor((parent.width - parent.spacing) * 0.46)
+                        text: qsTr("Aleatorio")
+                        onClicked: root.store.shuffleTracksList(root.tracks)
+                    }
+                }
+            }
+        }
+
+        ListView {
+            id: songs
+            objectName: "albumTrackList"
+            x: 10; y: hero.height + 8
+            width: parent.width - 20
+            height: parent.height - y
+            bottomMargin: 16
+            // Keep the focused row and its open menu alive when a play or skip
+            // arrives for this same track list. Bind the row data separately.
+            model: root.tracks.length
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            ScrollBar.vertical: ScrollBar {}
+            Connections {
+                target: root
+                function onSelectedKeyChanged() { songs.positionViewAtBeginning(); }
+            }
+            delegate: TrackRow {
+                id: row
+                required index
+                objectName: "albumTrack-" + index
+                width: songs.width
+                store: root.store
+                track: root.tracks[index]
+                albumDetail: true
+                albumCredit: root.by
+                showAlbum: false
+                externalPlayback: true
+                onPlayRequested: root.store.playTracksList(root.tracks, index)
+            }
+        }
+    }
+}
