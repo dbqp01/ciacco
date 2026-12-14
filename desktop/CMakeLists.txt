@@ -52,6 +52,7 @@ set(CIACCO_QML_FILES
         qml/components/EmptyState.qml
         qml/components/Toast.qml
         qml/components/CoverArt.qml
+        qml/components/ArtistPortrait.qml
         qml/components/GlassSurface.qml
         qml/components/ActionButton.qml
         qml/components/EqBandSlider.qml
@@ -63,6 +64,7 @@ set(CIACCO_QML_FILES
         qml/views/LibraryView.qml
         qml/views/AlbumsView.qml
         qml/views/ArtistsView.qml
+        qml/views/ArtistIndex.qml
         qml/views/GenresView.qml
         qml/views/LyricsAiView.qml
         qml/views/SettingsView.qml
