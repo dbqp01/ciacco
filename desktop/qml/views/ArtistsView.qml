@@ -16,14 +16,79 @@ Item {
     readonly property bool loading: !!artist && (store.artistInfoLoading || "").toLowerCase() === artist.toLowerCase()
     readonly property color accent: Theme.light && Theme.accent === Theme.defaultAccent ? "#2563eb" : Theme.accent
     readonly property color ink: (Theme.luminance(accent) > 0.2) === Theme.dark ? accent : Theme.text
-    readonly property var primary: artist ? store.selectedArtistTracks : []
-    readonly property int albums: artist ? store.selectedArtistAlbums.length : store.albums.length
-    readonly property int tracks: artist ? primary.length : store.tracks.length
+    property string albumKey: ""
+    readonly property var albumGroups: {
+        const main = [], guest = [];
+        if (artist) {
+            const key = artist.toLowerCase();
+            for (const album of store.albums) {
+                const owns = credited(album.albumArtists, key);
+                const appears = credited(album.artists, key);
+                if (owns || (!album.albumArtists?.length && appears)) main.push(album);
+                else if (appears) guest.push(album);
+            }
+        }
+        return {main, guest};
+    }
+    function albumForKey(key) {
+        if (!key) return null;
+        return albumGroups.main.find(a => a.albumKey === key)
+            || albumGroups.guest.find(a => a.albumKey === key) || null;
+    }
+    readonly property var filteredAlbum: albumForKey(albumKey)
+    onAlbumGroupsChanged: if (albumKey && !albumForKey(albumKey)) albumKey = ""
+
+    function credited(names, key) {
+        return !!names?.some(name => name.toLowerCase() === key);
+    }
+
+    // Same numeric, accent-insensitive collation as the album browser. QV4's
+    // localeCompare lacks the numeric and sensitivity options used in WebView.
+    readonly property bool spanishCollation: Qt.locale().name.startsWith("es")
+    function sortKey(text) {
+        let key = String(text || "").toLocaleLowerCase().normalize("NFD");
+        if (spanishCollation) key = key.replace(/n\u0303/g, "ñ");
+        return key.replace(/[\u0300-\u036f]/g, "").replace(/\d+/g, run => {
+            const digits = run.replace(/^0+(?=\d)/, "");
+            return String(digits.length).padStart(10, "0") + digits;
+        });
+    }
+
+    // Album and song credits are different. A lead on a guest album is
+    // still one of the artist's own songs, as is a song on their record.
+    readonly property var songs: {
+        const main = [], guest = [], rows = [];
+        if (!artist) return {main, guest, rows};
+        const key = artist.toLowerCase();
+        const source = filteredAlbum ? store.albumTracks(filteredAlbum.albumKey) : store.tracks;
+        const available = source.filter(t => credited(t.artists, key) || credited(t.albumArtists, key));
+        const tracks = filteredAlbum ? available : available.map((t, index) => ({
+            t, index, album: sortKey(t.albumTitle), title: sortKey(t.title)
+        })).sort((a, b) => a.album.localeCompare(b.album)
+            || (a.t.discNumber || 0) - (b.t.discNumber || 0)
+            || (a.t.trackNumber || 0) - (b.t.trackNumber || 0)
+            || a.title.localeCompare(b.title) || a.index - b.index).map(row => row.t);
+        for (const t of tracks) {
+            const lead = credited(t.albumArtists, key) || t.artists?.[0]?.toLowerCase() === key;
+            (lead ? main : guest).push(t);
+        }
+        for (const list of [main, guest]) {
+            if (!list.length) continue;
+            rows.push({list, featured: list === guest});
+            list.forEach((track, position) => rows.push({list, track, position}));
+        }
+        return {main, guest, rows};
+    }
+    readonly property var primary: songs.main.length ? songs.main : songs.guest
+    readonly property int albums: artist ? albumGroups.main.length : store.albums.length
+    readonly property int tracks: artist ? songs.main.length : store.tracks.length
     readonly property string summary: albumCount(albums) + "  ·  " + songCount(tracks)
+        + (songs.guest.length ? "  ·  " + qsTr("Colabora en %1").arg(songs.guest.length) : "")
     function albumCount(n) { return n + (n === 1 ? qsTr(" álbum") : qsTr(" álbumes")); }
     function songCount(n) { return n + (n === 1 ? qsTr(" canción") : qsTr(" canciones")); }
 
     function choose(name) {
+        albumKey = "";
         if (name) store.openArtist(name);
         else store.selectedArtist = "";
         details.positionViewAtBeginning();
@@ -31,12 +96,25 @@ Item {
 
     function playArtist(name) {
         const key = name.toLowerCase();
-        const credited = artist => artist.toLowerCase() === key;
-        const list = store.tracks.filter(t => t.artists?.some(credited) || t.albumArtists?.some(credited));
+        const list = store.tracks.filter(t => credited(t.artists, key) || credited(t.albumArtists, key));
         if (list.length) store.playTracksList(list, 0);
     }
 
-    onArtistChanged: if (details) details.positionViewAtBeginning()
+    onArtistChanged: {
+        albumKey = "";
+        if (details) details.positionViewAtBeginning();
+    }
+
+    function toggleAlbum(key) {
+        // Changing the number of rows resets a ListView. Leave the visible
+        // sleeve under the pointer, as in the WebView's shared detail scroller.
+        const offset = details.contentY - details.originY;
+        albumKey = albumKey === key ? "" : key;
+        details.headerItem.forceLayout();
+        details.forceLayout();
+        const end = details.contentHeight - details.height + details.bottomMargin;
+        details.contentY = details.originY + Math.max(0, Math.min(offset, end));
+    }
 
     component LabelText: Text {
         color: Theme.text
@@ -78,6 +156,22 @@ Item {
         }
         Keys.onReturnPressed: clicked()
         Keys.onEnterPressed: clicked()
+    }
+
+    component FilterButton: ArtistButton {
+        id: filterButton
+        height: 32
+        width: label.implicitWidth + 24
+        contentItem: LabelText {
+            id: label
+            text: filterButton.text; font.pixelSize: 14; font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter; color: root.ink
+        }
+        background: Rectangle {
+            radius: 16
+            color: filterButton.hovered ? Theme.hover : directory.selected
+            border.color: filterButton.visualFocus ? Theme.focusRing : "transparent"
+        }
     }
 
     component HeroAction: ArtistButton {
@@ -135,7 +229,7 @@ Item {
         readonly property int columns: Math.max(1, Math.floor((width - 36 + 14) / (124 + 14)))
         readonly property real cardWidth: Math.max(1, (width - 36 - 14 * (columns - 1)) / columns)
         readonly property int gridRows: Math.ceil(root.store.artists.length / columns)
-        model: root.artist ? root.primary : gridRows
+        model: root.artist ? root.songs.rows.length : gridRows
         keyNavigationEnabled: false
         // A list normally pins the first song when its header grows. An artist
         // switch should reveal the portrait, without resetting a scrolled list.
@@ -310,45 +404,64 @@ Item {
                 }
             }
             Item { width: 1; height: 8; visible: !root.artist }
-            Column {
-                x: 32
-                width: parent.width - 64
-                visible: !!root.artist && root.albums > 0
-                spacing: 12
+            ArtistShelf {
+                width: parent.width
+                store: root.store; artist: root.artist
+                albums: root.albumGroups.main
+                selectedKey: root.albumKey; selection: directory.selected
+                onToggle: key => root.toggleAlbum(key)
+            }
+            ArtistShelf {
+                width: parent.width
+                store: root.store; artist: root.artist
+                albums: root.albumGroups.guest; featured: true
+                selectedKey: root.albumKey; selection: directory.selected
+                onToggle: key => root.toggleAlbum(key)
+            }
+            Row {
+                x: details.stacked ? 20 : 32
+                width: parent.width - x * 2; height: 46
+                visible: !!root.filteredAlbum
+                topPadding: 14; spacing: 12
                 LabelText {
-                    height: 44; text: qsTr("Álbumes")
-                    font.pixelSize: 20; font.bold: true
+                    height: 32
+                    width: Math.max(1, Math.min(implicitWidth, parent.width - showAll.width - goAlbum.width - 24))
+                    text: qsTr("Mostrando canciones de %1").arg(root.filteredAlbum?.title || qsTr("este álbum"))
+                    color: Theme.textSecondary; font.pixelSize: 14
+                    ToolTip.visible: truncated && tip.hovered
+                    ToolTip.text: text
+                    HoverHandler { id: tip }
                 }
-                Flow {
-                    width: parent.width; spacing: 16
-                    Repeater {
-                        model: root.artist ? root.store.selectedArtistAlbums : []
-                        AlbumCard {
-                            required property var modelData
-                            store: root.store
-                            album: modelData
-                            openOnClick: true
-                            cardWidth: 138
-                            onActivated: root.store.openAlbum(modelData.albumKey)
-                        }
-                    }
+                FilterButton {
+                    id: showAll
+                    objectName: "artistClearFilter"
+                    text: qsTr("Mostrar todo")
+                    onClicked: root.toggleAlbum("")
+                }
+                FilterButton {
+                    id: goAlbum
+                    objectName: "artistOpenAlbum"
+                    text: qsTr("Ver en Álbumes")
+                    onClicked: if (root.filteredAlbum) root.store.openAlbum(root.filteredAlbum.albumKey)
                 }
             }
             LabelText {
-                x: 32; height: 60
-                visible: !!root.artist && root.primary.length > 0
-                text: qsTr("Canciones")
-                font.pixelSize: 20; font.bold: true
+                width: parent.width; height: 84
+                visible: !!root.artist && root.songs.rows.length === 0
+                text: qsTr("No se encontraron canciones.")
+                font.pixelSize: 14; color: directory.muted
+                horizontalAlignment: Text.AlignHCenter
             }
         }
 
         delegate: Item {
             id: line
             required property int index
-            required property var modelData
+            readonly property var modelData: root.artist ? root.songs.rows[index] : null
             readonly property int offset: index * details.columns
             width: details.width
-            height: root.artist ? 60 : Math.min(details.cardWidth, 168) + 64
+            readonly property bool songRow: !!modelData
+            height: songRow ? (modelData.track ? 48 : 60) : Math.min(details.cardWidth, 168) + 64
 
             Row {
                 x: 18; spacing: 14
@@ -396,13 +509,66 @@ Item {
             }
             Loader {
                 x: 20; width: parent.width - 40
-                active: !!line.modelData && typeof line.modelData === "object"
+                active: line.songRow && !!line.modelData?.track
                 sourceComponent: TrackRow {
+                    objectName: "artistTrack-" + line.index
+                    artistDetail: true
+                    currentBackground: directory.selected
+                    showAlbum: (root.Window.window?.width || root.width) > 1100
                     store: root.store
-                    track: line.modelData
-                    index: line.index
+                    track: line.modelData?.track
+                    index: line.modelData?.position ?? 0
                     externalPlayback: true
-                    onPlayRequested: root.store.playTracksList(root.primary, line.index)
+                    onPlayRequested: root.store.playTracksList(line.modelData.list, index)
+                    onActiveFocusChanged: if (activeFocus) details.positionViewAtIndex(line.index, ListView.Contain)
+                }
+            }
+            Loader {
+                x: 20; width: parent.width - 40
+                active: line.songRow && !line.modelData?.track
+                sourceComponent: Item {
+                    id: section
+                    height: 60
+                    readonly property bool featured: !!line.modelData?.featured
+                    objectName: featured ? "artistFeatures" : "artistSongs"
+                    Rectangle {
+                        width: parent.width; height: 1
+                        visible: section.featured; color: Theme.border
+                    }
+                    LabelText {
+                        id: caption
+                        x: 12; y: 18; height: 36
+                        text: section.featured ? qsTr("Colaboraciones") : qsTr("Canciones")
+                        font.pixelSize: 20; font.bold: true; font.letterSpacing: -0.4
+                    }
+                    LabelText {
+                        id: count
+                        x: caption.x + caption.width + 10; y: 18; height: 36
+                        text: line.modelData?.list.length || 0
+                        font.family: Theme.editorial; font.italic: true; font.pixelSize: 14
+                        color: directory.muted
+                    }
+                    LabelText {
+                        visible: section.featured
+                        x: count.x + count.width + 10; y: 18; height: 36
+                        width: Math.max(0, parent.width - x - (mini.visible ? 54 : 12))
+                        text: qsTr("Participaciones en canciones de otros artistas")
+                        color: directory.muted; font.pixelSize: 14
+                    }
+                    ArtistButton {
+                        id: mini
+                        objectName: "artistPlayFeatures"
+                        visible: section.featured && root.songs.main.length > 0
+                        x: parent.width - 44; y: 20
+                        width: 32; height: 32; padding: 9; horizontalPadding: 9
+                        text: qsTr("Reproducir colaboraciones")
+                        background: Rectangle {
+                            radius: width / 2; color: mini.hovered ? Theme.hover : directory.selected
+                            border.color: mini.visualFocus ? Theme.focusRing : "transparent"
+                        }
+                        contentItem: AppIcon { name: "play"; filled: true; color: root.ink }
+                        onClicked: root.store.playTracksList(line.modelData.list, 0)
+                    }
                 }
             }
         }

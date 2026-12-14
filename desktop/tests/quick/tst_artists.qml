@@ -348,6 +348,161 @@ FolderCase {
         compare(page.store.core.requests.length, 0)
     }
 
+
+    function test_roles_and_local_filter() {
+        const page = pageWith(["Sol", "Luna", "Mar"], 960)
+        const app = page.store
+        const api = app.core
+        const own = {albumKey: "a", title: "Día 10", albumArtists: ["SOL"], artists: ["Luna"], year: 2022}
+        const guest = {albumKey: "b", title: "Dia 2", albumArtists: ["Luna"], artists: ["Sol", "Luna", "Mar"]}
+        const fallback = {albumKey: "c", title: "Nube", albumArtists: [], artists: ["Sol"]}
+        function track(id, album, artists, n) {
+            return {id, albumKey: album.albumKey, albumTitle: album.title, albumArtists: album.albumArtists,
+                    artists, title: "Tema " + id, trackNumber: n, durationMs: 65000}
+        }
+        api.library = {artists: app.artists, albums: [own, guest, fallback], tracks: [
+            track(10, own, ["Luna"], 7), track(5, fallback, ["Sol"], 0),
+            track(7, guest, ["Luna", "Sol", "Mar"], 5), track(3, guest, ["Luna"], 3),
+            track(2, guest, ["Sol", "Mar"], 1)
+        ]}
+        app.selectedAlbumKey = "c"
+        app.openArtist("Sol")
+        waitForPolish(win)
+        compare(page.albumGroups.main.map(a => a.albumKey).join(","), "a,c")
+        compare(page.albumGroups.guest[0].albumKey, "b")
+        compare(page.songs.main.map(t => t.id).join(","), "2,10,5")
+        compare(page.songs.guest.map(t => t.id).join(","), "7")
+        compare(page.summary, "2 álbumes  ·  3 canciones  ·  Colabora en 1")
+        compare(part(page, "artistAlbumShelf-0").credit, "2022")
+        compare(part(page, "artistGuestShelf-0").credit, "Luna")
+        mouseClick(part(page, "artistPlay"))
+        compare(api.plays[0].ids.join(","), "2,10,5")
+        const details = part(page, "artistDetails")
+        details.positionViewAtIndex(5, ListView.Contain)
+        tryVerify(() => details.itemAtIndex(5) !== null)
+        const collaboration = part(page, "artistTrack-5")
+        compare(collaboration.number, 5)
+        compare(collaboration.height, 48)
+        compare(collaboration.artistLine, "Luna, Sol, Mar")
+        compare(part(page, "artistTrack-3").number, 3)
+        mouseClick(part(page, "artistPlayFeatures"))
+        compare(api.plays[1].ids.join(","), "7")
+        compare(api.plays[1].index, 0)
+
+        const record = part(page, "artistGuestShelf-0")
+        details.contentY = details.originY + 436
+        waitForPolish(win)
+        mouseClick(record, 20, 20)
+        compare(page.albumKey, "b")
+        compare(app.selectedAlbumKey, "c")
+        compare(page.primary.map(t => t.id).join(","), "2")
+        compare(page.songs.guest.map(t => t.id).join(","), "7")
+        compare(api.plays.length, 2)
+        waitForPolish(win)
+        compare(Math.round(details.contentY - details.originY), 436)
+        const play = findChild(record, "albumPlay")
+        mouseMove(play)
+        tryCompare(play, "opacity", 1)
+        mouseClick(play)
+        compare(api.plays[2].ids.join(","), "2,3,7")
+        compare(page.albumKey, "b")
+        mouseClick(part(page, "artistClearFilter"))
+        compare(page.albumKey, "")
+        compare(page.songs.main.length, 3)
+        compare(app.selectedAlbumKey, "c")
+        record.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(page.albumKey, "b")
+        keyClick(Qt.Key_Return)
+        compare(page.albumKey, "")
+        keyClick(Qt.Key_Space)
+        compare(page.albumKey, "b")
+        api.library = Object.assign({}, api.library, {albums: [own, fallback]})
+        tryCompare(page, "albumKey", "")
+
+        app.openArtist("Mar")
+        waitForPolish(win)
+        compare(page.songs.main.length, 0)
+        compare(page.songs.guest.length, 2)
+        compare(page.primary.map(t => t.id).join(","), "2,7")
+        verify(!visibleItem(i => i.objectName === "artistPlayFeatures", page))
+        mouseClick(part(page, "artistPlay"))
+        compare(api.plays[3].ids.join(","), "2,7")
+    }
+
+    function test_large_discography() {
+        const page = pageWith(["Sol"])
+        const api = page.store.core
+        const albums = Array.from({length: 42}, (_, i) => ({
+            albumKey: "s" + i, title: "Serie " + i, albumArtists: ["Sol"], artists: ["Sol"]
+        }))
+        const tracks = Array.from({length: 420}, (_, i) => {
+            const album = albums[Math.floor(i / 10)]
+            return {id: i + 1, albumKey: album.albumKey, albumTitle: album.title, title: "Tema " + i,
+                    trackNumber: i % 10 + 1, artists: ["Sol"], albumArtists: [], durationMs: 81000}
+        })
+        api.library = {artists: page.store.artists, albums, tracks}
+        const details = part(page, "artistDetails")
+        compare(details.count, 1)
+        page.store.openArtist("Sol")
+        waitForPolish(win)
+        compare(details.count, 421)
+        compare(part(page, "artistAlbumShelf-39").album.albumKey, "s39")
+        verify(!visibleItem(i => i.objectName === "artistAlbumShelf-40", page))
+        const more = part(page, "artistAlbumShelf-more")
+        verify(more.enabled)
+        // Focus must pan the horizontal shelf without stealing vertical wheel
+        // input from the shared detail list.
+        const first = part(page, "artistAlbumShelf-0")
+        more.forceActiveFocus(Qt.TabFocusReason)
+        tryVerify(() => more.mapToItem(page, more.width, 0).x <= page.width)
+        first.forceActiveFocus(Qt.TabFocusReason)
+        tryVerify(() => first.mapToItem(page, 0, 0).x >= 300)
+        waitForPolish(win)
+        mouseMove(first, 30, 30)
+        verify(waitForRendering(first))
+        mouseWheel(first, 30, 30, 0, -120)
+        tryVerify(() => !details.atYBeginning, 1000)
+        details.cancelFlick()
+        details.positionViewAtBeginning()
+        verify(details.itemAtIndex(245) === null)
+        details.positionViewAtIndex(245, ListView.Center)
+        tryVerify(() => details.itemAtIndex(245) !== null)
+        const song = part(page, "artistTrack-245")
+        compare(song.track.id, 245)
+        song.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(api.plays[0].ids.length, 420)
+        compare(api.plays[0].index, 244)
+        const position = details.contentY - details.originY
+        api.library = Object.assign({}, api.library, {tracks: tracks.map(t => t.id === 245
+            ? Object.assign({}, t, {playCount: 1}) : t)})
+        waitForPolish(win)
+        compare(Math.round(details.contentY - details.originY), Math.round(position))
+        compare(part(page, "artistTrack-245").track.playCount, 1)
+        mouseClick(part(page, "artistAll"))
+        waitForPolish(win)
+        compare(details.count, 1)
+        verify(details.atYBeginning)
+    }
+
+    Component {
+        id: regular
+        TrackRow { x: 375; y: 120; z: 92; width: 700 }
+    }
+
+    function test_default_row_stays_regular() {
+        const page = pageWith(["Sol"])
+        const row = createTemporaryObject(regular, win.contentItem, {store: page.store,
+            track: page.store.tracks[0], index: 6})
+        verify(row)
+        compare(row.height, 60)
+        compare(row.number, 7)
+        compare(row.artistDetail, false)
+        compare(row.albumDetail, false)
+        compare(row.artistLine, "Luna")
+    }
+
     function test_indexed_artist() {
         const store = win.store
         compare(store.settings.downloadArtistInformation, false)
@@ -378,8 +533,39 @@ FolderCase {
         const match = i => i.openOnClick === true && i.album?.albumKey === key
         tryVerify(() => visibleItem(match) !== null)
         mouseClick(visibleItem(match), 25, 25)
+        const page = itemNamed("artistsView")
+        tryCompare(page, "albumKey", key)
+        compare(store.selectedAlbumKey, "")
+        compare(store.section, "artists")
+        const details = itemNamed("artistDetails")
+        waitForPolish(win)
+        details.positionViewAtIndex(2, ListView.Contain)
+        tryVerify(() => itemNamed("artistTrack-2") !== null)
+        const second = itemNamed("artistTrack-2")
+        second.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        tryCompare(store, "currentId", tracks[1].id)
+        compare(store.queue.map(t => t.trackId).join(","), tracks.map(t => t.id).join(","))
+        mouseClick(second, 55, 20, Qt.RightButton)
+        const menu = findChild(second, "artistTrackMenu")
+        verify(menu)
+        tryCompare(menu, "visible", true)
+        keyClick(Qt.Key_Escape)
+        tryCompare(menu, "visible", false)
+        compare(store.currentId, tracks[1].id)
+        capture("artist-filter")
+        mouseClick(itemNamed("artistOpenAlbum"))
+        tryCompare(store, "section", "library")
         tryCompare(store, "libraryTab", "albums")
         compare(store.selectedAlbumKey, key)
-        compare(store.currentId, tracks[0].id)
+        compare(store.currentId, tracks[1].id)
+        mouseClick(itemNamed("rail-artists"))
+        tryVerify(() => itemNamed("artistHeroName") !== null)
+        compare(itemNamed("artistHeroName").text, "Darsena")
+        compare(itemNamed("artistsView").albumKey, "")
+        mouseClick(itemNamed("artistAll"))
+        tryCompare(store, "selectedArtist", "")
+        tryVerify(() => itemNamed("artistTile-0") !== null)
+        compare(store.currentId, tracks[1].id)
     }
 }

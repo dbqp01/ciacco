@@ -406,10 +406,7 @@ Item {
                 route: "artists"
                 text: qsTr("Artistas")
                 glyph: "artists"
-                onClicked: {
-                    root.store.selectedArtist = "";
-                    root.store.go("artists");
-                }
+                onClicked: root.store.go("artists")
             }
 
             Destination {
