@@ -509,6 +509,19 @@ FolderCase {
         compare(ids(page.songs), ordered.join(","))
         compare(itemNamed("playlistSummary").text, "4 CANCIONES, RUTAS")
         compare(itemNamed("playlistRemove-0"), null)
+        // Moving from an empty custom list replaces Rename/Add with Import
+        // and reveals Play. Row lays out their hit targets at polish.
+        waitForPolish(win)
+        const header = itemNamed("playlistHeader")
+        let edge = 0
+        for (const name of ["playlistImport", "playlistPlay", "playlistShuffle"]) {
+            const action = itemNamed(name)
+            verify(action && action.enabled && action.width > 0 && action.height > 0, name)
+            const p = action.mapToItem(header, 0, 0)
+            verify(p.x >= edge && p.y >= 0 && p.y + action.height <= header.height, name)
+            edge = p.x + action.width
+            verify(edge <= header.width, name)
+        }
         mouseClick(itemNamed("playlistPlay"))
         compare(store.queue.map(t => t.trackId).join(","), ordered.join(","))
         mouseMove(win.contentItem, 3, 3)
