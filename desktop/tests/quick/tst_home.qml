@@ -28,7 +28,7 @@ Item {
         readonly property var artists: empty ? [] : [{ name: "Dársena", trackCount: 2 }]
         readonly property var homeAlbums: albums
         readonly property var homeArtists: artists
-        readonly property var recentTracks: cold || empty ? [] : [first, second]
+        readonly property var recentTracks: cold || empty ? [] : history
         readonly property var recentlyAdded: empty ? [] : [second, first]
         readonly property var recentAlbums: albums
         readonly property var recentAddedAlbums: albums
@@ -43,12 +43,25 @@ Item {
         readonly property string folderFeedback: ""
         readonly property bool playing: !!currentTrack
         readonly property int durationMs: currentTrack?.durationMs || 0
-        readonly property int positionMs: 5000
+        property int positionMs: 5000
         readonly property real progressFraction: durationMs ? positionMs / durationMs : 0
         readonly property string playbackInteractionKey: "1"
-        readonly property var lyricLines: []
-        readonly property int activeLyricIndex: -1
-        readonly property bool lyricsLoading: false
+        property var history: [first, second]
+        readonly property var mostPlayedTracks: cold || empty ? [] : [second, first]
+        readonly property var customPlaylists: [{ id: "collection", name: "Lista local" }]
+        readonly property var queue: [{ title: "Primero", artist: "Dársena" },
+                                     { title: "Segundo", artist: "Norte de papel" },
+                                     { title: "Tercero", artist: "Norte de papel" }]
+        property int currentQueueIndex: 0
+        property bool queueOpen: false
+        property int lyricsTrackId: -1
+        property var lyricsCache: ({})
+        property var lyricsData: ({})
+        function playQueueIndex(index) { action = "queue:" + index; }
+        function artistInfoFor(name) { return null; }
+        function enqueueTrack(track) { action = "enqueue:" + track.id; }
+        function addToPlaylist(list, track) { action = "list:" + list + ":" + track.id; }
+        function setTrackRating(track, value) { action = "rate:" + track.id + ":" + value; }
         property string selectedArtist: "Dársena"
         property string action: ""
         property var played: []
@@ -82,6 +95,12 @@ Item {
         function init() {
             view.width = 1180;
             view.height = 804;
+            fixture.history = [fixture.first, fixture.second];
+            fixture.queueOpen = false;
+            fixture.positionMs = 5000;
+            fixture.lyricsTrackId = -1;
+            fixture.lyricsCache = ({});
+            fixture.lyricsData = ({});
             fixture.empty = false;
             fixture.cold = false;
             fixture.currentTrack = fixture.first;
@@ -171,6 +190,109 @@ Item {
             wait(40);
             verify(!findChild(view, "homeLead").visible);
             expect("AddFolder", "folders");
+        }
+
+        function reveal(name) {
+            const item = target(name);
+            const scroller = target("Scroll");
+            scroller.contentY = Math.max(0, Math.min(scroller.contentHeight - scroller.height,
+                                     item.mapToItem(scroller.contentItem, 0, 0).y - 80));
+            wait(40);
+            return item;
+        }
+
+        function test_recent_skips_lead_and_dedupes_albums() {
+            const duplicate = Object.assign({}, fixture.second, { id: 3 });
+            const a = Object.assign({}, fixture.first, { id: 4, albumKey: "", title: "Norte" });
+            const b = Object.assign({}, a, { id: 5, title: "Sur" });
+            fixture.history = [fixture.first, fixture.second, duplicate, a, b];
+            wait(60);
+            compare(target("Collections").shelf.map(t => t.id), [2, 4, 5]);
+            compare(target("Recent0").width, 272);
+            compare(target("Recent1").width, 168);
+            reveal("Recent0");
+            expect("Recent0", "play:2");
+            expect("Recent1", "play:4", Qt.Key_Return);
+            compare(fixture.played.map(t => t.id), [2, 4, 5]);
+            fixture.history = [fixture.first];
+            wait(40);
+            verify(!findChild(view, "homeRecentRail").visible);
+        }
+
+        function test_ranked_loved_and_menu_use_their_own_context() {
+            reveal("Ranked0");
+            expect("Ranked0", "play:2");
+            compare(fixture.played[1].id, 1);
+            const row = target("Ranked1");
+            mouseClick(row, 20, 20, Qt.RightButton);
+            const menu = findChild(view, "homeTrackMenu");
+            tryCompare(menu, "opened", true);
+            const lists = findChild(menu, "homePlaylists");
+            const ratings = findChild(menu, "homeRatings");
+            compare(lists.count, 1);
+            compare(lists.itemAt(0).text, "Lista local");
+            compare(ratings.count, 6);
+            const add = findChild(menu, "homeEnqueue");
+            verify(!!add);
+            mouseClick(add);
+            tryCompare(menu, "opened", false);
+            compare(fixture.action, "enqueue:1");
+            reveal("Loved0");
+            expect("PlayAll", "play:2");
+            compare(fixture.played.length, 1);
+            expect("Loved0", "play:2");
+            expect("RemoveLove0", "love:2");
+        }
+
+        function test_preview_follows_half_seconds_and_rejects_stale_lyrics() {
+            fixture.lyricsTrackId = fixture.first.id;
+            fixture.lyricsData = {
+                isSynced: true,
+                lines: Array.from({length: 10}, (_, i) => ({ timeMs: 250 + i * 1000, text: "Verso " + i }))
+            };
+            fixture.positionMs = 4300;
+            wait(60);
+            const context = target("Context");
+            compare(context.active, 3);
+            compare(context.preview.length, 6);
+            compare(context.preview[0], "Verso 2");
+            fixture.positionMs = 4500;
+            compare(context.active, 4);
+            compare(context.preview[0], "Verso 3");
+            expect("Lyrics", "player");
+            fixture.currentTrack = fixture.second;
+            wait(40);
+            verify(!findChild(view, "homeLyrics").visible);
+            expect("Queued0", "queue:1");
+            mouseClick(target("AllQueue"));
+            verify(fixture.queueOpen);
+            fixture.lyricsCache = ({ 2: { text: "Primera\n\nSegunda", isSynced: false } });
+            wait(50);
+            compare(context.preview, ["Primera", "Segunda"]);
+            verify(!findChild(view, "homeQueued0").visible);
+            expect("Artist0", "artist:Dársena");
+            expect("AllArtists", "artists");
+        }
+
+        function test_rail_paging_keyboard_and_compact_labels() {
+            fixture.history = Array.from({length: 8}, (_, i) => Object.assign({}, fixture.second,
+                    { id: i + 10, title: "Río (Remastered)", albumKey: "album" + i }));
+            wait(60);
+            reveal("Recent0");
+            compare(view.compactTitle(fixture.history[0]), "Río");
+            compare(view.artistLabel({ artists: ["Luz", "Río", "Arena"] }, true), "Luz · +2 más");
+            const rail = target("RecentRail");
+            verify(rail.contentWidth > rail.width);
+            mouseClick(target("RecentNext"));
+            tryVerify(() => rail.contentX > 200);
+            target("RecentBack").forceActiveFocus();
+            keyClick(Qt.Key_Space);
+            tryVerify(() => rail.contentX < 1);
+            expect("Recent7", "play:17", Qt.Key_Return);
+            verify(rail.contentX > 0);
+            fixture.history = [fixture.first, fixture.second];
+            wait(60);
+            tryVerify(() => rail.contentX < 1);
         }
     }
 }

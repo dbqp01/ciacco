@@ -1,0 +1,577 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import Ciacco.Desktop
+
+Column {
+    id: root
+
+    required property var store
+    required property var recent
+    required property string leadAlbumKey
+    required property var compactTitle
+    required property var artistLabel
+
+    spacing: 28
+    readonly property color muted: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
+    readonly property color rule: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, Theme.dark ? 0.065 : 0.09)
+    readonly property var shelf: {
+        const seen = new Set();
+        const items = [];
+        for (const track of recent) {
+            if (leadAlbumKey && track.albumKey === leadAlbumKey) continue;
+            const key = track.albumKey || "track:" + track.id;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            items.push(track);
+            if (items.length === 10) break;
+        }
+        return items;
+    }
+    readonly property var ranked: store.mostPlayedTracks.slice(0, 10)
+    readonly property var loved: store.favoriteTracks
+
+    component Heading: Item {
+        id: head
+        required property string number
+        required property string title
+        width: parent.width
+        height: 42
+        Row {
+            spacing: 10
+            Text {
+                anchors.baseline: caption.baseline
+                text: head.number
+                font.family: "Palatino Linotype"
+                font.italic: true
+                font.pixelSize: 14
+                color: Theme.text
+            }
+            Text {
+                id: caption
+                text: head.title
+                height: 28
+                verticalAlignment: Text.AlignVCenter
+                font.family: "Segoe UI"
+                font.pixelSize: 19
+                font.weight: 700
+                font.letterSpacing: -0.38
+                color: Theme.text
+            }
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: root.rule
+        }
+    }
+
+    // The selected list and index travel together: a recent tile plays its
+    // track in that shelf, never a complete album or an arbitrary queue.
+    component TrackTarget: Item {
+        id: target
+        required property int index
+        required property var tracks
+        readonly property var track: tracks[index] || null
+        readonly property bool current: !!track && root.store.currentTrack?.id === track.id
+        readonly property bool highlighted: touch.containsMouse || activeFocus
+        readonly property bool held: touch.pressed
+        activeFocusOnTab: !!track
+        Accessible.role: Accessible.Button
+        Accessible.name: (track?.title || track?.fileName || "") + " · " + root.artistLabel(track, false)
+        Accessible.onPressAction: play()
+        function play() {
+            if (track) root.store.playTracksList(tracks, index);
+        }
+        function openMenu(x, y) {
+            if (!track) return;
+            actions.list = tracks;
+            actions.at = index;
+            actions.popup(target, x, y);
+        }
+        Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
+                play();
+            else if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && event.modifiers & Qt.ShiftModifier))
+                openMenu(12, 12);
+            else return;
+            event.accepted = true;
+        }
+        MouseArea {
+            id: touch
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onClicked: function(mouse) {
+                if (mouse.button === Qt.RightButton) target.openMenu(mouse.x, mouse.y);
+                else target.play();
+            }
+        }
+    }
+
+    // A single menu for all three collections keeps right-click actions
+    // independent of delegate reuse or a changing playback position.
+    Menu {
+        id: actions
+        objectName: "homeTrackMenu"
+        width: 224
+        property var list: []
+        property int at: -1
+        readonly property var track: list[at] || null
+        onClosed: Qt.callLater(function() {
+            if (actions && !actions.visible) actions.list = [];
+        })
+        MenuItem {
+            text: qsTr("Reproducir ahora")
+            onTriggered: if (actions.track) root.store.playTracksList(actions.list, actions.at)
+        }
+        MenuItem {
+            objectName: "homeEnqueue"
+            text: qsTr("Agregar a la cola")
+            onTriggered: root.store.enqueueTrack(actions.track)
+        }
+        MenuItem {
+            text: actions.track?.love > 0 ? qsTr("Quitar de Me gusta") : qsTr("Me gusta")
+            onTriggered: root.store.toggleLove(actions.track)
+        }
+        Menu {
+            objectName: "homePlaylists"
+            title: qsTr("Guardar en playlist")
+            enabled: root.store.customPlaylists.length > 0
+            Repeater {
+                model: root.store.customPlaylists
+                MenuItem {
+                    required property var modelData
+                    text: modelData.name
+                    onTriggered: root.store.addToPlaylist(modelData.id, actions.track)
+                }
+            }
+        }
+        Menu {
+            objectName: "homeRatings"
+            title: qsTr("Calificación")
+            Repeater {
+                model: 6
+                MenuItem {
+                    required property int index
+                    text: index ? "★".repeat(index) : qsTr("Sin valorar")
+                    onTriggered: root.store.setTrackRating(actions.track, index)
+                }
+            }
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("Ir al artista")
+            enabled: !!actions.track?.artists?.length
+            onTriggered: root.store.openArtist(actions.track.artists[0])
+        }
+        MenuItem {
+            text: qsTr("Ir al álbum")
+            enabled: !!actions.track?.albumKey
+            onTriggered: root.store.openAlbum(actions.track.albumKey)
+        }
+        MenuItem {
+            text: qsTr("Mostrar en el Explorador")
+            enabled: !!actions.track?.path
+            onTriggered: root.store.revealPath(actions.track.path)
+        }
+    }
+
+    Column {
+        id: recents
+        width: parent.width
+        visible: root.shelf.length > 0
+        spacing: 12
+        HoverHandler { id: hover }
+
+        function pan(direction) {
+            const limit = Math.max(0, rail.contentWidth - rail.width);
+            const dest = Math.max(0, Math.min(limit, rail.contentX + direction * 2 * (272 + cards.spacing)));
+            rail.cancelFlick();
+            travel.stop();
+            if (!Theme.motion) rail.contentX = dest;
+            else {
+                travel.to = dest;
+                travel.start();
+            }
+        }
+
+        Heading {
+            number: "01"
+            title: root.store.recentTracks.length ? qsTr("Escuchado recientemente") : qsTr("Agregado recientemente")
+            Row {
+                anchors.right: parent.right
+                visible: rail.contentWidth > rail.width
+                opacity: hover.hovered || prevArrow.visualFocus || nextArrow.visualFocus ? 1 : 0
+                spacing: 6
+                Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+                component Arrow: Button {
+                    id: arrow
+                    required property string glyph
+                    width: 32
+                    height: 32
+                    padding: 8
+                    Keys.onReturnPressed: clicked()
+                    hoverEnabled: true
+                    background: Rectangle {
+                        radius: 16
+                        color: arrow.hovered ? Theme.hover : Theme.glassCard
+                        border.color: arrow.visualFocus ? Theme.focusRing : Theme.glassBorder
+                    }
+                    contentItem: AppIcon {
+                        name: arrow.glyph
+                        color: Theme.text
+                    }
+                }
+                Arrow {
+                    id: prevArrow
+                    objectName: "homeRecentBack"
+                    glyph: "chevron-left"
+                    text: qsTr("Desplazar a la izquierda")
+                    onClicked: recents.pan(-1)
+                }
+                Arrow {
+                    id: nextArrow
+                    objectName: "homeRecentNext"
+                    glyph: "chevron-right"
+                    text: qsTr("Desplazar a la derecha")
+                    onClicked: recents.pan(1)
+                }
+            }
+        }
+
+        Flickable {
+            id: rail
+            objectName: "homeRecentRail"
+            width: parent.width
+            height: cards.height + 12
+            contentWidth: cards.width + 4
+            contentHeight: height
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.HorizontalFlick
+            onMovementStarted: travel.stop()
+            onContentWidthChanged: returnToBounds()
+            NumberAnimation {
+                id: travel
+                target: rail
+                property: "contentX"
+                easing.type: Easing.OutQuart
+                duration: 340
+            }
+            Row {
+                id: cards
+                x: 2
+                y: 2
+                spacing: 18
+                Repeater {
+                    model: root.shelf.length
+                    TrackTarget {
+                        id: tile
+                        objectName: "homeRecent" + index
+                        tracks: root.shelf
+                        readonly property bool feature: index === 0
+                        width: feature ? 272 : 168
+                        height: width + (feature ? 58 : 53)
+                        onActiveFocusChanged: {
+                            if (!activeFocus) return;
+                            travel.stop();
+                            if (x < rail.contentX) rail.contentX = x;
+                            else if (x + width + 4 > rail.contentX + rail.width)
+                                rail.contentX = x + width + 4 - rail.width;
+                        }
+                        Item {
+                            width: parent.width
+                            height: width
+                            scale: !Theme.motion ? 1 : tile.held ? 0.98 : tile.highlighted ? 1.015 : 1
+                            y: Theme.motion && tile.highlighted ? -3 : 0
+                            Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+                            Behavior on y { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+                            CoverArt {
+                                anchors.fill: parent
+                                radius: 10
+                                masked: true
+                                title: tile.track?.albumTitle || tile.track?.title || ""
+                                source: tile.track?.artworkId ? root.store.fileUrl(tile.track.artworkId) : ""
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 10
+                                color: "transparent"
+                                border.color: tile.activeFocus ? Theme.focusRing : tile.current ? Theme.accent : root.rule
+                                border.width: tile.activeFocus || tile.current ? 2 : 1
+                            }
+                            Rectangle {
+                                x: tile.feature ? 12 : 8
+                                y: x
+                                width: number.implicitWidth + (tile.feature ? 18 : 14)
+                                height: tile.feature ? 20 : 16
+                                radius: 6
+                                color: Qt.rgba(0, 0, 0, 0.46)
+                                Text {
+                                    id: number
+                                    anchors.centerIn: parent
+                                    text: String(tile.index + 1).padStart(2, "0")
+                                    font.family: "Palatino Linotype"
+                                    font.italic: true
+                                    font.pixelSize: tile.feature ? 13 : 11
+                                    color: "#f4f4f4"
+                                }
+                            }
+                            Rectangle {
+                                x: parent.width - width - 10
+                                y: parent.height - height - 10
+                                width: 44
+                                height: width
+                                radius: 22
+                                opacity: tile.highlighted ? 1 : 0
+                                scale: Theme.motion && !tile.highlighted ? 0.88 : 1
+                                color: Theme.accent
+                                Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+                                Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+                                AppIcon {
+                                    anchors.centerIn: parent
+                                    width: 16
+                                    height: width
+                                    name: "play"
+                                    filled: true
+                                    color: Theme.accentText
+                                }
+                            }
+                        }
+                        Text {
+                            id: tileTitle
+                            y: parent.width + 9
+                            width: parent.width
+                            height: tile.feature ? 26 : 22
+                            text: root.compactTitle(tile.track)
+                            font.pixelSize: tile.feature ? 18 : 15
+                            font.family: "Segoe UI"
+                            font.weight: 600
+                            textFormat: Text.PlainText
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            color: Theme.text
+                        }
+                        Text {
+                            y: tileTitle.y + tileTitle.height + 3
+                            width: parent.width
+                            height: 20
+                            text: root.artistLabel(tile.track, true)
+                            font.pixelSize: 14
+                            font.family: "Segoe UI"
+                            textFormat: Text.PlainText
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            color: Theme.textSecondary
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    component SongRow: TrackTarget {
+        id: song
+        property bool chart: false
+        height: chart ? 63 : 52
+
+        Rectangle {
+            anchors.fill: parent
+            radius: song.chart ? 0 : 4
+            color: song.current ? Theme.accentSoft : song.highlighted ? Theme.hover : "transparent"
+            border.color: song.activeFocus ? Theme.focusRing : "transparent"
+            Rectangle {
+                visible: song.chart
+                width: parent.width
+                height: 1
+                color: root.rule
+            }
+        }
+        Text {
+            x: song.chart ? 6 : 8
+            width: song.chart ? 34 : 22
+            horizontalAlignment: Text.AlignRight
+            anchors.verticalCenter: parent.verticalCenter
+            text: song.chart ? String(song.index + 1).padStart(2, "0") : String(song.index + 1)
+            font.family: song.chart ? "Palatino Linotype" : "Segoe UI"
+            font.pixelSize: song.chart ? 20 : 12
+            font.italic: song.chart
+            color: song.highlighted || (song.chart && song.index < 3) ? Theme.text : root.muted
+        }
+        CoverArt {
+            id: art
+            x: song.chart ? 54 : 42
+            anchors.verticalCenter: parent.verticalCenter
+            width: song.chart ? 44 : 40
+            height: width
+            masked: true
+            radius: 5
+            title: song.track?.albumTitle || song.track?.title || ""
+            source: song.track?.artworkId ? root.store.fileUrl(song.track.artworkId) : ""
+        }
+        Column {
+            anchors.left: art.right
+            anchors.leftMargin: song.chart ? 14 : 12
+            anchors.right: song.chart ? stat.left : command.left
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            Text {
+                width: parent.width
+                text: song.track?.title || song.track?.fileName || ""
+                textFormat: Text.PlainText
+                font.family: "Segoe UI"
+                font.pixelSize: 14
+                font.weight: 600
+                color: Theme.text
+                elide: Text.ElideRight
+            }
+            Text {
+                width: parent.width
+                text: root.artistLabel(song.track, false)
+                      + (!song.chart && song.track?.albumTitle ? "   " + song.track.albumTitle : "")
+                font.family: "Segoe UI"
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+            }
+        }
+        Text {
+            id: stat
+            anchors.right: parent.right
+            anchors.rightMargin: song.chart ? 52 : 8
+            anchors.verticalCenter: parent.verticalCenter
+            color: root.muted
+            text: song.chart ? String(song.track?.playCount || 0) + "×" : root.store.formatTime(song.track?.durationMs || 0)
+            font.family: "Segoe UI"
+            font.pixelSize: 12
+        }
+        IconButton {
+            id: command
+            objectName: song.chart ? "homeChartPlay" + song.index : "homeRemoveLove" + song.index
+            anchors.right: song.chart ? parent.right : stat.left
+            anchors.rightMargin: song.chart ? 6 : 12
+            anchors.verticalCenter: parent.verticalCenter
+            buttonSize: 32
+            iconSize: 14
+            circular: true
+            icon: song.chart ? "play" : "heart"
+            filledIcon: true
+            motion: song.chart ? "pop" : "heart"
+            tooltip: song.chart ? qsTr("Reproducir") : qsTr("Quitar de Me gusta")
+            opacity: song.highlighted || activeFocus || rowHover.hovered ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+            onClicked: {
+                if (song.chart) song.play();
+                else if (song.track) root.store.toggleLove(song.track);
+            }
+        }
+        HoverHandler { id: rowHover }
+    }
+
+    Column {
+        width: parent.width
+        visible: root.ranked.length > 0
+        spacing: 12
+        Heading {
+            number: "02"
+            title: qsTr("Lo más escuchado")
+            height: 38
+            Text {
+                anchors.right: parent.right
+                height: 28
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("%1 en el índice").arg(root.ranked.length).toUpperCase()
+                font.family: "Segoe UI"
+                font.pixelSize: 11
+                font.weight: 600
+                font.letterSpacing: 0.8
+                color: root.muted
+            }
+        }
+        Column {
+            width: parent.width
+            Repeater {
+                model: root.ranked.length
+                SongRow {
+                    objectName: "homeRanked" + index
+                    width: parent.width
+                    tracks: root.ranked
+                    chart: true
+                }
+            }
+            Rectangle { width: parent.width; height: 1; color: root.rule }
+        }
+    }
+
+    Column {
+        width: parent.width
+        spacing: 12
+        topPadding: 4
+        Heading {
+            number: "03"
+            title: qsTr("Me gusta")
+            Button {
+                id: playLoved
+                anchors.right: parent.right
+                objectName: "homePlayAll"
+                visible: root.loved.length > 0
+                width: 155
+                height: 32
+                padding: 0
+                text: qsTr("Reproducir todo")
+                Keys.onReturnPressed: clicked()
+                onClicked: root.store.playTracksList(root.loved, 0)
+                background: Rectangle {
+                    color: playLoved.hovered ? Theme.hover : Theme.accentSoft
+                    border.color: playLoved.visualFocus ? Theme.focusRing : Theme.accentGlow
+                    radius: 16
+                }
+                contentItem: Item {
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 6
+                        AppIcon { anchors.verticalCenter: parent.verticalCenter; name: "play"; width: 12; height: 12; filled: true }
+                        Text { text: playLoved.text; color: Theme.text; font.family: "Segoe UI"; font.pixelSize: 14; font.weight: 500 }
+                    }
+                }
+            }
+        }
+        Grid {
+            id: grid
+            visible: root.loved.length > 0
+            width: parent.width
+            columnSpacing: 16
+            rowSpacing: 2
+            columns: Math.max(1, Math.floor((width + columnSpacing) / (340 + columnSpacing)))
+            Repeater {
+                model: Math.min(12, root.loved.length)
+                SongRow {
+                    objectName: "homeLoved" + index
+                    tracks: root.loved
+                    width: (grid.width - (grid.columns - 1) * grid.columnSpacing) / grid.columns
+                }
+            }
+        }
+        Rectangle {
+            visible: root.loved.length === 0
+            width: parent.width
+            height: note.implicitHeight + 36
+            color: Theme.glassCard
+            radius: 8
+            Text {
+                id: note
+                anchors.centerIn: parent
+                width: parent.width - 40
+                text: qsTr("Toca el corazón en cualquier canción para armar tu lista de Me gusta.")
+                font.family: "Segoe UI"
+                font.pixelSize: 14
+                wrapMode: Text.WordWrap
+                color: Theme.textSecondary
+            }
+        }
+    }
+}

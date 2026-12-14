@@ -43,6 +43,8 @@ set(CIACCO_QML_FILES
         qml/components/SeekBar.qml
         qml/components/SyncedLyrics.qml
         qml/components/AlbumCard.qml
+        qml/components/HomeShelves.qml
+        qml/components/HomeContext.qml
         qml/components/TrackRow.qml
         qml/components/ToggleSwitch.qml
         qml/components/SettingRow.qml

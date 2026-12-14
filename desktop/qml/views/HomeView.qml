@@ -8,77 +8,32 @@ Item {
 
     required property var store
 
-    component ShelfHeading: Item {
-        id: sectionHeading
-        property string number: ""
-        required property string title
-        property string link: ""
-        signal activated()
-        width: parent.width
-        height: 28
-
-        Row {
-            anchors.left: parent.left
-            anchors.right: more.left
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
-
-            Text {
-                visible: sectionHeading.number.length > 0
-                text: sectionHeading.number
-                color: Theme.muted
-                font.family: Theme.editorial
-                font.italic: true
-                font.pixelSize: 15
-                anchors.baseline: headingText.baseline
-            }
-
-            Text {
-                id: headingText
-                text: sectionHeading.title
-                color: Theme.text
-                font.family: Theme.display
-                font.pixelSize: 18
-                font.weight: 700
-                font.letterSpacing: -0.35
-                elide: Text.ElideRight
-            }
-        }
-
-        Text {
-            id: more
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            text: parent.link
-            color: pointer.containsMouse || activeFocus ? Theme.text : Theme.muted
-            font.family: Theme.font
-            font.pixelSize: 12
-            font.weight: 500
-            font.underline: activeFocus || pointer.containsMouse
-            activeFocusOnTab: !!text
-            Accessible.role: Accessible.Button
-            Accessible.name: text
-            Accessible.onPressAction: parent.activated()
-            Keys.onReturnPressed: parent.activated()
-            MouseArea {
-                id: pointer
-                anchors.fill: parent
-                anchors.topMargin: -6
-                anchors.bottomMargin: -6
-                cursorShape: Qt.PointingHandCursor
-                hoverEnabled: true
-                onClicked: sectionHeading.activated()
-            }
-        }
-    }
-
     readonly property real windowWidth: width + Theme.sidebarWidth
     readonly property color detail: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
     readonly property color hairline: Theme.dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(0, 0, 0, 0.08)
     readonly property var recent: store.recentTracks.length ? store.recentTracks : store.recentlyAdded
     readonly property var lead: store.currentTrack || recent[0] || null
     readonly property var leadArtists: lead && lead.artists?.length ? lead.artists : (lead?.albumArtists || [])
+
+    // Same compact labels as the WebView shelves, not the full library row.
+    function compactTitle(track) {
+        const raw = (track?.title || track?.fileName || "").trim();
+        if (!raw) return qsTr("Sin título");
+        const clean = raw.replace(/\s*[(\[]\s*(?:feat\.?|ft\.?|with|featuring|remaster(?:ed)?|deluxe|bonus|explicit|radio edit|version)[^)\]]*[)\]]/gi, "")
+                         .replace(/\s+(?:feat\.?|ft\.?)\s+.+$/i, "").trim() || raw;
+        return clean.length > 38 ? clean.slice(0, 37).trim() + "…" : clean;
+    }
+
+    function artistLabel(track, compact) {
+        const list = track?.artists?.length ? track.artists : (track?.albumArtists || []);
+        if (!list.length) return qsTr("Artista desconocido");
+        if (!compact) return list.join(", ");
+        const names = list.join(", ").split(/\s*(?:,|&|;|\bfeat\.?|\bft\.?|\bx\b)\s*/i)
+                          .map(s => s.trim()).filter(Boolean);
+        if (names.length <= 1) return names[0] || qsTr("Artista desconocido");
+        if (names.length === 2 && names[0].length + names[1].length <= 28) return names.join(", ");
+        return names[0] + qsTr(" · +%1 más").arg(names.length - 1);
+    }
 
     function openSearch(host) {
         // Main restores keyboard focus on Escape; embedded views may not own a sidebar.
@@ -461,15 +416,13 @@ Item {
                 id: body
                 width: parent.width
                 readonly property bool alongside: root.windowWidth > 1080 && rightColumn.visible
-                height: rightColumn.visible
-                        ? Math.max(shelves.height, rightColumn.y + rightColumn.height)
-                        : shelves.height
+                height: !rightColumn.visible ? shelves.height : alongside
+                        ? Math.max(shelves.height, rightColumn.height)
+                        : shelves.height + 22 + rightColumn.height
 
                 Column {
                     id: shelves
                     width: body.alongside ? body.width - 310 : body.width
-                    readonly property int columns: Math.max(2, Math.min(5, Math.floor((width + 18) / 172)))
-                    readonly property real tile: (width - (columns - 1) * 18) / columns
                     spacing: 28
 
                     // In 4.6.2 the lead is a track, not the first album
@@ -755,286 +708,32 @@ Item {
                         }
                     }
 
-                    // ----- 01 Escuchado recientemente -----
-                    Column {
+                    HomeShelves {
+                        id: collections
+                        objectName: "homeCollections"
                         width: parent.width
-                        spacing: 14
-
-                        ShelfHeading {
-                            title: root.store.recentTracks.length > 0 ? qsTr("Escuchado recientemente")
-                                                                      : qsTr("Añadido recientemente")
-                            link: qsTr("Ver biblioteca")
-                            onActivated: root.store.go("library")
-                        }
-
-                        Row {
-                            width: parent.width
-                            spacing: 18
-
-                            Repeater {
-                                model: root.store.recentTracks.length > 0
-                                       ? root.store.recentAlbums.slice(0, shelves.columns)
-                                       : root.store.recentAddedAlbums.slice(0, shelves.columns)
-
-                                AlbumCard {
-                                    required property int index
-                                    required property var modelData
-                                    store: root.store
-                                    album: modelData
-                                    cardWidth: shelves.tile
-                                    rounded: !root.store.settings.liteMode
-                                    badgeIndex: index + 1
-                                }
-                            }
-                        }
-                    }
-
-                    // ----- 02 Álbumes -----
-                    Column {
-                        width: parent.width
-                        spacing: 14
-                        visible: root.store.homeAlbums.length > 0
-
-                        ShelfHeading {
-                            title: qsTr("Álbumes")
-                            link: qsTr("Ver todos")
-                            onActivated: {
-                                root.store.libraryTab = "albums";
-                                root.store.go("library");
-                            }
-                        }
-
-                        Row {
-                            width: parent.width
-                            spacing: 18
-
-                            Repeater {
-                                model: root.store.homeAlbums.slice(0, shelves.columns)
-
-                                AlbumCard {
-                                    required property var modelData
-                                    store: root.store
-                                    album: modelData
-                                    cardWidth: shelves.tile
-                                    rounded: !root.store.settings.liteMode
-                                }
-                            }
-                        }
+                        store: root.store
+                        recent: root.recent
+                        leadAlbumKey: root.lead?.albumKey || ""
+                        compactTitle: root.compactTitle
+                        artistLabel: root.artistLabel
                     }
                 }
 
-                // ----- Right column: TOP ARTISTAS + Live Lyrics glass card -----
-                Column {
+                HomeContext {
                     id: rightColumn
-                    visible: root.store.homeArtists.length > 0 || !!root.store.currentTrack
-                    x: body.alongside ? shelves.width + 43 : 0
-                    y: body.alongside ? 0 : shelves.height + 28
-                    width: body.alongside ? 267 : body.width
-                    spacing: 18
-
-                    Column {
-                        visible: root.store.homeArtists.length > 0
-                        width: parent.width
-                        spacing: 10
-
-                        ShelfHeading {
-                            title: qsTr("Artistas destacados")
-                            link: qsTr("Ver todos")
-                            onActivated: root.store.go("artists")
-                        }
-
-                        Column {
-                            width: parent.width
-                            spacing: 4
-
-                            Repeater {
-                                model: root.store.homeArtists.slice(0, 4)
-
-                                Rectangle {
-                                    id: artistEntry
-                                    required property int index
-                                    required property var modelData
-                                    width: parent.width
-                                    height: 48
-                                    radius: Theme.radiusSm
-                                    color: artistPointer.containsMouse ? Theme.hover : "transparent"
-
-                                    MouseArea {
-                                        id: artistPointer
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.store.openArtist(artistEntry.modelData.name)
-                                    }
-
-                                    Text {
-                                        x: 4
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: String(artistEntry.index + 1).padStart(2, "0")
-                                        color: Theme.muted
-                                        font.family: Theme.editorial
-                                        font.italic: true
-                                        font.pixelSize: 12
-                                    }
-
-                                    CoverArt {
-                                        x: 28
-                                        width: 36
-                                        height: 36
-                                        radius: 8
-                                        masked: true
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        title: artistEntry.modelData.name
-                                        source: artistEntry.modelData.artworkId ? root.store.fileUrl(artistEntry.modelData.artworkId) : ""
-                                    }
-
-                                    Column {
-                                        x: 74
-                                        width: parent.width - 96
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        spacing: 1
-
-                                        Text {
-                                            width: parent.width
-                                            text: artistEntry.modelData.name
-                                            color: Theme.text
-                                            font.family: Theme.font
-                                            font.pixelSize: 13
-                                            font.weight: 600
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Text {
-                                            width: parent.width
-                                            text: artistEntry.modelData.trackCount + (artistEntry.modelData.trackCount === 1 ? qsTr(" canción") : qsTr(" canciones"))
-                                            color: Theme.muted
-                                            font.family: Theme.font
-                                            font.pixelSize: 11
-                                            elide: Text.ElideRight
-                                        }
-                                    }
-
-                                    Text {
-                                        anchors.right: parent.right
-                                        anchors.rightMargin: 6
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: "›"
-                                        color: artistPointer.containsMouse ? Theme.text : Theme.muted
-                                        font.pixelSize: 16
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // ----- Live Lyrics Frosted Glass Card -----
-                    Rectangle {
-                        visible: !!root.store.currentTrack
-                        width: parent.width
-                        height: lyricsCardCol.implicitHeight + 30
-                        radius: Theme.radiusLg
-                        color: Theme.hasAmbientColor
-                               ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b, Theme.dark ? 0.14 : 0.12)
-                               : Theme.glassCard
-                        border.width: 1
-                        border.color: Theme.glassBorder
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.store.openNowPlaying()
-                        }
-
-                        Column {
-                            id: lyricsCardCol
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 15
-                            spacing: 12
-
-                            // Mini track header
-                            Row {
-                                width: parent.width
-                                spacing: 10
-
-                                CoverArt {
-                                    width: 34
-                                    height: 34
-                                    radius: 6
-                                    masked: true
-                                    title: root.store.currentTrack ? root.store.currentTrack.albumTitle : ""
-                                    source: (root.store.currentTrack && root.store.currentTrack.artworkId)
-                                            ? root.store.fileUrl(root.store.currentTrack.artworkId) : ""
-                                }
-
-                                Column {
-                                    width: parent.width - 44
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 1
-
-                                    Text {
-                                        width: parent.width
-                                        text: root.store.currentTrack ? root.store.currentTrack.title : ""
-                                        color: Theme.text
-                                        font.family: Theme.font
-                                        font.pixelSize: 13
-                                        font.weight: 600
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Text {
-                                        width: parent.width
-                                        text: root.store.currentTrack ? (root.store.currentTrack.artists || []).join(", ") : ""
-                                        color: Theme.muted
-                                        font.family: Theme.font
-                                        font.pixelSize: 11
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                            }
-
-                            // Synced lyric lines preview
-                            Column {
-                                width: parent.width
-                                spacing: 8
-                                visible: root.store.lyricLines.length > 0
-
-                                Repeater {
-                                    model: Math.min(4, Math.max(0, root.store.lyricLines.length - Math.max(0, root.store.activeLyricIndex)))
-
-                                    Text {
-                                        required property int index
-                                        width: parent.width
-                                        text: {
-                                            const lines = root.store.lyricLines;
-                                            const base = Math.max(0, root.store.activeLyricIndex);
-                                            const line = lines[base + index];
-                                            return line ? line.text : "";
-                                        }
-                                        color: index === 0 ? Theme.text : Theme.textSecondary
-                                        opacity: index === 0 ? 1.0 : (index === 1 ? 0.62 : (index === 2 ? 0.42 : 0.25))
-                                        font.family: Theme.font
-                                        font.pixelSize: 13
-                                        font.weight: index === 0 ? 700 : 500
-                                        wrapMode: Text.WordWrap
-                                        maximumLineCount: 2
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                            }
-
-                            Text {
-                                visible: root.store.lyricLines.length === 0
-                                width: parent.width
-                                text: root.store.lyricsLoading ? qsTr("Buscando letra…") : qsTr("Toca para abrir letras y detalles")
-                                color: Theme.muted
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                                wrapMode: Text.WordWrap
-                            }
-                        }
-                    }
+                    objectName: "homeContext"
+                    store: root.store
+                    compactTitle: root.compactTitle
+                    artistLabel: root.artistLabel
+                    onShowArtists: root.showArtists()
+                    width: body.alongside ? 288 : body.width
+                    x: body.alongside ? shelves.width + 22 : 0
+                    // Keep the summary in view without making the scroll range depend on its position.
+                    y: body.alongside
+                       ? Math.max(0, Math.min(body.height - height, scroller.contentY - pageColumn.y - body.y
+                                   + Math.min(24, scroller.height - height - 12)))
+                       : shelves.height + 22
                 }
             }
         }
