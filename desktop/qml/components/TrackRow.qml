@@ -13,8 +13,9 @@ Item {
     // AlbumsView already displays the sleeve and primary credit in the header.
     property bool albumDetail: false
     property string albumCredit: ""
-    // The folder browser uses the compact artist layout with a small sleeve.
-    property bool folderDetail: false
+    // Both lists use the compact, numbered row with a small sleeve.
+    property bool playlistDetail: false
+    property bool folderDetail: playlistDetail
     property bool artistDetail: folderDetail
     // TracksView shares its column measurements with each virtualized row.
     property var songColumns: null
@@ -38,7 +39,7 @@ Item {
         const artists = (track.artists || []).join(", ");
         if (artistDetail || songList) {
             const line = artists || track.albumArtists?.join(", ") || qsTr("Artista desconocido");
-            return folderDetail && track.albumTitle ? line + ", " + track.albumTitle : line;
+            return folderDetail && !playlistDetail && track.albumTitle ? line + ", " + track.albumTitle : line;
         }
         const credit = albumDetail && artists === albumCredit ? "" : artists;
         const mood = track.moodLabel || "";
@@ -422,7 +423,8 @@ Item {
 
     Menu {
         id: rowMenu
-        objectName: root.albumDetail ? "albumTrackMenu" : root.folderDetail ? "folderTrackMenu"
+        objectName: root.albumDetail ? "albumTrackMenu" : root.playlistDetail ? "playlistTrackMenu"
+            : root.folderDetail ? "folderTrackMenu"
             : root.artistDetail ? "artistTrackMenu"
             : root.songList ? "songTrackMenu" : ""
         width: 226
