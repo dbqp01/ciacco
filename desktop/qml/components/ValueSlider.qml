@@ -20,11 +20,16 @@ Item {
     Accessible.onIncreaseAction: root.commit(Math.min(maximum, value + step))
     Accessible.onDecreaseAction: root.commit(Math.max(minimum, value - step))
 
-    readonly property real step: (maximum - minimum) / 20
+    property real stepSize: 0
+    readonly property real step: stepSize > 0 ? stepSize : (maximum - minimum) / 20
     readonly property real normalized: maximum > minimum
                                         ? Math.max(0, Math.min(1, (value - minimum) / (maximum - minimum))) : 0
 
     function commit(next) {
+        // Snap edits, never the externally supplied value. Existing sliders
+        // remain continuous unless they opt in to a fixed grid.
+        if (stepSize > 0 && next > minimum && next < maximum)
+            next = minimum + Math.round((next - minimum) / stepSize) * stepSize;
         root.moved(Math.max(minimum, Math.min(maximum, next)));
     }
 

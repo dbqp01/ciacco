@@ -23,6 +23,32 @@ Item {
     }
 
     readonly property var frequencies: ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
+    // Keep persisted keys distinct from translated labels. "Voz" and
+    // "Graves" are native curves, not aliases for Vocal or Bass Boost.
+    readonly property var presets: [
+        { key: "Flat", label: qsTr("Plano"), values: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+        { key: "Bass Boost", label: qsTr("Más graves"), values: [6, 5, 4, 2, 0.5, 0, 0, 0.5, 1, 1.5] },
+        { key: "Rock", label: qsTr("Rock"), values: [4.5, 3.5, 2, 0.5, -1, -0.5, 1.5, 3, 4, 4.5] },
+        { key: "Pop", label: qsTr("Pop"), values: [-1, 1.5, 3.5, 4, 2.5, 0, -1, -1, 1, 2] },
+        { key: "Electronic", label: qsTr("Electrónica"), values: [5, 4, 1.5, 0, -1.5, 1, 2.5, 3.5, 4.5, 5] },
+        { key: "Acoustic", label: qsTr("Acústica"), values: [2.5, 2, 1, 1, 2, 1.5, 2.5, 3, 2.5, 1.5] },
+        { key: "Vocal", label: qsTr("Voces"), values: [-2, -1.5, 0, 2.5, 4.5, 4.5, 3, 1.5, 0, -1] },
+        { key: "Jazz", label: qsTr("Jazz"), values: [3, 2, 1, 2, -1, -1, 0, 1.5, 2.5, 3] },
+        // Additional desktop profiles retain their original curves and keys.
+        { key: "Cálido", label: qsTr("Cálido"), values: [4, 3, 1.5, 0.5, 0, -0.5, -1, -1, 0, 0.5] },
+        { key: "Voz", label: qsTr("Voz"), values: [-1.5, -1, 0, 1.5, 2.5, 2.5, 1.5, 0.5, -0.5, -1] },
+        { key: "Graves", label: qsTr("Graves"), values: [5, 4, 2.5, 1, 0, -1, -1.5, -1, 0, 0] },
+        { key: "Agudos", label: qsTr("Agudos"), values: [-1, -1, -0.5, 0, 0.5, 1, 2, 3, 3.5, 3] }
+    ]
+    // A saved user curve may have the same name as a preset. Merely
+    // showing it must not replace the gains or select a different curve.
+    readonly property int presetIndex: presets.findIndex(p => p.key === currentEq.preset
+        && p.values.length === bands.length && p.values.every((gain, i) => gain === bands[i]))
+    readonly property string presetLabel: {
+        if (presetIndex >= 0) return presets[presetIndex].label;
+        const key = currentEq.preset;
+        return !key || key === "Custom" || key === "Personalizada" ? qsTr("Personalizado") : key;
+    }
     readonly property var eq: store.settings.equalizer || ({})
     property var draftEq: null
     readonly property var currentEq: draftEq !== null ? draftEq
@@ -95,15 +121,25 @@ Item {
                 next.bands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
             }
             next.bands[index] = gain;
-            next.preset = "Personalizada";
+            next.preset = "Custom";
+            next.enabled = true;
         });
     }
 
-    function applyPreset(name, values) {
+    function applyPreset(index) {
+        const choice = presets[index];
+        if (!choice) return;
         saveNow(function (next) {
-            next.bands = values.slice();
-            next.preset = name;
+            next.bands = choice.values.slice();
+            next.preset = choice.key;
             next.enabled = true;
+        });
+    }
+
+    function resetBands() {
+        saveNow(function (next) {
+            next.bands = presets[0].values.slice();
+            next.preset = "Flat";
         });
     }
 
@@ -259,6 +295,7 @@ Item {
     }
 
     Flickable {
+        objectName: "eqScroll"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.bottom
@@ -337,41 +374,124 @@ Item {
 
             Rectangle { width: parent.width; height: 1; color: Theme.border }
 
-            // Presets
-            Column {
+            Item {
                 width: parent.width
-                spacing: 8
+                height: 30
 
-                SectionLabel { caption: qsTr("Preajustes") }
+                Text {
+                    id: presetTitle
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Ajuste")
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                }
 
-                Flow {
-                    width: parent.width
-                    spacing: 6
-
-                    Repeater {
-                        model: [
-                            { name: "Flat", values: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-                            { name: "Cálido", values: [4, 3, 1.5, 0.5, 0, -0.5, -1, -1, 0, 0.5] },
-                            { name: "Voz", values: [-1.5, -1, 0, 1.5, 2.5, 2.5, 1.5, 0.5, -0.5, -1] },
-                            { name: "Graves", values: [5, 4, 2.5, 1, 0, -1, -1.5, -1, 0, 0] },
-                            { name: "Agudos", values: [-1, -1, -0.5, 0, 0.5, 1, 2, 3, 3.5, 3] }
-                        ]
-
-                        ActionButton {
-                            required property var modelData
-                            text: modelData.name
-                            small: true
-                            primary: root.currentEq.preset === modelData.name
-                            onClicked: root.applyPreset(modelData.name, modelData.values)
+                ComboBox {
+                    id: preset
+                    objectName: "eqPreset"
+                    anchors.left: presetTitle.right
+                    anchors.leftMargin: 8
+                    height: parent.height
+                    width: Math.min(204, Math.max(128, presetCaption.implicitWidth + 40))
+                    model: root.presets
+                    textRole: "label"
+                    valueRole: "key"
+                    currentIndex: root.presetIndex
+                    displayText: root.presetLabel
+                    Accessible.name: qsTr("Ajuste del ecualizador")
+                    wheelEnabled: false
+                    onActivated: index => root.applyPreset(index)
+                    Keys.onShortcutOverride: event => {
+                        if (event.key === Qt.Key_Escape && popup.visible) event.accepted = true;
+                    }
+                    Keys.onEscapePressed: {
+                        if (popup.visible) popup.close();
+                        else root.store.eqOpen = false;
+                    }
+                    leftPadding: 10; rightPadding: 30
+                    contentItem: Text {
+                        id: presetCaption
+                        text: preset.displayText
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                        font.family: Theme.font; font.pixelSize: 12
+                    }
+                    indicator: AppIcon {
+                        name: "chevron-down"
+                        anchors.right: parent.right; anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 13; height: 13; color: Theme.textSecondary
+                    }
+                    background: Rectangle {
+                        radius: 4
+                        color: preset.hovered ? Theme.active : Theme.hover
+                        border.color: preset.visualFocus ? Theme.focusRing : "transparent"
+                    }
+                    delegate: ItemDelegate {
+                        id: choice
+                        required property int index
+                        required property var model
+                        objectName: "eqPresetOption-" + index
+                        text: model.label
+                        width: ListView.view?.width || 0
+                        height: 30
+                        leftPadding: 10; rightPadding: 30
+                        highlighted: preset.highlightedIndex === index
+                        hoverEnabled: true
+                        Accessible.selected: root.presetIndex === index
+                        contentItem: Text {
+                            text: choice.text
+                            color: Theme.text
+                            font.family: Theme.font; font.pixelSize: 12
+                            font.weight: choice.Accessible.selected ? Font.DemiBold : Font.Normal
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        AppIcon {
+                            name: "check"
+                            anchors.right: parent.right; anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 13; height: 13; color: Theme.text
+                            visible: choice.Accessible.selected
+                        }
+                        background: Rectangle {
+                            radius: 4
+                            color: choice.highlighted || choice.hovered ? Theme.accentSoft : "transparent"
+                        }
+                    }
+                    popup: Popup {
+                        y: preset.height + 4
+                        width: Math.max(164, preset.width)
+                        margins: 8
+                        padding: 5
+                        contentItem: ListView {
+                            implicitHeight: contentHeight
+                            model: preset.delegateModel
+                            currentIndex: preset.highlightedIndex
+                            highlightMoveDuration: 0
+                            boundsBehavior: Flickable.StopAtBounds
+                            clip: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        }
+                        background: Rectangle {
+                            radius: 8
+                            color: Theme.elevated
+                            border.color: Theme.border
                         }
                     }
                 }
 
-                Text {
-                    text: qsTr("Perfil: ") + (root.currentEq.preset || "Flat")
-                    color: Theme.muted
-                    font.family: Theme.font
-                    font.pixelSize: 11
+                ActionButton {
+                    objectName: "eqResetBands"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Restablecer")
+                    Accessible.description: qsTr("Poner todas las bandas en 0 dB")
+                    icon: "refresh"
+                    small: true
+                    onClicked: root.resetBands()
                 }
             }
 
@@ -413,6 +533,7 @@ Item {
 
                             EqBandSlider {
                                 required property int index
+                                objectName: "eqBand-" + index
                                 gainDb: root.bands[index] !== undefined ? root.bands[index] : 0
                                 label: root.frequencies[index]
                                 onMoved: function (value) { root.setBand(index, value); }
@@ -443,9 +564,11 @@ Item {
                 SectionLabel { caption: qsTr("Tono") }
 
                 ValueSlider {
+                    objectName: "eqBassGain"
                     width: parent.width
                     minimum: -12
                     maximum: 12
+                    stepSize: 1
                     value: root.currentEq.bassGainDb || 0
                     label: qsTr("Graves")
                     valueText: (root.currentEq.bassGainDb > 0 ? "+" : "")
@@ -454,9 +577,23 @@ Item {
                 }
 
                 ValueSlider {
+                    objectName: "eqBassFrequency"
+                    width: parent.width
+                    minimum: 40
+                    maximum: 250
+                    stepSize: 5
+                    value: root.currentEq.bassFrequencyHz ?? 105
+                    label: qsTr("Frecuencia del Bass Tuner")
+                    valueText: Math.round(value) + " Hz"
+                    onMoved: value => root.editEq(next => next.bassFrequencyHz = value)
+                }
+
+                ValueSlider {
+                    objectName: "eqBalance"
                     width: parent.width
                     minimum: -1
                     maximum: 1
+                    stepSize: 0.05
                     value: root.currentEq.balance || 0
                     label: qsTr("Balance")
                     valueText: Math.abs(root.currentEq.balance || 0) < 0.02
