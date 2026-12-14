@@ -992,12 +992,10 @@ Item {
         if (!track) {
             return;
         }
-        const current = core.playlistEntries(playlistPath);
-        const ids = current.map(function (item) { return item.id; });
-        if (ids.indexOf(track.id) < 0) {
-            ids.push(track.id);
-        }
-        if (core.setPlaylistTracks(playlistPath, ids)) {
+        if (core.addPlaylistTrack(playlistPath, track.id)) {
+            if (selectedPlaylistPath === playlistPath) {
+                playlistTracks = core.playlistEntries(playlistPath);
+            }
             showToast("Añadida a la lista.");
         }
     }

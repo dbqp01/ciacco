@@ -416,6 +416,35 @@ fn custom_playlists_round_trip_through_m3u8_files() {
 }
 
 #[test]
+fn custom_playlist_appends_are_serialized_and_do_not_revive_deleted_lists() {
+    let tmp = unique_temp_dir("playlist-append");
+    let db = Database::open_in_memory(tmp.clone(), tmp.join("Playlists")).unwrap();
+    let playlist = db.create_custom_playlist("Mix", &[], None).unwrap();
+    let path = &playlist.path;
+    let initial =
+        "#EXTM3U\n#EXTINF:17,Original\n../missing.wav\n../missing.wav\nplugin://provider/track\n";
+    fs::write(path, initial).unwrap();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| db.add_custom_playlist_track(path, "first.wav"));
+        let second = scope.spawn(|| db.add_custom_playlist_track(path, "second.wav"));
+        assert!(first.join().unwrap().unwrap());
+        assert!(second.join().unwrap().unwrap());
+    });
+    let saved = fs::read_to_string(path).unwrap();
+    assert!(saved.starts_with(initial));
+    assert_eq!(saved.matches("first.wav").count(), 1);
+    assert_eq!(saved.matches("second.wav").count(), 1);
+    assert!(!db.add_custom_playlist_track(path, "./first.wav").unwrap());
+    assert!(db.add_custom_playlist_track(path, "a.wav\nb.wav").is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), saved);
+    db.delete_custom_playlist(path).unwrap();
+    assert!(db.add_custom_playlist_track(path, "third.wav").is_err());
+    assert!(!Path::new(path).exists());
+    drop(db);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn rewriting_a_custom_playlist_preserves_extinf_and_header_comments() {
     let tmp = unique_temp_dir("custom_playlist_rewrite");
     let playlists_dir = tmp.join("Playlists");

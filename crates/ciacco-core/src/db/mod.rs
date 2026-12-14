@@ -1772,6 +1772,13 @@ impl Database {
         playlists::create_custom_playlist(&self.paths.playlists, name, track_paths, created_at)
     }
 
+    /// Saves one new entry without rebuilding the playlist from indexed tracks.
+    /// Returns false if the track is already there.
+    pub fn add_custom_playlist_track(&self, path: &str, track: &str) -> DbResult<bool> {
+        let _guard = self.lock_playlist_writes()?;
+        playlists::add_custom_playlist_track(&self.paths.playlists, path, track)
+    }
+
     pub fn set_custom_playlist_tracks(&self, path: &str, track_paths: &[String]) -> DbResult<()> {
         let _guard = self.lock_playlist_writes()?;
         playlists::set_custom_playlist_tracks(&self.paths.playlists, path, track_paths)

@@ -807,6 +807,23 @@ bool CoreBridge::createPlaylist(const QString &name, const QVariantList &trackId
     return true;
 }
 
+bool CoreBridge::addPlaylistTrack(const QString &playlistPath, qint64 trackId)
+{
+    if (!m_ready) {
+        return false;
+    }
+    const QByteArray pathUtf8 = playlistPath.toUtf8();
+    const QString raw = rustString(
+        add_playlist_track_json(**m_core->core, rustStr(pathUtf8), trackId));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return false;
+    }
+    applyLibraryPayload(data);
+    return data.toObject().value(QStringLiteral("added")).toBool();
+}
+
 bool CoreBridge::setPlaylistTracks(const QString &playlistPath, const QVariantList &trackIds)
 {
     if (!m_ready) {

@@ -144,6 +144,11 @@ mod ffi {
         fn stop_sync_server_json(core: &DesktopCore) -> String;
         fn sync_status_json(core: &DesktopCore) -> String;
         fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> String;
+        fn add_playlist_track_json(
+            core: &DesktopCore,
+            playlist_path: &str,
+            track_id: i64,
+        ) -> String;
         fn set_playlist_tracks_json(
             core: &DesktopCore,
             playlist_path: &str,
@@ -1097,15 +1102,29 @@ pub fn sync_status_json(core: &DesktopCore) -> String {
     serde_json::to_string(&status).unwrap_or_else(|_| "{}".to_string())
 }
 
+// Playlist writes must be all-or-nothing. In particular, a stale ID is not
+// permission to replace a non-empty playlist with the surviving subset.
+fn playlist_track_path(core: &DesktopCore, id: i64) -> Result<String, String> {
+    core.inner
+        .db
+        .get_track_by_id(id)
+        .map_err(|err| err.to_string())?
+        .map(|track| track.path)
+        .ok_or_else(|| format!("La pista {id} ya no existe en la biblioteca"))
+}
+
+fn playlist_paths(core: &DesktopCore, ids_json: &str) -> Result<Vec<String>, String> {
+    ids_from_json(ids_json)?
+        .into_iter()
+        .map(|id| playlist_track_path(core, id))
+        .collect()
+}
+
 pub fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> String {
-    let ids = match ids_from_json(ids_json) {
-        Ok(ids) => ids,
+    let paths = match playlist_paths(core, ids_json) {
+        Ok(paths) => paths,
         Err(err) => return err_json(err),
     };
-    let paths: Vec<String> = tracks_for_ids(core, &ids)
-        .into_iter()
-        .map(|track| track.path)
-        .collect();
     match core.inner.db.create_custom_playlist(name, &paths, None) {
         Ok(playlist) => match core.inner.db.get_library_snapshot() {
             Ok(snapshot) => ok_json(serde_json::json!({
@@ -1118,15 +1137,32 @@ pub fn create_playlist_json(core: &DesktopCore, name: &str, ids_json: &str) -> S
     }
 }
 
-pub fn set_playlist_tracks_json(core: &DesktopCore, playlist_path: &str, ids_json: &str) -> String {
-    let ids = match ids_from_json(ids_json) {
-        Ok(ids) => ids,
+pub fn add_playlist_track_json(core: &DesktopCore, playlist_path: &str, track_id: i64) -> String {
+    let path = match playlist_track_path(core, track_id) {
+        Ok(path) => path,
         Err(err) => return err_json(err),
     };
-    let paths: Vec<String> = tracks_for_ids(core, &ids)
-        .into_iter()
-        .map(|track| track.path)
-        .collect();
+    match core
+        .inner
+        .db
+        .add_custom_playlist_track(playlist_path, &path)
+    {
+        Ok(added) => match core.inner.db.get_library_snapshot() {
+            Ok(snapshot) => ok_json(serde_json::json!({
+                "added": added,
+                "library": snapshot,
+            })),
+            Err(err) => err_json(err),
+        },
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn set_playlist_tracks_json(core: &DesktopCore, playlist_path: &str, ids_json: &str) -> String {
+    let paths = match playlist_paths(core, ids_json) {
+        Ok(paths) => paths,
+        Err(err) => return err_json(err),
+    };
     match core
         .inner
         .db
@@ -1166,10 +1202,14 @@ pub fn delete_playlist_json(core: &DesktopCore, playlist_path: &str) -> String {
 pub fn playlist_entries_json(core: &DesktopCore, playlist_path: &str) -> String {
     match core.inner.db.get_playlist_entries(playlist_path) {
         Ok(paths) => {
-            let tracks: Vec<Track> = paths
-                .iter()
-                .filter_map(|path| core.inner.db.get_track_by_path(path).ok().flatten())
-                .collect();
+            let mut tracks = Vec::with_capacity(paths.len());
+            for path in &paths {
+                match core.inner.db.get_track_by_path(path) {
+                    Ok(Some(track)) => tracks.push(track),
+                    Ok(None) => {}
+                    Err(err) => return err_json(err),
+                }
+            }
             ok_json(serde_json::json!({
                 "paths": paths,
                 "tracks": tracks,
@@ -1695,6 +1735,49 @@ mod tests {
         assert_eq!(poll_responses_json(&core), "[]");
 
         shutdown_core(&mut core);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn playlist_edits_keep_offline_entries_and_reject_stale_ids() {
+        let root = temp_root("playlist-edits");
+        let music = root.join("Música #50% con espacios");
+        fs::create_dir_all(&music).unwrap();
+        let wav = write_test_wav(&music, "Nueva.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        core.inner.indexer.index_all_sync(&core.inner.db).unwrap();
+        let track = core
+            .inner
+            .db
+            .get_track_by_path(wav.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let created = ok_envelope(&create_playlist_json(&core, "Mix", "[]"));
+        let path = created["playlist"]["id"].as_str().unwrap();
+        let original = "\u{feff}#EXTM3U\r\n#EXTINF:40,Fuera de línea\r\n../offline.wav\r\n#Comentario\r\nplugin://fixture/Song";
+        fs::write(path, original).unwrap();
+        let stale = format!("[{},{}]", track.id, i64::MAX);
+        assert!(set_playlist_tracks_json(&core, path, &stale).contains("\"ok\":false"));
+        assert!(create_playlist_json(&core, "No parcial", &stale).contains("\"ok\":false"));
+        assert!(add_playlist_track_json(&core, path, i64::MAX).contains("\"ok\":false"));
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        assert_eq!(core.inner.db.get_custom_playlists().unwrap().len(), 1);
+
+        let added = ok_envelope(&add_playlist_track_json(&core, path, track.id));
+        assert_eq!(added["added"], true);
+        assert!(added["library"].is_object());
+        let saved = fs::read_to_string(path).unwrap();
+        assert_eq!(saved, format!("{original}\r\n{}\r\n", track.path));
+        let again = ok_envelope(&add_playlist_track_json(&core, path, track.id));
+        assert_eq!(again["added"], false);
+        assert_eq!(fs::read_to_string(path).unwrap(), saved);
+        let entries = ok_envelope(&playlist_entries_json(&core, path));
+        assert_eq!(entries["paths"].as_array().unwrap().len(), 3);
+        assert_eq!(entries["tracks"].as_array().unwrap().len(), 1);
+        ok_envelope(&set_playlist_tracks_json(&core, path, "[]"));
+        assert!(core.inner.db.get_playlist_entries(path).unwrap().is_empty());
         drop(core);
         let _ = fs::remove_dir_all(root);
     }

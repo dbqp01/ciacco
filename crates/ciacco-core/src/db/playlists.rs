@@ -211,6 +211,51 @@ pub fn create_custom_playlist(
     Ok(custom_playlist_from_file(&path))
 }
 
+/// Append to the actual file, not the subset currently visible in the library.
+/// The caller holds the playlist write lock across this read and replacement.
+pub(crate) fn add_custom_playlist_track(
+    playlists_dir: &Path,
+    path: &str,
+    track: &str,
+) -> DbResult<bool> {
+    let file = validate_custom_playlist_path(playlists_dir, path)?;
+    let track = track.trim();
+    if track.is_empty() || track.starts_with('#') || track.contains(['\n', '\r', '\0']) {
+        return Err(DbError::Message("Invalid playlist track".into()));
+    }
+    // Do not recreate a deleted list, or overwrite a list we failed to read.
+    let bytes = fs::read(&file)?;
+    let content = decode_playlist_content(&bytes);
+    let parent = file.parent().unwrap_or_else(|| Path::new("."));
+    let key = track_key(parent, track);
+    if content
+        .lines()
+        .map(str::trim)
+        .any(|line| !line.is_empty() && !line.starts_with('#') && track_key(parent, line) == key)
+    {
+        return Ok(false);
+    }
+
+    // Keep comments, EXTINF blocks, relative paths, duplicates and line endings.
+    let newline = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut updated = String::with_capacity(content.len() + track.len() + 8);
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        updated.push('\u{feff}');
+    }
+    updated.push_str(&content);
+    if !content.is_empty() && !content.ends_with('\n') {
+        updated.push_str(newline);
+    }
+    updated.push_str(track);
+    updated.push_str(newline);
+    write_playlist_atomic(&file, &updated)?;
+    Ok(true)
+}
+
 pub fn set_custom_playlist_tracks(
     playlists_dir: &Path,
     path: &str,
@@ -381,18 +426,21 @@ fn write_playlist_file(
         content.push('\n');
     }
 
-    // Same-directory temp file, then rename: a crash never leaves a half-written playlist.
-    // A unique temp name keeps two queued writes from clobbering each other.
+    write_playlist_atomic(path, &content)
+}
+
+/// Same-directory replacement shared by full rewrites and single-row appends.
+fn write_playlist_atomic(path: &Path, content: &str) -> DbResult<()> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("playlist.m3u8");
     let tmp = path.with_file_name(format!(
-        "{file_name}.{}.tmp",
+        "{file_name}.{}.{}.tmp",
+        std::process::id(),
         TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::write(&tmp, content.as_bytes())?;
-    if let Err(err) = fs::rename(&tmp, path) {
+    if let Err(err) = fs::write(&tmp, content.as_bytes()).and_then(|()| fs::rename(&tmp, path)) {
         let _ = fs::remove_file(&tmp);
         return Err(err.into());
     }
