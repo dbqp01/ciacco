@@ -125,6 +125,21 @@ operaciones anteriores. El host rechaza operaciones que carecen de permiso antes
 de crear el runtime o iniciar la petición y el error indica qué permiso falta.
 Las copias locales ya indexadas siguen reproduciéndose sin conexión al proveedor.
 
+`sessionOnly: true` es opcional y el valor por defecto es falso. Una fuente de
+sesión puede buscar y reproducir si declara esos permisos, pero nunca descargar,
+importar ni guardar sus filas en sesión/M3U. Guardar una cola que mezcle pistas
+locales y de sesión se rechaza por completo: no produce una lista parcial ni
+edita la cola. El host conserva las filas duraderas al restaurar y retiene la
+última sesión duradera cuando se escucha temporalmente una fuente sin filas que
+guardar. Vaciar o retirar de forma explícita las últimas filas locales invalida
+ese respaldo; no reaparece en el próximo arranque.
+
+El runtime JS expone `ciacco.sessionOnly`. Los plugins que requieran esta
+política comprueban que sea `true` antes de llamar al proveedor, incluso en
+hosts que aún no la entiendan. Esas ejecuciones no tienen almacenamiento
+persistente `ciacco.storage` ni logs de payload; el búfer de audio vive en
+memoria. La política afecta lo que guarda Ciacco, no los sistemas externos.
+
 ---
 
 ## 5. Integración con `ciacco-core` (cambios mínimos)

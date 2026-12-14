@@ -7,12 +7,12 @@ pub mod registry;
 pub mod runtime_http;
 pub mod runtime_js;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -158,6 +158,10 @@ pub fn parse_plugin_uri(uri: &str) -> Option<(&str, &str)> {
     Some((plugin_id, remote_id))
 }
 
+pub fn is_session_only_uri(path: &str, sources: &HashSet<String>) -> bool {
+    parse_plugin_uri(path).is_some_and(|(provider, _)| sources.contains(provider))
+}
+
 pub trait PluginProvider: Send + Sync {
     fn manifest(&self) -> &PluginManifest;
     fn search(&self, query: &str, kind: &str, page: u32) -> CoreResult<PluginSearchResult>;
@@ -173,6 +177,9 @@ pub struct PluginManager {
     registry_cache_dir: PathBuf,
     db: Arc<Database>,
     settings: Arc<SettingsStore>,
+    // Sticky for this process. Uninstalling or replacing a provider does not
+    // turn already loaded session-only rows into persistable content.
+    session_only: Mutex<HashSet<String>>,
 }
 
 impl PluginManager {
@@ -182,12 +189,59 @@ impl PluginManager {
         db: Arc<Database>,
         settings: Arc<SettingsStore>,
     ) -> Self {
-        Self {
+        let manager = Self {
             plugins_dir,
             registry_cache_dir,
             db,
             settings,
+            session_only: Mutex::new(HashSet::new()),
+        };
+        manager.remember_installed_session_only();
+        manager
+    }
+
+    fn remember_installed_session_only(&self) {
+        let Ok(entries) = fs::read_dir(&self.plugins_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if validate_plugin_id(&id).is_ok() {
+                if let Ok(manifest) = load_manifest(&entry.path()) {
+                    if manifest.id == id {
+                        self.remember_session_only(&manifest);
+                    }
+                }
+            }
         }
+    }
+
+    fn remember_session_only(&self, manifest: &PluginManifest) {
+        if manifest.session_only {
+            self.session_only
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(manifest.id.clone());
+        }
+    }
+
+    pub fn session_only_sources(&self) -> HashSet<String> {
+        self.session_only
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn effective_session_only(&self, manifest: &PluginManifest) -> bool {
+        self.remember_session_only(manifest);
+        manifest.session_only
+            || self
+                .session_only
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(&manifest.id)
     }
 
     pub fn plugins_dir(&self) -> &Path {
@@ -216,9 +270,10 @@ impl PluginManager {
             if !manifest_path.is_file() {
                 continue;
             }
-            let Ok(manifest) = load_manifest(&path) else {
+            let Ok(mut manifest) = load_manifest(&path) else {
                 continue;
             };
+            manifest.session_only = self.effective_session_only(&manifest);
             let state = states.get(&manifest.id);
             let enabled = state.map(|s| s.enabled).unwrap_or(true);
             let config_raw = state.map(|s| s.config_json.as_str()).unwrap_or("{}");
@@ -242,7 +297,8 @@ impl PluginManager {
                 "Plugin '{plugin_id}' is not installed"
             )));
         }
-        let manifest = load_manifest(&dir)?;
+        let mut manifest = load_manifest(&dir)?;
+        manifest.session_only = self.effective_session_only(&manifest);
         let state = self
             .db
             .get_plugin_state(&manifest.id)
@@ -266,6 +322,7 @@ impl PluginManager {
         let manifest = load_manifest(source_dir)?;
         let dest = self.plugins_dir.join(&manifest.id);
         copy_dir_atomic(source_dir, &dest, &self.plugins_dir, &manifest.id)?;
+        self.remember_session_only(&manifest);
         let existing = self
             .db
             .get_plugin_state(&manifest.id)
@@ -287,6 +344,7 @@ impl PluginManager {
         expected_sha256: Option<&str>,
     ) -> CoreResult<PluginInfo> {
         let manifest = registry::install_from_url(url, expected_sha256, &self.plugins_dir)?;
+        self.remember_session_only(&manifest);
         let existing = self
             .db
             .get_plugin_state(&manifest.id)
@@ -425,11 +483,25 @@ impl PluginManager {
     ) -> CoreResult<AuthorizedPlugin> {
         validate_plugin_id(plugin_id)?;
         let dir = self.plugins_dir.join(plugin_id);
-        let manifest = load_manifest(&dir)?;
+        let mut manifest = load_manifest(&dir)?;
         if manifest.id != plugin_id {
             return Err(CoreError::Conflict(format!(
                 "Plugin '{plugin_id}' does not match its installed manifest"
             )));
+        }
+        manifest.session_only = self.effective_session_only(&manifest);
+        if manifest.session_only
+            && matches!(
+                capability,
+                PluginCapability::Download
+                    | PluginCapability::ImportPlaylists
+                    | PluginCapability::ImportLikes
+            )
+        {
+            return Err(CoreError::Conflict(
+                "Esta fuente solo funciona durante la sesión: no permite descargar ni importar."
+                    .into(),
+            ));
         }
         let state = self
             .db

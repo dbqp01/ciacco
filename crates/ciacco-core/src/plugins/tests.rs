@@ -97,6 +97,7 @@ fn sample_js_manifest(
         entry: "index.js".to_string(),
         endpoint: None,
         capabilities: Vec::new(),
+        session_only: false,
         allowed_domains,
         allow_localhost,
         config_schema: vec![
@@ -570,6 +571,7 @@ fn http_plugin_adapter_against_mock_json_server() {
         entry: String::new(),
         endpoint: None,
         capabilities: vec![PluginCapability::Search, PluginCapability::Stream],
+        session_only: false,
         allowed_domains: Vec::new(),
         allow_localhost: true,
         config_schema: vec![PluginConfigField {
@@ -1284,4 +1286,186 @@ fn transactional_plugin_play_prepares_media_once_and_preserves_the_local_session
     assert!(local.playing);
     assert_eq!(local.track_id, Some(tracks[1].id));
     assert_eq!(resolve_count.load(Ordering::Relaxed), 4);
+}
+
+#[test]
+fn session_only_provider_keeps_local_and_durable_rows_but_never_saves_remote_content() {
+    use crate::audio::AudioEngine;
+    use crate::contracts::{EventSink, PlayerCommand};
+    use crate::models::Track;
+    use crate::player::Player;
+
+    let env = TestEnv::new("session_only");
+    let src = env.root.join("volatile_provider");
+    let mut manifest = sample_js_manifest("temporary-fixture", vec![], true);
+    manifest.session_only = true;
+    manifest.capabilities = vec![
+        PluginCapability::Search,
+        PluginCapability::Stream,
+        PluginCapability::Download,
+        PluginCapability::ImportPlaylists,
+        PluginCapability::ImportLikes,
+    ];
+    write_test_plugin(
+        &src,
+        &manifest,
+        r#"
+        globalThis.plugin = {
+            search() {
+                if (ciacco.sessionOnly !== true || typeof ciacco.storage !== "undefined") {
+                    throw new Error("Unexpected fixture policy");
+                }
+                return { items: [] };
+            },
+            resolveStream() { return { url: "http://127.0.0.1:9/synthetic.wav" }; }
+        };
+    "#,
+    );
+    let plugins = Arc::new(PluginManager::new(
+        env.paths.plugins_dir(),
+        env.paths.plugin_registry_cache_dir(),
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+    ));
+    plugins.install_from_dir(&src).unwrap();
+    assert!(plugins
+        .search("temporary-fixture", "fixture", "track", 1)
+        .unwrap()
+        .items
+        .is_empty());
+    assert!(!env
+        .paths
+        .plugins_dir()
+        .join("temporary-fixture/.storage.json")
+        .exists());
+    for denied in [
+        PluginCapability::Download,
+        PluginCapability::ImportPlaylists,
+        PluginCapability::ImportLikes,
+    ] {
+        assert!(
+            matches!(plugins.check_capability("temporary-fixture", denied),
+            Err(CoreError::Conflict(message)) if message.contains("sesión"))
+        );
+    }
+    let local_path = env.root.join("fixture-local.wav");
+    fs::write(&local_path, build_wav_bytes(8_000, 1, 4.0)).unwrap();
+    let local = Track {
+        path: local_path.to_string_lossy().into_owned(),
+        title: "Local".into(),
+        duration_ms: 4_000,
+        ..Track::default()
+    };
+    let volatile = Track {
+        path: "plugin://temporary-fixture/transient-item".into(),
+        title: "Volatile fixture title".into(),
+        duration_ms: 4_000,
+        ..Track::default()
+    };
+    let radio = Track {
+        path: "plugin://internet-radio/fixture-station".into(),
+        title: "Durable radio".into(),
+        ..Track::default()
+    };
+    let sink: Arc<dyn EventSink> = Arc::new(NullEventSink);
+    let audio = Arc::new(AudioEngine::new_with_options(Arc::clone(&sink), false));
+    let player = Player::new(
+        audio,
+        Arc::clone(&env.db),
+        Arc::clone(&env.settings),
+        sink,
+        env.paths.clone(),
+    );
+    player.set_plugins(Arc::clone(&plugins));
+    player
+        .play_queue(
+            vec![
+                local.clone(),
+                volatile.clone(),
+                local.clone(),
+                radio.clone(),
+            ],
+            1,
+        )
+        .unwrap();
+    let active = player.queue();
+    player
+        .dispatch(PlayerCommand::Seek { position_ms: 888 })
+        .unwrap();
+    let saved = fs::read_to_string(env.paths.session_path()).unwrap();
+    assert!(!saved.contains("temporary-fixture"));
+    assert!(!saved.contains("Volatile fixture title"));
+    let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(json["queue"].as_array().unwrap().len(), 3);
+    assert_eq!(json["queue"][0]["entryId"], active[0].entry_id);
+    assert_eq!(json["queue"][1]["entryId"], active[2].entry_id);
+    assert_eq!(json["queue"][2]["path"], radio.path);
+    assert_eq!(json["queueIndex"], 1);
+    assert_eq!(json["positionMs"], 0);
+    assert!(env
+        .db
+        .get_plugin_track_map(&volatile.path)
+        .unwrap()
+        .is_none());
+
+    // Live-only playback must not overwrite the previous durable session.
+    player.play_queue(vec![volatile.clone()], 0).unwrap();
+    assert_eq!(fs::read_to_string(env.paths.session_path()).unwrap(), saved);
+    player.clear_queue_except_current().unwrap();
+    player.save_session();
+    assert_eq!(player.queue()[0].path, volatile.path);
+    assert!(!env.paths.session_path().exists());
+
+    // Restore an intentionally constructed old mixed session. Selection moves
+    // to the following local occurrence with a zero position, not a stale seek.
+    let legacy = json!({
+        "queue": active,
+        "originalQueue": active,
+        "queueIndex": 1,
+        "currentPath": volatile.path,
+        "shuffle": true,
+        "loopMode": "off",
+        "positionMs": 888,
+    });
+    fs::write(
+        env.paths.session_path(),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let restored = player.restore_session().unwrap();
+    assert!(restored.paused);
+    assert_eq!(restored.queue_len, 3);
+    assert_eq!(restored.queue_index, 1);
+    assert_eq!(restored.position_ms, 0);
+    let local_rows = player.queue();
+    assert!(local_rows
+        .iter()
+        .all(|row| !row.path.contains("temporary-fixture")));
+    assert_eq!(local_rows[1].entry_id, active[2].entry_id);
+    player.save_session();
+    assert!(!fs::read_to_string(env.paths.session_path())
+        .unwrap()
+        .contains("temporary-fixture"));
+
+    // The policy sticks while rows remain in memory, even if the provider
+    // itself has gone away. Explicit deletion of the final local row removes
+    // the previous durable session.
+    player.play_queue(vec![local, volatile.clone()], 1).unwrap();
+    plugins.uninstall("temporary-fixture").unwrap();
+    assert!(plugins.session_only_sources().contains("temporary-fixture"));
+    let selection = player.snapshot();
+    let rows = player.queue();
+    assert!(selection.shuffle);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[selection.queue_index].path, volatile.path);
+    let volatile_entry = rows[selection.queue_index].entry_id.clone();
+    let local_index = rows
+        .iter()
+        .position(|row| row.path == local_path.to_str().unwrap())
+        .expect("the local row survives shuffle");
+    player.remove_from_queue(local_index).unwrap();
+    player.save_session();
+    assert!(!env.paths.session_path().exists());
+    assert_eq!(player.queue()[0].path, volatile.path);
+    assert_eq!(player.queue()[0].entry_id, volatile_entry);
 }

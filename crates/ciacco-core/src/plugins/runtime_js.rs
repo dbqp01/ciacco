@@ -95,6 +95,26 @@ impl JsPluginProvider {
         method: &str,
         args: &[Value],
     ) -> CoreResult<T> {
+        let result = self.call_method_inner(method, args);
+        if self.manifest.session_only {
+            // Exception strings can contain response metadata. Do not expose
+            // or log them for a session-only provider.
+            result.map_err(|_| {
+                CoreError::Internal(format!(
+                    "No se pudo completar '{method}' en la fuente '{}'.",
+                    self.manifest.id
+                ))
+            })
+        } else {
+            result
+        }
+    }
+
+    fn call_method_inner<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        args: &[Value],
+    ) -> CoreResult<T> {
         let mut ctx = Context::default();
         ctx.runtime_limits_mut()
             .set_loop_iteration_limit(self.loop_iteration_limit);
@@ -312,7 +332,10 @@ fn register_ciacco_host(
         .build();
 
     let log_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, plugin_id, ctx| {
+        |_this, args, (plugin_id, session_only), ctx| {
+            if *session_only {
+                return Ok(JsValue::undefined());
+            }
             let level = js_arg_string(args.get_or_undefined(0), ctx)?;
             let msg = js_arg_string(args.get_or_undefined(1), ctx)?;
             match level.to_ascii_lowercase().as_str() {
@@ -323,15 +346,23 @@ fn register_ciacco_host(
             }
             Ok(JsValue::undefined())
         },
-        manifest.id.clone(),
+        (manifest.id.clone(), manifest.session_only),
     );
 
-    let ciacco_obj = ObjectInitializer::new(ctx)
+    let mut ciacco = ObjectInitializer::new(ctx);
+    ciacco
         .property(js_string!("http"), http_obj, Attribute::READONLY)
         .property(js_string!("config"), config_obj, Attribute::READONLY)
-        .property(js_string!("storage"), storage_obj, Attribute::READONLY)
-        .function(log_fn, js_string!("log"), 2)
-        .build();
+        .property(
+            js_string!("sessionOnly"),
+            manifest.session_only,
+            Attribute::READONLY,
+        )
+        .function(log_fn, js_string!("log"), 2);
+    if !manifest.session_only {
+        ciacco.property(js_string!("storage"), storage_obj, Attribute::READONLY);
+    }
+    let ciacco_obj = ciacco.build();
 
     ctx.register_global_property(js_string!("ciacco"), ciacco_obj, Attribute::READONLY)
         .map_err(|err| CoreError::Internal(format!("Failed registering JS host API: {err}")))?;

@@ -160,7 +160,6 @@ impl CiaccoCore {
             Arc::clone(&sink),
             paths.clone(),
         ));
-        let _ = player.restore_session();
 
         let indexer = Arc::new(Indexer::new());
         let jobs = Arc::new(JobManager::with_sink(Arc::clone(&sink)));
@@ -174,6 +173,8 @@ impl CiaccoCore {
             Arc::clone(&settings),
         ));
         player.set_plugins(Arc::clone(&plugins));
+        // The provider persistence policy must be loaded before restoration.
+        let _ = player.restore_session();
 
         let core = Arc::new(Self {
             paths,

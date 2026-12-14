@@ -335,22 +335,18 @@ fn validate_http_url(url: &str) -> AudioResult<()> {
     Ok(())
 }
 
-/// Strips query strings, fragments, and `user:pass@` authority from URLs before error logging.
+/// Uses only the origin in diagnostics. CDN signatures and track identifiers
+/// can be present in either the path or the query string.
 pub(crate) fn sanitize_url_for_error(url: &str) -> String {
-    let no_frag = url.split('#').next().unwrap_or(url);
-    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
-    let Some((scheme, rest)) = no_query.split_once("://") else {
-        return no_query.to_string();
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return "HTTP media".into();
     };
-    let (authority, tail) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
-    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority
         .rsplit_once('@')
         .map(|(_, h)| h)
         .unwrap_or(authority);
-    format!("{scheme}://{host}{tail}")
+    format!("{scheme}://{host}")
 }
 
 fn build_header_map(headers: &[(String, String)]) -> AudioResult<HeaderMap> {
@@ -423,9 +419,7 @@ async fn fetch_initial(
     )
     .await
     .map_err(|_| AudioError::Message(format!("HTTP request timed out for '{sanitized_url}'")))?
-    .map_err(|err| {
-        AudioError::Message(format!("HTTP request failed for '{sanitized_url}': {err}"))
-    })?;
+    .map_err(|_| AudioError::Message(format!("HTTP request failed for '{sanitized_url}'")))?;
 
     let status = resp.status();
     let content_type = resp
@@ -445,13 +439,11 @@ async fn fetch_initial(
                 ))
             })?;
         let (start, _end, total_len) = parse_content_range(range_val).ok_or_else(|| {
-            AudioError::Message(format!(
-                "Invalid Content-Range '{range_val}' for '{sanitized_url}'"
-            ))
+            AudioError::Message(format!("Invalid Content-Range for '{sanitized_url}'"))
         })?;
         if start != 0 || total_len == 0 {
             return Err(AudioError::Message(format!(
-                "Unexpected initial Content-Range '{range_val}' for '{sanitized_url}'"
+                "Unexpected initial Content-Range for '{sanitized_url}'"
             )));
         }
         let bytes = tokio::time::timeout(IO_TIMEOUT, resp.bytes())
@@ -459,8 +451,8 @@ async fn fetch_initial(
             .map_err(|_| {
                 AudioError::Message(format!("Timed out reading body for '{sanitized_url}'"))
             })?
-            .map_err(|err| {
-                AudioError::Message(format!("Failed reading HTTP body '{sanitized_url}': {err}"))
+            .map_err(|_| {
+                AudioError::Message(format!("Failed reading HTTP body '{sanitized_url}'"))
             })?;
         return Ok(InitialFetch::Range {
             content_type,
@@ -486,12 +478,10 @@ async fn fetch_initial(
                         }
                     }
                     Ok(Ok(None)) => break,
-                    Ok(Err(err)) => {
+                    Ok(Err(_)) => {
                         let _ = send_with_backpressure(
                             &tx,
-                            Err(format!(
-                                "HTTP stream read error for '{sanitized_url}': {err}"
-                            )),
+                            Err(format!("HTTP stream read error for '{sanitized_url}'")),
                         )
                         .await;
                         break;
@@ -563,11 +553,7 @@ async fn fetch_range_chunk(
             "HTTP Range request timed out for '{sanitized_url}'"
         ))
     })?
-    .map_err(|err| {
-        AudioError::Message(format!(
-            "HTTP Range request failed for '{sanitized_url}': {err}"
-        ))
-    })?;
+    .map_err(|_| AudioError::Message(format!("HTTP Range request failed for '{sanitized_url}'")))?;
 
     let status = resp.status();
     if status == StatusCode::PARTIAL_CONTENT {
@@ -583,9 +569,9 @@ async fn fetch_range_chunk(
             .map_err(|_| {
                 AudioError::Message(format!("HTTP Range body timed out for '{sanitized_url}'"))
             })?
-            .map_err(|err| {
+            .map_err(|_| {
                 AudioError::Message(format!(
-                    "Failed reading HTTP Range body for '{sanitized_url}': {err}"
+                    "Failed reading HTTP Range body for '{sanitized_url}'"
                 ))
             })?;
         return Ok((parsed_start, bytes.to_vec()));
@@ -595,10 +581,8 @@ async fn fetch_range_chunk(
         let bytes = tokio::time::timeout(IO_TIMEOUT, resp.bytes())
             .await
             .map_err(|_| AudioError::Message(format!("HTTP body timed out for '{sanitized_url}'")))?
-            .map_err(|err| {
-                AudioError::Message(format!(
-                    "Failed reading HTTP body for '{sanitized_url}': {err}"
-                ))
+            .map_err(|_| {
+                AudioError::Message(format!("Failed reading HTTP body for '{sanitized_url}'"))
             })?;
         return Ok((0, bytes.to_vec()));
     }
@@ -956,7 +940,10 @@ mod tests {
         assert!(file_scheme.is_err());
 
         let server = spawn_mock_http_server(Vec::new(), MockBehavior::Always404);
-        let url = format!("{}/missing.mp3?secret_token=dontleakme", server.addr);
+        let url = format!(
+            "{}/fixture-private/media.mp3?secret_token=dontleakme",
+            server.addr
+        );
         let opts = HttpStreamOptions {
             headers: vec![("Authorization".into(), "Bearer super-secret-header".into())],
             ..Default::default()
@@ -966,6 +953,7 @@ mod tests {
             Err(err) => err.to_string(),
         };
         assert!(err.contains("404"), "unexpected 404 error message: {err}");
+        assert!(!err.contains("fixture-private"));
         assert!(
             !err.contains("dontleakme"),
             "query string secret leaked into error: {err}"

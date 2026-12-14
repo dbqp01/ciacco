@@ -24,7 +24,7 @@ use crate::player::queue::{
     queue_window, remove_queue_index, resolve_queue_advance, same_queue_item,
     shuffle_preserving_current, NextPlan, PrevPlan, MAX_STORED_QUEUE,
 };
-use crate::plugins::PluginManager;
+use crate::plugins::{is_session_only_uri, PluginManager};
 use crate::settings::SettingsStore;
 use crate::sync::server::SyncControlCommand;
 
@@ -733,6 +733,9 @@ impl Player {
             }
         };
 
+        if !matches!(&action, Action::Unchanged | Action::Clear) {
+            self.clear_saved_session_if_only_live()?;
+        }
         match action {
             Action::Unchanged => Ok(self.snapshot()),
             Action::Clear => self.clear_queue_locked(),
@@ -822,6 +825,14 @@ impl Player {
             (current, unchanged)
         };
         if unchanged {
+            if current
+                .as_ref()
+                .is_some_and(|row| is_session_only_uri(&row.path, &self.session_only_sources()))
+            {
+                // The user explicitly cleared the queue. Do not resurrect a
+                // former durable selection when only a live stream remains.
+                self.remove_saved_session()?;
+            }
             return Ok((self.snapshot(), current.into_iter().collect()));
         }
 
@@ -857,7 +868,7 @@ impl Player {
         }
         // Repeat modes may now preload the retained song, never a removed row.
         self.refresh_preload();
-        self.persist_session();
+        self.persist_session_after_prune()?;
         Ok((self.emit_snapshot(), vec![current]))
     }
 
@@ -870,16 +881,37 @@ impl Player {
             guard.reset_selection(false);
         }
         let snapshot = self.finish_stop()?;
-        match fs::remove_file(self.inner.paths.session_path()) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                return Err(CoreError::Internal(format!(
-                    "Could not clear session: {err}"
-                )))
-            }
-        }
+        self.remove_saved_session()?;
         Ok(snapshot)
+    }
+
+    fn remove_saved_session(&self) -> CoreResult<()> {
+        match fs::remove_file(self.inner.paths.session_path()) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(CoreError::Internal(format!(
+                "Could not clear session: {err}"
+            ))),
+        }
+    }
+
+    fn clear_saved_session_if_only_live(&self) -> CoreResult<()> {
+        let sources = self.session_only_sources();
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let only_live = {
+            let state = self.lock_state();
+            !state.queue.is_empty()
+                && state
+                    .queue
+                    .iter()
+                    .all(|row| is_session_only_uri(&row.path, &sources))
+        };
+        if only_live {
+            self.remove_saved_session()?;
+        }
+        Ok(())
     }
 
     pub fn restore_session(&self) -> CoreResult<PlayerSnapshot> {
@@ -904,12 +936,21 @@ impl Player {
         }
 
         let current_key = queue_path_key(&stored.current_path);
+        let session_only = self.session_only_sources();
+        let dropped_current = is_session_only_uri(&stored.current_path, &session_only);
         let mut queue = Vec::new();
         let mut restored_idx = None;
         let mut first_match = None;
+        let mut fallback = None;
         for (raw_idx, item) in stored.queue.into_iter().enumerate() {
-            if item.path.trim().is_empty() || !session_item_restorable(&item.path) {
+            if item.path.trim().is_empty()
+                || !session_item_restorable(&item.path)
+                || is_session_only_uri(&item.path, &session_only)
+            {
                 continue;
+            }
+            if raw_idx >= stored.queue_index {
+                fallback.get_or_insert(queue.len());
             }
             if queue_path_key(&item.path) == current_key {
                 first_match.get_or_insert(queue.len());
@@ -921,11 +962,20 @@ impl Player {
             }
             queue.push(item);
         }
-        let Some(restored_idx) = restored_idx.or(first_match) else {
+        let restored_idx = if dropped_current {
+            fallback.or_else(|| queue.len().checked_sub(1))
+        } else {
+            restored_idx.or(first_match)
+        };
+        let Some(restored_idx) = restored_idx else {
             return Ok(self.snapshot());
         };
         let mut original_queue = if stored.shuffle {
-            stored.original_queue
+            stored
+                .original_queue
+                .into_iter()
+                .filter(|item| !is_session_only_uri(&item.path, &session_only))
+                .collect()
         } else {
             Vec::new()
         };
@@ -936,7 +986,11 @@ impl Player {
             Vec::new()
         };
         let current_item = queue[restored_idx].clone();
-        let clamped_pos = clamp_restored_position(stored.position_ms, current_item.duration_ms);
+        let clamped_pos = if dropped_current {
+            0
+        } else {
+            clamp_restored_position(stored.position_ms, current_item.duration_ms)
+        };
 
         {
             let mut guard = self.lock_state();
@@ -1660,33 +1714,87 @@ impl Player {
     }
 
     fn persist_session(&self) {
+        let _ = self.persist_session_with_prune(false);
+    }
+
+    fn persist_session_after_prune(&self) -> CoreResult<()> {
+        self.persist_session_with_prune(true)
+    }
+
+    fn session_only_sources(&self) -> HashSet<String> {
+        self.inner
+            .plugins
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map_or_else(HashSet::new, |manager| manager.session_only_sources())
+    }
+
+    fn persist_session_with_prune(&self, remove_if_only_live: bool) -> CoreResult<()> {
         // While playing, the engine owns the position; the cached one is only
         // updated on transport commands and would resume a long track at 0:00.
         let live_pos = self.live_audio_position();
+        let session_only = self.session_only_sources();
         let payload = {
             let guard = self.lock_state();
             let Some(idx) = guard.queue_index else {
-                return;
+                return Ok(());
             };
             let Some(current) = guard.queue.get(idx) else {
-                return;
+                return Ok(());
             };
-            let win = queue_window(&guard.queue, idx, MAX_STORED_QUEUE);
+            let (rows, selected, same_selection) = if session_only.is_empty() {
+                let win = queue_window(&guard.queue, idx, MAX_STORED_QUEUE);
+                (win.items, win.index, true)
+            } else {
+                // First project away ephemeral rows; cloning remains bounded
+                // to the persisted window, even for large queues.
+                let durable: Vec<_> = guard
+                    .queue
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| !is_session_only_uri(&row.path, &session_only))
+                    .collect();
+                if durable.is_empty() {
+                    drop(guard);
+                    if remove_if_only_live {
+                        self.remove_saved_session()?;
+                    }
+                    return Ok(());
+                }
+                let chosen = durable
+                    .partition_point(|(raw, _)| *raw < idx)
+                    .min(durable.len() - 1);
+                let win = queue_window(&durable, chosen, MAX_STORED_QUEUE);
+                let same = win.items[win.index].0 == idx;
+                (
+                    win.items.into_iter().map(|(_, row)| row.clone()).collect(),
+                    win.index,
+                    same,
+                )
+            };
             let original_queue = if guard.shuffle {
-                original_order_for(&win.items, &guard.original_queue)
+                original_order_for(&rows, &guard.original_queue)
             } else {
                 Vec::new()
             };
-            let position_ms = if guard.playing && !guard.paused {
+            let position_ms = if !same_selection {
+                0
+            } else if guard.playing && !guard.paused {
                 live_pos.unwrap_or(guard.position_ms)
             } else {
                 guard.position_ms
             };
+            let current_path = if same_selection {
+                current.path.clone()
+            } else {
+                rows[selected].path.clone()
+            };
             PersistedSession {
-                queue: win.items,
+                queue: rows,
                 original_queue,
-                queue_index: win.index,
-                current_path: current.path.clone(),
+                queue_index: selected,
+                current_path,
                 shuffle: guard.shuffle,
                 loop_mode: guard.loop_mode,
                 position_ms,
@@ -1708,6 +1816,7 @@ impl Player {
                 let _ = fs::remove_file(&tmp);
             }
         }
+        Ok(())
     }
 
     fn lock_transport(&self) -> MutexGuard<'_, u64> {

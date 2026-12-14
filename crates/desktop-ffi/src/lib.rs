@@ -1326,13 +1326,20 @@ pub fn save_queue_playlist_json(core: &DesktopCore, name: &str) -> String {
     if paths.is_empty() {
         return err_json("No hay canciones en la cola para guardar.");
     }
+    let session_only = core.inner.plugins.session_only_sources();
+    if paths
+        .iter()
+        .any(|path| ciacco_core::plugins::is_session_only_uri(path, &session_only))
+    {
+        return err_json("La cola incluye pistas de una fuente que solo funciona durante la sesión. No se guardó ninguna pista.");
+    }
     if paths.iter().any(|path| {
         path.as_str() != path.trim() || path.starts_with('#') || path.contains(['\n', '\r', '\0'])
     }) {
         return err_json("La cola contiene una ruta que no se puede guardar en una lista M3U.");
     }
     // The managed writer deduplicates exact paths in first-occurrence order.
-    // No TrackID lookup: local unindexed tracks and plugin URIs stay in the list.
+    // No TrackID lookup: local unindexed tracks and durable plugin URIs stay in the list.
     create_playlist_from_paths(core, name, &paths)
 }
 
@@ -2620,6 +2627,51 @@ mod tests {
             before_session
         );
         assert!(core.inner.snapshot().shuffle);
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_queue_playlist_rejects_session_only_sources_without_partial_output() {
+        let root = temp_root("volatile_playlist");
+        let mut core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        let source = root.join("fixture_source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("manifest.json"),
+            r#"{"id":"temporary-fixture","name":"Temporary","apiVersion":1,
+                "version":"1","entry":"index.js","capabilities":["stream"],"sessionOnly":true}"#,
+        )
+        .unwrap();
+        fs::write(source.join("index.js"), "globalThis.plugin = {};").unwrap();
+        core.inner.plugins.install_from_dir(&source).unwrap();
+        let local = Track {
+            path: root.join("unindexed.wav").to_string_lossy().into_owned(),
+            title: "Local fixture".into(),
+            ..Track::default()
+        };
+        let transient = Track {
+            path: "plugin://temporary-fixture/live".into(),
+            title: "Session fixture".into(),
+            ..Track::default()
+        };
+        core.inner
+            .player
+            .play_queue(vec![local, transient], 0)
+            .unwrap();
+        let expected_queue = core.inner.player.queue();
+        for uninstall in [false, true] {
+            if uninstall {
+                core.inner.plugins.uninstall("temporary-fixture").unwrap();
+            }
+            let refused: serde_json::Value =
+                serde_json::from_str(&save_queue_playlist_json(&core, "Mixed fixture")).unwrap();
+            assert_eq!(refused["ok"], false);
+            assert!(refused["error"].as_str().unwrap().contains("sesión"));
+            assert!(core.inner.db.get_custom_playlists().unwrap().is_empty());
+            assert_eq!(core.inner.player.queue(), expected_queue);
+        }
+        shutdown_core(&mut core);
         drop(core);
         let _ = fs::remove_dir_all(root);
     }

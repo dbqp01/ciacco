@@ -72,6 +72,9 @@ pub struct PluginManifest {
     pub endpoint: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<PluginCapability>,
+    /// Provider content can be used only in the current app session.
+    #[serde(default)]
+    pub session_only: bool,
     #[serde(default)]
     pub allowed_domains: Vec<String>,
     #[serde(default)]

@@ -106,6 +106,25 @@ impl HttpPluginAdapter {
         url: String,
         body: Option<Value>,
     ) -> CoreResult<T> {
+        let result = self.send_json_inner(method, url, body);
+        if self.manifest.session_only {
+            result.map_err(|_| {
+                CoreError::Internal(format!(
+                    "No se pudo consultar la fuente '{}'.",
+                    self.manifest.id
+                ))
+            })
+        } else {
+            result
+        }
+    }
+
+    fn send_json_inner<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        url: String,
+        body: Option<Value>,
+    ) -> CoreResult<T> {
         let token = self.bearer_token.clone();
         let plugin_id = self.manifest.id.clone();
         let payload = body
