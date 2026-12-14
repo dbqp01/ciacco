@@ -138,6 +138,43 @@ Item {
                     }
                 }
 
+                // Only show notices for the enabled Audius source. External links
+                // are fixed here, never taken from plugin or track input.
+                Flow {
+                    objectName: "audius-notices"
+                    width: parent.width
+                    spacing: 6
+                    visible: (sources.source ? [sources.source] : root.store.searchSources)
+                        .some(p => p.id === "audius" && (p.allowedDomains || []).includes("api.audius.co"))
+
+                    Text {
+                        width: Math.min(implicitWidth, parent.width)
+                        height: Math.max(28, implicitHeight)
+                        verticalAlignment: Text.AlignVCenter
+                        text: qsTr("Audius recibe tu consulta al buscar en su catálogo.")
+                        textFormat: Text.PlainText
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+                    ActionButton {
+                        small: true
+                        text: qsTr("Términos de la API")
+                        onClicked: shell.openExternal("https://audius.co/documents/ApiTerms.pdf")
+                    }
+                    ActionButton {
+                        small: true
+                        text: qsTr("Privacidad")
+                        onClicked: shell.openExternal("https://audius.co/documents/PrivacyPolicy.pdf")
+                    }
+                    ActionButton {
+                        small: true
+                        text: qsTr("Licencia OML")
+                        onClicked: shell.openExternal("https://openaudiofoundation.org/open-music-license.pdf")
+                    }
+                }
+
                 Text {
                     width: parent.width
                     visible: !!sources.source && root.store.pluginSearchResults.length === 0
