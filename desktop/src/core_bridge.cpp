@@ -1184,7 +1184,7 @@ void CoreBridge::checkForUpdates()
 
 void CoreBridge::updateDiscord(bool playing, qint64 positionMs)
 {
-    if (!m_ready) {
+    if (!m_ready || m_smokeMode) {
         return;
     }
     update_discord_presence(**m_core->core, playing, quint64(positionMs < 0 ? 0 : positionMs));
@@ -1192,7 +1192,7 @@ void CoreBridge::updateDiscord(bool playing, qint64 positionMs)
 
 void CoreBridge::initMediaControls(quint64 hwnd)
 {
-    if (!m_ready) {
+    if (!m_ready || m_smokeMode) {
         return;
     }
     const QString raw = rustString(init_media_controls_json(**m_core->core, size_t(hwnd)));
