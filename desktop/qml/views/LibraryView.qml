@@ -414,6 +414,7 @@ Item {
 
                     TrackRow {
                         objectName: "libraryTrack-" + trackDelegate.index
+                        songList: root.store.libraryTab === "songs"
                         width: parent.width
                         store: root.store
                         track: trackDelegate.modelData

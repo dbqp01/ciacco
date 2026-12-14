@@ -14,6 +14,7 @@ Item {
     property bool albumDetail: false
     property string albumCredit: ""
     property bool artistDetail: false
+    property bool songList: false
     readonly property bool detailRow: albumDetail || artistDetail
     property color currentBackground: Theme.accentSoft
     readonly property bool revealActions: rowPointer.containsMouse || activeFocus
@@ -316,7 +317,8 @@ Item {
     }
 
     Keys.onShortcutOverride: function (event) {
-        if (root.detailRow && event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier)
+        if ((root.detailRow || (root.songList && root.activeFocus))
+                && event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier)
             event.accepted = true;
     }
     Keys.onPressed: function (event) {
