@@ -25,6 +25,7 @@ class ShellController final : public QObject
     Q_PROPERTY(bool quitting READ quitting NOTIFY quittingChanged)
     Q_PROPERTY(bool startInTray READ startInTray CONSTANT)
     Q_PROPERTY(QString appDataDir READ appDataDir CONSTANT)
+    Q_PROPERTY(QString iconFamily READ iconFamily NOTIFY iconFamilyChanged)
 
 public:
     ShellController(const QString &appDataDir, bool startInTray, QObject *parent = nullptr);
@@ -34,11 +35,13 @@ public:
     bool quitting() const { return m_quitting; }
     bool startInTray() const { return m_startInTray; }
     QString appDataDir() const { return m_appDataDir; }
+    QString iconFamily() const { return m_iconFamily; }
 
     enum class InstanceResult { Primary, Forwarded, Busy, Unavailable };
     InstanceResult claimSingleInstance(const QStringList &forwardArguments);
     void setCoreBridge(CoreBridge *bridge);
 
+    Q_INVOKABLE bool saveIconFamily(const QString &family);
     Q_INVOKABLE void attachWindow(QObject *window);
     Q_INVOKABLE void showWindow();
     Q_INVOKABLE void hideToTray();
@@ -55,6 +58,7 @@ public:
     Q_INVOKABLE void saveBounds(const QString &key, int x, int y, int width, int height);
 
 signals:
+    void iconFamilyChanged();
     void windowVisibleChanged();
     void quittingChanged();
     void openPathsRequested(const QStringList &paths);
@@ -68,6 +72,7 @@ private:
     void updateVisibleState(bool visible);
 
     QString m_appDataDir;
+    QString m_iconFamily = QStringLiteral("line");
     bool m_startInTray = false;
     bool m_windowVisible = true;
     bool m_quitting = false;

@@ -46,6 +46,15 @@
 namespace {
 constexpr const char *kTrayIcon = ":/assets/ciacco-mark.png";
 
+// Desktop chrome is local to the selected --app-data profile, like window bounds.
+const QString kIconFamily = QStringLiteral("appearance/iconFamily");
+
+bool isIconFamily(const QString &value)
+{
+    return value == QStringLiteral("line") || value == QStringLiteral("solid")
+        || value == QStringLiteral("duo");
+}
+
 QRect primaryWorkArea()
 {
     if (const auto *screen = QGuiApplication::primaryScreen()) {
@@ -101,6 +110,34 @@ ShellController::ShellController(const QString &appDataDir, bool startInTray, QO
                                QSettings::IniFormat,
                                this))
 {
+    const QString saved = m_settings->value(kIconFamily).toString();
+    if (isIconFamily(saved))
+        m_iconFamily = saved;
+}
+
+bool ShellController::saveIconFamily(const QString &family)
+{
+    if (!isIconFamily(family))
+        return false;
+    if (family == m_iconFamily)
+        return true;
+
+    // A previous QSettings error is sticky. Check this write independently
+    // and never publish an uncommitted selection to the live icon bindings.
+    QSettings settings(m_settings->fileName(), QSettings::IniFormat);
+    const QVariant previous = settings.value(kIconFamily);
+    settings.setValue(kIconFamily, family);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        if (previous.isValid())
+            settings.setValue(kIconFamily, previous);
+        else
+            settings.remove(kIconFamily);
+        return false;
+    }
+    m_iconFamily = family;
+    emit iconFamilyChanged();
+    return true;
 }
 
 ShellController::~ShellController()
