@@ -60,6 +60,8 @@ set(CIACCO_QML_FILES
         qml/components/ValueSlider.qml
         qml/components/JobProgress.qml
         qml/effects/EffectCanvas.qml
+        qml/effects/SynesthesiaField.qml
+        qml/effects/Synesthesia.js
         qml/views/HomeView.qml
         qml/views/HighlightsView.qml
         qml/views/LibraryView.qml

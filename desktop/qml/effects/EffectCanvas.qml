@@ -3,8 +3,8 @@ import QtQuick
 import QtQuick.Shapes
 import Ciacco.Desktop
 
-// Audio-reactive light: static gradient meshes, transformed by a single envelope.
-// The foreground never needs a layer or a blur pass for each illuminated shape.
+// The WebView's light field is native. Keep the v5-only mirror mode on
+// its original mesh and envelope; it does not need a second audio sampler.
 Item {
     id: root
 
@@ -18,10 +18,10 @@ Item {
     readonly property bool fullSurface: intensity >= 0.5
     readonly property bool foreground: !!store && !store.studioOpen && !store.onboardingOpen
                                        && fullSurface === store.nowPlayingOpen
-    readonly property bool canRun: synOn && Theme.motion && store !== null
-                                  && store.effectsVisible && parent !== null && parent.visible
-                                  && Window.window !== null && Window.window.visible
-                                  && Window.window.visibility !== Window.Minimized
+    readonly property bool surfaceAvailable: synOn && !!store && !!parent && parent.visible
+                                             && !!Window.window && Window.window.visible
+                                             && Window.window.visibility !== Window.Minimized
+    readonly property bool canRun: surfaceAvailable && Theme.motion && store.effectsVisible
                                   && (isRorschach || (foreground && Window.window.active))
 
     // Both surfaces stay instantiated during the player transition. Only the
@@ -48,7 +48,7 @@ Item {
         }
     }
 
-    readonly property bool audible: canRun && store.playing
+    readonly property bool audible: isRorschach && canRun && store.playing
                                     && Math.max(rawLow, rawMid, rawHigh, rawKick) > 0.012
     readonly property bool settling: Math.max(low, mid, high, kick) > 0.008
 
@@ -56,11 +56,10 @@ Item {
         return Math.sqrt(Math.max(0, Math.min(1, (Number(value) || 0) * gain)));
     }
 
-    readonly property real rawLow: canRun ? meter(visualMeters.low, 2.8) : 0
-    readonly property real rawMid: canRun ? meter(visualMeters.mid, 3.4) : 0
-    readonly property real rawHigh: canRun ? meter(visualMeters.high, 4.6) : 0
-    readonly property real rawKick: canRun ? Math.max(0, Math.min(1, (visualMeters.kick || 0) * 2.4)) : 0
-    readonly property real pan: canRun ? Math.max(-1, Math.min(1, visualMeters.pan || 0)) : 0
+    readonly property real rawLow: isRorschach && canRun ? meter(visualMeters.low, 2.8) : 0
+    readonly property real rawMid: isRorschach && canRun ? meter(visualMeters.mid, 3.4) : 0
+    readonly property real rawHigh: isRorschach && canRun ? meter(visualMeters.high, 4.6) : 0
+    readonly property real rawKick: isRorschach && canRun ? Math.max(0, Math.min(1, (visualMeters.kick || 0) * 2.4)) : 0
     readonly property real energy: low * 0.50 + mid * 0.32 + high * 0.18
     readonly property real levelScale: intensity * (store && store.settings.bloomIntensity === "subtle" ? 0.43 : 0.86)
 
@@ -70,9 +69,30 @@ Item {
     property real kick: 0
     property real phase: 0
 
-    visible: canRun && (audible || settling)
-    opacity: canRun ? Math.min(1, Math.max(0, energy - 0.008) * 1.65 + kick * 0.2) * levelScale : 0
+    visible: isRorschach ? canRun && (audible || settling)
+                         : surfaceAvailable && store.settings.bloomIntensity !== "off"
+    opacity: !isRorschach ? 1 : Math.min(1, Math.max(0, energy - 0.008) * 1.65 + kick * 0.2) * levelScale
     clip: true
+
+    SynesthesiaField {
+        objectName: root.fullSurface ? "synesthesiaFull" : "synesthesiaShell"
+        anchors.fill: parent
+        visible: !root.isRorschach
+        presenting: root.foreground && root.visible && !root.isRorschach
+        focused: !!root.Window.window && root.Window.window.active
+        levels: root.visualMeters
+        immersive: root.fullSurface
+        playing: !!root.store && root.store.playing
+        lava: root.isLava
+        lite: !!root.store && root.store.settings.liteMode === true
+        reduced: !Theme.motion || (!!root.store && root.store.settings.reducedMotion === true)
+        subtle: !!root.store && root.store.settings.bloomIntensity === "subtle"
+        entryKey: root.entryKey
+        coverPath: root.store && root.store.settings.followAlbumCoverColor
+                   ? root.store.currentTrack?.artworkId || "" : ""
+    }
+
+    // Rorschach
 
     function clearEnvelope() {
         low = 0;
@@ -88,7 +108,7 @@ Item {
     Timer {
         interval: 32
         repeat: true
-        running: root.canRun && (root.audible || root.settling)
+        running: root.isRorschach && root.canRun && (root.audible || root.settling)
         onTriggered: {
             const l = root.audible ? root.rawLow : 0;
             const m = root.audible ? root.rawMid : 0;
@@ -123,36 +143,27 @@ Item {
 
     Loader {
         anchors.fill: parent
-        active: root.visible
+        active: root.isRorschach && root.visible
         sourceComponent: Item {
             Repeater {
-                model: root.isLava ? 5 : 8
+                model: 8
 
                 Item {
                     id: glow
                     required property int index
                     readonly property int pair: Math.floor(index / 2)
                     readonly property real side: index % 2 === 0 ? -1 : 1
-                    readonly property int band: (root.isRorschach ? pair : index) % 3
+                    readonly property int band: pair % 3
                     readonly property real bandLevel: band === 0 ? root.low : (band === 1 ? root.mid : root.high)
                     readonly property color tint: band === 0 ? root.colorLow : (band === 1 ? root.colorMid : root.colorHigh)
-                    readonly property real drift: Math.sin(root.phase * (0.19 + (root.isRorschach ? pair : index) * 0.04)
-                                                         + (root.isRorschach ? pair : index) * 1.73)
+                    readonly property real drift: Math.sin(root.phase * (0.19 + pair * 0.04)
+                                                         + pair * 1.73)
 
-                    width: root.isLava
-                           ? root.height * (0.95 + bandLevel * 0.65)
-                           : Math.min(root.width, root.height) * ((root.isRorschach ? 0.34 : 0.32)
-                                                                + (2 - band) * 0.105 + bandLevel * 0.32)
-                    height: width * (root.isLava ? 0.38 : (root.isRorschach ? 0.62 : 1))
-                    x: root.isRorschach
-                       ? root.width * 0.5 + side * (root.width * (0.045 + pair * 0.021) + drift * root.width * 0.018) - width / 2
-                       : root.width * ([0.16, 0.62, 0.82, 0.33, 0.73, 0.52, 0.13, 0.91][index]
-                                     + drift * (root.isLava ? 0.12 : 0.048) + root.pan * 0.045) - width / 2
-                    y: root.isRorschach
-                       ? root.height * (0.23 + pair * 0.16 + drift * 0.02) - height / 2
-                       : root.height * ([0.76, 0.56, 0.23, 0.32, 0.82, 0.13, 0.42, 0.57][index]
-                                      + Math.cos(root.phase * 0.19 + index) * 0.045) - height / 2
-                    rotation: root.isRorschach ? side * (12 + drift * 20) : (root.isLava ? -18 + drift * 22 : 0)
+                    width: Math.min(root.width, root.height) * (0.34 + (2 - band) * 0.105 + bandLevel * 0.32)
+                    height: width * 0.62
+                    x: root.width * 0.5 + side * (root.width * (0.045 + pair * 0.021) + drift * root.width * 0.018) - width / 2
+                    y: root.height * (0.23 + pair * 0.16 + drift * 0.02) - height / 2
+                    rotation: side * (12 + drift * 20)
                     opacity: Math.min(0.81, bandLevel * 0.73 + (band === 0 ? root.kick * 0.18 : 0))
 
                     // Leave path and gradient coordinates fixed so a frame transforms
