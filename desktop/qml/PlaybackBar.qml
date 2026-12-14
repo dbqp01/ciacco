@@ -95,6 +95,38 @@ Item {
         }
     }
 
+    // Metadata links are keyboard targets; Space must not also toggle transport.
+    component DockLink: MouseArea {
+        required property string label
+        signal follow()
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Accessible.onPressAction: follow()
+        onClicked: follow()
+        Keys.onShortcutOverride: function(event) {
+            if (event.key === Qt.Key_Space) event.accepted = true;
+        }
+        Keys.onPressed: function(event) {
+            if (event.key !== Qt.Key_Space && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return;
+            event.accepted = true;
+            if (!event.isAutoRepeat) follow();
+        }
+
+        Rectangle {
+            visible: parent.activeFocus
+            anchors.fill: parent
+            anchors.margins: -1
+            color: "transparent"
+            border.color: Theme.focusRing
+            border.width: 1
+            radius: 3
+        }
+    }
+
     // ----- Left zone: Cover + Track meta + Heart -----
     Item {
         id: left
@@ -164,7 +196,7 @@ Item {
             radius: Theme.radiusSm
             masked: true
             anchors.verticalCenter: parent.verticalCenter
-            title: root.store.currentTrack ? root.store.currentTrack.albumTitle : ""
+            title: root.store.currentTrack ? (root.store.currentTrack.albumTitle || root.store.currentTrack.title || "") : ""
             source: (root.store.currentTrack && root.store.currentTrack.artworkId)
                     ? root.store.fileUrl(root.store.currentTrack.artworkId) : ""
             scale: !Theme.motion ? 1 : (coverPointer.pressed ? 0.95 : (coverPointer.containsMouse ? 1.045 : 1))
@@ -173,16 +205,15 @@ Item {
                 NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic }
             }
 
-            MouseArea {
+            DockLink {
                 id: coverPointer
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.store.openNowPlaying()
+                objectName: "dockCover"
+                label: qsTr("Abrir reproducción")
+                onFollow: root.store.openNowPlaying()
             }
 
             ToolTip.visible: coverPointer.containsMouse
-            ToolTip.text: qsTr("Abrir reproducción")
+            ToolTip.text: coverPointer.label
             ToolTip.delay: 500
         }
 
@@ -211,7 +242,8 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                text: root.store.currentTrack ? root.store.currentTrack.title : ""
+                text: root.store.currentTrack?.title || root.store.currentTrack?.fileName || ""
+                textFormat: Text.PlainText
                 color: Theme.text
                 font.family: Theme.font
                 font.pixelSize: 15
@@ -219,38 +251,85 @@ Item {
                 font.underline: titlePointer.containsMouse
                 elide: Text.ElideRight
 
-                MouseArea {
+                DockLink {
                     id: titlePointer
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.store.openNowPlaying()
+                    objectName: "dockTitle"
+                    label: title.text
+                    onFollow: root.store.openNowPlaying()
                 }
             }
 
-            Text {
+            Item {
                 id: artistLine
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: title.bottom
                 anchors.topMargin: 2
-                text: root.store.currentTrack ? (root.store.currentTrack.artists || []).join(", ") : ""
-                color: artistPointer.containsMouse ? Theme.text : Theme.textSecondary
-                font.family: Theme.font
-                font.pixelSize: 13
-                font.underline: artistPointer.containsMouse
-                elide: Text.ElideRight
-                Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                height: unknown.implicitHeight
+                implicitWidth: names.length ? Math.ceil(metrics.advanceWidth(names.join(", "))) : unknown.implicitWidth
+                clip: credits.implicitWidth > width
+                property Item focusedCredit: null
 
-                MouseArea {
-                    id: artistPointer
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        const artists = root.store.currentTrack ? (root.store.currentTrack.artists || []) : [];
-                        if (artists.length > 0) {
-                            root.store.openArtist(artists[0]);
+                readonly property var names: root.store.currentTrack?.artists?.length
+                                             ? root.store.currentTrack.artists : root.store.currentTrack?.albumArtists || []
+                FontMetrics { id: metrics; font: unknown.font }
+                Text {
+                    id: unknown
+                    visible: !artistLine.names.length
+                    width: parent.width
+                    text: qsTr("Artista desconocido")
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                }
+
+                // Keep natural credit widths; only reveal more of the line on keyboard focus.
+                Row {
+                    id: credits
+                    readonly property Item target: artistLine.focusedCredit
+                    x: target ? Math.min(0, artistLine.width - target.x - target.labelWidth) : 0
+                    Repeater {
+                        model: artistLine.names
+                        delegate: Row {
+                            id: credit
+                            required property string modelData
+                            required property int index
+                            readonly property real labelWidth: artist.width
+                            Text {
+                                id: artist
+                                text: credit.modelData
+                                textFormat: Text.PlainText
+                                width: Math.min(implicitWidth, artistLine.width)
+                                font.family: unknown.font.family
+                                font.pixelSize: unknown.font.pixelSize
+                                font.underline: artistPointer.containsMouse
+                                elide: Text.ElideRight
+                                color: artistPointer.containsMouse ? Theme.text : Theme.textSecondary
+                                Behavior on color { ColorAnimation { duration: Theme.durFast } }
+
+                                DockLink {
+                                    id: artistPointer
+                                    objectName: "dockArtist-" + credit.index
+                                    label: credit.modelData
+                                    onActiveFocusChanged: {
+                                        if (activeFocus) artistLine.focusedCredit = credit;
+                                        else if (artistLine.focusedCredit === credit) artistLine.focusedCredit = null;
+                                    }
+                                    onFollow: root.store.openArtist(credit.modelData)
+                                }
+
+                                ToolTip.visible: (truncated || credits.x + credit.x < 0
+                                                  || credits.x + credit.x + width > artistLine.width)
+                                                 && (artistPointer.containsMouse || artistPointer.activeFocus)
+                                ToolTip.text: artist.text
+                                ToolTip.delay: 500
+                            }
+                            Text {
+                                text: credit.index + 1 < artistLine.names.length ? ", " : ""
+                                font: unknown.font
+                                color: Theme.textSecondary
+                            }
                         }
                     }
                 }
