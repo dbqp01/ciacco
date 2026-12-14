@@ -5,10 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use boa_engine::builtins::error::Error as BoaError;
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{
-    js_string, Context, JsArgs, JsNativeError, JsResult, JsValue, NativeFunction, Source,
+    js_string, Context, JsArgs, JsError, JsNativeError, JsResult, JsValue, NativeFunction, Source,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION};
 use reqwest::Method;
@@ -28,6 +29,48 @@ const DEFAULT_RECURSION_LIMIT: usize = 128;
 const MAX_FETCH_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FETCH_REDIRECTS: usize = 3;
 const MAX_STORAGE_BYTES: usize = 1024 * 1024;
+
+const SESSION_PLUGIN_ERROR: &str = "No se pudo completar la operación en esta fuente.";
+const SESSION_PLUGIN_NOTICES: [(&str, &str); 4] = [
+    (
+        "rate_limited",
+        "La fuente recibió demasiadas solicitudes. Espera un momento antes de volver a intentar.",
+    ),
+    (
+        "temporarily_unavailable",
+        "La fuente no está disponible temporalmente. Inténtalo más tarde.",
+    ),
+    (
+        "not_available",
+        "El contenido no está disponible en esta fuente.",
+    ),
+    (
+        "restricted",
+        "La fuente restringe el acceso a este contenido.",
+    ),
+];
+
+fn session_method_error(error: &JsError) -> CoreError {
+    let notice = (|| {
+        // `throw new Error(code)` carries an opaque JS Error object in Boa's
+        // VM. Inspect its own data descriptor; using .get() or .try_native()
+        // here could run plugin accessors, and formatting may expose payloads.
+        let object = error.as_opaque()?.as_object()?;
+        if !object.is::<BoaError>() {
+            return None;
+        }
+        let descriptor = object
+            .try_borrow()
+            .ok()?
+            .properties()
+            .get(&js_string!("message").into())?;
+        let message = descriptor.value()?.as_string()?;
+        SESSION_PLUGIN_NOTICES
+            .into_iter()
+            .find_map(|(code, notice)| (message == code).then_some(notice))
+    })();
+    CoreError::Internal(notice.unwrap_or(SESSION_PLUGIN_ERROR).into())
+}
 
 static STORAGE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -90,27 +133,15 @@ impl JsPluginProvider {
         self
     }
 
-    fn call_method<T: serde::de::DeserializeOwned>(
-        &self,
-        method: &str,
-        args: &[Value],
-    ) -> CoreResult<T> {
-        let result = self.call_method_inner(method, args);
+    fn non_method_error(&self, legacy: impl FnOnce() -> CoreError) -> CoreError {
         if self.manifest.session_only {
-            // Exception strings can contain response metadata. Do not expose
-            // or log them for a session-only provider.
-            result.map_err(|_| {
-                CoreError::Internal(format!(
-                    "No se pudo completar '{method}' en la fuente '{}'.",
-                    self.manifest.id
-                ))
-            })
+            CoreError::Internal(SESSION_PLUGIN_ERROR.into())
         } else {
-            result
+            legacy()
         }
     }
 
-    fn call_method_inner<T: serde::de::DeserializeOwned>(
+    fn call_method<T: serde::de::DeserializeOwned>(
         &self,
         method: &str,
         args: &[Value],
@@ -126,55 +157,71 @@ impl JsPluginProvider {
             &self.plugin_dir,
             &self.manifest,
             &self.encoded_config,
-        )?;
+        )
+        .map_err(|err| self.non_method_error(|| err))?;
 
         ctx.eval(Source::from_bytes(self.script.as_bytes()))
             .map_err(|err| {
-                CoreError::Internal(format!(
-                    "Plugin '{}' failed loading '{}': {err}",
-                    self.manifest.id, self.manifest.entry
-                ))
+                self.non_method_error(|| {
+                    CoreError::Internal(format!(
+                        "Plugin '{}' failed loading '{}': {err}",
+                        self.manifest.id, self.manifest.entry
+                    ))
+                })
             })?;
 
         let global = ctx.global_object();
         let plugin_val = global.get(js_string!("plugin"), &mut ctx).map_err(|err| {
-            CoreError::Internal(format!(
-                "Plugin '{}' failed reading globalThis.plugin: {err}",
-                self.manifest.id
-            ))
+            self.non_method_error(|| {
+                CoreError::Internal(format!(
+                    "Plugin '{}' failed reading globalThis.plugin: {err}",
+                    self.manifest.id
+                ))
+            })
         })?;
         let plugin_obj = plugin_val.as_object().ok_or_else(|| {
-            CoreError::Internal(format!(
-                "Plugin '{}' must define globalThis.plugin object",
-                self.manifest.id
-            ))
+            self.non_method_error(|| {
+                CoreError::Internal(format!(
+                    "Plugin '{}' must define globalThis.plugin object",
+                    self.manifest.id
+                ))
+            })
         })?;
 
         let func_val = plugin_obj
             .get(js_string!(method), &mut ctx)
             .map_err(|err| {
-                CoreError::Internal(format!(
-                    "Plugin '{}' failed accessing method '{method}': {err}",
-                    self.manifest.id
-                ))
+                self.non_method_error(|| {
+                    CoreError::Internal(format!(
+                        "Plugin '{}' failed accessing method '{method}': {err}",
+                        self.manifest.id
+                    ))
+                })
             })?;
         if func_val.is_undefined() || func_val.is_null() {
-            return Err(CoreError::InvalidArgument(format!(
-                "Plugin '{}' does not implement '{method}'",
-                self.manifest.id
-            )));
+            return Err(self.non_method_error(|| {
+                CoreError::InvalidArgument(format!(
+                    "Plugin '{}' does not implement '{method}'",
+                    self.manifest.id
+                ))
+            }));
         }
         let func_obj = func_val.as_object().ok_or_else(|| {
-            CoreError::Internal(format!(
-                "Plugin '{}' property '{method}' is not callable",
-                self.manifest.id
-            ))
+            self.non_method_error(|| {
+                CoreError::Internal(format!(
+                    "Plugin '{}' property '{method}' is not callable",
+                    self.manifest.id
+                ))
+            })
         })?;
 
         let mut js_args = Vec::with_capacity(args.len());
         for arg in args {
-            let converted = JsValue::from_json(arg, &mut ctx)
-                .map_err(|err| CoreError::Internal(format!("Failed converting JS arg: {err}")))?;
+            let converted = JsValue::from_json(arg, &mut ctx).map_err(|err| {
+                self.non_method_error(|| {
+                    CoreError::Internal(format!("Failed converting JS arg: {err}"))
+                })
+            })?;
             js_args.push(converted);
         }
 
@@ -182,27 +229,35 @@ impl JsPluginProvider {
         let result = func_obj
             .call(&this_val, &js_args, &mut ctx)
             .map_err(|err| {
-                CoreError::Internal(format!(
-                    "Plugin '{}' JS error in '{method}': {err}",
-                    self.manifest.id
-                ))
+                if self.manifest.session_only {
+                    session_method_error(&err)
+                } else {
+                    CoreError::Internal(format!(
+                        "Plugin '{}' JS error in '{method}': {err}",
+                        self.manifest.id
+                    ))
+                }
             })?;
 
         let json = result
             .to_json(&mut ctx)
             .map_err(|err| {
-                CoreError::Internal(format!(
-                    "Plugin '{}' returned non-JSON value in '{method}': {err}",
-                    self.manifest.id
-                ))
+                self.non_method_error(|| {
+                    CoreError::Internal(format!(
+                        "Plugin '{}' returned non-JSON value in '{method}': {err}",
+                        self.manifest.id
+                    ))
+                })
             })?
             .unwrap_or(Value::Null);
 
         serde_json::from_value(json).map_err(|err| {
-            CoreError::Internal(format!(
-                "Plugin '{}' returned invalid payload for '{method}': {err}",
-                self.manifest.id
-            ))
+            self.non_method_error(|| {
+                CoreError::Internal(format!(
+                    "Plugin '{}' returned invalid payload for '{method}': {err}",
+                    self.manifest.id
+                ))
+            })
         })
     }
 }
@@ -234,10 +289,12 @@ impl PluginProvider for JsPluginProvider {
             ],
         )?;
         if !is_safe_stream_url(&resolved.url, self.manifest.allow_localhost) {
-            return Err(CoreError::InvalidArgument(format!(
-                "Plugin '{}' resolved disallowed stream URL",
-                self.manifest.id
-            )));
+            return Err(self.non_method_error(|| {
+                CoreError::InvalidArgument(format!(
+                    "Plugin '{}' resolved disallowed stream URL",
+                    self.manifest.id
+                ))
+            }));
         }
         Ok(resolved)
     }

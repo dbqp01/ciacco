@@ -140,6 +140,14 @@ hosts que aún no la entiendan. Esas ejecuciones no tienen almacenamiento
 persistente `ciacco.storage` ni logs de payload; el búfer de audio vive en
 memoria. La política afecta lo que guarda Ciacco, no los sistemas externos.
 
+Si un método de una fuente de sesión necesita explicar un fallo, puede usar
+`throw new Error("rate_limited")`, `"temporarily_unavailable"`, `"not_available"`
+o `"restricted"` como mensaje completo. Ciacco traduce únicamente esos códigos
+a avisos fijos. No se debe adjuntar estado HTTP libre, una URL, ID ni detalles
+del proveedor. Mensajes no reconocidos, valores lanzados que no sean un Error
+de JavaScript, y fallos al cargar o convertir la respuesta se muestran como
+un error genérico.
+
 ---
 
 ## 5. Integración con `ciacco-core` (cambios mínimos)

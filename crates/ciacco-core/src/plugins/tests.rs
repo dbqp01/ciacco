@@ -1469,3 +1469,130 @@ fn session_only_provider_keeps_local_and_durable_rows_but_never_saves_remote_con
     assert_eq!(player.queue()[0].path, volatile.path);
     assert_eq!(player.queue()[0].entry_id, volatile_entry);
 }
+
+#[test]
+fn session_only_js_errors_use_exact_host_notices_without_formatting_exceptions() {
+    let env = TestEnv::new("closed_session_errors");
+    let src = env.root.join("closed_session_fixture");
+    let mut manifest = sample_js_manifest("closed-session-errors", vec![], false);
+    manifest.capabilities = vec![PluginCapability::Search, PluginCapability::Stream];
+    manifest.session_only = true;
+    write_test_plugin(
+        &src,
+        &manifest,
+        r#"
+        globalThis.plugin = {
+            search(query) {
+                switch (query) {
+                case "rate": throw new Error("rate_limited");
+                case "outage": throw new Error("temporarily_unavailable");
+                case "missing": throw new Error("not_available");
+                case "restricted":
+                    throw new Error("restricted", { cause: "fixture-private-cause" });
+                case "suffix": throw new Error("restricted fixture-private-suffix");
+                case "prefix": throw new Error("fixture-private-prefix restricted");
+                case "case": throw new Error("RATE_LIMITED");
+                case "space": throw new Error("rate_limited ");
+                case "control": throw new Error("restricted\n");
+                case "plain": throw "not_available";
+                case "object": throw { message: "not_available" };
+                case "getter":
+                    throw Object.defineProperty(new Error(), "message", {
+                        get() { return "restricted"; }
+                    });
+                case "inherited":
+                    Error.prototype.message = "not_available";
+                    throw new Error();
+                case "typed":
+                    throw Object.defineProperty(new Error(), "message", {
+                        value: { toString() { return "restricted"; } }
+                    });
+                case "empty": throw new Error();
+                case "malformed": return {items: "fixture-private-payload"};
+                default: throw new Error("fixture-private-unknown");
+                }
+            },
+            resolveStream(id) {
+                if (id === "bad-url") return { url: "fixture-private-not-a-url" };
+                throw new Error("restricted");
+            }
+        };
+        "#,
+    );
+    env.plugins.install_from_dir(&src).unwrap();
+    for (query, expected) in [
+        ("rate", "La fuente recibió demasiadas solicitudes. Espera un momento antes de volver a intentar."),
+        ("outage", "La fuente no está disponible temporalmente. Inténtalo más tarde."),
+        ("missing", "El contenido no está disponible en esta fuente."),
+        ("restricted", "La fuente restringe el acceso a este contenido."),
+    ] {
+        assert!(matches!(
+            env.plugins.search(&manifest.id, query, "track", 1),
+            Err(CoreError::Internal(message)) if message == expected
+        ), "{query}");
+    }
+    assert!(matches!(
+        env.plugins.resolve_stream(&manifest.id, "fixture", None),
+        Err(CoreError::Internal(message)) if message == "La fuente restringe el acceso a este contenido."
+    ));
+    assert!(matches!(
+        env.plugins.resolve_stream(&manifest.id, "bad-url", None),
+        Err(CoreError::Internal(message)) if message == "No se pudo completar la operación en esta fuente."
+    ));
+    for query in [
+        "suffix",
+        "prefix",
+        "case",
+        "space",
+        "control",
+        "plain",
+        "object",
+        "getter",
+        "inherited",
+        "typed",
+        "malformed",
+        "empty",
+        "unknown",
+    ] {
+        assert!(
+            matches!(
+                env.plugins.search(&manifest.id, query, "track", 1),
+                Err(CoreError::Internal(message)) if message == "No se pudo completar la operación en esta fuente."
+            ),
+            "{query}"
+        );
+    }
+
+    // Only a provider method may report a public status. Errors initializing
+    // the script remain generic, even if the message matches a reserved code.
+    let loader = env.root.join("loader_fixture");
+    manifest.id = "closed-session-loader".into();
+    write_test_plugin(&loader, &manifest, r#"throw new Error("not_available");"#);
+    env.plugins.install_from_dir(&loader).unwrap();
+    assert!(matches!(
+        env.plugins.search(&manifest.id, "fixture", "track", 1),
+        Err(CoreError::Internal(message)) if message == "No se pudo completar la operación en esta fuente."
+    ));
+}
+
+#[test]
+fn normal_js_plugin_errors_keep_the_existing_diagnostics() {
+    let env = TestEnv::new("legacy_plugin_errors");
+    let src = env.root.join("legacy_fixture");
+    let mut manifest = sample_js_manifest("legacy-error-fixture", vec![], false);
+    manifest.capabilities = vec![PluginCapability::Search];
+    write_test_plugin(
+        &src,
+        &manifest,
+        r#"
+        globalThis.plugin = { search() { throw new Error("fixture normal diagnostic"); } };
+    "#,
+    );
+    env.plugins.install_from_dir(&src).unwrap();
+    let error = env
+        .plugins
+        .search(&manifest.id, "fixture", "track", 1)
+        .unwrap_err();
+    assert!(matches!(error, CoreError::Internal(message)
+        if message.contains("legacy-error-fixture") && message.contains("fixture normal diagnostic")));
+}
