@@ -704,6 +704,7 @@ async fn dispatch(
                     "Index jobs cannot be cancelled once started",
                 ));
             }
+            #[cfg(target_os = "windows")]
             if job.kind == "align" {
                 // The local aligner checks this token between phases and never
                 // writes the .lrc sidecar after a cancel.
