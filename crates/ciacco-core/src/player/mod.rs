@@ -617,6 +617,62 @@ impl Player {
         self.clear_queue_locked()
     }
 
+    /// Keeps the selected occurrence without seeking, stopping, or restarting
+    /// its audio. The queue and snapshot in the reply describe the same edit.
+    pub fn clear_queue_except_current(&self) -> CoreResult<(PlayerSnapshot, Vec<QueueItem>)> {
+        let _transport = self.lock_transport();
+        let (current, unchanged) = {
+            let state = self.lock_state();
+            let current = state.current_item().cloned();
+            let expected_original = if state.shuffle {
+                current.as_slice()
+            } else {
+                &[]
+            };
+            let unchanged = state.queue.len() == current.as_slice().len()
+                && state.original_queue.as_slice() == expected_original;
+            (current, unchanged)
+        };
+        if unchanged {
+            return Ok((self.snapshot(), current.into_iter().collect()));
+        }
+
+        // We own the Player transport, but the audio worker can promote its
+        // next decoder independently. Do not wait for an EOF callback under
+        // this lock: the worker either cancels its preload or rejects the edit.
+        if !self
+            .inner
+            .audio
+            .discard_uncommitted_preload()
+            .map_err(|err| CoreError::Internal(err.to_string()))?
+        {
+            return Err(CoreError::Conflict(
+                "La canción está cambiando. Vuelve a vaciar la cola cuando termine la transición."
+                    .into(),
+            ));
+        }
+        let Some(current) = current else {
+            return self
+                .clear_queue_locked()
+                .map(|snapshot| (snapshot, Vec::new()));
+        };
+
+        {
+            let mut state = self.lock_state();
+            state.queue = vec![current.clone()];
+            state.queue_index = Some(0);
+            state.original_queue = if state.shuffle {
+                vec![current.clone()]
+            } else {
+                Vec::new()
+            };
+        }
+        // Repeat modes may now preload the retained song, never a removed row.
+        self.refresh_preload();
+        self.persist_session();
+        Ok((self.emit_snapshot(), vec![current]))
+    }
+
     fn clear_queue_locked(&self) -> CoreResult<PlayerSnapshot> {
         {
             let mut guard = self.lock_state();
@@ -1719,6 +1775,188 @@ mod tests {
                 .play_count,
             0
         );
+    }
+
+    #[test]
+    fn queue_prune_keeps_the_playing_occurrence_and_only_it_can_finish() {
+        let env = setup_env("queue-prune-playing");
+        let tracks = insert_db_tracks(&env, 2);
+        env.player
+            .play_queue(
+                vec![
+                    tracks[0].clone(),
+                    tracks[1].clone(),
+                    tracks[0].clone(),
+                    tracks[1].clone(),
+                ],
+                2,
+            )
+            .unwrap();
+        env.player
+            .dispatch(PlayerCommand::Seek { position_ms: 135 })
+            .unwrap();
+        let before = env.player.queue();
+        assert_ne!(before[0].entry_id, before[2].entry_id);
+        let epoch = env.audio.transport_epoch();
+
+        let (snapshot, queue) = env.player.clear_queue_except_current().unwrap();
+        assert_eq!(queue, vec![before[2].clone()]);
+        assert_eq!(snapshot.queue_index, 0);
+        assert_eq!(snapshot.queue_len, 1);
+        assert_eq!(snapshot.track_id, Some(tracks[0].id));
+        assert_eq!(snapshot.position_ms, 135);
+        assert!(snapshot.playing && !snapshot.paused);
+        assert_eq!(
+            env.audio.transport_epoch(),
+            epoch,
+            "must not restart or stop"
+        );
+        let stored: PersistedSession =
+            serde_json::from_slice(&fs::read(env.paths.session_path()).unwrap()).unwrap();
+        assert_eq!(stored.queue, queue);
+        assert_eq!(stored.queue_index, 0);
+        assert_eq!(stored.position_ms, 135);
+        assert!(stored.original_queue.is_empty());
+
+        // A normal EOF remains valid after a queue edit. It ends playback
+        // without promoting the discarded next row or clearing the selection.
+        let ended = env.player.handle_engine_eof(epoch).unwrap();
+        assert!(!ended.playing && !ended.paused);
+        assert_eq!(ended.track_id, Some(tracks[0].id));
+        assert_eq!(env.player.queue(), queue);
+        assert_eq!(
+            env.db
+                .get_track_by_id(tracks[0].id)
+                .unwrap()
+                .unwrap()
+                .play_count,
+            1
+        );
+        assert_eq!(
+            env.db
+                .get_track_by_id(tracks[1].id)
+                .unwrap()
+                .unwrap()
+                .play_count,
+            0
+        );
+    }
+
+    #[test]
+    fn queue_prune_preserves_restored_seek_and_shuffle_order_on_new_insertions() {
+        let env = setup_env("queue-prune-restored");
+        let tracks = insert_db_tracks(&env, 2);
+        env.player
+            .play_queue(
+                vec![tracks[0].clone(), tracks[1].clone(), tracks[0].clone()],
+                2,
+            )
+            .unwrap();
+        let selected = env.player.queue()[2].clone();
+        env.player
+            .dispatch(PlayerCommand::Seek { position_ms: 165 })
+            .unwrap();
+        env.player
+            .dispatch(PlayerCommand::SetShuffle { enabled: true })
+            .unwrap();
+        env.player.dispatch(PlayerCommand::Pause).unwrap();
+
+        let restored = Player::new(
+            Arc::new(AudioEngine::new_with_options(
+                Arc::new(NullEventSink),
+                false,
+            )),
+            Arc::clone(&env.db),
+            Arc::clone(&env.settings),
+            Arc::new(NullEventSink),
+            env.paths.clone(),
+        );
+        let before = restored.restore_session().unwrap();
+        assert!(before.shuffle && before.paused && !before.playing);
+        assert_eq!(restored.queue()[before.queue_index], selected);
+        let epoch = restored.inner.audio.transport_epoch();
+        let (paused, queue) = restored.clear_queue_except_current().unwrap();
+        assert!(paused.shuffle && paused.paused && !paused.playing);
+        assert_eq!(paused.position_ms, 165);
+        assert_eq!(queue, vec![selected.clone()]);
+        assert_eq!(restored.inner.audio.transport_epoch(), epoch);
+        let stored: PersistedSession =
+            serde_json::from_slice(&fs::read(env.paths.session_path()).unwrap()).unwrap();
+        assert_eq!(stored.queue, queue);
+        assert_eq!(stored.original_queue, queue);
+        assert_eq!(stored.position_ms, 165);
+        assert!(stored.shuffle);
+
+        restored
+            .enqueue(vec![tracks[0].clone(), tracks[1].clone()])
+            .unwrap();
+        let new_queue = restored.queue();
+        restored
+            .dispatch(PlayerCommand::SetShuffle { enabled: false })
+            .unwrap();
+        assert_eq!(restored.queue(), new_queue);
+        assert_eq!(new_queue[0], selected);
+        assert_eq!(new_queue[1].track_id, selected.track_id);
+        assert_ne!(new_queue[1].entry_id, selected.entry_id);
+        assert_eq!(new_queue[2].track_id, tracks[1].id);
+        let resumed = restored.dispatch(PlayerCommand::Resume).unwrap();
+        assert!(resumed.playing && !resumed.paused);
+        assert_eq!(resumed.position_ms, 165);
+    }
+
+    #[test]
+    fn queue_prune_handles_empty_and_unselected_queues_without_starting_anything() {
+        let env = setup_env("queue-prune-empty");
+        let (empty, queue) = env.player.clear_queue_except_current().unwrap();
+        assert!(queue.is_empty() && empty.track_id.is_none() && !empty.playing);
+        assert!(!env.paths.session_path().exists());
+
+        let tracks = insert_db_tracks(&env, 2);
+        env.player.play_queue(tracks, 1).unwrap();
+        let current = env.player.queue()[1].clone();
+        env.player.dispatch(PlayerCommand::Stop).unwrap();
+        let (stopped, queue) = env.player.clear_queue_except_current().unwrap();
+        assert!(!stopped.playing && !stopped.paused);
+        assert_eq!(queue, vec![current]);
+        assert!(env.paths.session_path().is_file());
+
+        // A queue can exist with no current selection. This operation must
+        // not choose an arbitrary row just to keep something.
+        env.player.lock_state().queue_index = None;
+        let (empty, queue) = env.player.clear_queue_except_current().unwrap();
+        assert!(queue.is_empty() && empty.track_id.is_none() && !empty.playing);
+        assert!(!env.paths.session_path().exists());
+    }
+
+    #[test]
+    fn queue_prune_conflict_does_not_touch_queue_session_or_playback() {
+        let env = setup_env("queue-prune-transition");
+        env.player.play_queue(insert_db_tracks(&env, 2), 0).unwrap();
+        let before = env.player.queue();
+        let prior = fs::read(env.paths.session_path()).unwrap();
+        let epoch = env.audio.transport_epoch();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        env.audio.set_eof_callback(Arc::new(move || {
+            let _ = entered_tx.send(());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3));
+        }));
+        env.audio.simulate_promotion_notice().unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let result = env.player.clear_queue_except_current();
+        release_tx.send(()).unwrap();
+        assert!(
+            matches!(result, Err(CoreError::Conflict(message)) if message.contains("cambiando"))
+        );
+        assert_eq!(env.player.queue(), before);
+        assert_eq!(fs::read(env.paths.session_path()).unwrap(), prior);
+        assert_eq!(env.audio.transport_epoch(), epoch);
+        assert!(env.player.snapshot().playing);
     }
 
     #[test]

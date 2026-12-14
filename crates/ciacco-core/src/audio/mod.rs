@@ -44,8 +44,15 @@ const DEFAULT_CHANNELS: usize = 2;
 const DEFAULT_VOLUME: f32 = 0.75;
 
 type EofCallback = Arc<dyn Fn(u64) + Send + Sync>;
-type EofNotice = (EofCallback, u64);
+type EofNotice = (EofCallback, u64, bool);
 type OutputDeviceCallback = Arc<dyn Fn(Option<String>) + Send + Sync>;
+
+fn dispatch_eof_notice(shared: &SharedAudio, (callback, epoch, promotion): EofNotice) {
+    callback(epoch);
+    if promotion {
+        shared.promotion_notices.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Sanitizes and clamps master volume to `[0.0, 1.0]`, replacing `NaN` with the safe default (`0.75`).
 #[inline]
@@ -228,6 +235,8 @@ struct SharedAudio {
     awaiting_frontend: AtomicBool,
     /// Invalidates queued EOF notices when a command supersedes their playback.
     transport_epoch: AtomicU64,
+    /// Audio already promoted; the Player has yet to include the new row.
+    promotion_notices: AtomicUsize,
     played_frames: AtomicU64,
     gapless_boundary_frames: AtomicU64,
     gapless_next_start_frames: AtomicU64,
@@ -299,6 +308,7 @@ impl SharedAudio {
             worker_busy: AtomicBool::new(false),
             awaiting_frontend: AtomicBool::new(false),
             transport_epoch: AtomicU64::new(0),
+            promotion_notices: AtomicUsize::new(0),
             played_frames: AtomicU64::new(0),
             gapless_boundary_frames: AtomicU64::new(u64::MAX),
             gapless_next_start_frames: AtomicU64::new(0),
@@ -589,6 +599,9 @@ enum EngineCommand {
         track: Option<Track>,
         reply: Sender<AudioResult<()>>,
     },
+    DiscardUncommittedPreload {
+        reply: Sender<AudioResult<bool>>,
+    },
     SetOutputDevice {
         /// Device name to open; `None` follows the system default.
         device: Option<String>,
@@ -606,6 +619,10 @@ enum EngineCommand {
     },
     #[cfg(test)]
     SimulateEof,
+    #[cfg(test)]
+    SimulatePromotionNotice {
+        reply: Sender<AudioResult<()>>,
+    },
     Shutdown,
 }
 
@@ -639,11 +656,12 @@ impl AudioEngine {
         let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCommand>();
         let (eof_tx, eof_rx) = mpsc::channel::<EofNotice>();
 
+        let eof_shared = Arc::clone(&shared);
         let eof_handle = thread::Builder::new()
             .name("ciacco-audio-eof".to_string())
             .spawn(move || {
-                while let Ok((cb, epoch)) = eof_rx.recv() {
-                    cb(epoch);
+                while let Ok(notice) = eof_rx.recv() {
+                    dispatch_eof_notice(&eof_shared, notice);
                 }
             })
             .expect("failed to spawn Ciacco audio EOF callback thread");
@@ -813,6 +831,17 @@ impl AudioEngine {
 
     pub fn preload_next(&self, track: Option<Track>) -> AudioResult<()> {
         self.request(|reply| EngineCommand::PreloadNext { track, reply })
+    }
+
+    /// Queue edits may discard an uncommitted preload, not a track that is
+    /// already mixed, committed, or waiting for the Player's EOF callback.
+    pub(crate) fn discard_uncommitted_preload(&self) -> AudioResult<bool> {
+        self.request(|reply| EngineCommand::DiscardUncommittedPreload { reply })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_promotion_notice(&self) -> AudioResult<()> {
+        self.request(|reply| EngineCommand::SimulatePromotionNotice { reply })
     }
 
     /// Opens the given output device (by name) or the system default when `None`.
@@ -1689,10 +1718,23 @@ impl WorkerContext {
     }
 
     fn notify_eof(&self) {
+        self.send_eof_notice(false);
+    }
+
+    fn notify_promotion(&self) {
+        self.send_eof_notice(true);
+    }
+
+    fn send_eof_notice(&self, promotion: bool) {
         let cb = self.eof_callback.lock().ok().and_then(|g| g.clone());
         if let Some(cb) = cb {
             let epoch = self.shared.transport_epoch.load(Ordering::Acquire);
-            let _ = self.eof_tx.send((cb, epoch));
+            if promotion {
+                self.shared.promotion_notices.fetch_add(1, Ordering::AcqRel);
+            }
+            if self.eof_tx.send((cb, epoch, promotion)).is_err() && promotion {
+                self.shared.promotion_notices.fetch_sub(1, Ordering::AcqRel);
+            }
         }
     }
 
@@ -2105,6 +2147,20 @@ impl WorkerContext {
         Ok(guard.clone())
     }
 
+    fn discard_uncommitted_preload(&mut self) -> bool {
+        // The worker serializes this check with decoding/promotion. Once
+        // samples have mixed or the decoder has changed, flushing would
+        // interrupt playback. Let the transition finish without editing.
+        if self.active_crossfade.is_some()
+            || self.pending_gapless_track.is_some()
+            || self.shared.promotion_notices.load(Ordering::Acquire) != 0
+        {
+            return false;
+        }
+        self.preloaded = None;
+        true
+    }
+
     fn handle_preload_next(&mut self, track: Option<Track>) -> AudioResult<()> {
         self.preloaded = None;
         if track.is_none() {
@@ -2268,7 +2324,7 @@ impl WorkerContext {
                 }
                 // The queue and the next preload live in the player; without this
                 // notification it stays one track behind after every gapless jump.
-                self.notify_eof();
+                self.notify_promotion();
             }
         }
     }
@@ -2348,7 +2404,7 @@ impl WorkerContext {
             if let Some(st) = snapshot {
                 self.emit_playback_changed(&st);
             }
-            self.notify_eof();
+            self.notify_promotion();
         }
     }
 
@@ -2589,7 +2645,7 @@ impl WorkerContext {
                         }
                         // No audible boundary (idle/headless stream): the player
                         // must still advance its queue and preload the next track.
-                        self.notify_eof();
+                        self.notify_promotion();
                     }
                     true
                 } else {
@@ -2800,6 +2856,9 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         EngineCommand::PreloadNext { track, reply } => {
             let _ = reply.send(ctx.handle_preload_next(track));
         }
+        EngineCommand::DiscardUncommittedPreload { reply } => {
+            let _ = reply.send(Ok(ctx.discard_uncommitted_preload()));
+        }
         EngineCommand::SetOutputDevice { device, reply } => {
             let _ = reply.send(ctx.handle_set_output_device(device));
         }
@@ -2815,6 +2874,11 @@ fn dispatch_command(ctx: &mut WorkerContext, cmd: EngineCommand) -> bool {
         }
         #[cfg(test)]
         EngineCommand::SimulateEof => ctx.notify_eof(),
+        #[cfg(test)]
+        EngineCommand::SimulatePromotionNotice { reply } => {
+            ctx.notify_promotion();
+            let _ = reply.send(Ok(()));
+        }
         EngineCommand::Shutdown => {
             ctx.shared.is_playing.store(false, Ordering::Release);
             ctx.stop_watchdog();
@@ -4351,6 +4415,88 @@ mod tests {
         );
 
         let _ = fs::remove_file(wav);
+    }
+
+    #[test]
+    fn queue_prune_gate_respects_a_gapless_swap_until_notice_delivery() {
+        let mut ctx = test_worker_context();
+        let (eof_tx, eof_rx) = mpsc::channel();
+        ctx.eof_tx = eof_tx;
+        *ctx.eof_callback.lock().unwrap() = Some(Arc::new(|_| {}));
+        let wav_a = write_test_wav("queue_gate_a", 48_000, 2, 0.05, 440.0);
+        let wav_b = write_test_wav("queue_gate_b", 48_000, 2, 0.2, 660.0);
+        let a = preload_track(&wav_a);
+        let b = preload_track(&wav_b);
+
+        ctx.handle_preload_next(Some(b.clone())).unwrap();
+        assert!(ctx.discard_uncommitted_preload());
+        assert!(ctx.preloaded.is_none());
+        ctx.handle_preload_next(Some(b.clone())).unwrap();
+        {
+            let dec = SymphoniaDecoder::open(&b.path).unwrap();
+            ctx.active_crossfade = Some(ActiveCrossfade::new(dec, b.clone(), 48_000, 2, 1_000));
+            assert!(!ctx.discard_uncommitted_preload());
+            assert!(ctx.active_crossfade.take().is_some());
+            assert!(ctx.preloaded.is_some());
+        }
+
+        // Drive the real decoder with a synthetic output boundary. No stream
+        // or device is opened: the samples remain in the in-memory ring.
+        let dec = SymphoniaDecoder::open(&a.path).unwrap();
+        ctx.resampler = Resampler::new(dec.sample_rate(), dec.channels(), 48_000, 2);
+        ctx.decoder = Some(dec);
+        ctx.current_track_duration_ms = 50;
+        ctx.state.lock().unwrap().current_track = Some(a.clone());
+        ctx.shared.is_playing.store(true, Ordering::Release);
+        ctx.shared.stream_active.store(true, Ordering::Release);
+        for _ in 0..1_000 {
+            ctx.pump_decoder_once();
+            if ctx.pending_gapless_track.is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            ctx.pending_gapless_track.as_ref().map(|track| &track.path),
+            Some(&b.path)
+        );
+        assert!(!ctx.discard_uncommitted_preload());
+        assert_eq!(
+            ctx.state
+                .lock()
+                .unwrap()
+                .current_track
+                .as_ref()
+                .unwrap()
+                .path,
+            a.path
+        );
+
+        ctx.shared
+            .track_transition_count
+            .fetch_add(1, Ordering::AcqRel);
+        ctx.check_gapless_transition();
+        assert!(ctx.pending_gapless_track.is_none());
+        assert!(!ctx.discard_uncommitted_preload());
+        let notice = eof_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(
+            notice.2,
+            "promotion must remain reserved until its callback returns"
+        );
+        dispatch_eof_notice(&ctx.shared, notice);
+        assert!(ctx.discard_uncommitted_preload());
+        assert_eq!(
+            ctx.state
+                .lock()
+                .unwrap()
+                .current_track
+                .as_ref()
+                .unwrap()
+                .path,
+            b.path
+        );
+        drop(ctx);
+        let _ = fs::remove_file(wav_a);
+        let _ = fs::remove_file(wav_b);
     }
 
     #[test]

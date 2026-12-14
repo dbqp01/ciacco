@@ -116,6 +116,7 @@ mod ffi {
         fn queue_remove_json(core: &DesktopCore, index: usize) -> String;
         fn queue_move_json(core: &DesktopCore, from: usize, to: usize) -> String;
         fn queue_clear_json(core: &DesktopCore) -> String;
+        fn queue_clear_except_current_json(core: &DesktopCore) -> String;
         fn play_path_json(core: &DesktopCore, path: &str) -> String;
         fn open_paths_json(core: &DesktopCore, paths_json: &str) -> String;
         fn poll_events_json(core: &DesktopCore) -> String;
@@ -697,6 +698,17 @@ pub fn queue_move_json(core: &DesktopCore, from: usize, to: usize) -> String {
 pub fn queue_clear_json(core: &DesktopCore) -> String {
     match core.inner.player.clear_queue() {
         Ok(snapshot) => queue_payload(core, snapshot),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn queue_clear_except_current_json(core: &DesktopCore) -> String {
+    match core.inner.player.clear_queue_except_current() {
+        Ok((snapshot, queue)) => ok_json(serde_json::json!({
+            "snapshot": snapshot,
+            "queue": queue,
+        })),
+        Err(ciacco_core::CoreError::Conflict(message)) => err_json(message),
         Err(err) => err_json(err),
     }
 }
@@ -2106,6 +2118,52 @@ mod tests {
         assert_eq!(entries["tracks"].as_array().unwrap().len(), 1);
         ok_envelope(&set_playlist_tracks_json(&core, path, "[]"));
         assert!(core.inner.db.get_playlist_entries(path).unwrap().is_empty());
+        drop(core);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn queue_clear_except_current_preserves_the_selected_duplicate_and_legacy_clear() {
+        let root = temp_root("queue-clear-except-current");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        write_test_wav(&music, "First.wav");
+        write_test_wav(&music, "Second.wav");
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        assert_eq!(
+            core.inner.indexer.index_all_sync(&core.inner.db).unwrap(),
+            2
+        );
+        let tracks = core.inner.db.get_tracks(None).unwrap();
+        let (first, second) = (tracks[0].id, tracks[1].id);
+        ok_envelope(&play_tracks_json(
+            &core,
+            &format!("[{first},{second},{first},{second}]"),
+            2,
+        ));
+        ok_envelope(&dispatch_command_json(
+            &core,
+            r#"{"kind":"seek","position_ms":70}"#,
+        ));
+        ok_envelope(&dispatch_command_json(&core, r#"{"kind":"pause"}"#));
+        let before: serde_json::Value = serde_json::from_str(&player_queue_json(&core)).unwrap();
+        assert_ne!(before[0]["entryId"], before[2]["entryId"]);
+
+        let kept = ok_envelope(&queue_clear_except_current_json(&core));
+        assert_eq!(kept["queue"], serde_json::json!([before[2]]));
+        assert_eq!(kept["snapshot"]["queueIndex"], 0);
+        assert_eq!(kept["snapshot"]["queueLen"], 1);
+        assert_eq!(kept["snapshot"]["trackId"], first);
+        assert_eq!(kept["snapshot"]["positionMs"], 70);
+        assert_eq!(kept["snapshot"]["paused"], true);
+        assert_eq!(kept["snapshot"]["playing"], false);
+        assert!(core.inner.paths.session_path().is_file());
+
+        let cleared = ok_envelope(&queue_clear_json(&core));
+        assert_eq!(cleared["queue"], serde_json::json!([]));
+        assert_eq!(cleared["snapshot"]["trackId"], serde_json::Value::Null);
+        assert!(!core.inner.paths.session_path().exists());
         drop(core);
         let _ = fs::remove_dir_all(root);
     }
