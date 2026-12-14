@@ -36,7 +36,7 @@ Row {
             radius: 10
             color: selected ? Theme.active : hover.hovered ? Theme.hover : Theme.glassInput
             border.color: activeFocus ? "transparent" : selected ? Theme.textSecondary : Theme.glassBorderStrong
-            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
 
             activeFocusOnTab: selected
             Accessible.role: Accessible.RadioButton
@@ -64,9 +64,9 @@ Row {
                         width: Math.min(24, Math.max(12, Math.floor((option.width - 2 * sample.spacing - 12) / 3)))
                         height: width
                         color: Theme.text
-                        scale: !Theme.motion ? 1 : tap.pressed ? 0.91
+                        scale: !Theme.controlMotion ? 1 : tap.pressed ? 0.91
                              : hover.hovered && index === 1 ? 1.14 : 1
-                        Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+                        Behavior on scale { NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutCubic } }
                     }
                 }
             }
@@ -85,13 +85,18 @@ Row {
             // The short rule identifies the current choice without relying on
             // an accent color. The *outer* ring independently tracks focus.
             Rectangle {
+                id: rule
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: 65
                 height: 3
-                width: option.selected ? 24 : 0
+                width: 24
                 radius: height / 2
                 color: Theme.text
-                Behavior on width { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutQuart } }
+                transform: Scale {
+                    origin.x: rule.width / 2
+                    xScale: option.selected ? 1 : 0
+                    Behavior on xScale { NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutQuart } }
+                }
             }
             Rectangle {
                 visible: option.activeFocus
