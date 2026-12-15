@@ -8,12 +8,28 @@ FocusScope {
     objectName: "queueDrawer"
     required property var store
     property bool savingPlaylist: false
+    property bool inlineMode: false
+    property bool editingQueue: !inlineMode
+    property bool openedInline: false
+    signal dismissed()
+    onDismissed: if (!inlineMode) store.queueOpen = false
+    onVisibleChanged: if (visible && inlineMode && !openedInline) {
+        openedInline = true;
+        Qt.callLater(function() {
+            if (visible && store.currentQueueIndex >= 0 && queueList.count > store.currentQueueIndex)
+                queueList.positionViewAtIndex(store.currentQueueIndex, ListView.Beginning);
+        });
+    }
+    function toggleEditing() {
+        editingQueue = !editingQueue;
+        if (!editingQueue) savingPlaylist = false;
+    }
     // Reveal one existing occurrence on pointer open. No selection, move,
     // scrolling or hidden buttons, even after a mid-gesture model refresh.
     property string peekEntry: ""
     property real peekStrength: 0
     readonly property string nextEntry: store.queue[store.currentQueueIndex + 1]?.entryId || ""
-    readonly property bool canPeek: Theme.controlMotion && visible && store.queueOpen
+    readonly property bool canPeek: !inlineMode && Theme.controlMotion && visible && store.queueOpen
     onCanPeekChanged: if (!canPeek) stopPeek()
     onNextEntryChanged: if (peekEntry !== nextEntry) stopPeek()
     function stopPeek() { peekFade.stop(); peekStrength = 0; peekEntry = ""; }
@@ -32,7 +48,7 @@ FocusScope {
         easing.type: Easing.InOutSine
         onFinished: root.peekEntry = ""
     }
-    readonly property Item entryFocus: saveForm.visible ? playlistName : closeAction
+    readonly property Item entryFocus: saveForm.visible ? playlistName : inlineMode ? editInline : closeAction
     readonly property bool daylight: Theme.light && Theme.accent === Theme.defaultAccent
     readonly property color tint: daylight ? "#2563eb" : Theme.accent
     readonly property color ink: daylight ? "#1d4ed8"
@@ -74,7 +90,7 @@ FocusScope {
         if (step) store.queueMove(index, target);
         else store.queueRemove(index);
         if (!neighbor && !store.queue.length) {
-            closeAction.forceActiveFocus();
+            entryFocus.forceActiveFocus();
             return;
         }
         const slot = Math.min(target, store.queue.length - 1);
@@ -83,13 +99,17 @@ FocusScope {
         if (step && Theme.motion) arrival.restart();
         queueList.positionViewAtIndex(slot, ListView.Contain);
         queueList.forceLayout();
-        queueList.itemAtIndex(slot)?.forceActiveFocus();
+        queueList.itemAtIndex(slot)?.entryControl.forceActiveFocus();
     }
 
     // The desktop drawer is opaque. No controls below its padding may fire.
-    Rectangle { anchors.fill: parent; color: Theme.side }
-    Rectangle { width: 1; height: parent.height; color: Theme.border }
-    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: event => event.accepted = true }
+    Rectangle { visible: !root.inlineMode; anchors.fill: parent; color: Theme.side }
+    Rectangle { visible: !root.inlineMode; width: 1; height: parent.height; color: Theme.border }
+    MouseArea {
+        visible: !root.inlineMode
+        anchors.fill: parent; acceptedButtons: Qt.AllButtons
+        onWheel: event => event.accepted = true
+    }
 
     component TextAction: Button {
         id: action
@@ -131,10 +151,11 @@ FocusScope {
     Item {
         id: header
         width: parent.width
-        height: 71
+        height: root.inlineMode ? 46 : 71
 
         Text {
             objectName: "queueHeading"
+            visible: !root.inlineMode
             x: 15; y: 14
             width: actions.x - x - 5; height: 23
             text: qsTr("A continuación")
@@ -144,7 +165,7 @@ FocusScope {
         }
         Text {
             objectName: "queueSubtitle"
-            x: 15; y: 38
+            x: 15; y: root.inlineMode ? 11 : 38
             width: actions.x - x - 5; height: 21
             text: root.store.queue.length === 1 ? qsTr("1 canción")
                                                : qsTr("%1 canciones").arg(root.store.queue.length)
@@ -155,13 +176,24 @@ FocusScope {
         Row {
             id: actions
             anchors.right: parent.right; anchors.rightMargin: 14
-            y: 22; spacing: 4
+            y: root.inlineMode ? 8 : 22; spacing: 4
+
+            TextAction {
+                id: editInline
+                objectName: "queueInlineEdit"
+                visible: root.inlineMode
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.editingQueue ? qsTr("Listo") : qsTr("Editar cola")
+                glyph: root.editingQueue ? "check" : "edit"
+                tooltip: text
+                onClicked: root.toggleEditing()
+            }
 
             TextAction {
                 id: saveToggle
                 objectName: "queueSaveToggle"
                 anchors.verticalCenter: parent.verticalCenter
-                visible: root.store.queue.length > 0
+                visible: root.editingQueue && root.store.queue.length > 0
                 text: qsTr("Guardar")
                 glyph: "list"
                 tooltip: qsTr("Guardar como lista")
@@ -173,7 +205,7 @@ FocusScope {
             TextAction {
                 objectName: "queueClearRest"
                 anchors.verticalCenter: parent.verticalCenter
-                visible: root.store.queue.length > 1
+                visible: root.editingQueue && root.store.queue.length > 1
                 glyph: "trash"
                 text: qsTr("Vaciar")
                 tooltip: qsTr("Vaciar la cola y conservar solo la canción actual")
@@ -182,11 +214,12 @@ FocusScope {
             IconButton {
                 id: closeAction
                 objectName: "queueClose"
+                visible: !root.inlineMode
                 icon: "close"
                 tooltip: qsTr("Cerrar A continuación")
                 buttonSize: 28; iconSize: 16
                 baseColor: root.secondary
-                onClicked: root.store.queueOpen = false
+                onClicked: root.dismissed()
             }
         }
     }
@@ -219,6 +252,12 @@ FocusScope {
                 border.color: playlistName.activeFocus ? root.ink : Theme.border
             }
             onAccepted: root.saveQueue()
+            Keys.onEscapePressed: event => {
+                if (!root.inlineMode) return;
+                root.savingPlaylist = false;
+                saveToggle.forceActiveFocus(Qt.ShortcutFocusReason);
+                event.accepted = true;
+            }
         }
 
         Button {
@@ -257,185 +296,214 @@ FocusScope {
         anchors.top: saveForm.bottom; anchors.topMargin: 8
         anchors.bottom: parent.bottom; anchors.bottomMargin: 8
         clip: true
-        model: root.store.queue
+        model: !root.inlineMode || root.openedInline ? root.store.queue : []
         spacing: 2
         cacheBuffer: 400
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-        delegate: Rectangle {
-            id: queueRow
-            objectName: "queueTrack-" + index
+        delegate: Item {
+            id: queueEntry
+            readonly property Item entryControl: queueRow
             required property var modelData
             required property int index
-            readonly property real peek: root.canPeek && root.peekEntry && modelData.entryId === root.peekEntry
-                ? root.peekStrength : 0
-            readonly property bool current: root.store.currentQueueIndex === index
-            readonly property bool focused: activeFocus || up.activeFocus || down.activeFocus || remove.activeFocus
-            readonly property string song: modelData.title || String(modelData.path || "").split(/[\\/]/).pop()
             width: queueList.width
-            height: 48; radius: 4
-            activeFocusOnTab: true
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("Reproducir %1").arg(song)
-            Accessible.description: modelData.artist || ""
-            Accessible.onPressAction: root.store.playQueueIndex(index)
-            Keys.onPressed: function (event) {
-                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    root.store.playQueueIndex(index);
-                    event.accepted = true;
-                }
+            height: groupTitle.height + queueRow.height
+            Text {
+                id: groupTitle
+                x: 8
+                width: parent.width - 16
+                text: !root.inlineMode ? "" : queueRow.current ? qsTr("Sonando ahora")
+                       : queueEntry.index === root.store.currentQueueIndex + 1 ? qsTr("A continuación")
+                       : queueEntry.index === 0 && root.store.currentQueueIndex > 0 ? qsTr("Anteriores") : ""
+                height: text.length ? 28 : 0
+                visible: height > 0
+                verticalAlignment: Text.AlignVCenter
+                font.family: Theme.font
+                font.pixelSize: 13
+                font.weight: 650
+                color: Theme.textSecondary
             }
-            onFocusedChanged: if (focused) queueList.positionViewAtIndex(index, ListView.Contain)
-            color: current ? root.selected : hover.hovered ? Theme.hover : "transparent"
-            border.width: activeFocus ? 2 : 0
-            border.color: Theme.focusRing
-
             Rectangle {
-                anchors.fill: parent
-                anchors.margins: 1
-                radius: queueRow.radius
-                color: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.15)
-                border.color: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.48)
-                border.width: 1
-                opacity: queueRow.peek
-                visible: opacity > 0.005
+                id: queueRow
+                objectName: "queueTrack-" + index
+                readonly property var modelData: queueEntry.modelData
+                readonly property int index: queueEntry.index
+                y: groupTitle.height
+                readonly property real peek: root.canPeek && root.peekEntry && modelData.entryId === root.peekEntry
+                    ? root.peekStrength : 0
+                readonly property bool current: root.store.currentQueueIndex === index
+                readonly property bool focused: activeFocus || up.activeFocus || down.activeFocus || remove.activeFocus
+                readonly property string song: modelData.title || String(modelData.path || "").split(/[\\/]/).pop()
+                width: queueList.width
+                height: 48; radius: 4
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Reproducir %1").arg(song)
+                Accessible.description: modelData.artist || ""
+                Accessible.onPressAction: root.store.playQueueIndex(index)
+                Keys.onPressed: function (event) {
+                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        root.store.playQueueIndex(index);
+                        event.accepted = true;
+                    }
+                }
+                onFocusedChanged: if (focused) queueList.positionViewAtIndex(index, ListView.Contain)
+                color: current ? root.selected : hover.hovered ? Theme.hover : "transparent"
+                border.width: activeFocus ? 2 : 0
+                border.color: Theme.focusRing
+
                 Rectangle {
-                    width: 2; height: parent.height * 0.45; radius: 1
-                    anchors.left: parent.left; anchors.leftMargin: 2
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Theme.text
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    radius: queueRow.radius
+                    color: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.15)
+                    border.color: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.48)
+                    border.width: 1
+                    opacity: queueRow.peek
+                    visible: opacity > 0.005
+                    Rectangle {
+                        width: 2; height: parent.height * 0.45; radius: 1
+                        anchors.left: parent.left; anchors.leftMargin: 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: Theme.text
+                    }
                 }
-            }
-            HoverHandler { id: hover }
-            MouseArea {
-                anchors.left: parent.left
-                anchors.right: queueActions.left
-                height: parent.height
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    queueRow.forceActiveFocus();
-                    root.store.playQueueIndex(queueRow.index);
+                HoverHandler { id: hover }
+                MouseArea {
+                    anchors.left: parent.left
+                    anchors.right: queueActions.left
+                    height: parent.height
+                    cursorShape: Qt.PointingHandCursor
+                    property string pressedEntry: ""
+                    onPressed: pressedEntry = String(queueRow.modelData.entryId || "")
+                    onClicked: {
+                        if (!pressedEntry || pressedEntry !== String(root.store.queue[queueRow.index]?.entryId || "")) return;
+                        queueRow.forceActiveFocus();
+                        root.store.playQueueIndex(queueRow.index);
+                    }
                 }
-            }
 
-            CoverArt {
-                id: cover
-                objectName: "queueCover-" + queueRow.index
-                x: 8; width: 36; height: 36; radius: 5; masked: true
-                anchors.verticalCenter: parent.verticalCenter
-                title: queueRow.modelData.album || ""
-                source: queueRow.modelData.artworkId ? root.store.fileUrl(queueRow.modelData.artworkId) : ""
-            }
-            Rectangle {
-                anchors.fill: cover; radius: cover.radius
-                visible: !queueRow.modelData.artworkId
-                color: Theme.coverBg
-                AppIcon {
-                    anchors.centerIn: parent
-                    width: 16; height: 16; name: "album"; strokeWidth: 1.35
-                    color: root.subdued
+                CoverArt {
+                    id: cover
+                    objectName: "queueCover-" + queueRow.index
+                    x: 8; width: 36; height: 36; radius: 5; masked: true
+                    anchors.verticalCenter: parent.verticalCenter
+                    title: queueRow.modelData.album || ""
+                    source: queueRow.modelData.artworkId ? root.store.fileUrl(queueRow.modelData.artworkId) : ""
                 }
-            }
-            Rectangle {
-                anchors.fill: cover; radius: cover.radius
-                color: "#8f000000"; visible: queueRow.current
-                Row {
-                    id: bars
-                    anchors.centerIn: parent; spacing: 2; height: 13
-                    Repeater {
-                        model: queueRow.current ? 3 : 0
-                        Rectangle {
-                            required property int index
-                            y: bars.height - height
-                            width: 3; radius: 1; color: root.daylight ? root.ink : "#ffffff"
-                            height: 4 + 9 * (root.store.playing && Theme.motion
-                                    ? (index === 0 ? root.store.meters.low
-                                       : index === 1 ? root.store.meters.mid : root.store.meters.high)
-                                    : 0)
+                Rectangle {
+                    anchors.fill: cover; radius: cover.radius
+                    visible: !queueRow.modelData.artworkId
+                    color: Theme.coverBg
+                    AppIcon {
+                        anchors.centerIn: parent
+                        width: 16; height: 16; name: "album"; strokeWidth: 1.35
+                        color: root.subdued
+                    }
+                }
+                Rectangle {
+                    anchors.fill: cover; radius: cover.radius
+                    color: "#8f000000"; visible: queueRow.current
+                    Row {
+                        id: bars
+                        anchors.centerIn: parent; spacing: 2; height: 13
+                        Repeater {
+                            model: queueRow.current ? 3 : 0
+                            Rectangle {
+                                required property int index
+                                y: bars.height - height
+                                width: 3; radius: 1; color: root.daylight ? root.ink : "#ffffff"
+                                height: 4 + 9 * (root.visible && root.store.playing && Theme.motion
+                                        ? (index === 0 ? root.store.meters.low
+                                           : index === 1 ? root.store.meters.mid : root.store.meters.high)
+                                        : 0)
+                            }
                         }
                     }
                 }
-            }
-            Column {
-                objectName: "queueMeta-" + queueRow.index
-                transform: Translate { x: 12 * queueRow.peek }
-                anchors.left: cover.right; anchors.leftMargin: 10
-                anchors.right: duration.left; anchors.rightMargin: 10
-                anchors.verticalCenter: parent.verticalCenter
-                Text {
-                    width: parent.width; height: 18
-                    text: queueRow.song
-                    textFormat: Text.PlainText
-                    color: queueRow.current ? root.ink : Theme.text
-                    font.family: Theme.font; font.pixelSize: 13
-                    font.weight: queueRow.current ? Font.Bold : Font.DemiBold
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
+                Column {
+                    objectName: "queueMeta-" + queueRow.index
+                    transform: Translate { x: 12 * queueRow.peek }
+                    anchors.left: cover.right; anchors.leftMargin: 10
+                    anchors.right: duration.left; anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    Text {
+                        width: parent.width; height: 18
+                        text: queueRow.song
+                        textFormat: Text.PlainText
+                        color: queueRow.current ? root.ink : Theme.text
+                        font.family: Theme.font; font.pixelSize: 13
+                        font.weight: queueRow.current ? Font.Bold : Font.DemiBold
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        width: parent.width; height: 19
+                        text: queueRow.modelData.artist || qsTr("Artista desconocido")
+                        textFormat: Text.PlainText
+                        color: root.secondary
+                        font.family: Theme.font; font.pixelSize: 13
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
                 }
                 Text {
-                    width: parent.width; height: 19
-                    text: queueRow.modelData.artist || qsTr("Artista desconocido")
-                    textFormat: Text.PlainText
-                    color: root.secondary
-                    font.family: Theme.font; font.pixelSize: 13
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
+                    id: duration
+                    objectName: "queueDuration-" + queueRow.index
+                    transform: Translate { x: 7 * queueRow.peek }
+                    anchors.right: queueActions.left; anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.store.formatTime(queueRow.modelData.durationMs)
+                    color: root.subdued
+                    font.family: "Segoe UI"; font.pixelSize: 12; font.features: {"tnum": 1}
                 }
-            }
-            Text {
-                id: duration
-                objectName: "queueDuration-" + queueRow.index
-                transform: Translate { x: 7 * queueRow.peek }
-                anchors.right: queueActions.left; anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.store.formatTime(queueRow.modelData.durationMs)
-                color: root.subdued
-                font.family: "Segoe UI"; font.pixelSize: 12; font.features: {"tnum": 1}
-            }
 
-            Row {
-                id: queueActions
-                anchors.right: parent.right; anchors.rightMargin: 4
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 1
-                opacity: hover.hovered || queueRow.focused ? 1 : 0
-                Behavior on opacity {
-                    NumberAnimation { duration: Theme.motion ? 140 : 0; easing.type: Easing.OutQuart }
+                Row {
+                    id: queueActions
+                    anchors.right: parent.right; anchors.rightMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 1
+                    visible: root.editingQueue
+                    width: visible ? implicitWidth : 0
+                    opacity: hover.hovered || queueRow.focused ? 1 : 0
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.motion ? 140 : 0; easing.type: Easing.OutQuart }
+                    }
+                    IconButton {
+                        id: up
+                        objectName: "queueUp-" + queueRow.index
+                        icon: "chevron-down"; rotation: 180
+                        tooltip: qsTr("Subir canción")
+                        buttonSize: 22; iconSize: 13; baseColor: root.subdued
+                        enabled: queueRow.index > 0
+                        onClicked: root.editRow(queueRow.index, -1)
+                    }
+                    IconButton {
+                        id: down
+                        objectName: "queueDown-" + queueRow.index
+                        icon: "chevron-down"
+                        tooltip: qsTr("Bajar canción")
+                        buttonSize: 22; iconSize: 13; baseColor: root.subdued
+                        enabled: queueRow.index < root.store.queue.length - 1
+                        onClicked: root.editRow(queueRow.index, 1)
+                    }
+                    IconButton {
+                        id: remove
+                        objectName: "queueRemove-" + queueRow.index
+                        icon: "close"
+                        tooltip: qsTr("Quitar de la cola")
+                        buttonSize: 22; iconSize: 16
+                        baseColor: removeHover.hovered ? Theme.danger : root.subdued
+                        HoverHandler { id: removeHover }
+                        onClicked: root.editRow(queueRow.index, 0)
+                    }
                 }
-                IconButton {
-                    id: up
-                    objectName: "queueUp-" + queueRow.index
-                    icon: "chevron-down"; rotation: 180
-                    tooltip: qsTr("Subir canción")
-                    buttonSize: 22; iconSize: 13; baseColor: root.subdued
-                    enabled: queueRow.index > 0
-                    onClicked: root.editRow(queueRow.index, -1)
+                Rectangle {
+                    anchors.fill: parent; radius: parent.radius
+                    color: root.tint
+                    opacity: queueRow.modelData.entryId === root.arrived ? root.glow : 0
                 }
-                IconButton {
-                    id: down
-                    objectName: "queueDown-" + queueRow.index
-                    icon: "chevron-down"
-                    tooltip: qsTr("Bajar canción")
-                    buttonSize: 22; iconSize: 13; baseColor: root.subdued
-                    enabled: queueRow.index < root.store.queue.length - 1
-                    onClicked: root.editRow(queueRow.index, 1)
-                }
-                IconButton {
-                    id: remove
-                    objectName: "queueRemove-" + queueRow.index
-                    icon: "close"
-                    tooltip: qsTr("Quitar de la cola")
-                    buttonSize: 22; iconSize: 16
-                    baseColor: removeHover.hovered ? Theme.danger : root.subdued
-                    HoverHandler { id: removeHover }
-                    onClicked: root.editRow(queueRow.index, 0)
-                }
-            }
-            Rectangle {
-                anchors.fill: parent; radius: parent.radius
-                color: root.tint
-                opacity: queueRow.modelData.entryId === root.arrived ? root.glow : 0
             }
         }
     }
@@ -459,7 +527,8 @@ FocusScope {
             anchors.horizontalCenter: parent.horizontalCenter
             glyph: "list"; text: qsTr("Ver biblioteca"); tooltip: text
             onClicked: {
-                root.store.queueOpen = false;
+                root.dismissed();
+                if (root.inlineMode) root.store.nowPlayingOpen = false;
                 root.store.go("library");
             }
         }

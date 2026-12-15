@@ -9,7 +9,31 @@ Item {
     clip: true
     required property var store
     property int tab: 0
+    property int returnPane: 0
     objectName: "nowScene"
+
+    function selectPane(index) {
+        if (index === 1 && tab !== 1) returnPane = tab;
+        if (index === 2) openArtistTab();
+        else tab = index;
+    }
+    function showQueue(focus) {
+        selectPane(1);
+        if (focus) Qt.callLater(function() {
+            if (root.sceneOpen && root.tab === 1) inlineQueue.entryFocus.forceActiveFocus(Qt.ShortcutFocusReason);
+        });
+    }
+    function leaveQueue() {
+        if (tab !== 1) return false;
+        if (inlineQueue.editingQueue) {
+            inlineQueue.toggleEditing();
+            inlineQueue.entryFocus.forceActiveFocus(Qt.ShortcutFocusReason);
+        } else {
+            tab = returnPane;
+            tabRepeater.itemAt(tab)?.forceActiveFocus(Qt.ShortcutFocusReason);
+        }
+        return true;
+    }
 
     readonly property bool sceneOpen: visible && store.nowPlayingOpen && !!track
     readonly property bool mayRest: sceneOpen && Theme.controlMotion
@@ -92,12 +116,6 @@ Item {
     readonly property bool temporarySource: track?.sessionOnly === true
     readonly property var artistInfo: !temporarySource && artistName.length > 0
                                       ? store.artistInfoFor(artistName) : null
-    readonly property var upcoming: {
-        const list = store.queue || [];
-        const start = store.currentQueueIndex + 1;
-        return start > 0 && start < list.length ? list.slice(start) : [];
-    }
-
     function openArtistTab() {
         tab = 2;
         if (!temporarySource && artistName.length > 0) {
@@ -817,10 +835,7 @@ Item {
                         hoverEnabled: true
                         Accessible.role: Accessible.PageTab
                         Accessible.selected: root.tab === index
-                        onClicked: {
-                            if (index === 2) root.openArtistTab();
-                            else root.tab = index;
-                        }
+                        onClicked: root.selectPane(index)
                         background: Rectangle {
                             radius: 6
                             color: panelTab.hovered ? Theme.hover : "transparent"
@@ -870,7 +885,7 @@ Item {
                 id: nowFloat
                 objectName: "nowFloat"
                 anchors.right: parent.right
-                anchors.rightMargin: root.tab === 0 ? 86 : root.tab === 1 ? 38 : 0
+                anchors.rightMargin: root.tab === 0 ? 86 : 0
                 anchors.verticalCenter: tabs.verticalCenter
                 icon: "floating"
                 buttonSize: 30
@@ -881,21 +896,6 @@ Item {
                     const next = root.store.settings.floatingPlayerEnabled !== true;
                     root.store.setSetting("floatingPlayerEnabled", next);
                     root.store.floatingOpen = next;
-                }
-            }
-
-            IconButton {
-                visible: root.tab === 1
-                objectName: "nowFullQueue"
-                anchors.right: parent.right
-                anchors.verticalCenter: tabs.verticalCenter
-                icon: "queue"
-                buttonSize: 30
-                iconSize: 17
-                tooltip: qsTr("Abrir cola completa")
-                onClicked: {
-                    root.store.eqOpen = false;
-                    root.store.queueOpen = true;
                 }
             }
 
@@ -1129,87 +1129,20 @@ Item {
                 }
             }
 
-            // Upcoming queue
-            ListView {
-                id: upcomingList
+            // The same surface holds either lyrics or a live editable
+            // queue. The drawer belongs to the collection, never this scene.
+            QueuePanel {
+                id: inlineQueue
+                objectName: "nowInlineQueue"
+                inlineMode: true
                 visible: root.tab === 1
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: tabs.bottom
-                anchors.topMargin: 12
+                anchors.topMargin: 8
                 anchors.bottom: parent.bottom
-                clip: true
-                model: root.upcoming
-                spacing: 2
-                boundsBehavior: Flickable.StopAtBounds
-
-                delegate: Rectangle {
-                    required property int index
-                    required property var modelData
-                    width: upcomingList.width
-                    height: 50
-                    radius: Theme.radiusSm
-                    color: rowHover.hovered ? Theme.hover : "transparent"
-
-                    CoverArt {
-                        x: 4
-                        width: 34
-                        height: 34
-                        anchors.verticalCenter: parent.verticalCenter
-                        radius: Theme.radiusSm
-                        title: modelData.title || ""
-                        source: modelData.artworkId ? root.store.fileUrl(modelData.artworkId) : ""
-                    }
-
-                    Text {
-                        x: 50
-                        width: parent.width - 50 - 150
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: modelData.title || ""
-                        color: Theme.text
-                        font.family: Theme.font
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
-                    }
-
-                    Text {
-                        anchors.right: parent.right
-                        anchors.rightMargin: 10
-                        width: 140
-                        anchors.verticalCenter: parent.verticalCenter
-                        horizontalAlignment: Text.AlignRight
-                        text: modelData.artist || ""
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        elide: Text.ElideRight
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.store.playQueueIndex(root.store.currentQueueIndex + 1 + index)
-                    }
-
-                    HoverHandler { id: rowHover }
-                }
-
-                Column {
-                    anchors.centerIn: parent
-                    width: 300
-                    spacing: 6
-                    visible: root.upcoming.length === 0
-
-                    Text {
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        text: qsTr("No hay más pistas en la cola.")
-                        color: Theme.muted
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                    }
-                }
+                store: root.store
+                onDismissed: root.leaveQueue()
             }
 
             // Artist

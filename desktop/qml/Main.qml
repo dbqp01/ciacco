@@ -765,15 +765,15 @@ Window {
         }
     }
 
-    // The desktop drawer overlays the stage, not the transport or title bar.
+    // The desktop drawer belongs to the collection; the player owns its own pane.
     // Dismiss on an outside press without taking it from the actual control.
     MouseArea {
-        anchors.left: app.nowPlayingOpen ? parent.left : sidebar.right
+        anchors.left: sidebar.right
         anchors.right: queuePanel.left
         anchors.top: titleBar.bottom
-        anchors.bottom: app.nowPlayingOpen ? parent.bottom : footer.top
-        visible: app.queueOpen
-        z: app.nowPlayingOpen ? 51 : 30
+        anchors.bottom: footer.top
+        visible: app.queueOpen && !app.nowPlayingOpen
+        z: 30
 
         onPressed: mouse => {
             mouse.accepted = false;
@@ -789,12 +789,11 @@ Window {
         x: win.width - width + slide
         y: Theme.titlebarHeight
         width: implicitWidth
-        height: win.height - y - (app.nowPlayingOpen ? 0 : Theme.footerHeight)
-        opacity: app.queueOpen ? 1 : 0
-        visible: app.queueOpen
-        enabled: app.queueOpen
+        height: win.height - y - Theme.footerHeight
+        visible: app.queueOpen && !app.nowPlayingOpen
+        enabled: visible
         store: app
-        z: app.nowPlayingOpen ? 52 : 40
+        z: 40
 
         // Open opaque at the button; a short lateral ease can settle it in
         // place without making the current and upcoming tracks transparent.
@@ -832,8 +831,23 @@ Window {
     Connections {
         target: app
         function onEqOpenChanged() { win.focusLayer(equalizerLoader, app.eqOpen); }
-        function onQueueOpenChanged() { win.focusLayer(queuePanel, app.queueOpen, queuePanel.entryFocus); }
-        function onNowPlayingOpenChanged() { win.focusLayer(nowPlayingLoader, app.nowPlayingOpen); }
+        function onQueueOpenChanged() {
+            if (app.nowPlayingOpen) {
+                if (app.queueOpen) {
+                    nowPlayingLoader.item?.showQueue(true);
+                    app.queueOpen = false;
+                }
+            } else {
+                win.focusLayer(queuePanel, app.queueOpen, queuePanel.entryFocus);
+            }
+        }
+        function onNowPlayingOpenChanged() {
+            win.focusLayer(nowPlayingLoader, app.nowPlayingOpen);
+            if (app.nowPlayingOpen && app.queueOpen) {
+                app.queueOpen = false;
+                nowPlayingLoader.item?.showQueue(true);
+            }
+        }
     }
 
     // EqualizerModal in 4.6.2 covers the collection and the player, with
@@ -1286,7 +1300,9 @@ Window {
         onActivated: {
             if (app.similarOpen) app.similarOpen = false;
             else if (app.eqOpen || app.queueOpen) app.closeOverlays();
-            else if (app.nowPlayingOpen) win.leavePlayer();
+            else if (app.nowPlayingOpen) {
+                if (!nowPlayingLoader.item?.leaveQueue()) win.leavePlayer();
+            }
             else if (app.searchOpen) win.closeSearchAndRestoreFocus();
             else if (app.section === "settings") app.toggleSettings();
         }
@@ -1325,7 +1341,7 @@ Window {
         enabled: win.playbackKeys
         onActivated: {
             if (!app.nowPlayingOpen) app.openNowPlaying();
-            if (app.nowPlayingOpen && nowPlayingLoader.item) nowPlayingLoader.item.tab = 0;
+            if (app.nowPlayingOpen && nowPlayingLoader.item) nowPlayingLoader.item.selectPane(0);
         }
     }
     Shortcut {
