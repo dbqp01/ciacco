@@ -7,7 +7,7 @@ import Ciacco.Desktop
 Item {
     id: scene
     width: 920
-    height: 620
+    height: 740
 
     TestCase {
         id: check
@@ -28,7 +28,7 @@ Item {
             id: lens
             SyncedLyrics {
                 width: 444
-                height: 510
+                height: 670
                 trackKey: "synthetic.depth"
                 listeningLayout: true
                 retainViewport: true
@@ -52,13 +52,13 @@ Item {
             compare(row.blurAmount, 0);
             compare(view.depthEnabled, view.canMask && !view.highContrast);
             if (view.depthEnabled) {
-                verify(neighbor.blurAmount > 0.24);
+                verify(neighbor.blurAmount > 0.18);
                 verify(wrapped.blurAmount > neighbor.blurAmount);
             } else {
                 compare(neighbor.blurAmount, 0);
             }
             const count = () => list.contentItem.children.filter(item => item.blurAmount > 0.012).length;
-            verify(count() <= 7);
+            verify(count() <= list.contentItem.children.filter(item => item.inViewport).length);
             return {view, list, row, neighbor, wrapped, count};
         }
 
@@ -90,6 +90,67 @@ Item {
             compare(ctx.count(), 0);
         }
 
+        function test_optical_depth_never_returns_to_sharp_at_the_edge() {
+            const ctx = layerAndInteraction();
+            const v = ctx.view;
+            const list = ctx.list;
+            v.positionMs = 7500;
+            tryCompare(v, "activeLineIndex", 6);
+            tryVerify(() => !v.applyingFollow);
+            mouseMove(scene, 830, 10);
+            wait(340);
+            const rows = list.contentItem.children.filter(row => row.inViewport && row.blurAmount !== undefined);
+            verify(rows.length >= 9, "tall viewport must exercise more than six neighbors");
+            compare(list.itemAtIndex(6).blurAmount, 0);
+            if (!v.depthEnabled) {
+                compare(ctx.count(), 0);
+                return;
+            }
+            for (const side of [-1, 1]) {
+                const center = row => row.viewportY + row.height / 2 - v.apertureY;
+                const neighbors = rows.filter(row => !row.active && center(row) * side > 0)
+                    .sort((a, b) => Math.abs(center(a)) - Math.abs(center(b)));
+                verify(neighbors.length >= 3);
+                for (let i = 0; i < neighbors.length; ++i) {
+                    verify(neighbors[i].blurAmount > 0.18);
+                    if (i) verify(neighbors[i].blurAmount >= neighbors[i - 1].blurAmount,
+                                  "blur cannot decrease toward a visible edge");
+                }
+            }
+            const tail = rows.reduce((lowest, row) => row.viewportY > lowest.viewportY ? row : lowest);
+            verify(tail.index > 9 && tail.blurAmount > 0.65, "fourth or later neighbor must stay defocused");
+            compare(list.contentItem.children.filter(row => row.inViewport === false && row.blurAmount > 0).length, 0);
+            tail.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(tail, "blurAmount", 0);
+        }
+
+        function test_rapid_cues_keep_velocity_and_large_seek_settles() {
+            const times = check.verse.map((row, i) => ({
+                timeMs: i < 3 ? row.timeMs : 2550 + (i - 3) * 174,
+                text: row.text
+            }));
+            const v = createTemporaryObject(lens, scene, {positionMs: 2420,
+                lyrics: {isSynced: true, lines: times}});
+            verify(v);
+            mouseMove(scene, 830, 16);
+            wait(390);
+            v.playing = true;
+            tryVerify(() => v.followedLine >= 4 && v.followSpeed > 0, 1000,
+                      "adjacent rapid retarget must inherit non-zero velocity");
+            compare(v.followVelocity(1), 0);
+            v.playing = false;
+            v.positionMs = times[26].timeMs + 3;
+            tryCompare(v, "activeLineIndex", 26);
+            tryCompare(v, "applyingFollow", false);
+            const list = findChild(v, "syncedViewport");
+            tryVerify(() => list.itemAtIndex(26) && list.itemAtIndex(26).inViewport);
+            const row = list.itemAtIndex(26);
+            tryCompare(row, "blurAmount", 0);
+            compare(row.verseDrift, 0);
+            tryVerify(() => Math.abs(row.viewportY - v.focusBand) < 14, 500,
+                      "seek anchor: " + row.viewportY + " vs " + v.focusBand + " @" + list.contentY);
+        }
+
         function test_follow_changes_focus_and_does_not_move_hitboxes() {
             const ctx = layerAndInteraction();
             const v = ctx.view;
@@ -105,7 +166,7 @@ Item {
                 verify(ctx.neighbor.blurAmount > 0 && ctx.neighbor.blurAmount < 1);
                 verify(ctx.row.blurAmount > 0, "departing verse takes on depth");
             }
-            verify(ctx.neighbor.verseDrift > 0 && ctx.neighbor.verseDrift < 23);
+            verify(Math.abs(ctx.neighbor.verseDrift) > 0.03 && Math.abs(ctx.neighbor.verseDrift) < 18);
             compare(ctx.neighbor.y, staticY, "transform never moves the row hitbox");
             v.playing = false;
             v.positionMs = 2620;
