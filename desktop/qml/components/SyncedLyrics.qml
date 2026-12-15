@@ -462,8 +462,8 @@ Item {
                 readonly property real layoutY: y - list.contentY
                 readonly property real viewportY: layoutY + verseDrift
                 readonly property bool inViewport: viewportY < list.height && viewportY + height > 0
-                readonly property bool reading: pointer.containsMouse || activeFocus
-                                                || !!list?.moving || root.manualScrollPaused
+                readonly property bool reading: !!pointer?.containsMouse || activeFocus
+                                                || !!list?.moving || !!root?.manualScrollPaused
                 function distanceAt(center) {
                     const delta = center - root.apertureY;
                     const span = delta < 0 ? root.apertureY : list.height - root.apertureY;
