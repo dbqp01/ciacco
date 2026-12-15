@@ -20,13 +20,20 @@ FocusScope {
     readonly property var marker: words[selectedWord] || line
     readonly property real selectedTime: marker ? marker.timeMs : 0
     readonly property int spanMs: Math.max(1, windowEnd - windowStart)
-    readonly property int tickStep: spanMs <= 3000 ? 100 : spanMs <= 6000 ? 250 : 500
+    readonly property int tickStep: spanMs <= 3000 ? 100 : spanMs <= 6000 ? 250
+                                  : spanMs <= 10000 ? 500 : Math.ceil(spanMs / 6000) * 250
     readonly property int firstTick: Math.ceil(windowStart / tickStep) * tickStep
     readonly property color secondary: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
     readonly property color muted: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.muted
     readonly property color accent: Theme.accent === Theme.defaultAccent && Theme.dark ? "#ededed" : Theme.accent
     readonly property color selection: Theme.accent === Theme.defaultAccent && Theme.dark
                                        ? Qt.rgba(72 / 255, 131 / 255, 224 / 255, 0.11) : Theme.accentSoft
+    readonly property color rulerSurface: Theme.dark ? "#0b0b0d" : "#f4f4f7"
+    readonly property color wordSurface: Theme.accentWash(rulerSurface, accent, Theme.dark ? 0.18 : 0.13, 1)
+    readonly property color wordFocusInk: Theme.foregroundOn(accent, [wordSurface, wordSurface], 4.68, Theme.text)
+    readonly property color timelineInk: Theme.foregroundOn(accent, [rulerSurface, rulerSurface], 4.68, Theme.text)
+
+    property string saveError: ""
 
     property var draft: []
     property string draftKey: ""
@@ -70,6 +77,7 @@ FocusScope {
             rememberDraft();
             confirmDiscard.close();
             options.close();
+            saveError = "";
             dragging = false;
         }
         draftKey = nextKey;
@@ -79,7 +87,7 @@ FocusScope {
         dirty = !!saved;
         stale = dirty && initialJson !== json;
         selectLine(saved ? saved.row : lineAt(store.positionMs));
-        if (saved) selectedWord = saved.word;
+        if (saved) selectWord(saved.word);
     }
 
     function lineAt(position) {
@@ -89,19 +97,80 @@ FocusScope {
     }
 
     function selectLine(index) {
-        selectedLine = index;
-        selectedWord = words.length ? 0 : -1;
+        selectedLine = draft.length ? Math.max(0, Math.min(draft.length - 1, index)) : 0;
+        selectWord(words.length ? 0 : -1);
+        if (wordStrip) wordStrip.contentY = 0;
+        if (editor) editor.contentY = 0;
         refreshWindow();
-        if (draft.length) lineList.positionViewAtIndex(index, ListView.Contain);
+        if (draft.length) lineList.positionViewAtIndex(selectedLine, ListView.Contain);
     }
+
+    function selectWord(index, keyboard = false) {
+        if (words.length && (index < 0 || index >= words.length)) return;
+        selectedWord = words.length ? index : -1;
+        if (selectedWord < 0) return;
+        const chosen = selectedWord;
+        Qt.callLater(function () {
+            if (!root.store.studioOpen || chosen !== root.selectedWord) return;
+            const item = tokenButtons.itemAt(chosen);
+            if (keyboard && item) item.forceActiveFocus(Qt.TabFocusReason);
+            root.revealWord(chosen);
+        });
+    }
+
+    function revealWord(index) {
+        const item = tokenButtons.itemAt(index);
+        if (!wordStrip.visible || !item) return;
+        if (item.y < wordStrip.contentY) wordStrip.contentY = item.y;
+        else if (item.y + item.height > wordStrip.contentY + wordStrip.height)
+            wordStrip.contentY = item.y + item.height - wordStrip.height + 2;
+    }
+
+    function auditionMarker() {
+        if (!marker) return;
+        // Seek only; leave transport state and current edit selection intact.
+        store.seekTo(Math.max(0, selectedTime - 450));
+    }
+
+    function markerCaption(index) {
+        const word = words[index];
+        return word ? qsTr("%1 · %2").arg(index + 1).arg(word.text) : qsTr("Inicio de línea");
+    }
+
+    function markerLabels(availableWidth) {
+        const count = line ? Math.max(1, words.length) : 0;
+        const slots = Array(count).fill(null);
+        if (availableWidth < 64 || !count) return slots;
+        const used = [];
+        const primary = Math.max(0, selectedWord);
+        // Labels belong to actual cue positions. Reserve the selected one,
+        // then try the others in time order. Overlapping labels disappear,
+        // never the cue, chip, full accessible text or tooltip.
+        for (const index of [primary, ...Array.from({length: count}, (_, i) => i).filter(i => i !== primary)]) {
+            const cue = words[index] || line;
+            const center = ruler.pxAt(cue.timeMs);
+            const width = Math.min(124, Math.ceil(labelMetrics.advanceWidth(markerCaption(index))) + 3);
+            const x = Math.max(5, Math.min(availableWidth - width - 5, center - width / 2));
+            if (used.some(slot => !(x + width + 7 <= slot.x || x >= slot.x + slot.width + 7))) continue;
+            const slot = { x, width };
+            slots[index] = slot;
+            used.push(slot);
+        }
+        return slots;
+    }
+
+    FontMetrics { id: labelMetrics; font.family: "Segoe UI"; font.pixelSize: 11; font.weight: 600 }
 
     function refreshWindow() {
         const first = startOf(line) || 0;
         const next = startOf(draft[selectedLine + 1]);
-        const end = next > first ? next : lastMarker(line) + 2500;
+        const last = lastMarker(line);
+        const end = next > first ? next : last + 1800;
         const start = Math.max(0, first - 500);
         windowStart = Math.round(start / 100) * 100;
-        windowEnd = Math.round(Math.min(start + 10000, Math.max(start + 2000, end + 250)) / 100) * 100;
+        // A long verse still exposes its last cue. Tick density is bounded
+        // independently rather than hiding marks after ten seconds.
+        windowEnd = Math.ceil(Math.max(last + 300, Math.min(start + 10000, Math.max(start + 2000, end + 250))) / 100) * 100;
     }
 
     function startOf(row) {
@@ -161,6 +230,7 @@ FocusScope {
                         words: row.words.map(word => ({ timeMs: word.timeMs, text: word.text })) };
         }
         draft = rows;
+        saveError = "";
         dirty = dragging || JSON.stringify(draft) !== initialJson;
     }
 
@@ -190,7 +260,7 @@ FocusScope {
     function markNow() {
         moveMarker(store.positionMs);
         refreshWindow();
-        if (selectedWord >= 0 && selectedWord + 1 < words.length) ++selectedWord;
+        if (selectedWord >= 0 && selectedWord + 1 < words.length) selectWord(selectedWord + 1);
     }
 
     // Native-only "following lines" shifts the entire word grid with its line.
@@ -256,10 +326,16 @@ FocusScope {
         }
         const lrc = buildLrc();
         if (!lrc) {
-            store.showToast(qsTr("No hay líneas para guardar."));
+            saveError = qsTr("No hay líneas para guardar. Tu borrador sigue abierto.");
             return;
         }
-        if (!store.saveLyrics(lrc, saveSidecar)) return;
+        if (!store.saveLyrics(lrc, saveSidecar)) {
+            saveError = saveSidecar
+                ? qsTr("No se pudo guardar. El borrador sigue abierto. Si la carpeta no admite escritura, desactiva el archivo .lrc en Opciones.")
+                : qsTr("No se pudo guardar. El borrador sigue abierto; vuelve a intentarlo.");
+            return;
+        }
+        saveError = "";
         dirty = false;
         delete pending[draftKey];
         store.studioOpen = false;
@@ -298,13 +374,6 @@ FocusScope {
         }
         function onLyricsTrackIdChanged() { Qt.callLater(root.loadDraft); }
         function onLyricsRevisionChanged() { Qt.callLater(root.loadDraft); }
-        function onPositionMsChanged() {
-            if (!root.store.studioOpen || !root.editable || root.dirty || root.dragging) return;
-            const position = root.store.positionMs;
-            if (position < root.windowStart || position > root.windowEnd) return;
-            const row = root.lineAt(position);
-            if (row !== root.selectedLine) root.selectLine(row);
-        }
     }
     onTrackKeyChanged: if (store.studioOpen) Qt.callLater(loadDraft)
     Keys.onShortcutOverride: function(event) {
@@ -453,6 +522,13 @@ FocusScope {
                 anchors.rightMargin: 19
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 8
+                Caption {
+                    objectName: "studioDirty"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.dirty
+                    text: qsTr("Cambios sin guardar")
+                    color: root.secondary
+                }
                 IconButton {
                     id: more
                     objectName: "studioMore"
@@ -489,6 +565,7 @@ FocusScope {
 
         ListView {
             id: lineList
+            objectName: "studioLines"
             anchors.left: parent.left
             anchors.leftMargin: 7
             anchors.top: header.bottom
@@ -511,6 +588,9 @@ FocusScope {
                 height: 34
                 padding: 0
                 Accessible.name: root.clock(row.timeMs) + " " + row.text
+                Accessible.selected: selected
+                Keys.onReturnPressed: root.selectLine(index)
+                Keys.onEnterPressed: root.selectLine(index)
                 onClicked: root.selectLine(index)
                 background: Rectangle {
                     radius: 7
@@ -523,7 +603,7 @@ FocusScope {
                         x: 9
                         anchors.verticalCenter: parent.verticalCenter
                         font.pixelSize: 11
-                        color: entry.selected ? root.accent : root.muted
+                        color: entry.selected ? root.timelineInk : root.secondary
                         text: root.clock(entry.row.timeMs)
                     }
                     Caption {
@@ -568,23 +648,23 @@ FocusScope {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 8
             contentWidth: width
-            contentHeight: stack.implicitHeight + 34
+            contentHeight: stack.implicitHeight + 23
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             Column {
                 id: stack
-                y: 18
+                y: 12
                 width: editor.width
-                spacing: 12
+                spacing: 8
 
                 Caption {
                     objectName: "studioStatus"
                     visible: !!text
                     width: parent.width
                     text: root.stale ? qsTr("La letra cambió. Revisa el borrador o descártalo para cargar la versión nueva.")
-                        : root.store.lyricsAlignmentStatus || root.store.lyricsError
-                    color: root.stale || root.store.lyricsAlignmentState === "failed" || root.store.lyricsError
+                        : root.saveError || root.store.lyricsAlignmentStatus || root.store.lyricsError
+                    color: root.stale || root.saveError || root.store.lyricsAlignmentState === "failed" || root.store.lyricsError
                            ? Theme.warning : root.store.lyricsAlignmentState === "succeeded" ? Theme.success : Theme.textSecondary
                     wrapMode: Text.Wrap
                 }
@@ -608,276 +688,464 @@ FocusScope {
                     onClicked: root.store.requestAlignment()
                 }
 
-                Item {
+                Column {
                     id: workbench
                     visible: !!root.line
                     enabled: root.editable
                     width: parent.width
-                    height: 398
-                    Row {
+                    spacing: 9
+
+                    Item {
+                        width: parent.width
                         height: 38
-                        spacing: 6
-                        SkipButton { objectName: "studioRewind"; back: true }
-                        Button {
-                            id: play
-                            objectName: "studioPlay"
-                            width: 38
-                            height: 38
-                            padding: 0
-                            Accessible.name: root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
-                            onClicked: root.store.togglePlay()
-                            background: Rectangle {
-                                color: root.accent
-                                radius: width / 2
-                                border.width: play.visualFocus ? 2 : 0
-                                border.color: Theme.accentRing
+                        Row {
+                            id: transport
+                            spacing: 5
+                            SkipButton { objectName: "studioRewind"; back: true }
+                            Button {
+                                id: play
+                                objectName: "studioPlay"
+                                width: 38
+                                height: 38
+                                padding: 0
+                                focusPolicy: Qt.StrongFocus
+                                Accessible.name: root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
+                                onClicked: root.store.togglePlay()
+                                background: Rectangle {
+                                    color: root.accent
+                                    radius: width / 2
+                                    border.width: play.visualFocus ? 2 : 0
+                                    border.color: Theme.focusRing
+                                }
+                                contentItem: Item {
+                                    AppIcon {
+                                        anchors.centerIn: parent
+                                        width: 19
+                                        height: width
+                                        name: root.store.playing ? "pause" : "play"
+                                        filled: true
+                                        color: Theme.readableInk(root.accent)
+                                    }
+                                }
                             }
-                            contentItem: Item {
-                                AppIcon {
-                                    anchors.centerIn: parent
-                                    width: 19
-                                    height: width
-                                    name: root.store.playing ? "pause" : "play"
-                                    filled: true
-                                    color: Theme.readableInk(root.accent)
+                            SkipButton { objectName: "studioForward"; back: false }
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                leftPadding: 8
+                                spacing: 1
+                                Caption {
+                                    text: qsTr("REPRODUCCIÓN")
+                                    font.pixelSize: 9
+                                    font.letterSpacing: 1.1
+                                }
+                                Caption {
+                                    objectName: "studioPlaybackTime"
+                                    text: root.clock(root.store.positionMs) + " / " + root.store.formatTime(root.store.durationMs)
+                                    color: Theme.text
+                                    font.pixelSize: 13
+                                    font.weight: 600
                                 }
                             }
                         }
-                        SkipButton { objectName: "studioForward"; back: false }
-                        Caption {
+                        Tool {
+                            id: audition
+                            objectName: "studioAudition"
+                            anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
-                            leftPadding: 6
-                            text: root.clock(root.store.positionMs)
-                            color: Theme.text
-                            font.weight: 600
+                            text: qsTr("Antes de la marca")
+                            tip: qsTr("Sitúa el cabezal 0,45 s antes de la marca sin iniciar ni detener la reproducción.")
+                            symbol: "chevron-left"
+                            onClicked: root.auditionMarker()
                         }
-                        Caption {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "/ " + root.store.formatTime(root.store.durationMs)
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: 5
+
+                        Item {
+                            width: parent.width
+                            height: 16
+                            Caption {
+                                text: root.words.length ? qsTr("PALABRAS DE LA LÍNEA") : qsTr("LÍNEA SIN MARCAS POR PALABRA")
+                                font.pixelSize: 10
+                                font.weight: 600
+                                font.letterSpacing: 0.9
+                                color: root.secondary
+                            }
+                            Caption {
+                                anchors.right: parent.right
+                                text: qsTr("Línea %1 de %2").arg(root.selectedLine + 1).arg(root.draft.length)
+                            }
+                        }
+
+                        Flickable {
+                            id: wordStrip
+                            objectName: "studioWordStrip"
+                            width: parent.width
+                            height: visible ? Math.min(wordFlow.height + 5, 79) : 0
+                            contentWidth: width
+                            contentHeight: wordFlow.height + 5
+                            visible: root.words.length > 0
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                            Flow {
+                                id: wordFlow
+                                width: wordStrip.width - 8
+                                spacing: 5
+                                topPadding: 1
+                                leftPadding: 1
+                                onPositioningComplete: root.revealWord(root.selectedWord)
+                                Repeater {
+                                    id: tokenButtons
+                                    model: root.words.length
+                                    delegate: Button {
+                                        id: token
+                                        required property int index
+                                        objectName: "studioWord" + index
+                                        readonly property bool selectedWord: index === root.selectedWord
+                                        readonly property var cue: root.words[index]
+                                        text: cue ? cue.text : ""
+                                        hoverEnabled: true
+                                        focusPolicy: selectedWord || activeFocus ? Qt.StrongFocus : Qt.ClickFocus
+                                        leftPadding: 9
+                                        rightPadding: 9
+                                        height: 32
+                                        width: Math.min(wordFlow.width - 1, Math.max(50, implicitWidth))
+                                        padding: 0
+                                        Accessible.name: qsTr("Palabra %1: %2").arg(index + 1).arg(text)
+                                        Accessible.selected: selectedWord
+                                        Accessible.description: cue ? root.clock(cue.timeMs) : ""
+                                        ToolTip.text: Accessible.name + " · " + Accessible.description
+                                        ToolTip.visible: hovered
+                                        ToolTip.delay: 440
+                                        onClicked: root.selectWord(index)
+                                        // One Tab stop for the line's tokens; arrows traverse
+                                        // by occurrence, even for duplicate text and timestamps.
+                                        Keys.onLeftPressed: root.selectWord(index - 1, true)
+                                        Keys.onRightPressed: root.selectWord(index + 1, true)
+                                        Keys.onUpPressed: root.selectWord(index - 1, true)
+                                        Keys.onDownPressed: root.selectWord(index + 1, true)
+                                        Keys.onReturnPressed: root.selectWord(index)
+                                        Keys.onEnterPressed: root.selectWord(index)
+                                        onActiveFocusChanged: if (activeFocus) root.revealWord(index)
+                                        background: Rectangle {
+                                            radius: 7
+                                            color: token.selectedWord ? root.wordSurface
+                                                   : token.hovered ? Theme.hover : "transparent"
+                                            border.width: token.visualFocus ? 2 : 1
+                                            border.color: token.visualFocus ? Theme.focusRing
+                                                        : token.selectedWord ? root.wordFocusInk : Theme.borderStrong
+                                        }
+                                        contentItem: Item {
+                                            implicitWidth: number.implicitWidth + 7 + wordText.implicitWidth
+                                            Caption {
+                                                id: number
+                                                anchors.left: parent.left
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: String(token.index + 1).padStart(2, "0")
+                                                color: token.selectedWord ? root.wordFocusInk : root.secondary
+                                                font.pixelSize: 10
+                                            }
+                                            Caption {
+                                                id: wordText
+                                                anchors.left: number.right
+                                                anchors.leftMargin: 7
+                                                anchors.right: parent.right
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: token.text || qsTr("Sin texto")
+                                                color: token.selectedWord ? Theme.text : Theme.textSecondary
+                                                font.pixelSize: 13
+                                                font.weight: token.selectedWord ? 650 : 500
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: 3
+
+                        Item {
+                            width: parent.width
+                            height: 17
+                            Row {
+                                anchors.left: parent.left
+                                spacing: 6
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 8; height: 8; radius: 2
+                                    color: root.timelineInk
+                                }
+                                Caption {
+                                    text: root.selectedWord < 0 ? qsTr("Inicio de línea") : qsTr("En edición · %1 de %2").arg(root.selectedWord + 1).arg(root.words.length)
+                                    color: root.secondary
+                                }
+                            }
+                            Row {
+                                anchors.right: parent.right
+                                spacing: 6
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 2; height: 9; color: Theme.text
+                                }
+                                Caption { text: qsTr("Cabezal"); color: root.secondary }
+                            }
+                        }
+
+                        Rectangle {
+                            id: ruler
+                            objectName: "studioRuler"
+                            width: parent.width
+                            height: 83
+                            radius: 8
+                            color: root.rulerSurface
+                            clip: true
+                            border.color: Theme.borderStrong
+                            readonly property real inset: 13
+                            readonly property var labels: root.markerLabels(width)
+                            function pxAt(ms) {
+                                return inset + (ms - root.windowStart) * (width - inset * 2) / root.spanMs;
+                            }
+                            function msAt(px) {
+                                return root.windowStart + Math.max(0, Math.min(1, (px - inset) / (width - inset * 2))) * root.spanMs;
+                            }
+
+                            MouseArea {
+                                objectName: "studioSeekRail"
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: function(mouse) { root.store.seekTo(ruler.msAt(mouse.x)); }
+                            }
+                            Rectangle {
+                                x: ruler.inset
+                                width: ruler.width - 2 * ruler.inset
+                                y: 46
+                                height: 1
+                                color: Theme.borderStrong
+                            }
+                            Repeater {
+                                model: Math.max(0, Math.floor((root.windowEnd - root.firstTick) / root.tickStep) + 1)
+                                delegate: Rectangle {
+                                    id: tick
+                                    required property int index
+                                    readonly property real ms: root.firstTick + index * root.tickStep
+                                    readonly property bool major: Math.round(ms / root.tickStep) % 4 === 0
+                                    x: Math.round(ruler.pxAt(ms))
+                                    y: 46
+                                    width: 1
+                                    height: major ? 13 : 5
+                                    color: Theme.borderStrong
+                                    Caption {
+                                        visible: tick.major
+                                        y: tick.height + 3
+                                        x: Math.max(5 - tick.x, Math.min(-implicitWidth / 2, ruler.width - tick.x - implicitWidth - 4))
+                                        text: root.clock(tick.ms)
+                                        font.pixelSize: 10
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                objectName: "studioPlayhead"
+                                visible: root.store.positionMs >= root.windowStart && root.store.positionMs <= root.windowEnd
+                                x: Math.round(ruler.pxAt(root.store.positionMs))
+                                y: 25
+                                width: 2
+                                height: 51
+                                color: Theme.text
+                                z: 2
+                                Rectangle {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: -4
+                                    rotation: 45
+                                    width: 7; height: width
+                                    color: parent.color
+                                }
+                            }
+
+                            Repeater {
+                                model: root.line ? Math.max(1, root.words.length) : 0
+                                delegate: MouseArea {
+                                    id: handle
+                                    required property int index
+                                    objectName: "studioMarker" + index
+                                    readonly property int wordIndex: root.words.length ? index : -1
+                                    readonly property var cue: root.words[index] || root.line
+                                    readonly property bool selected: root.selectedWord === wordIndex
+                                    x: cue ? Math.round(ruler.pxAt(cue.timeMs) - width / 2) : 0
+                                    y: 23
+                                    width: 17
+                                    height: 52
+                                    z: selected ? 1 : 0
+                                    preventStealing: true
+                                    cursorShape: Qt.SizeHorCursor
+                                    hoverEnabled: true
+                                    activeFocusOnTab: wordIndex < 0
+                                    Accessible.role: Accessible.Slider
+                                    Accessible.name: ToolTip.text
+                                    ToolTip.text: cue ? root.markerCaption(index) + " · " + root.clock(cue.timeMs) : ""
+                                    ToolTip.visible: containsMouse && !pressed
+                                    ToolTip.delay: 320
+                                    onPressed: {
+                                        root.dragging = true;
+                                        root.selectWord(wordIndex);
+                                        forceActiveFocus(Qt.MouseFocusReason);
+                                    }
+                                    onPositionChanged: function(mouse) {
+                                        if (pressed && root.dragging) root.moveMarker(ruler.msAt(x + mouse.x));
+                                    }
+                                    onCanceled: root.endDrag()
+                                    onReleased: root.endDrag()
+                                    Keys.onLeftPressed: event => root.nudge(event.modifiers & Qt.ShiftModifier ? -100 : -10)
+                                    Keys.onRightPressed: event => root.nudge(event.modifiers & Qt.ShiftModifier ? 100 : 10)
+                                    Rectangle {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        y: 4
+                                        width: handle.selected ? 2 : 1
+                                        height: 35
+                                        color: handle.selected ? root.timelineInk : root.secondary
+                                        opacity: handle.selected || handle.containsMouse ? 1 : 0.67
+                                    }
+                                    Rectangle {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        y: 17
+                                        width: handle.selected ? 10 : 6
+                                        height: handle.selected ? 13 : 8
+                                        radius: handle.selected ? 3 : 2
+                                        color: handle.selected ? root.timelineInk : root.secondary
+                                        border.width: handle.activeFocus ? 2 : 0
+                                        border.color: Theme.focusRing
+                                    }
+                                }
+                            }
+
+                            Repeater {
+                                model: ruler.labels.length
+                                delegate: Caption {
+                                    required property int index
+                                    readonly property var slot: ruler.labels[index]
+                                    objectName: "studioCueLabel" + index
+                                    visible: !!slot
+                                    x: slot ? slot.x : 0
+                                    y: 6
+                                    width: slot ? slot.width : 0
+                                    text: root.markerCaption(index)
+                                    color: root.selectedWord === (root.words.length ? index : -1) ? root.timelineInk : root.secondary
+                                    font.pixelSize: 11
+                                    font.weight: 600
+                                    Accessible.ignored: true
+                                }
+                            }
                         }
                     }
 
                     Item {
-                        y: 50
                         width: parent.width
-                        height: 24
-                        Repeater {
-                            model: Math.max(0, Math.floor((root.windowEnd - root.firstTick) / root.tickStep) + 1)
-                            delegate: Rectangle {
-                                id: tick
-                                required property int index
-                                readonly property int ms: root.firstTick + index * root.tickStep
-                                readonly property bool major: ms % (root.spanMs > 6000 ? 2000 : 1000) === 0
-                                x: Math.round((ms - root.windowStart) * parent.width / root.spanMs)
-                                anchors.bottom: parent.bottom
-                                width: 1
-                                height: major ? 9 : 5
-                                color: Theme.borderStrong
-                                Caption {
-                                    visible: tick.major
-                                    anchors.bottom: parent.top
-                                    anchors.bottomMargin: 2
-                                    x: Math.max(-tick.x, Math.min(-implicitWidth / 2, workbench.width - tick.x - implicitWidth))
-                                    text: root.clock(tick.ms)
-                                    font.pixelSize: 10
+                        height: 35
+                        Row {
+                            anchors.left: parent.left
+                            spacing: 5
+                            Caption {
+                                objectName: "studioTime"
+                                height: 34
+                                rightPadding: 8
+                                verticalAlignment: Text.AlignVCenter
+                                text: root.clock(root.selectedTime)
+                                color: Theme.text
+                                font.pixelSize: 19
+                                font.weight: 650
+                            }
+                            Repeater {
+                                model: [-100, -10, 10, 100]
+                                delegate: Tool {
+                                    required property int modelData
+                                    objectName: "studioNudge" + modelData
+                                    width: 45
+                                    text: (modelData < 0 ? "−" : "+") + Math.abs(modelData)
+                                    tip: qsTr("Ajustar la marca %1 ms").arg(text)
+                                    Accessible.name: tip
+                                    onClicked: root.nudge(modelData)
                                 }
                             }
+                            Caption {
+                                height: 34
+                                verticalAlignment: Text.AlignVCenter
+                                text: qsTr("ms")
+                            }
+                        }
+                        Tool {
+                            objectName: "studioMarkNow"
+                            anchors.right: parent.right
+                            primary: true
+                            text: qsTr("Marcar ahora")
+                            tip: qsTr("Usa el tiempo del cabezal. Después selecciona la siguiente palabra.")
+                            onClicked: root.markNow()
                         }
                     }
 
-                    Rectangle {
-                        id: ruler
-                        objectName: "studioRuler"
-                        y: 82
+                    Column {
                         width: parent.width
-                        height: 96
-                        radius: 10
-                        clip: true
-                        border.color: Theme.border
-                        gradient: Gradient {
-                            GradientStop { position: 0; color: Theme.dark ? "#080808" : Theme.bg }
-                            GradientStop { position: 1; color: Theme.bg }
+                        spacing: 4
+                        Caption {
+                            id: fieldLabel
+                            text: root.selectedWord < 0 ? qsTr("Texto de la línea") : qsTr("Texto de la palabra")
                         }
-                        function msAt(px) {
-                            return root.windowStart + Math.max(0, Math.min(1, px / width)) * root.spanMs;
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: function(mouse) { root.store.seekTo(ruler.msAt(mouse.x)); }
-                        }
-                        Rectangle {
-                            x: Math.round((root.store.positionMs - root.windowStart) * parent.width / root.spanMs)
-                            width: 2
-                            height: parent.height
+                        TextField {
+                            id: textField
+                            objectName: "studioText"
+                            width: parent.width
+                            height: 36
+                            leftPadding: 10
+                            rightPadding: 10
+                            Accessible.name: fieldLabel.text
+                            text: root.marker ? root.marker.text : ""
+                            font.family: "Segoe UI"
+                            font.pixelSize: 14
                             color: Theme.text
-                            Rectangle {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                y: -4
-                                rotation: 45
-                                width: 8
-                                height: width
-                                color: parent.color
-                            }
-                        }
-
-                        Repeater {
-                            model: root.line ? Math.max(1, root.words.length) : 0
-                            delegate: MouseArea {
-                                id: handle
-                                required property int index
-                                objectName: "studioMarker" + index
-                                readonly property int wordIndex: root.words.length ? index : -1
-                                readonly property var cue: root.words[index] || root.line
-                                readonly property bool selected: root.selectedWord === wordIndex
-                                x: cue ? Math.round((cue.timeMs - root.windowStart) * ruler.width / root.spanMs - width / 2) : 0
-                                width: 16
-                                height: ruler.height
-                                z: selected ? 1 : 0
-                                preventStealing: true
-                                cursorShape: Qt.SizeHorCursor
-                                hoverEnabled: true
-                                activeFocusOnTab: true
-                                Accessible.role: Accessible.Slider
-                                Accessible.name: ToolTip.text
-                                ToolTip.text: cue ? (wordIndex < 0 ? qsTr("Inicio de línea") : cue.text) + " · " + root.clock(cue.timeMs) : ""
-                                ToolTip.visible: containsMouse && !pressed
-                                ToolTip.delay: 320
-                                onPressed: {
-                                    root.dragging = true;
-                                    root.selectedWord = wordIndex;
-                                    forceActiveFocus(Qt.MouseFocusReason);
-                                }
-                                onPositionChanged: function(mouse) {
-                                    if (pressed && root.dragging) root.moveMarker(ruler.msAt(x + mouse.x));
-                                }
-                                onCanceled: root.endDrag()
-                                onReleased: root.endDrag()
-                                onActiveFocusChanged: if (activeFocus) root.selectedWord = wordIndex
-                                Keys.onLeftPressed: root.nudge(-10)
-                                Keys.onRightPressed: root.nudge(10)
-                                Rectangle {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    y: 10
-                                    width: handle.selected ? 2 : 1
-                                    height: parent.height - 20
-                                    color: handle.selected ? root.accent : root.secondary
-                                    opacity: handle.selected || handle.containsMouse ? 1 : 0.55
-                                }
-                                Rectangle {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    y: 5
-                                    width: handle.selected ? 11 : 9
-                                    height: width
-                                    rotation: 45
-                                    radius: 2
-                                    color: handle.selected ? root.accent : root.secondary
-                                    border.color: handle.activeFocus ? Theme.focusRing : "transparent"
-                                }
+                            selectionColor: root.timelineInk
+                            selectedTextColor: Theme.readableInk(root.timelineInk)
+                            selectByMouse: true
+                            onTextEdited: root.editText(text)
+                            onActiveFocusChanged: root.store.typing = activeFocus
+                            background: Rectangle {
+                                radius: 8
+                                color: Theme.bg
+                                border.color: textField.activeFocus ? Theme.focusRing : Theme.borderStrong
                             }
                         }
                     }
 
-                    Row {
-                        y: 194
+                    Item {
                         width: parent.width
-                        spacing: 10
-                        Caption {
-                            id: readout
-                            objectName: "studioTime"
-                            text: root.clock(root.selectedTime)
-                            color: Theme.text
-                            font.pixelSize: 26
-                            font.weight: 600
-                            font.letterSpacing: -0.6
-                        }
-                        Caption {
-                            anchors.baseline: readout.baseline
-                            text: root.selectedWord < 0 ? qsTr("Inicio de la línea")
-                                  : qsTr("Palabra %1 de %2").arg(root.selectedWord + 1).arg(root.words.length)
-                        }
-                    }
-
-                    Row {
-                        y: 244
-                        spacing: 6
-                        Repeater {
-                            model: [-100, -10, 10, 100]
-                            delegate: Tool {
-                                required property int modelData
-                                objectName: "studioNudge" + modelData
-                                width: 52
-                                text: (modelData < 0 ? "−" : "+") + Math.abs(modelData)
-                                onClicked: root.nudge(modelData)
+                        height: Math.max(wordAction.height, wordHelp.implicitHeight)
+                        Tool {
+                            id: wordAction
+                            objectName: "studioWordAction"
+                            height: 30
+                            subtle: true
+                            text: root.selectedWord < 0 ? qsTr("Dividir en palabras") : qsTr("Quitar palabra")
+                            symbol: root.selectedWord < 0 ? "edit" : "trash"
+                            onClicked: {
+                                if (root.selectedWord < 0) root.splitWords();
+                                else root.removeWord();
                             }
                         }
                         Caption {
-                            height: 34
-                            verticalAlignment: Text.AlignVCenter
-                            text: qsTr("ms")
+                            id: wordHelp
+                            anchors.left: wordAction.right
+                            anchors.leftMargin: 10
+                            anchors.verticalCenter: wordAction.verticalCenter
+                            anchors.right: parent.right
+                            text: root.saveSidecar
+                                  ? qsTr("Al reemplazar tu .lrc se conserva una copia .bak.")
+                                  : qsTr("Los finales de palabra se recalculan al guardar.")
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
                         }
-                    }
-                    Tool {
-                        objectName: "studioMarkNow"
-                        anchors.right: parent.right
-                        y: 244
-                        primary: true
-                        text: qsTr("Marcar ahora")
-                        onClicked: root.markNow()
-                    }
-
-                    Caption {
-                        id: fieldLabel
-                        y: 291
-                        text: root.selectedWord < 0 ? qsTr("Texto de la línea") : qsTr("Texto de la palabra")
-                    }
-                    TextField {
-                        id: textField
-                        objectName: "studioText"
-                        y: 314
-                        width: parent.width
-                        height: 38
-                        leftPadding: 12
-                        rightPadding: 12
-                        Accessible.name: fieldLabel.text
-                        text: root.marker ? root.marker.text : ""
-                        font.family: "Segoe UI"
-                        font.pixelSize: 14
-                        color: Theme.text
-                        selectionColor: root.accent
-                        selectedTextColor: Theme.readableInk(root.accent)
-                        selectByMouse: true
-                        onTextEdited: root.editText(text)
-                        onActiveFocusChanged: root.store.typing = activeFocus
-                        background: Rectangle {
-                            radius: 8
-                            color: Theme.bg
-                            border.color: textField.activeFocus ? Theme.accentRing : Theme.border
-                        }
-                    }
-                    Tool {
-                        id: wordAction
-                        objectName: "studioWordAction"
-                        y: 368
-                        height: 30
-                        subtle: true
-                        text: root.selectedWord < 0 ? qsTr("Dividir en palabras") : qsTr("Quitar palabra")
-                        symbol: root.selectedWord < 0 ? "edit" : "trash"
-                        onClicked: {
-                            if (root.selectedWord < 0) root.splitWords();
-                            else root.removeWord();
-                        }
-                    }
-                    Caption {
-                        anchors.left: wordAction.right
-                        anchors.leftMargin: 10
-                        anchors.verticalCenter: wordAction.verticalCenter
-                        anchors.right: parent.right
-                        text: root.saveSidecar
-                              ? qsTr("Los finales de palabra se recalculan al guardar; si se reemplaza tu .lrc, se conserva una copia .bak.")
-                              : qsTr("Los finales de palabra se recalculan al guardar.")
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
                     }
                 }
             }
@@ -999,6 +1267,7 @@ FocusScope {
                     onClicked: {
                         delete root.pending[root.draftKey];
                         root.dirty = false;
+                        root.saveError = "";
                         confirmDiscard.close();
                         root.store.studioOpen = false;
                     }
