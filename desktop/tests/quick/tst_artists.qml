@@ -23,7 +23,11 @@ FolderCase {
     Component {
         id: offline
         Store {
+            id: testStore
+            property var fakeCachedProfiles: ({})
             property QtObject core: QtObject {
+                property int cacheReads: 0
+                function cachedArtistProfiles() { cacheReads++; return testStore.fakeCachedProfiles }
                 property var player: ({ trackId: -1 })
                 property var queue: []
                 property var progress: ({})
@@ -59,6 +63,8 @@ FolderCase {
                 signal autoEqProfileFailed(var error)
                 signal coverPaletteReady(var artworkPath, var palette)
                 signal moodInstallFinished(var analysisJobId, var error)
+                signal localAlignPrepareFinished(var error)
+                signal localAlignRemoveFinished(var error)
                 signal updateReady(var info)
                 signal updateFailed(var error)
                 signal marketplaceFailed(var error)
@@ -113,10 +119,69 @@ FolderCase {
         compare(api.requests[2].days, -1)
     }
 
+    function test_artist_photo_prefetch() {
+        const app = createTemporaryObject(offline, null)
+        verify(app)
+        const api = app.core
+        app.prefetchArtistPhotos(["Sol", "Luna"])
+        compare(api.requests.length, 0)
+
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
+        app.prefetchArtistPhotos(["Sol", "Luna", "sol", "Mar"])
+        compare(api.requests.length, 2)
+        compare(api.requests.map(r => r.name).join(","), "Sol,Luna")
+        compare(api.requests[0].days, -1)
+
+        // A new visible window replaces queued work but keeps active lookups.
+        app.prefetchArtistPhotos(["Cielo", "Bruma"])
+        compare(api.requests.length, 2)
+        api.artistInfoReady("Sol", {name: "Sol", imagePath: "C:/sol.jpg"})
+        compare(api.requests.length, 3)
+        compare(api.requests[2].name, "Cielo")
+        api.artistInfoReady("Luna", {name: "Luna", imagePath: "C:/luna.jpg"})
+        compare(api.requests.length, 4)
+        compare(api.requests[3].name, "Bruma")
+
+        // Cached and failed artists are not looked up again in the same pass.
+        app.prefetchArtistPhotos(["Sol", "Luna"])
+        api.artistInfoFailed("Bruma", "sin red")
+        compare(api.requests.length, 4)
+        app.prefetchArtistPhotos(["Bruma"])
+        compare(api.requests.length, 4)
+        app.retryArtistPhotos(["Bruma"])
+        compare(api.requests.length, 5)
+    }
+
+    function test_opt_out_discards_queue_and_late_replies() {
+        const app = createTemporaryObject(offline, null)
+        const api = app.core
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
+        app.prefetchArtistPhotos(["Uno", "Dos", "Tres"])
+        compare(api.requests.length, 2)
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: false})
+        api.artistInfoReady("Uno", {name: "Uno", imagePath: "C:/late.jpg"})
+        api.artistInfoFailed("Dos", "Fixture")
+        compare(api.requests.length, 2)
+        compare(app.artistInfoFor("Uno"), null)
+        compare(Object.keys(app.artistInfoInFlight).length, 0)
+        app.retryArtistPhotos(["Tres"])
+        compare(api.requests.length, 2)
+        // Re-enable, then move away during the debounce. Closing the view
+        // invalidates pending visible work even if permission stays on.
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
+        app.prefetchArtistPhotos(["Cuatro", "Cinco", "Seis"])
+        compare(api.requests.length, 4)
+        app.cancelArtistPrefetch()
+        api.artistInfoReady("Cuatro", {name: "Cuatro"})
+        api.artistInfoReady("Cinco", {name: "Cinco"})
+        compare(api.requests.length, 4)
+    }
+
     Component {
         id: browser
         ArtistsView {
-            store: offline.createObject(this)
+            property var cachedProfiles: ({})
+            store: offline.createObject(this, {fakeCachedProfiles: cachedProfiles})
             property int windowWidth: 1400
             x: windowWidth <= 1000 ? 64 : 216
             y: Theme.titlebarHeight
@@ -126,8 +191,8 @@ FolderCase {
         }
     }
 
-    function pageWith(names, width = 1400) {
-        const page = createTemporaryObject(browser, win.contentItem, {windowWidth: width})
+    function pageWith(names, width = 1400, cachedProfiles = ({})) {
+        const page = createTemporaryObject(browser, win.contentItem, {windowWidth: width, cachedProfiles})
         const app = page.store
         verify(app)
         compare(app.appVersion, "offline")
@@ -143,6 +208,30 @@ FolderCase {
         }
         verify(page && waitForRendering(page))
         return page
+    }
+
+    function test_artist_view_prefetches_visible_photos() {
+        const page = pageWith(["Sol", "Luna", "Mar"])
+        const api = page.store.core
+        compare(api.requests.length, 0)
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
+        tryVerify(() => api.requests.length >= 2, 1500)
+        compare(api.requests.map(r => r.name).join(","), "Luna,Mar")
+        compare(api.requests[0].days, -1)
+        // Two lookups run at once; the third visible artist waits its turn.
+        api.artistInfoReady("Luna", {name: "Luna", imagePath: "C:/luna.jpg"})
+        tryVerify(() => api.requests.length >= 3, 1500)
+        compare(api.requests[2].name, "Sol")
+        compare(api.requests[2].days, -1)
+        api.artistInfoFailed("Mar", "Fixture")
+        const retry = part(page, "artistPhotosRetry")
+        mouseClick(retry)
+        compare(api.requests.length, 4)
+        compare(api.requests[3].name, "Mar")
+        page.visible = false
+        api.artistInfoFailed("Sol", "Fixture")
+        api.artistInfoFailed("Mar", "Fixture")
+        compare(api.requests.length, 4)
     }
 
     function part(page, name) {
@@ -286,12 +375,13 @@ FolderCase {
         compare(page.loading, false)
         const portrait = part(page, "artistHeroPortrait")
         compare(portrait.initial, "L")
+        page.store.loadArtistInfo("Luna", true)
         api.artistInfoReady("Luna", {name: "Luna", biography: "Ficha nueva",
                                     imageUrl: "https://example.invalid/never-fetch",
                                     similarArtists: [{name: "Sol"}]})
         compare(page.info.biography, "Ficha nueva")
         compare(portrait.photo, "")
-        compare(api.requests.length, 1)
+        compare(api.requests.length, 2)
         waitForPolish(win)
         details.contentY = details.originY + details.contentHeight - details.height + details.bottomMargin
         tryVerify(() => details.atYEnd)
@@ -300,7 +390,7 @@ FolderCase {
         mouseClick(related)
         compare(page.artist, "Sol")
         compare(page.info.biography, "Ficha anterior")
-        compare(api.requests.length, 1)
+        compare(api.requests.length, 2)
     }
 
 
@@ -313,9 +403,25 @@ FolderCase {
         }
     }
 
-    function test_cached_portrait() {
-        const page = pageWith(["Sol", "Luna"])
-        const portrait = part(page, "artistHeroPortrait")
+    // Keep the mock page's synthetic portraits over its own blank backplate.
+    Component {
+        id: artistBackplate
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.bg
+            z: 88
+        }
+    }
+
+    function test_cached_portrait_data() {
+        return [{tag: "dark-wide", width: 1400, theme: "dark"},
+                {tag: "light-compact", width: 960, theme: "light"}]
+    }
+
+    function test_cached_portrait(data) {
+        verify(win.store.setSetting("theme", data.theme))
+        win.width = data.width
+        verify(waitForRendering(win.contentItem))
         // Synthetic landscape image in the runner's temporary profile.
         const folder = String(musicFolder)
         verify(folder.startsWith("file:///"))
@@ -328,9 +434,23 @@ FolderCase {
         tryVerify(() => saved)
         sample.visible = false
 
+        const backplate = createTemporaryObject(artistBackplate, win.contentItem)
+        verify(!!backplate)
+        const cached = {sol: {name: "Sol", imagePath: path, biography: "Perfil local"}}
+        const page = pageWith(["Sol", "Luna"], data.width, cached)
+        const grid = visibleItem(item => item.objectName.startsWith("artistTilePortrait-")
+                                 && item.artist === "Sol", page)
+        verify(!!grid)
+        compare(page.store.artistInfoFor("Sol")?.imagePath, path)
+        verify(grid.photo.length > 0)
+        tryCompare(grid, "hasPhoto", true)
+        compare(page.store.core.cacheReads, 1)
+        compare(page.store.core.requests.length, 0)
+        capture("artist-cached-grid-" + data.tag)
+        const portrait = part(page, "artistHeroPortrait")
         page.store.openArtist("Sol")
-        page.store.core.artistInfoReady("Sol", {name: "Sol", imagePath: path})
         tryCompare(portrait, "hasPhoto", true)
+        compare(page.store.artistInfoFor("Sol").biography, "Perfil local")
         tryVerify(() => {
             const image = grabImage(win.contentItem)
             const ratio = win.screen.devicePixelRatio
@@ -341,11 +461,21 @@ FolderCase {
             return image.green(x, y) > 220 && image.red(x, y) < 10
                     && image.green(Math.ceil(pos.x * ratio) + 2, Math.ceil(pos.y * ratio) + 2) < 210
         })
+        capture("artist-cached-detail-" + data.tag)
         page.store.openArtist("Luna")
         tryCompare(portrait, "hasPhoto", false)
         compare(portrait.photo, "")
         compare(portrait.initial, "L")
         compare(page.store.core.requests.length, 0)
+        page.visible = false
+        const reopened = pageWith(["Sol", "Luna"], data.width, cached)
+        const reopenedGrid = visibleItem(item => item.objectName.startsWith("artistTilePortrait-")
+                                         && item.artist === "Sol", reopened)
+        verify(!!reopenedGrid)
+        tryCompare(reopenedGrid, "hasPhoto", true)
+        compare(reopened.store.core.requests.length, 0)
+        verify(win.store.setSetting("theme", "dark"))
+        win.width = 1400
     }
 
 

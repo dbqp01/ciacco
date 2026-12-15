@@ -119,6 +119,7 @@ public:
     Q_INVOKABLE qint64 requestLyrics(qint64 trackId, bool force);
     Q_INVOKABLE QVariantMap requestAlignment(qint64 trackId, const QString &optionsJson);
     Q_INVOKABLE bool saveLyrics(qint64 trackId, const QString &lrc, bool saveSidecar);
+    Q_INVOKABLE QVariantMap cachedArtistProfiles() const;
     Q_INVOKABLE int requestArtistInfo(const QString &artist, int refreshDays);
     Q_INVOKABLE QVariantMap previewAutoEqFile(const QUrl &url) const;
     Q_INVOKABLE int searchAutoEq(const QString &query);

@@ -183,6 +183,26 @@ Item {
     // ----- Artist info / AutoEQ / similar -----
     property var artistInfoCache: ({})
     property string artistInfoLoading: ""
+    readonly property bool artistDownloadsAllowed: settings.downloadArtistInformation === true
+    property bool artistCachePrimed: false
+    property var artistInfoInFlight: ({})
+    property var artistRequested: []
+    property var artistVisible: []
+    property var artistPhotoRetryAfter: ({})
+    property int artistConsentEpoch: 0
+    onArtistDownloadsAllowedChanged: {
+        if (!artistDownloadsAllowed) {
+            // Do not free active slots until their matching replies arrive.
+            // Pending automatic requests are dropped; late replies can't enqueue more.
+            artistConsentEpoch++;
+            artistRequested = artistRequested.filter(request => request.manual);
+            artistVisible = [];
+            if (artistInfoLoading && !artistInfoInFlight[artistKey(artistInfoLoading)]?.manual)
+                artistInfoLoading = "";
+        } else {
+            artistPhotoRetryAfter = ({});
+        }
+    }
     property var autoEqModels: []
     property bool autoEqSearching: false
     property var autoEqProfile: null
@@ -489,20 +509,11 @@ Item {
         }
 
         function onArtistInfoReady(artist, info) {
-            const key = artist.toLowerCase();
-            const next = Object.assign({}, store.artistInfoCache);
-            next[key] = info;
-            store.artistInfoCache = next;
-            if (store.artistInfoLoading.toLowerCase() === key) {
-                store.artistInfoLoading = "";
-            }
+            store.finishArtistInfo(artist, info, "");
         }
 
         function onArtistInfoFailed(artist, error) {
-            if (store.artistInfoLoading.toLowerCase() === artist.toLowerCase()) {
-                store.artistInfoLoading = "";
-            }
-            store.showToast(error);
+            store.finishArtistInfo(artist, null, error);
         }
 
         function onAutoEqSearchReady(models) {
@@ -1771,26 +1782,130 @@ Item {
     }
 
     // ----- Artist info / AutoEQ -----
-    function loadArtistInfo(name, force) {
-        // Visiting an artist is not permission to fetch their profile.
-        // Keep cached entries available; only an explicit refresh opts in.
-        const manual = force === true;
-        if (!name || (!manual && settings.downloadArtistInformation !== true)) {
+    function artistKey(name) {
+        return "$" + String(name || "").trim().toLowerCase();
+    }
+
+    function primeArtistInfoCache() {
+        if (artistCachePrimed || !isReady || typeof core.cachedArtistProfiles !== "function")
             return;
-        }
-        const key = name.toLowerCase();
-        if (!manual && artistInfoCache[key]) {
-            return;
-        }
-        artistInfoLoading = name;
-        const requestId = core.requestArtistInfo(name, manual ? 0 : -1);
-        if (requestId < 0) {
-            artistInfoLoading = "";
-        }
+        artistCachePrimed = true;
+        const cached = core.cachedArtistProfiles();
+        artistInfoCache = Object.assign(Object.create(null), cached || ({}), artistInfoCache);
     }
 
     function artistInfoFor(name) {
-        return name ? (artistInfoCache[name.toLowerCase()] || null) : null;
+        const key = String(name || "").trim().toLowerCase();
+        return key && Object.prototype.hasOwnProperty.call(artistInfoCache, key)
+            ? artistInfoCache[key] : null;
+    }
+
+    function loadArtistInfo(name, force) {
+        const manual = force === true;
+        name = String(name || "").trim();
+        primeArtistInfoCache();
+        if (!name || (!manual && (!artistDownloadsAllowed || artistInfoFor(name))))
+            return;
+        const key = artistKey(name);
+        if (artistInfoInFlight[key])
+            return;
+        artistInfoLoading = name;
+        artistRequested = artistRequested.filter(r => r.key !== key);
+        const request = {name, key, manual, visible: false};
+        // Prioritize an explicit refresh without letting browsing build a
+        // foreground backlog. Keep one queued refresh and one queued selection.
+        artistRequested = manual ? [request].concat(artistRequested.filter(r => !r.manual))
+                                 : artistRequested.filter(r => r.manual).concat([request]);
+        drainArtistInfo();
+    }
+
+    function prefetchArtistPhotos(names) {
+        primeArtistInfoCache();
+        if (!artistDownloadsAllowed) return;
+        const seen = {};
+        const visible = [];
+        for (const value of names) {
+            const name = String(value || "").trim();
+            const key = artistKey(name);
+            if (!name || seen[key]) continue;
+            seen[key] = true;
+            visible.push({name, key, manual: false, visible: true});
+            if (visible.length === 48) break;
+        }
+        artistVisible = visible;
+        drainArtistInfo();
+    }
+
+    function cancelArtistPrefetch() {
+        artistVisible = [];
+    }
+
+    function retryArtistPhotos(names) {
+        if (!artistDownloadsAllowed) return;
+        const next = Object.assign({}, artistPhotoRetryAfter);
+        for (const name of names) delete next[artistKey(name)];
+        artistPhotoRetryAfter = next;
+        prefetchArtistPhotos(names);
+    }
+
+    function drainArtistInfo() {
+        while (Object.keys(artistInfoInFlight).length < 2) {
+            let request;
+            if (artistRequested.length) {
+                request = artistRequested[0];
+                artistRequested = artistRequested.slice(1);
+            } else {
+                if (!artistDownloadsAllowed || !artistVisible.length) return;
+                request = artistVisible[0];
+                artistVisible = artistVisible.slice(1);
+            }
+            // Check the live setting after every callback, including errors.
+            if (!request.manual && !artistDownloadsAllowed) continue;
+            const key = request.key;
+            if (artistInfoInFlight[key] || (request.visible && (artistInfoFor(request.name)?.imagePath
+                    || (artistPhotoRetryAfter[key] || 0) > Date.now())))
+                continue;
+            if (core.requestArtistInfo(request.name, request.manual ? 0 : -1) < 0) {
+                if (artistKey(artistInfoLoading) === key) artistInfoLoading = "";
+                deferArtistPhoto(key);
+                continue;
+            }
+            artistInfoInFlight = Object.assign({}, artistInfoInFlight,
+                {[key]: Object.assign({epoch: artistConsentEpoch}, request)});
+        }
+    }
+
+    function deferArtistPhoto(key) {
+        const now = Date.now();
+        const next = {};
+        for (const name of Object.keys(artistPhotoRetryAfter)) {
+            if (artistPhotoRetryAfter[name] > now) next[name] = artistPhotoRetryAfter[name];
+        }
+        next[key] = now + 60 * 1000;
+        artistPhotoRetryAfter = next;
+    }
+
+    function finishArtistInfo(artist, info, error) {
+        const key = artistKey(artist);
+        const request = artistInfoInFlight[key];
+        if (!request) return;
+        const pending = Object.assign({}, artistInfoInFlight);
+        delete pending[key];
+        artistInfoInFlight = pending;
+        if (artistKey(artistInfoLoading) === key) artistInfoLoading = "";
+        if (request.manual || (artistDownloadsAllowed && request.epoch === artistConsentEpoch)) {
+            if (info) {
+                // Keep a usable older portrait even if a refresh finds only a bio.
+                const merged = Object.assign({}, info);
+                if (!merged.imagePath && artistInfoFor(request.name)?.imagePath)
+                    merged.imagePath = artistInfoFor(request.name).imagePath;
+                artistInfoCache = Object.assign(Object.create(null), artistInfoCache,
+                    {[String(request.name).trim().toLowerCase()]: merged});
+            }
+            if (!info?.imagePath) deferArtistPhoto(key);
+            if (error && !request.visible) showToast(error);
+        }
+        drainArtistInfo();
     }
 
     function previewAutoEqFile(url) {

@@ -19,6 +19,7 @@
 #include <QMetaObject>
 #include <QPainter>
 #include <QPointer>
+#include <QSet>
 #include <QStyleHints>
 #include <QSvgRenderer>
 #include <QThread>
@@ -1238,6 +1239,47 @@ bool CoreBridge::saveLyrics(qint64 trackId, const QString &lrc, bool saveSidecar
     emit lyricsSaved(trackId, savedPath);
     refreshLibrary();
     return true;
+}
+
+QVariantMap CoreBridge::cachedArtistProfiles() const
+{
+    // Rust owns this JSON cache. This read-only projection never upgrades a
+    // cache miss, stale biography or missing file into a provider request.
+    const QDir cache(QDir(m_appData).filePath(QStringLiteral("Cache")));
+    QFile json(cache.filePath(QStringLiteral("artist-info-cache.json")));
+    constexpr qint64 maxBytes = 16 * 1024 * 1024;
+    if (!json.open(QIODevice::ReadOnly) || json.size() > maxBytes) {
+        return {};
+    }
+    const QByteArray bytes = json.read(maxBytes + 1);
+    if (bytes.size() > maxBytes) {
+        return {};
+    }
+    const QJsonObject entries = QJsonDocument::fromJson(bytes).object()
+        .value(QStringLiteral("entries")).toObject();
+    const QDir images(cache.filePath(QStringLiteral("artist-images")));
+    const QStringList files = images.entryList(QDir::Files | QDir::NoSymLinks, QDir::NoSort);
+    QSet<QString> available;
+    for (const QString &file : files) {
+        available.insert(file);
+    }
+    QVariantMap result;
+    for (auto it = entries.constBegin(); it != entries.constEnd(); ++it) {
+        QVariantMap info = it.value().toObject().value(QStringLiteral("info")).toObject().toVariantMap();
+        if (info.isEmpty()) {
+            continue;
+        }
+        const QString basename = QFileInfo(info.value(QStringLiteral("imagePath")).toString()).fileName();
+        if (available.contains(basename)) {
+            info.insert(QStringLiteral("imagePath"), images.absoluteFilePath(basename));
+        } else {
+            info.remove(QStringLiteral("imagePath"));
+        }
+        // The QML portrait resolver uses only the actual cache file.
+        info.remove(QStringLiteral("imageUrl"));
+        result.insert(it.key(), info);
+    }
+    return result;
 }
 
 int CoreBridge::requestArtistInfo(const QString &artist, int refreshDays)

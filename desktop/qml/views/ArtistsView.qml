@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import Ciacco.Desktop
 
 Item {
@@ -103,6 +104,64 @@ Item {
     onArtistChanged: {
         albumKey = "";
         if (details) details.positionViewAtBeginning();
+        if (prefetchTimer) root.schedulePortraits();
+    }
+
+    // Only queue what is visible once scrolling has settled. Invalidation is
+    // immediate: an old reply during the debounce cannot drain old work.
+    property var visiblePortraitNames: []
+    readonly property bool retryVisible: store.artistDownloadsAllowed && visiblePortraitNames.some(name =>
+        !!store.artistPhotoRetryAfter[store.artistKey(name)] && !store.artistInfoFor(name)?.imagePath
+        && !store.artistInfoInFlight[store.artistKey(name)])
+
+    Timer {
+        id: prefetchTimer
+        interval: 250
+        onTriggered: {
+            const names = root.collectVisiblePortraits();
+            root.visiblePortraitNames = names;
+            root.store.prefetchArtistPhotos(names);
+        }
+    }
+    function schedulePortraits() {
+        store.cancelArtistPrefetch();
+        prefetchTimer.stop();
+        if (visible && store.artistDownloadsAllowed) prefetchTimer.restart();
+    }
+    function collectVisiblePortraits() {
+        if (!root.visible || !details || !directory) return [];
+        const names = directory.visibleArtistNames();
+        if (root.artist) {
+            if (details.contentY < details.originY + 100) names.unshift(root.artist);
+            return names;
+        }
+        const rows = new Set();
+        const top = details.contentY + 1;
+        const bottom = details.contentY + details.height - 1;
+        for (let y = top; y <= bottom; y += 32) rows.add(details.indexAt(1, y));
+        rows.add(details.indexAt(1, bottom));
+        for (const index of rows) {
+            if (index < 0) continue;
+            const start = index * details.columns;
+            const end = Math.min(start + details.columns, root.store.artists.length);
+            for (let i = start; i < end; ++i) names.push(root.store.artists[i].name);
+        }
+        return names;
+    }
+    Component.onCompleted: {
+        store.primeArtistInfoCache();
+        schedulePortraits();
+    }
+    Component.onDestruction: if (store) store.cancelArtistPrefetch()
+    onVisibleChanged: schedulePortraits()
+    Connections {
+        target: directory
+        function onViewportChanged() { root.schedulePortraits(); }
+    }
+    Connections {
+        target: root.store
+        function onArtistsChanged() { root.schedulePortraits(); }
+        function onArtistDownloadsAllowedChanged() { root.schedulePortraits(); }
     }
 
     function toggleAlbum(key) {
@@ -241,7 +300,11 @@ Item {
         onContentYChanged: {
             if (headerItem && headerItem.height === headerItem.lastHeight)
                 showingHero = atYBeginning;
+            root.schedulePortraits();
         }
+        onMovementEnded: root.schedulePortraits()
+        onWidthChanged: root.schedulePortraits()
+        onHeightChanged: root.schedulePortraits()
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         bottomMargin: 24
@@ -260,6 +323,8 @@ Item {
                 readonly property real inset: details.stacked ? 20 : 32
                 readonly property real topInset: details.stacked ? 6 : 72 - Theme.titlebarHeight
                 readonly property real base: details.stacked ? 20 : 28
+                readonly property bool canBlur: GraphicsInfo.api !== GraphicsInfo.Software
+                                                && GraphicsInfo.api !== GraphicsInfo.Unknown
                 width: parent.width
                 height: topInset + base + (details.stacked ? portrait.width + 16 + copy.height
                                                         : Math.max(portrait.width, copy.height))
@@ -289,14 +354,28 @@ Item {
                         ctx.fillRect(0, 0, 1, 1);
                     }
                 }
+                // Blur a small cropped texture once; stretching a tiny image
+                // straight to the hero width distorted the portrait.
                 Image {
-                    anchors.fill: parent
-                    source: portrait.photo
-                    sourceSize: Qt.size(12, 12)
-                    fillMode: Image.Stretch
+                    anchors.centerIn: parent
+                    width: 144; height: 144
+                    scale: Math.max(hero.width, hero.height) / width
+                    objectName: "artistHeroBackdrop"
+                    source: hero.canBlur && !!root.artist ? portrait.photo : ""
+                    sourceSize: Qt.size(144, 144)
+                    fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     smooth: true
+                    visible: status === Image.Ready
                     opacity: 0.34
+                    layer.enabled: visible
+                    layer.effect: MultiEffect {
+                        blurEnabled: true
+                        blur: 1
+                        blurMax: 48
+                        saturation: Theme.dark ? 0.55 : 0.65
+                        brightness: -0.04
+                    }
                 }
                 Repeater {
                     model: 2
@@ -384,6 +463,19 @@ Item {
                         font.pixelSize: 11; font.letterSpacing: 0.95; font.weight: Font.Bold
                         wrapMode: Text.WordWrap
                         color: directory.muted
+                    }
+                    Item {
+                        visible: !root.artist && root.store.artistDownloadsAllowed
+                        width: parent.width
+                        height: retryPhotos.height
+                        ActionButton {
+                            id: retryPhotos
+                            objectName: "artistPhotosRetry"
+                            text: qsTr("Reintentar fotos")
+                            icon: "refresh"; small: true
+                            visible: root.retryVisible
+                            onClicked: root.store.retryArtistPhotos(root.collectVisiblePortraits())
+                        }
                     }
                     Item {
                         opacity: actionsRise.progress
@@ -488,6 +580,7 @@ Item {
                         contentItem: Item {
                             ArtistPortrait {
                                 id: photo
+                                objectName: "artistTilePortrait-" + (line.offset + tile.index)
                                 width: Math.min(parent.width, 168); height: width
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 store: root.store; artist: tile.text; accent: root.accent

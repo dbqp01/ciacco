@@ -12,6 +12,7 @@ Rectangle {
     required property color ink
     signal choose(string name)
     signal play(string name)
+    signal viewportChanged()
 
     implicitWidth: 300
     color: Qt.rgba(Theme.side.r, Theme.side.g, Theme.side.b, 0.72)
@@ -37,6 +38,21 @@ Rectangle {
             for (const entry of groups.get(letter)) rows.push({letter, entry});
         }
         return {rows, jumps};
+    }
+
+    function visibleArtistNames() {
+        if (!root.visible || list.width < 1 || list.height < 1) return [];
+        const rows = new Set();
+        const top = list.contentY + 1;
+        const bottom = list.contentY + list.height - 1;
+        for (let y = top; y <= bottom; y += 24) rows.add(list.indexAt(1, y));
+        rows.add(list.indexAt(1, bottom));
+        const names = [];
+        for (const row of rows) {
+            const entry = root.directory.rows[row]?.entry;
+            if (entry) names.push(entry.name);
+        }
+        return names;
     }
 
     component LabelText: Text {
@@ -164,6 +180,10 @@ Rectangle {
         clip: true
         keyNavigationEnabled: false
         ScrollBar.vertical: ScrollBar {}
+        onContentYChanged: root.viewportChanged()
+        onMovementEnded: root.viewportChanged()
+        onCountChanged: root.viewportChanged()
+        onHeightChanged: root.viewportChanged()
         function moveFocus(index, direction) {
             let next = index + direction;
             if (root.directory.rows[next]?.heading) next += direction;
