@@ -68,6 +68,11 @@ FolderCase {
         mouseMove(item, item.width - 1, y)
         tryCompare(item, "editing", true)
         fuzzyCompare(item.value, data.finalValue, 0.000001)
+        if (!data.ambient) {
+            const sketch = itemNamed("settingsConvergence")
+            verify(!!sketch)
+            compare(sketch.settings.crossfadeSeconds, data.finalValue)
+        }
         // Deliberately outlast the old 350 ms timer: a held drag is not a commit.
         wait(390)
         const during = live[data.key]

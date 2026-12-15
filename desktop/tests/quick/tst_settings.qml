@@ -65,16 +65,36 @@ FolderCase {
         const page = openSettings()
         const nav = itemNamed("settingsNavigation")
         const content = itemNamed("settingsContent")
-        const margin = Math.max(0, (page.width - 940) / 2) + 28
+        const margin = page.width < 720 ? 16 : Math.round(Math.min(60, page.width * .035))
+        const rail = itemNamed("settingsRail")
+        const origin = nav.mapToItem(page, 0, 0)
         compare(nav.Accessible.role, Accessible.PageTabList)
         compare(nav.Accessible.name, "Secciones de ajustes")
-        compare(nav.mapToItem(page, 0, 0).x, margin)
-        compare(nav.mapToItem(page, 0, 0).y, 75)
-        compare(nav.width, 224)
-        compare(nav.height, 182)
-        compare(content.x, margin + 224 + 28)
+        // A horizontal rail now shares the heading row when there is room.
+        compare(rail.x, margin)
+        compare(rail.width, page.width - 2 * margin)
+        verify(origin.x >= margin)
+        verify(origin.y >= 25, "Window title bar must not steal tab clicks")
+        compare(origin.x + nav.width, page.width - margin)
+        compare(nav.height, 40)
+        verify(origin.y + nav.height < content.y)
+        compare(content.x, margin)
         compare(content.x + content.width, page.width - margin)
-        for (let i = 0; i < 4; i++) verifyTab(i, page)
+        for (let i = 0; i < 4; i++) {
+            verifyTab(i, page)
+            const tab = tabAt(i)
+            const left = tab.mapToItem(nav, 0, 0).x
+            verify(left >= 0 && left + tab.width <= nav.width, "Tab clipped: " + i)
+        }
+        for (const group of ["themeMode", "themePalette", "themeFallback"]) {
+            for (let i = 0; i < (group === "themeMode" ? 3 : 8); i++) {
+                const chip = itemNamed(group + "-" + i)
+                verify(chip && chip.visible && chip.enabled)
+                const p = chip.mapToItem(content, 0, 0)
+                verify(p.x >= 0 && p.x + chip.width <= content.width, "Clipped: " + chip.objectName)
+                verify(p.y >= 0 && p.y + chip.height <= content.height, "Below fold: " + chip.objectName)
+            }
+        }
         compare(itemNamed("settingsBack").Accessible.name, "Volver a la biblioteca")
         compare(app.settingsTab, 3)
         if (data.width !== 1001) capture(data.width === 960 ? "settings-compact" : "settings-normal")
@@ -216,7 +236,7 @@ FolderCase {
         const nav = visibleItem(x => x.objectName === "settingsNavigation", page)
         waitForPolish(frame)
         compare(nav.width, page.width - 32)
-        compare(nav.height, data.width === 720 ? 40 : 136)
+        compare(nav.height, data.width === 720 ? 40 : 86)
         for (let i = 0; i < 4; i++) {
             verifyTab(i, page)
             const button = visibleItem(x => x.objectName === "settingsTab-" + i, page)

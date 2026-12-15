@@ -14,6 +14,13 @@ GestureButton {
     // The rail has glass, a traveling selection and a diffuse shadow.
     // Other call sites can still use AppIcon's single-surface fallback.
     property var railInk: null
+    // A mouse press on the already focused button does not change Qt's
+    // focusReason. Keep the key cue separate from the travelling selection.
+    property bool pointerOrigin: false
+    readonly property bool keyboardCue: visualFocus && !pointerOrigin
+    PointHandler { onActiveChanged: if (active) root.pointerOrigin = true }
+    onActiveFocusChanged: if (!activeFocus) pointerOrigin = false
+    Keys.onPressed: event => { pointerOrigin = false; event.accepted = false; }
 
     height: compact ? 44 : 38
     hoverEnabled: true
@@ -22,7 +29,7 @@ GestureButton {
     focusPolicy: Qt.StrongFocus
     Accessible.name: badge.length ? text + " · " + badge : text
     Accessible.selected: root.active
-    ToolTip.visible: (compact || caption.truncated) && (hovered || visualFocus)
+    ToolTip.visible: (compact || caption.truncated) && ((hovered && !active) || keyboardCue)
     ToolTip.text: Accessible.name
     ToolTip.delay: 420
     textCue: !glyphVisible
@@ -59,8 +66,19 @@ GestureButton {
     background: Rectangle {
         radius: 8
         color: root.hovered && !root.active ? Theme.hover : "transparent"
-        border.width: root.visualFocus ? (root.railInk?.focusWidth ?? 2) : 0
+        border.width: root.keyboardCue && (root.glyph !== "settings" || root.railInk?.focusWidth > 2)
+                      ? (root.railInk?.focusWidth ?? 2) : 0
         border.color: root.railInk?.focus ?? Theme.focusRing
+        Rectangle {
+            objectName: "railSettingsKeyCue"
+            visible: root.glyph === "settings" && root.keyboardCue && parent.border.width === 0
+            x: root.compact ? (parent.width - width) / 2 : 42
+            y: parent.height - 6
+            width: root.compact ? 18 : 43
+            height: 2
+            radius: 1
+            color: root.railInk?.focus ?? Theme.focusRing
+        }
         Behavior on color { ColorAnimation { duration: Theme.durFast } }
     }
 

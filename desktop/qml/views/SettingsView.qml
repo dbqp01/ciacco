@@ -24,9 +24,19 @@ Item {
     ]
     readonly property var groupForPanel: [2, 1, 1, 0, 2, 3, 3, 3, 3]
     readonly property int activeGroup: groupForPanel[store.settingsTab] ?? 0
-    readonly property bool stacked: (Window.window ? Window.window.width : width) <= 768
-    readonly property real inset: stacked ? 16 : Math.max(0, (width - 940) / 2) + 28
-    readonly property real topInset: stacked ? 12 : Math.max(0, 56 - Theme.titlebarHeight)
+    // Measure the available canvas, not the screen. Opening the expanded
+    // collection rail can take 152 logical pixels away at a breakpoint.
+    readonly property bool stacked: width < 720
+    readonly property real inset: stacked ? 16 : Math.round(Math.min(60, width * .035))
+    readonly property bool paired: content.width >= 718
+    readonly property real gutter: paired ? Math.round(Math.min(34, width * .022)) : 16
+    readonly property real columnWidth: paired ? (panels.width - gutter) / 2 : panels.width
+    readonly property bool strong: Qt.HighContrast !== undefined
+                                   && Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast
+    readonly property bool motion: Theme.motion && !strong && !settings.liteMode && !settings.reducedMotion
+    readonly property color pigment: Theme.foregroundOn(Theme.accent, [Theme.bg, Theme.elevated],
+                                                       strong ? 7 : 4.7, Theme.text)
+    readonly property int topInset: 25  // Keep hit targets below the frameless window controls.
     readonly property var controls: [
         { id: "shuffle", label: qsTr("Aleatorio") },
         { id: "previous", label: qsTr("Pista anterior") },
@@ -39,6 +49,11 @@ Item {
     ]
 
     property string portDraft: "47823"
+    // Never expose a saved token (including its QR) merely by visiting Settings.
+    property bool pairingVisible: false
+    readonly property string pairingToken: sync.token || settings.syncToken || ""
+    onVisibleChanged: if (!visible) pairingVisible = false
+    onPairingVisibleChanged: ensureSyncQr()
     property string syncQr: ""
     property string syncWanQr: ""
 
@@ -46,6 +61,7 @@ Item {
     // Never replay an old drag after another control changed this setting.
     component AudioSettingSlider: ValueSlider {
         required property real storedValue
+        compact: true
         signal committed(real amount)
         property bool editing: false
         property bool canceled: false
@@ -88,19 +104,16 @@ Item {
     }
 
     function ensureSyncQr() {
-        if (!sync.running) {
+        if (!pairingVisible || !sync.running) {
             syncQr = "";
             syncWanQr = "";
             return;
         }
         const qr = core.renderSyncQr(false);
-        if (qr.length > 0) {
-            syncQr = qr + "?v=" + Date.now();
-        }
         const wan = core.renderSyncQr(true);
-        if (wan.length > 0) {
-            syncWanQr = wan + "?v=" + Date.now();
-        }
+        const revision = "?v=" + Date.now();
+        syncQr = qr.length ? qr + revision : "";
+        syncWanQr = wan.length ? wan + revision : "";
     }
 
     function copyText(value, label) {
@@ -128,7 +141,7 @@ Item {
     StageMotion {
         id: panelIn
         objectName: "settingsPanelMotion"
-        enabled: root.visible && !root.settings.liteMode
+        enabled: root.visible && root.motion
         enterMs: 205
         curve: Easing.OutQuart
     }
@@ -144,25 +157,24 @@ Item {
         lastGroup = activeGroup;
         portDraft = String(settings.syncPort || 47823);
         Qt.callLater(root.revealDestination);
-        if (sync.running) {
-            ensureSyncQr();
-        }
     }
 
     Connections {
         target: store
         function onSyncInfoChanged() {
-            root.ensureSyncQr();
+            if (!root.sync.running) root.pairingVisible = false;
+            else if (root.pairingVisible) root.ensureSyncQr();
         }
         function onSettingsTabChanged() {
+            root.pairingVisible = false;
             Qt.callLater(root.revealDestination);
         }
     }
 
-    function openGroup(index) {
+    function openGroup(index, pointer) {
         const item = sectionTabs.itemAt(index);
         if (!item) return;
-        item.forceActiveFocus(Qt.TabFocusReason);
+        item.forceActiveFocus(pointer ? Qt.MouseFocusReason : Qt.TabFocusReason);
         if (store.settingsTab === groups[index].start) revealDestination();
         else store.settingsTab = groups[index].start;
     }
@@ -210,9 +222,9 @@ Item {
             anchors.fill: parent
             visible: !root.settings.liteMode
             baseColor: "transparent"
-            tintA: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.dark ? 0.30 : 0.16)
+            tintA: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.dark ? 0.095 : 0.09)
             tintB: Qt.rgba(Qt.lighter(Theme.accent, 1.45).r, Qt.lighter(Theme.accent, 1.45).g,
-                           Qt.lighter(Theme.accent, 1.45).b, Theme.dark ? 0.20 : 0.11)
+                           Qt.lighter(Theme.accent, 1.45).b, Theme.dark ? 0.052 : 0.035)
             tintC: Theme.dark ? Qt.rgba(1, 1, 1, 0.045) : Qt.rgba(1, 1, 1, 0.62)
             spotA: [0.76, 0.16, 0.62, 0.62]
             spotB: [0.16, 0.86, 0.56, 0.66]
@@ -220,117 +232,90 @@ Item {
         }
     }
 
-    Column {
+    // The four motives stay within reach while a long section scrolls.
+    // Smaller windows wrap the labels instead of hiding them behind a menu.
+    Item {
         id: rail
         objectName: "settingsRail"
-        parent: root.stacked ? content.contentItem : root
-        x: root.stacked ? 0 : root.inset
+        x: root.inset
         y: root.topInset
-        width: root.stacked ? content.width : 224
-        spacing: root.stacked ? 12 : 18
+        width: Math.max(1, root.width - 2 * x)
+        readonly property bool oneLine: width >= 790
+        height: navigation.y + navigation.height + 1
 
-        Item {
-            width: rail.width
-            height: root.stacked ? 44 : 35
-
-            IconButton {
-                id: back
-                objectName: "settingsBack"
-                x: root.stacked ? -8 : -2
-                anchors.verticalCenter: parent.verticalCenter
-                icon: "arrow-left"
-                iconSize: 16
-                buttonSize: root.stacked ? 44 : 32
-                circular: true
-                tooltip: qsTr("Volver a la biblioteca")
-                baseColor: root.stacked ? Theme.text : Theme.textSecondary
-                onClicked: root.store.toggleSettings()
-            }
-
-            Text {
-                x: back.x + back.width + 8
-                anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("Ajustes")
-                color: Theme.text
-                font.family: root.stacked ? Theme.display : Theme.font
-                font.pixelSize: root.stacked ? 30 : 24
-                font.weight: root.stacked ? 500 : 600
-                font.letterSpacing: root.stacked ? -0.45 : -0.24
-            }
+        IconButton {
+            id: back
+            objectName: "settingsBack"
+            x: -6
+            y: 2
+            icon: "arrow-left"
+            iconSize: 17
+            buttonSize: 36
+            circular: true
+            tooltip: qsTr("Volver a la biblioteca")
+            baseColor: Theme.textSecondary
+            onClicked: root.store.toggleSettings()
         }
 
-        GlassSurface {
+        Text {
+            id: title
+            x: back.x + back.width + 6
+            anchors.verticalCenter: back.verticalCenter
+            text: qsTr("Ajustes")
+            color: Theme.text
+            font.family: Theme.display
+            font.pixelSize: root.stacked ? 25 : 30
+            font.weight: 650
+            font.letterSpacing: -.55
+        }
+
+        Item {
             id: navigation
             objectName: "settingsNavigation"
-            width: rail.width
-            height: tabs.implicitHeight + 2 * tabs.y
-            radius: 12
-            blurEnabled: !root.stacked && !root.settings.liteMode
-            blurAmount: 0.72
-            blurMax: 34
-            tint: root.stacked ? "transparent" : Theme.glassPaneTop
-            tintEnd: root.stacked ? "transparent" : Theme.glassPaneBottom
-            borderWidth: root.stacked ? 0 : 1
-            borderColor: Theme.glassBorder
-            topHighlight: !root.stacked
-            backdropSource: root.stacked ? null : settingsBackdrop
-            backdropX: !root.stacked ? navigation.mapToItem(settingsBackdrop, 0, 0).x : 0
-            backdropY: !root.stacked ? navigation.mapToItem(settingsBackdrop, 0, 0).y : 0
+            x: rail.oneLine ? Math.max(title.x + title.width + 24, rail.width - tabs.implicitWidth) : 0
+            y: rail.oneLine ? 1 : 44
+            width: rail.width - x
+            height: tabs.implicitHeight
             Accessible.role: Accessible.PageTabList
             Accessible.name: qsTr("Secciones de ajustes")
 
             Flow {
                 id: tabs
-                x: root.stacked ? 0 : 9
-                y: x
-                width: parent.width - 2 * x
-                spacing: root.stacked ? 8 : 4
+                width: rail.oneLine ? 695 : navigation.width
+                spacing: rail.oneLine ? Math.min(28, root.width / 58) : 6
 
                 Repeater {
                     id: sectionTabs
                     model: root.groups
-
-                    Rectangle {
+                    Control {
                         id: tab
                         required property int index
                         required property var modelData
                         readonly property bool selected: root.activeGroup === index
-                        readonly property color ink: !selected ? (tabHover.hovered ? Theme.text : Theme.textSecondary)
-                                                   : root.stacked ? Theme.accentText : Theme.text
+                        readonly property color ink: selected || tabHover.hovered ? Theme.text : Theme.textSecondary
                         objectName: "settingsTab-" + index
-                        width: root.stacked ? Math.min(tabs.width, Math.ceil(measure.advanceWidth) + 56) : tabs.width
-                        height: root.stacked ? 40 : 38
-                        radius: Theme.radiusSm
-                        color: selected ? (root.stacked ? Theme.accent : Theme.accentSoft)
-                                        : tabHover.hovered ? Theme.hover : "transparent"
-                        border.width: activeFocus ? 2 : (root.stacked ? 1 : 0)
-                        border.color: activeFocus ? Theme.focusRing : selected ? Theme.accent : Theme.glassBorderStrong
+                        width: Math.min(tabs.width, Math.ceil(measure.advanceWidth) + (rail.oneLine ? 46 : 40))
+                        height: 40
+                        padding: 0
                         activeFocusOnTab: selected
                         Accessible.role: Accessible.PageTab
                         Accessible.selected: selected
                         Accessible.name: modelData.label
-                        Accessible.onPressAction: openTab()
-                        function openTab() {
+                        Accessible.onPressAction: openTab(false)
+                        function openTab(pointer) {
                             tabScore.activate();
-                            root.openGroup(index);
+                            root.openGroup(index, pointer);
                         }
-                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
-
-                        Rectangle {
-                            visible: tab.selected && !root.stacked
-                            x: 0
-                            y: 9
-                            width: 2.5
-                            height: parent.height - 18
-                            radius: 1.25
-                            color: Theme.accent
-                            opacity: tab.selected ? 1 : 0
-                            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+                        background: Rectangle {
+                            radius: 9
+                            color: tabHover.hovered ? Theme.hover : "transparent"
+                            border.width: tab.visualFocus ? (root.strong ? 3 : 1) : 0
+                            border.color: Theme.focusRing
+                            Behavior on color { ColorAnimation { duration: root.motion ? 130 : 0 } }
                         }
-
                         AppIcon {
                             objectName: "settingsTabIcon-" + tab.index
-                            x: root.stacked ? 15 : 12
+                            x: rail.oneLine ? 10 : 7
                             anchors.verticalCenter: parent.verticalCenter
                             width: 16
                             height: 16
@@ -340,8 +325,7 @@ Item {
                                 hovered: tabHover.hovered
                                 held: tabTap.pressed
                             }
-                            color: tab.ink
-                            opacity: tab.selected ? 1 : 0.85
+                            color: tab.selected ? root.pigment : tab.ink
                         }
                         TextMetrics {
                             id: measure
@@ -350,18 +334,21 @@ Item {
                         }
                         Text {
                             id: label
-                            x: root.stacked ? 41 : 38
+                            x: rail.oneLine ? 34 : 30
                             anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - x - (root.stacked ? 15 : 12)
+                            width: parent.width - x - 5
                             text: tab.modelData.label
                             color: tab.ink
                             font.family: Theme.font
                             font.pixelSize: 14
-                            font.weight: 500
+                            font.weight: 550
                             elide: Text.ElideRight
                         }
                         HoverHandler { id: tabHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { id: tabTap; onTapped: tab.openTab() }
+                        TapHandler { id: tabTap; onTapped: tab.openTab(true) }
+                        Keys.onShortcutOverride: event => {
+                            if (event.key === Qt.Key_Space && !event.modifiers) event.accepted = true;
+                        }
                         Keys.onPressed: event => {
                             const count = sectionTabs.count;
                             let next = index;
@@ -377,177 +364,308 @@ Item {
                             default: return;
                             }
                             event.accepted = true;
-                            root.openGroup(next);
+                            root.openGroup(next, false);
                         }
                     }
                 }
             }
+            Rectangle {
+                readonly property var target: sectionTabs.count ? sectionTabs.itemAt(root.activeGroup) : null
+                x: target ? target.x + 8 : 0
+                y: target ? target.y + target.height - 2 : 0
+                width: target ? target.width - 16 : 0
+                height: root.strong ? 3 : 2
+                radius: 1
+                color: root.pigment
+                Behavior on x { enabled: root.motion; NumberAnimation { duration: 235; easing.type: Easing.OutQuart } }
+                Behavior on width { enabled: root.motion; NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+            }
         }
-
-        Text {
-            width: parent.width
-            visible: !root.stacked
-            text: (root.store.appVersion ? qsTr("Ciacco ") + root.store.appVersion + " · " : "") +
-                  qsTr("Los ajustes ligados al dispositivo no se sincronizan con Android.")
-            color: Theme.faint
-            font.family: Theme.font
-            font.pixelSize: 10
-            wrapMode: Text.WordWrap
-            lineHeight: 1.25
-        }
+        Rectangle { y: parent.height; width: parent.width; height: 1; color: Theme.glassBorder }
     }
 
-    // A single silent phrase, played only on intent. The same renderer and
-    // cue order are used on the welcome tour. No queue, file or device access.
-    component BloomCard: Rectangle {
-        id: bloomCard
-        required property string styleId
-        required property string label
-        readonly property bool selected: (root.settings.bloomStyle || "bokeh") === styleId
-        readonly property string meaning: styleId === "lava" ? qsTr("Peso del bajo")
-                                                : styleId === "rorschach" ? qsTr("Ancho estéreo") : qsTr("Pulso y frase")
-        readonly property bool highContrast: Qt.HighContrast !== undefined
-                                               && Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast
+    // One real renderer for the selected style and all three auditions.
+    // A gesture borrows it for one silent phrase; hover never writes settings.
+    component Lens: Item {
+        id: lens
+        property var audition: null
+        readonly property string current: root.settings.bloomStyle || "bokeh"
+        readonly property string style: audition ? audition.mode : current
+        readonly property string label: style === "lava" ? qsTr("Lava")
+                                        : style === "rorschach" ? qsTr("Rorschach") : qsTr("Sinestesia")
+        readonly property string meaning: style === "lava" ? qsTr("El bajo mueve la luz")
+                                        : style === "rorschach" ? qsTr("La imagen se abre con el estéreo")
+                                        : qsTr("El pulso enciende el color")
         readonly property bool inView: {
             if (!visible || !Window.window?.visible || Window.window.visibility === Window.Minimized) return false;
             const top = mapToItem(content, 0, 0).y + root.backdropEpoch * 0;
             return top < content.height && top + height > 0;
         }
-        readonly property bool canPlay: inView && Window.window.active && !highContrast && Theme.motion
-                                         && !root.settings.liteMode && !root.settings.reducedMotion
+        readonly property bool canPlay: inView && !!Window.window?.active && root.motion
                                          && root.settings.bloomIntensity !== "off"
         property real part: 0
-        objectName: "bloomStyle-" + styleId
-        activeFocusOnTab: true
-        Accessible.role: Accessible.RadioButton
-        Accessible.name: label
-        Accessible.description: meaning + (canPlay ? qsTr(". Muestra sin sonido al enfocar.") : "")
-        Accessible.checkable: true
-        Accessible.checked: selected
-        Accessible.onPressAction: choose()
-        height: 118
-        radius: 12
-        color: "transparent"
-        border.width: selected ? 2 : 1
-        border.color: selected ? Theme.accent
-                    : bloomHover.hovered ? Theme.glassBorderStrong : Theme.glassBorder
-        ButtonGesture {
-            id: bloomScore
-            hovered: bloomHover.hovered
-            held: tap.pressed
-        }
+        objectName: "settingsLens"
+        height: root.height < 560 && width >= 350 ? 130 : root.paired ? 192 : 166
+        clip: true
+        Accessible.role: Accessible.Graphic
+        Accessible.name: label + ". " + meaning
 
-        function rehearse() {
+        function rehearse(option) {
+            audition = option;
             if (canPlay) sample.restart();
         }
-
-        function choose() {
-            bloomScore.activate();
-            root.save("bloomStyle", styleId);
-            rehearse();
+        function release(option) {
+            if (option === audition) { sample.stop(); audition = null; }
         }
-
         onCanPlayChanged: if (!canPlay) sample.stop()
-        onActiveFocusChanged: {
-            if (activeFocus) rehearse();
-            else if (!bloomHover.hovered) sample.stop();
-        }
-
+        onCurrentChanged: if (!audition && canPlay) sample.restart()
         NumberAnimation {
             id: sample
-            objectName: "bloomSample-" + bloomCard.styleId
-            target: bloomCard
+            objectName: "settingsSilentPhrase"
+            target: lens
             property: "part"
             from: 0
             to: 1
             duration: 3400
         }
-
         Rectangle {
-            x: 5
-            y: 5
-            width: parent.width - 10
-            scale: 1 + .025 * bloomScore.approach - .06 * bloomScore.press
-            height: 62
-            radius: 8
-            color: Theme.bg
-            clip: true
-            visible: !bloomCard.highContrast
-
-            Loader {
-                anchors.fill: parent
-                active: bloomCard.inView && !bloomCard.highContrast
-                sourceComponent: SynesthesiaField {
-                    objectName: "bloomField-" + bloomCard.styleId
-                    levels: sample.running ? Synesthesia.demoMeters(bloomCard.part) : ({})
-                    presenting: bloomCard.inView
-                    focused: !!bloomCard.Window.window?.active
-                    playing: sample.running
-                    immersive: true
-                    subtle: root.settings.bloomIntensity === "subtle"
-                    reduced: !bloomCard.canPlay
-                    lite: root.settings.liteMode === true
-                    lava: bloomCard.styleId === "lava"
-                    rorschach: bloomCard.styleId === "rorschach"
-                    entryKey: "sample"
-                    coverPath: ""
+            anchors.fill: parent
+            radius: 12
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: Theme.dark ? "#0e0e14" : "#fbfbff" }
+                GradientStop { position: 1; color: Theme.accentWash(Theme.elevated, Theme.accent, .28, 1) }
+            }
+        }
+        Loader {
+            anchors.fill: parent
+            active: lens.inView && !root.strong && root.settings.bloomIntensity !== "off" && !root.settings.liteMode
+            sourceComponent: SynesthesiaField {
+                objectName: "bloomField-" + lens.style
+                levels: sample.running ? Synesthesia.demoMeters(lens.part) : ({})
+                presenting: lens.inView
+                focused: !!lens.Window.window?.active
+                playing: sample.running
+                immersive: true
+                subtle: root.settings.bloomIntensity === "subtle"
+                reduced: !lens.canPlay
+                lite: root.settings.liteMode === true
+                lava: lens.style === "lava"
+                rorschach: lens.style === "rorschach"
+                entryKey: "settings-sample"
+                coverPath: ""
+            }
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: 12
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: Theme.bg }
+                GradientStop { position: .4; color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, .7) }
+                GradientStop { position: .86; color: "transparent" }
+            }
+            border.color: Theme.glassBorder
+        }
+        // A still signature keeps each mode identifiable when the song is
+        // paused. Paint only on a mode, palette or size change. The renderer
+        // above, not this engraving, is responsible for the live audition.
+        Canvas {
+            id: engraving
+            readonly property string style: lens.style
+            readonly property bool light: Theme.light
+            readonly property color tint: root.pigment
+            readonly property bool bold: root.strong
+            objectName: "settingsEngraving"
+            anchors.right: parent.right
+            anchors.rightMargin: Math.min(18, lens.width * .026)
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(1, Math.min(lens.height, lens.width * .43))
+            height: width
+            opacity: sample.running ? .16 : .94
+            scale: sample.running ? 1.13 : 1
+            Behavior on opacity { NumberAnimation { duration: root.motion ? 260 : 0 } }
+            Behavior on scale { NumberAnimation { duration: root.motion ? 350 : 0; easing.type: Easing.OutCubic } }
+            onLightChanged: requestPaint()
+            onBoldChanged: requestPaint()
+            onTintChanged: requestPaint()
+            onStyleChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d");
+                ctx.reset();
+                if (width < 2 || height < 2) return;
+                ctx.translate(width / 2, height / 2);
+                ctx.scale(width / 180, height / 180);
+                const ink = ctx.createLinearGradient(-64, -55, 61, 80);
+                ink.addColorStop(0, bold ? Theme.text : light ? "#935739" : "#ffcbac");
+                ink.addColorStop(.38, tint);
+                ink.addColorStop(.69, bold ? Theme.text : light ? "#583395" : "#b692ff");
+                ink.addColorStop(1, bold ? Theme.text : light ? "#006052" : "#8ae4de");
+                ctx.strokeStyle = ink;
+                ctx.lineWidth = bold ? 1.9 : 1.14;
+                const count = bold ? 10 : 21;
+                for (let ring = 0; ring < count; ring++) {
+                    const f = ring / (count - 1);
+                    ctx.globalAlpha = .5 + .45 * Math.sin(Math.PI * f);
+                    ctx.beginPath();
+                    if (style === "lava") {
+                        const q = 1 - f;
+                        ctx.moveTo(-51 + 28 * f, 65);
+                        ctx.bezierCurveTo(-104 + 69 * f, -25, 37 - 35 * f, 56 - f * 71, -31 + f * 19, -68);
+                        ctx.bezierCurveTo(35 - 27 * f, -42 + 31 * f, 45 - 41 * f, -14, 23 - f * 16, 22);
+                        ctx.bezierCurveTo(-10 - 50 * q, 104 - 73 * f, 90 - f * 45, 78, 55 - 29 * f, -46);
+                    } else if (style === "rorschach") {
+                        for (const sign of [-1, 1]) {
+                            const x = n => sign * n;
+                            ctx.moveTo(x(2), -55 + 45 * f);
+                            ctx.bezierCurveTo(x(17), -6, x(37), -92, x(72 - f * 50), -52);
+                            ctx.bezierCurveTo(x(92 - f * 31), -7, x(17), -18, x(34 - f * 21), 2);
+                            ctx.bezierCurveTo(x(93 - 66 * f), 40, x(26), 68, x(29 - 22 * f), 31);
+                            ctx.bezierCurveTo(x(0), 15, x(14), 66 - f * 18, x(2), 62 - f * 50);
+                        }
+                    } else {
+                        for (let i = 0; i <= 112; i++) {
+                            const a = Math.PI * 2 * i / 112;
+                            const r = 16 + 57 * f + (Math.sin(3 * a + 5 * f) * 9
+                                      + Math.cos(6 * a - 6 * f) * 4) * Math.sin(f * Math.PI);
+                            const x = r * Math.cos(a);
+                            const y = r * Math.sin(a) + 5 * Math.sin(4 * a);
+                            if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+                        }
+                        ctx.closePath();
+                    }
+                    ctx.stroke();
                 }
             }
-
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width * bloomCard.part
-                height: 1.5
-                visible: sample.running
-                color: Theme.accent
-            }
         }
-
         Column {
-            y: bloomCard.highContrast ? (parent.height - height) / 2 : 72
-            width: parent.width
-            spacing: 1
+            x: 20
+            width: Math.max(1, parent.width - engraving.width - 34)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
             Text {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                text: bloomCard.label
-                color: bloomCard.selected ? Theme.text : Theme.textSecondary
-                font.family: Theme.font
-                font.pixelSize: 13
-                font.weight: bloomCard.selected ? 600 : 500
-                elide: Text.ElideRight
+                text: lens.label
+                color: Theme.text
+                font.family: Theme.editorial
+                font.italic: true
+                font.pixelSize: lens.width > 420 ? 36 : lens.width < 352 ? 23 : 29
+                transform: Translate { y: 2 * (sample.running ? Math.sin(lens.part * 2 * Math.PI) : 0) }
             }
             Text {
                 width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                text: bloomCard.meaning
+                text: root.settings.bloomIntensity === "off" ? qsTr("Efectos apagados")
+                    : root.settings.liteMode ? qsTr("En pausa en modo Lite")
+                    : lens.meaning
                 color: Theme.textSecondary
                 font.family: Theme.font
-                font.pixelSize: 11
-                elide: Text.ElideRight
+                font.pixelSize: 13
+                wrapMode: Text.WordWrap
+            }
+            Row {
+                spacing: 2
+                visible: lens.canPlay
+                IconButton {
+                    id: playSample
+                    objectName: "settingsPlayPreview"
+                    icon: sample.running ? "pause" : "play"
+                    buttonSize: 32
+                    iconSize: 15
+                    tooltip: sample.running ? qsTr("Detener muestra") : qsTr("Probar sin sonido")
+                    circular: true
+                    baseColor: root.pigment
+                    onClicked: {
+                        if (sample.running) sample.stop();
+                        else sample.restart();
+                    }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: playSample.tooltip
+                    color: root.pigment
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    font.weight: 600
+                    TapHandler { onTapped: playSample.triggerAction() }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                }
             }
         }
-
         Rectangle {
-            visible: bloomCard.activeFocus
-            anchors.fill: parent
-            anchors.margins: -2
-            color: "transparent"
-            radius: bloomCard.radius + 2
-            border.color: Theme.focusRing
+            anchors.bottom: parent.bottom
+            width: parent.width * lens.part
+            height: 1.5
+            visible: sample.running
+            color: root.pigment
         }
+    }
 
+    component BloomCard: Control {
+        id: bloomCard
+        required property string mode
+        required property string label
+        required property Lens lens
+        readonly property bool selected: (root.settings.bloomStyle || "bokeh") === mode
+        readonly property string meaning: mode === "lava" ? qsTr("Peso del bajo")
+                                                : mode === "rorschach" ? qsTr("Ancho estéreo") : qsTr("Pulso y frase")
+        objectName: "bloomStyle-" + mode
+        activeFocusOnTab: true
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: label
+        Accessible.description: meaning + (lens.canPlay ? qsTr(". Muestra sin sonido al enfocar.") : "")
+        Accessible.checkable: true
+        Accessible.checked: selected
+        Accessible.onPressAction: choose()
+        height: 38
+        padding: 0
+        background: Rectangle {
+            radius: 9
+            color: bloomCard.selected ? Theme.accentSoft : bloomHover.hovered ? Theme.hover : "transparent"
+            border.width: bloomCard.visualFocus ? 2 : 0
+            border.color: Theme.focusRing
+            Behavior on color { ColorAnimation { duration: root.motion ? 150 : 0 } }
+        }
+        ButtonGesture { id: bloomScore; hovered: bloomHover.hovered; held: tap.pressed }
+        contentItem: Row {
+            spacing: 5
+            leftPadding: Math.max(0, (width - caption.implicitWidth - (check.visible ? 18 : 0)) / 2)
+            AppIcon {
+                id: check
+                visible: bloomCard.selected && bloomCard.width >= 98
+                width: 13; height: 13
+                anchors.verticalCenter: parent.verticalCenter
+                name: "check"
+                color: root.pigment
+                gesture: bloomScore
+            }
+            Text {
+                id: caption
+                anchors.verticalCenter: parent.verticalCenter
+                text: bloomCard.label
+                color: bloomCard.selected || bloomHover.hovered ? Theme.text : Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 13
+                font.weight: bloomCard.selected ? 650 : 500
+                scale: 1 + .04 * bloomScore.approach - .08 * bloomScore.press
+            }
+        }
+        function choose() {
+            bloomScore.activate();
+            root.save("bloomStyle", mode);
+            lens.rehearse(bloomCard);
+        }
+        onActiveFocusChanged: {
+            if (activeFocus) lens.rehearse(bloomCard);
+            else if (!bloomHover.hovered) lens.release(bloomCard);
+        }
         HoverHandler {
             id: bloomHover
             cursorShape: Qt.PointingHandCursor
             onHoveredChanged: {
-                if (hovered) bloomCard.rehearse();
-                else if (!bloomCard.activeFocus) sample.stop();
+                if (hovered) bloomCard.lens.rehearse(bloomCard);
+                else if (!bloomCard.activeFocus) bloomCard.lens.release(bloomCard);
             }
         }
         TapHandler { id: tap; onTapped: bloomCard.choose() }
-        // Main owns Space for transport. Claim it here only while this
-        // radio option has focus, never for a modified keyboard shortcut.
         Keys.onShortcutOverride: event => {
             if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
         }
@@ -559,73 +677,231 @@ Item {
         }
     }
 
+    component SectionTitle: Text {
+        color: Theme.text
+        font.family: Theme.display
+        font.pixelSize: root.stacked ? 20 : 23
+        font.weight: 620
+        font.letterSpacing: -.32
+    }
+
+    // Labels keep their full measure even next to a long device name or
+    // several actions. On narrow layouts the control moves below its text.
+    component Preference: Item {
+        id: preference
+        required property string title
+        property string subtitle: ""
+        default property alias actions: controls.data
+        readonly property bool below: controls.width > Math.max(120, width - 152)
+        implicitHeight: 18 + (below ? copy.height + 5 + controls.height
+                                   : Math.max(copy.height, controls.height))
+        height: implicitHeight
+
+        Column {
+            id: copy
+            width: Math.max(1, preference.width - (preference.below ? 0 : controls.width + 16))
+            y: preference.below ? 9 : (preference.height - height) / 2
+            spacing: 2
+            Text {
+                width: parent.width
+                text: preference.title
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 14
+                font.weight: 500
+            }
+            Text {
+                width: parent.width
+                text: preference.subtitle
+                textFormat: Text.PlainText
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 12
+            }
+        }
+        Item {
+            id: controls
+            width: childrenRect.width
+            height: childrenRect.height
+            x: preference.below ? 0 : preference.width - width
+            y: preference.below ? copy.y + copy.height + 5 : (preference.height - height) / 2
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Theme.glassBorder
+        }
+    }
+
+    // A typographic readout, never a second set of counters or a network request.
+    component Readout: Row {
+        id: readout
+        required property var entries
+        width: parent.width
+        spacing: 8
+        Repeater {
+            model: readout.entries
+            Column {
+                required property var modelData
+                width: Math.max(1, (readout.width - 2 * readout.spacing) / 3)
+                spacing: 2
+                Text {
+                    width: parent.width
+                    text: modelData.value
+                    color: root.pigment
+                    font.family: "Georgia"
+                    font.italic: true
+                    font.pixelSize: readout.width < 340 ? 24 : 30
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 14
+                }
+                Text {
+                    width: parent.width
+                    text: modelData.caption
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+    }
+
+    component SectionHeader: Item {
+        id: sectionHeading
+        required property int destination
+        required property int jump
+        width: parent.width
+        height: Math.max(30, heading.implicitHeight)
+        SectionTitle {
+            id: heading
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.store.settingsSections[sectionHeading.destination]
+        }
+        GestureButton {
+            id: jumpButton
+            objectName: "settingsJump-" + sectionHeading.jump
+            width: Math.max(0, Math.min(implicitWidth, parent.width - heading.width - 6))
+            height: parent.height
+            anchors.right: parent.right
+            text: root.store.settingsSections[sectionHeading.jump]
+            textCue: false
+            padding: 6
+            Accessible.name: qsTr("Ir a %1").arg(text)
+            Keys.onShortcutOverride: event => {
+                if (event.key === Qt.Key_Space && !event.modifiers) event.accepted = true;
+            }
+            background: Rectangle {
+                color: jumpButton.hovered ? Theme.hover : "transparent"
+                radius: 7
+                border.color: jumpButton.visualFocus ? Theme.focusRing : "transparent"
+            }
+            contentItem: Row {
+                spacing: 5
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: jumpButton.text
+                    color: root.pigment
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    font.weight: 550
+                }
+                AppIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 13; height: 13
+                    name: "chevron-down"
+                    rotation: sectionHeading.jump < sectionHeading.destination ? 180 : 0
+                    gesture: jumpButton.gesture
+                    color: root.pigment
+                }
+            }
+            onClicked: {
+                const next = sectionHeading.jump;
+                const viaKeys = visualFocus;
+                if (root.store.settingsTab === next) root.revealDestination();
+                else root.store.settingsTab = next;
+                if (viaKeys) Qt.callLater(function () {
+                    const panel = panels.children[next];
+                    if (panel?.visible) panel.forceActiveFocus(Qt.TabFocusReason);
+                });
+            }
+        }
+    }
+
     component Section: Column {
         required property int destination
         objectName: "settingsPanel-" + destination
-        width: panels.width
-        spacing: 14
+        width: destination === 3 ? panels.width : root.columnWidth
+        spacing: 15
         visible: root.activeGroup === root.groupForPanel[destination]
         Accessible.role: Accessible.Pane
         Accessible.name: root.store.settingsSections[destination]
     }
 
-    // ----- Content -----
     Flickable {
         id: content
         objectName: "settingsContent"
-        x: root.inset + (root.stacked ? 0 : rail.width + 28)
-        y: root.stacked ? 0 : root.topInset
-        width: Math.max(1, parent.width - x - root.inset)
+        x: root.inset
+        y: rail.y + rail.height + (root.height < 560 ? 12 : 26)
+        width: Math.max(1, parent.width - 2 * x)
         height: Math.max(1, parent.height - y)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
-        contentHeight: panels.y + panels.height + (root.stacked ? 36 : 56)
+        contentHeight: panels.y + panels.height + 40
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-        Column {
+        Grid {
             id: panels
-            y: root.stacked ? rail.y + rail.height + 18 : 2
-            width: content.width - (root.stacked ? 0 : 4)
-            spacing: 26
-            // Follow the orientation of the settings rail. Deep links
-            // inside a group only scroll; they do not replay the entrance.
-            opacity: 1 - .2 * panelIn.remaining
+            y: 1
+            width: content.width - 8
+            columns: root.paired && root.activeGroup !== 0 ? 2 : 1
+            columnSpacing: root.gutter
+            rowSpacing: 25
+            opacity: 1 - .18 * panelIn.remaining
             transform: Translate {
-                x: root.stacked ? 15 * root.groupDirection * panelIn.remaining : 0
-                y: root.stacked ? 0 : 12 * root.groupDirection * panelIn.remaining
+                x: 18 * root.groupDirection * panelIn.remaining
             }
 
             // ===== 0. Biblioteca =====
             Section {
                 destination: 0
 
-                Text {
-                    text: qsTr("Biblioteca")
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: 24
-                    font.weight: 700
-                }
-
-                Text {
-                    width: parent.width - 8
-                    text: qsTr("Carpetas de música, escaneo y análisis de audio.")
-                    color: Theme.muted
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
+                SectionTitle { text: qsTr("Biblioteca") }
 
                 Card {
                     width: parent.width
-                    heading: qsTr("Estado de la colección")
-                    detail: root.store.librarySummary + qsTr("  ·  ") + root.store.formatHours(root.store.totalHours) + qsTr(" de música")
+                    heading: qsTr("Tu colección")
+                    detail: root.store.trackCount > 0
+                          ? qsTr("%1 de música · Los archivos se quedan en sus carpetas.").arg(root.store.formatHours(root.store.totalHours))
+                          : qsTr("Añade una carpeta para empezar. Los archivos no se mueven ni se renombran.")
+
+                    Readout {
+                        objectName: "settingsCollectionCounts"
+                        entries: [
+                            { value: root.store.trackCount, caption: qsTr("Canciones") },
+                            { value: root.store.albumCount, caption: qsTr("Álbumes") },
+                            { value: root.store.artistCount, caption: qsTr("Artistas") }
+                        ]
+                    }
 
                     Flow {
                         width: parent.width
                         spacing: 8
 
+                        ActionButton {
+                            text: qsTr("Añadir carpeta")
+                            icon: "plus"
+                            primary: true
+                            objectName: "settingsAddFolder"
+                            enabled: !root.store.scanning
+                            onClicked: root.store.requestMusicFolder()
+                        }
                         ActionButton {
                             text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Escanear cambios")
                             icon: "refresh"
@@ -639,32 +915,6 @@ Item {
                             enabled: !root.store.scanning && root.store.folders.length > 0
                             onClicked: root.store.scanLibrary(true)
                         }
-
-                        ActionButton {
-                            text: qsTr("Analizar pistas")
-                            icon: "mood"
-                            enabled: !root.store.busy && root.store.trackCount > 0
-                            onClicked: root.store.analyzeLibrary(false)
-                        }
-
-                        ActionButton {
-                            text: qsTr("Reanalizar todo")
-                            icon: "mood"
-                            enabled: !root.store.busy && root.store.trackCount > 0
-                            onClicked: root.store.analyzeLibrary(true)
-                        }
-                    }
-
-                    SettingRow {
-                        width: parent.width
-                        title: qsTr("Analizar pistas automáticamente")
-                        subtitle: qsTr("Calcula Mood y canciones similares al terminar de escanear. Apagado por defecto; puedes analizar manualmente.")
-                        ToggleSwitch {
-                            objectName: "settingsAutoAnalyzeLibrary"
-                            Accessible.name: qsTr("Analizar pistas automáticamente")
-                            checked: root.store.settings.autoAnalyzeLibrary === true
-                            onToggled: function (value) { root.store.setSetting("autoAnalyzeLibrary", value); }
-                        }
                     }
 
                     JobProgress {
@@ -672,13 +922,6 @@ Item {
                         store: root.store
                         job: root.store.scanning ? root.store.scanJob : null
                         fallbackLabel: qsTr("Escaneo de la biblioteca")
-                    }
-
-                    JobProgress {
-                        width: parent.width
-                        store: root.store
-                        job: root.store.analysisJob
-                        fallbackLabel: qsTr("Análisis de audio · Mood y similares")
                     }
 
                     Text {
@@ -691,17 +934,12 @@ Item {
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
                     }
-                }
-
-                Card {
-                    width: parent.width
-                    heading: qsTr("Carpetas")
-                    detail: qsTr("Ciacco indexa los archivos sin moverlos ni renombrarlos.")
 
                     Repeater {
                         model: root.store.folders
 
-                        SettingRow {
+                        Preference {
+                            required property var modelData
                             width: parent.width
                             title: modelData.path
                             subtitle: root.store.folderTrackCount(modelData) + (root.store.folderTrackCount(modelData) === 1
@@ -726,23 +964,48 @@ Item {
                             }
                         }
                     }
+                }
 
-                    Text {
+                Card {
+                    width: parent.width
+                    heading: qsTr("Análisis de audio")
+                    detail: qsTr("Detecta el estado de ánimo y busca canciones similares. El escaneo por sí solo no analiza el audio.")
+
+                    Preference {
                         width: parent.width
-                        visible: root.store.folders.length === 0
-                        text: qsTr("Todavía no hay carpetas en la biblioteca.")
-                        color: Theme.muted
-                        font.family: Theme.font
-                        font.pixelSize: 12
+                        title: qsTr("Analizar pistas automáticamente")
+                        subtitle: qsTr("Al terminar cada escaneo. Si lo desactivas, puedes iniciar el análisis aquí.")
+                        ToggleSwitch {
+                            objectName: "settingsAutoAnalyzeLibrary"
+                            Accessible.name: qsTr("Analizar pistas automáticamente")
+                            checked: root.store.settings.autoAnalyzeLibrary === true
+                            onToggled: function (value) { root.store.setSetting("autoAnalyzeLibrary", value); }
+                        }
                     }
 
-                    ActionButton {
-                        text: qsTr("Añadir carpeta")
-                        icon: "plus"
-                        primary: true
-                        objectName: "settingsAddFolder"
-                        enabled: !root.store.scanning
-                        onClicked: root.store.requestMusicFolder()
+                    Flow {
+                        width: parent.width
+                        spacing: 8
+                        ActionButton {
+                            text: qsTr("Analizar pistas")
+                            icon: "mood"
+                            enabled: !root.store.busy && root.store.trackCount > 0
+                            onClicked: root.store.analyzeLibrary(false)
+                        }
+
+                        ActionButton {
+                            text: qsTr("Reanalizar todo")
+                            icon: "mood"
+                            enabled: !root.store.busy && root.store.trackCount > 0
+                            onClicked: root.store.analyzeLibrary(true)
+                        }
+                    }
+
+                    JobProgress {
+                        width: parent.width
+                        store: root.store
+                        job: root.store.analysisJob
+                        fallbackLabel: qsTr("Análisis de audio · Mood y similares")
                     }
                 }
 
@@ -766,7 +1029,7 @@ Item {
                         }
 
                         ActionButton {
-                            text: qsTr("Descargar y analizar estado de ánimo")
+                            text: qsTr("Descargar y analizar")
                             icon: "download"
                             primary: true
                             enabled: !root.store.installingMood && !root.store.analyzing
@@ -794,9 +1057,9 @@ Item {
                             radius: 2
                             color: Theme.accent
                             SequentialAnimation on x {
-                                // parent.visible is always true; without this the hidden
-                                // bar re-rendered the whole window at refresh rate.
-                                running: root.store.installingMood && !root.store.moodJob
+                                running: root.motion && root.visible && root.activeGroup === 2
+                                         && root.Window.window?.active === true
+                                         && root.store.installingMood && !root.store.moodJob
                                 loops: Animation.Infinite
                                 NumberAnimation { from: 0; to: parent.width * 0.68; duration: 1100; easing.type: Easing.InOutQuad }
                                 NumberAnimation { from: parent.width * 0.68; to: 0; duration: 1100; easing.type: Easing.InOutQuad }
@@ -810,56 +1073,41 @@ Item {
             Section {
                 destination: 1
 
-                Text {
-                    text: qsTr("Audio y EQ")
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: 24
-                    font.weight: 700
-                }
-
-                Text {
-                    width: parent.width - 8
-                    text: qsTr("Ecualizador de 10 bandas, ajuste paramétrico, perfiles AutoEQ y compresión multibanda.")
-                    color: Theme.muted
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
+                SectionTitle { text: qsTr("Audio y EQ") }
 
                 Card {
                     width: parent.width
                     heading: qsTr("Ecualizador")
-                    detail: (root.eq.enabled ? qsTr("Activo") : qsTr("Desactivado"))
-                            + qsTr("  ·  Perfil ") + (root.eq.preset || qsTr("Flat"))
+                    detail: qsTr("Diez bandas por dispositivo de salida.")
 
                     EqPreview {
+                        objectName: "settingsProfilePlot"
                         width: parent.width
-                        bands: root.eq.bands || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-                        enabled: root.eq.enabled === true
-                        loudness: root.eq.loudness !== false
+                        bands: root.eq.bands || []
+                        applied: root.eq.enabled === true
                         preset: root.eq.preset || qsTr("Flat")
-                        motion: Theme.motion
-                        liteMode: root.settings.liteMode === true
+                        motion: root.motion
                     }
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Ecualizador maestro")
-                        subtitle: qsTr("El perfil se guarda por dispositivo de salida; los ajustes por canción tienen prioridad.")
+                        subtitle: qsTr("Los ajustes por canción tienen prioridad.")
 
                         ToggleSwitch {
+                            label: qsTr("Ecualizador maestro")
                             checked: root.eq.enabled === true
                             onToggled: function (value) { root.saveEq("enabled", value); }
                         }
                     }
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Loudness ISO 226")
                         subtitle: qsTr("Compensa la percepción de graves y agudos según el volumen.")
 
                         ToggleSwitch {
+                            label: qsTr("Loudness ISO 226")
                             checked: root.eq.loudness !== false
                             onToggled: function (value) { root.saveEq("loudness", value); }
                         }
@@ -880,6 +1128,8 @@ Item {
                         Text {
                             height: 35
                             verticalAlignment: Text.AlignVCenter
+                            width: Math.min(implicitWidth, parent.width)
+                            elide: Text.ElideRight
                             text: (root.eq.autoEq && root.eq.autoEq.name)
                                   ? (qsTr("AutoEQ: ") + root.eq.autoEq.name)
                                   : qsTr("AutoEQ: sin perfil")
@@ -893,9 +1143,9 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("Salida de audio")
-                    detail: qsTr("El perfil EQ de la salida abierta se aplica al reproducir. Si el dispositivo no está disponible se usa el perfil predeterminado.")
+                    detail: qsTr("Si falta el dispositivo elegido, se usará la salida predeterminada.")
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Dispositivo")
                         subtitle: root.settings.outputDevice || qsTr("Predeterminado del sistema")
@@ -953,7 +1203,7 @@ Item {
                         width: parent.width - 4
                         visible: root.store.outputDevicesList.length === 0 && root.store.outputDevicesLoaded
                         text: qsTr("No se enumeraron salidas; se usará la predeterminada de Windows.")
-                        color: Theme.muted
+                        color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 11
                         wrapMode: Text.WordWrap
@@ -963,10 +1213,11 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("ReplayGain")
-                    detail: qsTr("Normaliza el volumen entre pistas o álbumes sin bombear.");
+                    detail: qsTr("Iguala el volumen según las etiquetas de cada pista o álbum.");
 
-                    Row {
-                        spacing: 2
+                    Flow {
+                        width: parent.width
+                        spacing: 5
 
                         Repeater {
                             model: [
@@ -990,136 +1241,39 @@ Item {
             Section {
                 destination: 2
 
-                Text {
-                    text: qsTr("Reproducción")
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: 24
-                    font.weight: 700
-                }
-
-                Card {
-                    width: parent.width
-                    heading: qsTr("Controles de la barra")
-                    detail: qsTr("Elige qué controles aparecen en la barra inferior. Los atajos de teclado siguen disponibles.")
-
-                    Rectangle {
-                        id: barPreview
-                        width: parent.width
-                        height: 58
-                        radius: 12
-                        color: Theme.glassInset
-                        border.width: 1
-                        border.color: Theme.glassInsetBorder
-                        clip: true
-
-                        Rectangle {
-                            visible: barPreview.width >= 420
-                            x: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 34
-                            height: 34
-                            radius: 8
-                            gradient: Gradient {
-                                GradientStop { position: 0.0; color: Theme.accent }
-                                GradientStop { position: 1.0; color: Theme.ambient2Color }
-                            }
-                        }
-                        Column {
-                            visible: barPreview.width >= 420
-                            x: 52
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 1
-                            Text {
-                                text: qsTr("Pista actual")
-                                color: Theme.text
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                                font.weight: 600
-                            }
-                            Text {
-                                text: qsTr("Vista previa de la barra")
-                                color: Theme.muted
-                                font.family: Theme.font
-                                font.pixelSize: 10
-                            }
-                        }
-                        Row {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: 28
-                            spacing: 2
-
-                            Repeater {
-                                model: root.controls
-
-                                Item {
-                                    width: root.store.hasControl(modelData.id) ? 24 : 0
-                                    height: 28
-                                    opacity: root.store.hasControl(modelData.id) ? 1 : 0
-                                    clip: true
-                                    Behavior on width { NumberAnimation { duration: Theme.motion ? 160 : 0; easing.type: Easing.OutCubic } }
-                                    Behavior on opacity { NumberAnimation { duration: Theme.motion ? 140 : 0 } }
-
-                                    AppIcon {
-                                        anchors.centerIn: parent
-                                        width: 15
-                                        height: 15
-                                        name: root.controlIcon(modelData.id)
-                                        color: modelData.id === "shuffle" || modelData.id === "loop"
-                                               ? Theme.text : Theme.textSecondary
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Repeater {
-                        model: root.controls
-
-                        SettingRow {
-                            width: parent.width
-                            title: modelData.label
-                            subtitle: qsTr("Mostrar en la barra de reproducción")
-
-                            ToggleSwitch {
-                                checked: root.store.hasControl(modelData.id)
-                                onToggled: function (value) {
-                                    root.store.setControlEnabled(modelData.id, value);
-                                }
-                            }
-                        }
-                    }
-                }
+                SectionTitle { text: qsTr("Reproducción") }
 
                 Card {
                     width: parent.width
                     heading: qsTr("Transiciones")
-                    detail: qsTr("Gapless real entre pistas del mismo álbum y crossfade configurable.")
+                    detail: qsTr("Desliza el fundido para ver cómo se mezclan dos pistas.")
 
-                    SettingRow {
+                    Loader {
                         width: parent.width
-                        title: qsTr("Gapless")
-                        subtitle: qsTr("Sin silencio entre pistas consecutivas.")
-
-                        ToggleSwitch {
-                            checked: root.settings.gaplessPlayback === true
-                            onToggled: function (value) { root.save("gaplessPlayback", value); }
+                        height: 236
+                        active: root.activeGroup === 1
+                        sourceComponent: OnboardingScene {
+                            objectName: "settingsConvergence"
+                            chapter: 3
+                            strong: root.strong
+                            tracks: 0; albums: 0; artists: 0
+                            settings: ({ gaplessPlayback: root.settings.gaplessPlayback,
+                                         crossfadeSeconds: Math.round(fade.value),
+                                         reducedMotion: root.settings.reducedMotion, liteMode: root.settings.liteMode })
                         }
                     }
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Crossfade")
-                        subtitle: root.settings.crossfadeSeconds > 0
-                                  ? (qsTr("Fundido de ") + root.settings.crossfadeSeconds + qsTr(" s"))
-                                  : qsTr("Desactivado")
+                        subtitle: fade.valueText
 
                         Item {
-                            width: 190
+                            width: 162
                             height: 34
 
                             AudioSettingSlider {
+                                id: fade
                                 objectName: "settingsCrossfade"
                                 anchors.fill: parent
                                 Accessible.name: qsTr("Duración del fundido")
@@ -1132,19 +1286,32 @@ Item {
                             }
                         }
                     }
+
+                    Preference {
+                        width: parent.width
+                        title: qsTr("Gapless")
+                        subtitle: qsTr("Sin pausas en un mismo álbum.")
+
+                        ToggleSwitch {
+                            label: qsTr("Gapless")
+                            checked: root.settings.gaplessPlayback === true
+                            onToggled: function (value) { root.save("gaplessPlayback", value); }
+                        }
+                    }
                 }
 
                 Card {
                     width: parent.width
                     heading: qsTr("Modo ambiente")
-                    detail: qsTr("Baja el volumen activo para dejar la música de fondo. El volumen normal se conserva y vuelve al desactivarlo.")
+                    detail: qsTr("Baja el volumen temporalmente sin perder tu nivel habitual.")
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Activar modo ambiente")
                         subtitle: qsTr("El volumen de la barra edita el nivel activo, sin sobrescribir el normal.")
 
                         ToggleSwitch {
+                            label: qsTr("Activar modo ambiente")
                             checked: root.settings.ambientMode === true
                             onToggled: function (value) {
                                 root.store.setAmbientMode(value);
@@ -1154,16 +1321,17 @@ Item {
                         }
                     }
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Nivel ambiente")
-                        subtitle: qsTr("Por defecto 5 %.")
+                        subtitle: ambient.valueText
 
                         Item {
-                            width: 190
+                            width: 162
                             height: 34
 
                             AudioSettingSlider {
+                                id: ambient
                                 objectName: "settingsAmbientVolume"
                                 anchors.fill: parent
                                 Accessible.name: qsTr("Volumen del modo ambiente")
@@ -1180,15 +1348,88 @@ Item {
 
                 Card {
                     width: parent.width
+                    heading: qsTr("Controles de la barra")
+                    detail: qsTr("Elige qué aparece abajo. Los atajos siguen funcionando.")
+
+                    Grid {
+                        width: parent.width
+                        columns: width > 350 ? 2 : 1
+                        columnSpacing: 12
+                        rowSpacing: 4
+                        Repeater {
+                            model: root.controls
+                            GestureButton {
+                                id: controlChoice
+                                required property var modelData
+                                readonly property bool shown: root.store.hasControl(modelData.id)
+                                width: (parent.width - (parent.columns - 1) * parent.columnSpacing) / parent.columns
+                                height: 37
+                                padding: 0
+                                text: modelData.label
+                                textCue: false
+                                Accessible.name: text
+                                Accessible.role: Accessible.CheckBox
+                                Accessible.checkable: true
+                                Accessible.checked: shown
+                                objectName: "settingsControl-" + modelData.id
+                                onClicked: root.store.setControlEnabled(modelData.id, !shown)
+                                Keys.onShortcutOverride: event => {
+                                    if (event.key === Qt.Key_Space && !event.modifiers) event.accepted = true;
+                                }
+                                background: Rectangle {
+                                    radius: 8
+                                    color: controlChoice.hovered ? Theme.hover : "transparent"
+                                    border.color: controlChoice.visualFocus ? Theme.focusRing : "transparent"
+                                }
+                                contentItem: Item {
+                                    AppIcon {
+                                        x: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 16; height: 16
+                                        name: root.controlIcon(controlChoice.modelData.id)
+                                        gesture: controlChoice.gesture
+                                        color: controlChoice.shown ? root.pigment : Theme.textSecondary
+                                    }
+                                    Text {
+                                        x: 30
+                                        width: parent.width - 54
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: controlChoice.text
+                                        color: controlChoice.shown ? Theme.text : Theme.textSecondary
+                                        font.family: Theme.font
+                                        font.pixelSize: 13
+                                        elide: Text.ElideRight
+                                    }
+                                    AppIcon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 6
+                                        width: 14; height: 14
+                                        name: "check"
+                                        color: root.pigment
+                                        opacity: controlChoice.shown ? 1 : 0
+                                        scale: controlChoice.shown ? 1 : .55
+                                        Behavior on opacity { NumberAnimation { duration: root.motion ? 130 : 0 } }
+                                        Behavior on scale { NumberAnimation { duration: root.motion ? 190 : 0; easing.type: Easing.OutBack } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Card {
+                    width: parent.width
                     heading: qsTr("Ventana")
                     detail: qsTr("El reproductor flotante es una ventana compacta sobre otras aplicaciones.")
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Reproductor flotante")
                         subtitle: qsTr("Sigue la pista actual sin abrir la ventana principal.")
 
                         ToggleSwitch {
+                            label: qsTr("Reproductor flotante")
                             checked: root.settings.floatingPlayerEnabled === true
                             onToggled: function (value) {
                                 root.save("floatingPlayerEnabled", value);
@@ -1203,76 +1444,88 @@ Item {
             Section {
                 destination: 3
 
-                SettingsColors {
+                Flow {
                     width: parent.width
-                    store: root.store
-                    stacked: root.stacked
-                    backdropSource: root.stacked ? null : settingsBackdrop
-                    backdropEpoch: root.backdropEpoch
-                }
+                    spacing: root.gutter
 
-                Card {
-                    width: parent.width
-                    heading: qsTr("Efectos visuales")
-                    detail: qsTr("Sinestesia, Lava y Rorschach siguen tu música. Pasa el cursor para probarlos sin sonido. El modo Lite y el movimiento reducido desactivan la animación.")
+                    SettingsColors {
+                        width: root.columnWidth
+                        store: root.store
+                        stacked: width < 376
+                    }
 
-                    Flow {
-                        width: parent.width
-                        spacing: 6
+                    Column {
+                        width: root.columnWidth
+                        spacing: root.height < 560 ? 10 : 13
 
-                        Repeater {
-                            model: [
-                                { id: "off", label: qsTr("Apagado") },
-                                { id: "subtle", label: qsTr("Sutil") },
-                                { id: "intense", label: qsTr("Intenso") }
-                            ]
+                        SectionTitle { text: qsTr("Luz y movimiento") }
 
-                            ActionButton {
-                                text: modelData.label
-                                primary: (root.settings.bloomIntensity || "intense") === modelData.id
-                                small: true
-                                onClicked: root.save("bloomIntensity", modelData.id)
+                        Lens { id: lensDemo; width: parent.width }
+                        Row {
+                            id: styleRow
+                            width: parent.width
+                            spacing: 5
+
+                            Repeater {
+                                model: [
+                                    { mode: "bokeh", label: qsTr("Sinestesia") },
+                                    { mode: "lava", label: qsTr("Lava") },
+                                    { mode: "rorschach", label: qsTr("Rorschach") }
+                                ]
+                                BloomCard {
+                                    lens: lensDemo
+                                    width: (styleRow.width - 2 * styleRow.spacing) / 3
+                                }
                             }
                         }
-                    }
 
-                    Row {
-                        id: styleRow
-                        width: parent.width
-                        spacing: 8
-
-                        Repeater {
-                            model: [
-                                { styleId: "bokeh", label: qsTr("Sinestesia") },
-                                { styleId: "lava", label: qsTr("Lava") },
-                                { styleId: "rorschach", label: qsTr("Rorschach") }
-                            ]
-
-                            BloomCard {
-                                width: (styleRow.width - 2 * styleRow.spacing) / 3
+                        Preference {
+                            width: parent.width
+                            title: qsTr("Intensidad")
+                            Row {
+                                spacing: 4
+                                Repeater {
+                                    model: [
+                                        { id: "off", label: qsTr("Apagado") },
+                                        { id: "subtle", label: qsTr("Sutil") },
+                                        { id: "intense", label: qsTr("Intenso") }
+                                    ]
+                                    ActionButton {
+                                        objectName: "settingsIntensity-" + modelData.id
+                                        text: modelData.label
+                                        primary: (root.settings.bloomIntensity || "intense") === modelData.id
+                                        Accessible.role: Accessible.RadioButton
+                                        Accessible.checkable: true
+                                        Accessible.checked: primary
+                                        small: true
+                                        onClicked: root.save("bloomIntensity", modelData.id)
+                                    }
+                                }
                             }
                         }
-                    }
 
-                    SettingRow {
-                        width: parent.width
-                        title: qsTr("Modo Lite")
-                        subtitle: qsTr("Sin desenfoques ni animaciones fuertes; pensado para equipos sin GPU.")
-
-                        ToggleSwitch {
-                            checked: root.settings.liteMode === true
-                            onToggled: function (value) { root.save("liteMode", value); }
+                        Preference {
+                            width: parent.width
+                            title: qsTr("Modo Lite")
+                            subtitle: qsTr("Reduce la carga gráfica y desactiva los efectos.")
+                            ToggleSwitch {
+                                objectName: "settingsLiteMode"
+                                label: qsTr("Modo Lite")
+                                checked: root.settings.liteMode === true
+                                onToggled: value => root.save("liteMode", value)
+                            }
                         }
-                    }
 
-                    SettingRow {
-                        width: parent.width
-                        title: qsTr("Movimiento reducido")
-                        subtitle: qsTr("Desactiva animaciones fuertes sin ocultar información.")
-
-                        ToggleSwitch {
-                            checked: root.settings.reducedMotion === true
-                            onToggled: function (value) { root.save("reducedMotion", value); }
+                        Preference {
+                            width: parent.width
+                            title: qsTr("Movimiento reducido")
+                            subtitle: qsTr("Conserva el color sin las animaciones.")
+                            ToggleSwitch {
+                                objectName: "settingsReducedMotion"
+                                label: qsTr("Movimiento reducido")
+                                checked: root.settings.reducedMotion === true
+                                onToggled: value => root.save("reducedMotion", value)
+                            }
                         }
                     }
                 }
@@ -1282,62 +1535,90 @@ Item {
             Section {
                 destination: 4
 
-                Text {
-                    text: qsTr("Letras")
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: 24
-                    font.weight: 700
-                }
+                SectionTitle { text: qsTr("Letras") }
 
                 Card {
                     width: parent.width
                     heading: qsTr("Fuentes")
-                    detail: qsTr("LRCLIB y archivos .lrc locales; nunca se inventan letras.")
+                    detail: qsTr("Primero se leen los archivos LRC y TTML y la letra incrustada en la pista.")
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Buscar letras en línea")
-                        subtitle: qsTr("Descarga letras de LRCLIB cuando la pista no tiene archivo local.")
+                        subtitle: qsTr("Consulta LRCLIB si no encuentra letra local.")
 
                         ToggleSwitch {
+                            label: qsTr("Buscar letras en línea")
                             checked: root.settings.downloadLyricsOnline === true
                             onToggled: function (value) { root.save("downloadLyricsOnline", value); }
                         }
                     }
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Guardar junto al audio")
                         subtitle: qsTr("Escribe un .lrc al lado del archivo cuando la carpeta es escribible.")
 
                         ToggleSwitch {
+                            label: qsTr("Guardar junto al audio")
                             checked: root.settings.saveLyricsToLrc === true
                             onToggled: function (value) { root.save("saveLyricsToLrc", value); }
                         }
+                    }
+
+                    Preference {
+                        width: parent.width
+                        title: qsTr("Heurística karaoke")
+                        subtitle: qsTr("Estima el avance por palabra cuando solo hay tiempos de línea.")
+
+                        ToggleSwitch {
+                            label: qsTr("Heurística karaoke")
+                            checked: root.settings.karaokeHeuristic !== false
+                            onToggled: function (value) { root.save("karaokeHeuristic", value); }
+                        }
+                    }
+
+                    LyricsSyncPreview {
+                        width: parent.width
+                        heuristic: root.settings.karaokeHeuristic !== false
+                        id: lyricsSample
+                        motion: false
+                        readonly property bool canPlay: root.motion && visible && root.Window.window?.active === true
+                        onCanPlayChanged: if (!canPlay) lyricPhrase.stop()
+                        HoverHandler { onHoveredChanged: if (hovered && lyricsSample.canPlay) lyricPhrase.restart() }
+                        NumberAnimation {
+                            id: lyricPhrase
+                            target: lyricsSample
+                            property: "beat"
+                            from: 0; to: 1; duration: 4200
+                        }
+                        liteMode: root.settings.liteMode === true
                     }
                 }
 
                 Card {
                     width: parent.width
-                    heading: qsTr("Alineado local")
+                    heading: qsTr("Sincronización local")
                     detail: {
                         const status = root.store.localAlignStatus || ({});
                         if (status.supported !== true) return qsTr("El motor de letras local solo está disponible en Windows por ahora.");
                         if (root.store.localAlignBusy || root.store.localAlignPreparing) {
-                            const pct = Math.round((root.store.localAlignProgress || 0) * 100);
-                            return pct > 0
-                                    ? qsTr("Instalando el motor de letras… %1 %").arg(pct)
-                                    : qsTr("Preparando el motor de letras…");
+                            if (status.state === "extracting") return qsTr("Descomprimiendo el motor…");
+                            if (status.state === "downloading") return status.totalBytes > 0
+                                    ? qsTr("Descargando el motor… %1 %").arg(Math.round(root.store.localAlignProgress * 100))
+                                    : qsTr("Descargando el motor…");
+                            return qsTr("Preparando el motor de letras…");
                         }
+                        if (root.store.localAlignActionError) return root.store.localAlignActionError;
                         if (status.state === "error") return status.error || qsTr("La instalación del motor falló.");
                         return status.ready === true
-                                ? qsTr("Motor listo. Lite usa wav2vec2; Turbo, Studio y Smart usan Whisper.")
-                                : qsTr("Motor sin instalar. Elige un motor y descárgalo desde Letras e IA.");
+                                ? qsTr("Motor instalado y listo.")
+                                : qsTr("Elige un motor para descargarlo en este equipo.");
                     }
 
-                    Row {
-                        spacing: 2
+                    Flow {
+                        width: parent.width
+                        spacing: 5
 
                         Repeater {
                             model: [
@@ -1349,6 +1630,7 @@ Item {
 
                             ActionButton {
                                 text: modelData.label
+                                objectName: "settingsPlan-" + modelData.id
                                 primary: (root.settings.localSyncPlan || "lite") === modelData.id
                                 small: true
                                 enabled: !(modelData.id === "medium"
@@ -1358,36 +1640,37 @@ Item {
                         }
                     }
 
-                    SettingRow {
+                    Text {
+                        objectName: "settingsPlanDetail"
+                        width: parent.width
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                        text: {
+                            switch (root.settings.localSyncPlan) {
+                            case "basic": return qsTr("Turbo transcribe la voz con Whisper y luego ajusta los tiempos.");
+                            case "medium": return qsTr("Studio usa Whisper large-v3. Requiere más memoria que Turbo.");
+                            case "auto": return qsTr("Smart usa Lite si hay letra y recurre a Whisper si falta.");
+                            default: return qsTr("Lite alinea una letra existente con wav2vec2. No transcribe la voz.");
+                            }
+                        }
+                    }
+
+                    Preference {
                         width: parent.width
                         title: qsTr("Reparar tiempos")
                         subtitle: qsTr("Corrige desfases y huecos de las letras alineadas.")
 
                         ToggleSwitch {
+                            label: qsTr("Reparar tiempos")
                             checked: root.settings.localLyricsRepair !== false
                             onToggled: function (value) { root.save("localLyricsRepair", value); }
                         }
                     }
 
-                    SettingRow {
+                    Flow {
                         width: parent.width
-                        title: qsTr("Heurística karaoke")
-                        subtitle: qsTr("Palabra a palabra cuando hay tiempos; línea a línea si no.")
-
-                        ToggleSwitch {
-                            checked: root.settings.karaokeHeuristic !== false
-                            onToggled: function (value) { root.save("karaokeHeuristic", value); }
-                        }
-                    }
-
-                    LyricsSyncPreview {
-                        width: parent.width
-                        heuristic: root.settings.karaokeHeuristic !== false
-                        motion: Theme.motion
-                        liteMode: root.settings.liteMode === true
-                    }
-
-                    Row {
                         spacing: 8
 
                         ActionButton {
@@ -1427,13 +1710,14 @@ Item {
 
                     Text {
                         width: parent.width - 4
-                        text: root.store.lyricsAlignmentStatus || root.store.lyricsError
+                        text: !root.store.currentTrack ? qsTr("Elige una pista para ver su sincronización.")
+                             : root.store.lyricsAlignmentStatus || root.store.lyricsError
                               || (root.store.lyricsLoading ? qsTr("Cargando letra…")
                                                           : (root.store.hasSyncedLyrics ? qsTr("Letra sincronizada disponible.")
                                                                                         : qsTr("Sin letra sincronizada para la pista actual.")))
                         textFormat: Text.PlainText
                         color: root.store.lyricsAlignmentState === "failed"
-                               || (!root.store.lyricsAlignmentStatus && root.store.lyricsError) ? Theme.danger : Theme.muted
+                               || (!root.store.lyricsAlignmentStatus && root.store.lyricsError) ? Theme.danger : Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
@@ -1445,25 +1729,21 @@ Item {
             Section {
                 destination: 5
 
-                Text {
-                    text: qsTr("Sincronización")
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: 24
-                    font.weight: 700
-                }
+                SectionHeader { destination: 5; jump: 7 }
 
                 Card {
                     width: parent.width
-                    heading: qsTr("Servidor LAN")
+                    heading: qsTr("Servidor en la red local")
                     detail: root.sync.running
                             ? (qsTr("Activo en el puerto ") + (root.sync.port || root.settings.syncPort))
-                            : qsTr("Detenido. Al activarlo sobrevive reinicios de la app.")
+                            : qsTr("Detenido. Si lo activas, se iniciará al abrir Ciacco.")
 
-                    Row {
+                    Flow {
+                        width: parent.width
                         spacing: 8
 
                         ActionButton {
+                            objectName: "settingsSyncServer"
                             text: root.sync.running ? qsTr("Detener servidor") : qsTr("Iniciar servidor")
                             icon: root.sync.running ? "close" : "sync"
                             primary: !root.sync.running
@@ -1486,6 +1766,8 @@ Item {
 
                             TextInput {
                                 id: portField
+                                objectName: "settingsSyncPort"
+                                Accessible.name: qsTr("Puerto de sincronización")
                                 anchors.fill: parent
                                 anchors.leftMargin: 9
                                 anchors.rightMargin: 9
@@ -1519,8 +1801,9 @@ Item {
                         }
                     }
 
-                    Row {
-                        spacing: 2
+                    Flow {
+                        width: parent.width
+                        spacing: 5
 
                         Repeater {
                             model: [
@@ -1542,7 +1825,7 @@ Item {
                         width: parent.width - 4
                         visible: (root.settings.syncProfile || "original") !== "original"
                         text: qsTr("El perfil compacto transcodifica antes de enviar; el original conserva el archivo.")
-                        color: Theme.muted
+                        color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 11
                         wrapMode: Text.WordWrap
@@ -1552,10 +1835,22 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("Emparejamiento")
-                    detail: qsTr("El móvil escanea el QR o introduce la URL y el token manualmente.")
+                    detail: root.sync.running
+                          ? qsTr("Escanea el QR con el móvil o introduce la URL y el token. Compártelos solo con tus dispositivos.")
+                          : qsTr("Inicia el servidor para vincular un móvil con tu biblioteca.")
 
-                    Row {
+                    ActionButton {
+                        objectName: "settingsPairingDetails"
+                        visible: root.sync.running === true || root.pairingToken.length > 0
+                        text: root.pairingVisible ? qsTr("Ocultar credenciales")
+                              : (root.sync.running ? qsTr("Mostrar QR y token") : qsTr("Mostrar token"))
+                        small: true
+                        onClicked: root.pairingVisible = !root.pairingVisible
+                    }
+
+                    Flow {
                         width: parent.width
+                        visible: root.pairingVisible
                         spacing: 18
 
                         Image {
@@ -1570,11 +1865,11 @@ Item {
 
                         Column {
                             spacing: 8
-                            width: parent.width - 168 - 18
+                            width: root.syncQr && parent.width >= 424 ? parent.width - 186 : parent.width
 
                             Text {
                                 text: qsTr("URL")
-                                color: Theme.muted
+                                color: Theme.textSecondary
                                 font.family: Theme.font
                                 font.pixelSize: 10
                                 font.weight: 600
@@ -1583,7 +1878,8 @@ Item {
 
                             Text {
                                 width: parent.width
-                                text: root.sync.url || qsTr("Inicia el servidor para obtener la URL.")
+                                textFormat: Text.PlainText
+                                text: root.pairingVisible ? (root.sync.url || qsTr("Inicia el servidor para obtener la URL.")) : ""
                                 color: Theme.text
                                 font.family: Theme.mono
                                 font.pixelSize: 12
@@ -1592,7 +1888,7 @@ Item {
 
                             Text {
                                 text: qsTr("Token")
-                                color: Theme.muted
+                                color: Theme.textSecondary
                                 font.family: Theme.font
                                 font.pixelSize: 10
                                 font.weight: 600
@@ -1601,38 +1897,42 @@ Item {
 
                             Text {
                                 width: parent.width
-                                text: root.sync.token || root.settings.syncToken || qsTr("Se genera al iniciar el servidor.")
+                                objectName: "settingsPairingToken"
+                                textFormat: Text.PlainText
+                                text: root.pairingVisible ? (root.pairingToken || qsTr("Se genera al iniciar el servidor.")) : ""
                                 color: Theme.text
                                 font.family: Theme.mono
                                 font.pixelSize: 12
                                 wrapMode: Text.WrapAnywhere
                             }
+                        }
+                    }
 
-                            Row {
-                                spacing: 6
+                    Flow {
+                        width: parent.width
+                        spacing: 6
+                        visible: root.sync.running === true || root.pairingToken.length > 0
+                        ActionButton {
+                            text: qsTr("Copiar URL")
+                            icon: "external"
+                            small: true
+                            enabled: (root.sync.url || "").length > 0
+                            onClicked: root.copyText(root.sync.url, qsTr("URL"))
+                        }
 
-                                ActionButton {
-                                    text: qsTr("Copiar URL")
-                                    icon: "external"
-                                    small: true
-                                    enabled: (root.sync.url || "").length > 0
-                                    onClicked: root.copyText(root.sync.url, qsTr("URL"))
-                                }
-
-                                ActionButton {
-                                    text: qsTr("Copiar token")
-                                    icon: "external"
-                                    small: true
-                                    enabled: (root.sync.token || root.settings.syncToken || "").length > 0
-                                    onClicked: root.copyText(root.sync.token || root.settings.syncToken, qsTr("Token"))
-                                }
-                            }
+                        ActionButton {
+                            text: qsTr("Copiar token")
+                            icon: "external"
+                            small: true
+                            enabled: root.pairingToken.length > 0
+                            onClicked: root.copyText(root.pairingToken, qsTr("Token"))
                         }
                     }
 
                     Row {
                         spacing: 14
-                        visible: root.syncWanQr.toString().length > 0
+                        width: parent.width
+                        visible: root.pairingVisible && root.syncWanQr.toString().length > 0
 
                         Image {
                             width: 96
@@ -1645,6 +1945,7 @@ Item {
 
                         Column {
                             spacing: 4
+                            width: parent.width - 110
                             anchors.verticalCenter: parent.verticalCenter
 
                             Text {
@@ -1656,7 +1957,7 @@ Item {
                             }
 
                             Text {
-                                width: 300
+                                width: parent.width
                                 text: root.sync.wanUrl || ""
                                 color: Theme.textSecondary
                                 font.family: Theme.mono
@@ -1670,7 +1971,7 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("Estado")
-                    detail: qsTr("Sesiones y control remoto los expone el core por el protocolo de sync.")
+                    detail: root.sync.running ? qsTr("El servidor está activo.") : qsTr("Sin conexión a otros dispositivos.")
 
                     Text {
                         width: parent.width
@@ -1688,7 +1989,7 @@ Item {
                         visible: root.gateway.available === true
                         text: qsTr("Gateway: ") + (root.gateway.url || "")
                               + (root.gateway.externalIp ? qsTr("   /   IP externa ") + root.gateway.externalIp : "")
-                        color: Theme.muted
+                        color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 11
                         wrapMode: Text.WrapAnywhere
@@ -1710,76 +2011,100 @@ Item {
             Section {
                 destination: 6
 
-                Text {
-                    text: qsTr("Integraciones")
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: 24
-                    font.weight: 700
+                SectionHeader { destination: 6; jump: 8 }
+
+                Card {
+                    width: parent.width
+                    heading: qsTr("Fuentes y plugins")
+                    detail: qsTr("Revisa qué permisos solicita cada plugin antes de instalarlo. Gestiona los repositorios desde Fuentes.")
+
+                    Readout {
+                        objectName: "settingsSourceCounts"
+                        entries: [
+                            { value: (root.store.plugins || []).length, caption: qsTr("Instalados") },
+                            { value: (root.store.plugins || []).filter(p => p.enabled).length, caption: qsTr("Activos") },
+                            { value: (root.settings.pluginRegistries || []).length, caption: qsTr("Repositorios") }
+                        ]
+                    }
+                    ActionButton {
+                        objectName: "settingsOpenSources"
+                        text: qsTr("Abrir Fuentes")
+                        icon: "radio"
+                        primary: true
+                        onClicked: root.store.go("sources")
+                    }
                 }
 
                 Card {
                     width: parent.width
                     heading: qsTr("Discord Rich Presence")
-                    detail: qsTr("La presencia la actualiza el shell con el estado real del reproductor.")
+                    detail: root.settings.enableDiscordRichPresence === true
+                          ? qsTr("Se comparte tu actividad cuando Discord está disponible.")
+                          : qsTr("No se comparte tu actividad. Elige qué mostrar antes de activarla.")
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Rich Presence")
                         subtitle: qsTr("Muestra la pista actual en el perfil de Discord.")
 
                         ToggleSwitch {
+                            label: qsTr("Rich Presence")
                             checked: root.settings.enableDiscordRichPresence === true
                             onToggled: function (value) { root.save("enableDiscordRichPresence", value); }
                         }
                     }
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Portada")
                         subtitle: qsTr("Envía la carátula como imagen de actividad.")
 
                         ToggleSwitch {
+                            label: qsTr("Portada")
                             checked: root.settings.discordShowCover !== false
                             onToggled: function (value) { root.save("discordShowCover", value); }
                         }
                     }
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Detalles técnicos")
                         subtitle: qsTr("Álbum, calidad y tiempos de escucha.")
 
                         ToggleSwitch {
+                            label: qsTr("Detalles técnicos")
                             checked: root.settings.discordShowTechnical !== false
                             onToggled: function (value) { root.save("discordShowTechnical", value); }
                         }
                     }
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Botones")
                         subtitle: qsTr("Enlaces de reproducción y biblioteca cuando Discord los admite.")
 
                         ToggleSwitch {
+                            label: qsTr("Botones")
                             checked: root.settings.discordShowButtons !== false
                             onToggled: function (value) { root.save("discordShowButtons", value); }
                         }
                     }
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Modo inactivo")
                         subtitle: qsTr("Mantiene la presencia cuando no hay pista sonando.")
 
                         ToggleSwitch {
+                            label: qsTr("Modo inactivo")
                             checked: root.settings.discordIdlePresence === true
                             onToggled: function (value) { root.save("discordIdlePresence", value); }
                         }
                     }
 
-                    Row {
-                        spacing: 2
+                    Flow {
+                        width: parent.width
+                        spacing: 5
 
                         Repeater {
                             model: [
@@ -1801,23 +2126,24 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("Información de artistas")
-                    detail: qsTr("Biografía y artistas similares desde la fuente configurada en el core.")
+                    detail: qsTr("Consulta biografías, fotos y artistas similares en línea.")
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Descargar información")
                         subtitle: qsTr("Guarda biografías e imágenes en la caché local.")
 
                         ToggleSwitch {
+                            label: qsTr("Descargar información")
                             checked: root.settings.downloadArtistInformation === true
                             onToggled: function (value) { root.save("downloadArtistInformation", value); }
                         }
                     }
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Frecuencia de actualización")
-                        subtitle: root.settings.artistInfoRefresh || "monthly"
+                        subtitle: qsTr("Cuándo buscar datos nuevos en línea.")
 
                         Row {
                             spacing: 2
@@ -1856,64 +2182,33 @@ Item {
                     }
                 }
 
-                Card {
-                    width: parent.width
-                    heading: qsTr("Fuentes y plugins")
-                    detail: qsTr("Radio por internet y plugins de la comunidad en un solo lugar, con permisos en lenguaje claro y configuración guiada.")
-
-                    Row {
-                        width: parent.width
-                        spacing: 12
-
-                        ActionButton {
-                            text: qsTr("Abrir Fuentes")
-                            icon: "radio"
-                            primary: true
-                            onClicked: root.store.go("sources")
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - 140
-                            text: qsTr("Internet Radio está incluida y lista para instalar en un clic.")
-                            color: Theme.muted
-                            font.family: Theme.font
-                            font.pixelSize: 12
-                            wrapMode: Text.WordWrap
-                        }
-                    }
-                }
             }
 
             // ===== 7. Actualizaciones =====
             Section {
                 destination: 7
 
-                Text {
-                    text: qsTr("Actualizaciones")
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: 24
-                    font.weight: 700
-                }
+                SectionHeader { destination: 7; jump: 5 }
 
                 Card {
                     width: parent.width
                     heading: qsTr("Canal de GitHub")
-                    detail: qsTr("Ciacco consulta las releases del proyecto. La instalación la gestiona el instalador de Windows.")
+                    detail: qsTr("Consulta las versiones publicadas del proyecto. La instalación se hace desde Windows.")
 
-                    SettingRow {
+                    Preference {
                         width: parent.width
                         title: qsTr("Buscar automáticamente")
                         subtitle: qsTr("Comprueba al arrancar sin bloquear la interfaz.")
 
                         ToggleSwitch {
+                            label: qsTr("Buscar automáticamente")
                             checked: root.settings.autoCheckUpdates !== false
                             onToggled: function (value) { root.save("autoCheckUpdates", value); }
                         }
                     }
 
-                    Row {
+                    Flow {
+                        width: parent.width
                         spacing: 8
 
                         ActionButton {
@@ -1924,7 +2219,7 @@ Item {
                         }
 
                         ActionButton {
-                            text: qsTr("Abrir release")
+                            text: qsTr("Ver versión")
                             icon: "external"
                             enabled: (root.update.releaseUrl || "").length > 0
                             onClicked: root.store.openUpdatePage()
@@ -1947,7 +2242,7 @@ Item {
                         width: parent.width
                         visible: (root.update.releaseNotes || "").length > 0
                         text: root.update.releaseNotes || ""
-                        color: Theme.muted
+                        color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
@@ -1958,8 +2253,8 @@ Item {
                     Text {
                         width: parent.width
                         visible: root.update.canAutoInstall === false
-                        text: qsTr("Esta compilación no se reemplaza en caliente: descarga el instalador firmado desde la release.")
-                        color: Theme.muted
+                        text: qsTr("Descarga el instalador desde la página de la versión para actualizar Ciacco.")
+                        color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 11
                         wrapMode: Text.WordWrap
@@ -1971,38 +2266,33 @@ Item {
             Section {
                 destination: 8
 
-                Text {
-                    text: qsTr("Acerca de")
-                    color: Theme.text
-                    font.family: Theme.display
-                    font.pixelSize: 24
-                    font.weight: 700
-                }
+                SectionHeader { destination: 8; jump: 6 }
 
                 Card {
                     width: parent.width
                     heading: qsTr("Ciacco")
-                    detail: qsTr("Biblioteca, reproducción y sincronización locales. Sin publicidad ni cuentas.")
+                    detail: qsTr("Tu música, letras sincronizadas y fuentes opcionales. Los ajustes de este equipo no se sincronizan con Android.")
 
                     Grid {
                         columns: 2
                         columnSpacing: 28
                         rowSpacing: 6
 
-                        Text { text: qsTr("Versión"); color: Theme.muted; font.family: Theme.font; font.pixelSize: 12 }
+                        Text { text: qsTr("Versión"); color: Theme.textSecondary; font.family: Theme.font; font.pixelSize: 12 }
                         Text { text: root.store.appVersion; color: Theme.text; font.family: Theme.mono; font.pixelSize: 12 }
 
-                        Text { text: qsTr("Core"); color: Theme.muted; font.family: Theme.font; font.pixelSize: 12 }
+                        Text { text: qsTr("Core"); color: Theme.textSecondary; font.family: Theme.font; font.pixelSize: 12 }
                         Text { text: root.store.coreVersion; color: Theme.text; font.family: Theme.mono; font.pixelSize: 12 }
 
-                        Text { text: qsTr("Qt"); color: Theme.muted; font.family: Theme.font; font.pixelSize: 12 }
+                        Text { text: qsTr("Qt"); color: Theme.textSecondary; font.family: Theme.font; font.pixelSize: 12 }
                         Text { text: core.qtVersion; color: Theme.text; font.family: Theme.mono; font.pixelSize: 12 }
 
-                        Text { text: qsTr("Plataforma"); color: Theme.muted; font.family: Theme.font; font.pixelSize: 12 }
+                        Text { text: qsTr("Plataforma"); color: Theme.textSecondary; font.family: Theme.font; font.pixelSize: 12 }
                         Text { text: Qt.platform.os; color: Theme.text; font.family: Theme.mono; font.pixelSize: 12 }
                     }
 
-                    Row {
+                    Flow {
+                        width: parent.width
                         spacing: 8
 
                         ActionButton {
@@ -2047,7 +2337,8 @@ Item {
                         wrapMode: Text.WordWrap
                     }
 
-                    Row {
+                    Flow {
+                        width: parent.width
                         spacing: 8
 
                         ActionButton {
@@ -2116,7 +2407,7 @@ Item {
                 }
             }
 
-            Item { width: 1; height: 12 }
+
         }
     }
 
@@ -2174,18 +2465,21 @@ Item {
 
             Text {
                 visible: card.heading.length > 0
+                width: parent.width
+                wrapMode: Text.Wrap
                 text: card.heading
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 13
+                font.pixelSize: 15
                 font.weight: 600
             }
 
             Text {
                 visible: card.detail.length > 0
                 width: parent.width - 2
+                textFormat: Text.PlainText
                 text: card.detail
-                color: Theme.muted
+                color: Theme.textSecondary
                 font.family: Theme.font
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap

@@ -7,8 +7,8 @@ Column {
     id: colors
     required property var store
     required property bool stacked
-    property Item backdropSource: null
-    property real backdropEpoch: 0
+    readonly property real posterHeight: Window.window && Window.window.height < 690 ? 87 : 149
+    readonly property color ink: Theme.foregroundOn(Theme.accent, [Theme.bg, Theme.elevated], 4.7, Theme.text)
     readonly property var settings: store.settings || ({})
     readonly property string accent: String(settings.accentColor || "").toLowerCase()
     readonly property string fallback: String(settings.fallbackAccentColor || "").toLowerCase()
@@ -33,7 +33,7 @@ Column {
                                     "#f78f1e", "#10b981", "#3fdcdd", "#88c0d0"]
         .map(hex => ({ label: hex, value: hex, chip: hex }))
     property bool customOpen: false
-    spacing: 8
+    spacing: 13
 
     function chooseAccent(hex) {
         if (!follows && hex === accent) return true;
@@ -49,168 +49,146 @@ Column {
     }
 
     Text {
-        x: colors.stacked ? 0 : 16
-        height: 20
-        verticalAlignment: Text.AlignVCenter
         text: qsTr("Tema y color")
-        color: colors.stacked ? Theme.textSecondary : Theme.muted
-        font.family: Theme.font
-        font.pixelSize: 14
-        font.weight: colors.stacked ? 600 : 400
+        color: Theme.text
+        font.family: Theme.display
+        font.pixelSize: colors.width < 376 ? 20 : 23
+        font.weight: 620
+        font.letterSpacing: -.32
     }
 
-    GlassSurface {
-        width: colors.width
-        height: rows.height + (colors.stacked ? 0 : 2)
-        radius: 16
-        visible: !colors.stacked
-        blurEnabled: colors.settings.liteMode !== true
-        blurAmount: 0.72
-        blurMax: 36
-        tint: Theme.glassPaneTop
-        tintEnd: Theme.glassPaneBottom
-        borderColor: Theme.glassBorder
-        backdropSource: colors.backdropSource
-        backdropX: colors.backdropSource
-                   ? mapToItem(colors.backdropSource, 0, 0).x + colors.backdropEpoch * 0 : 0
-        backdropY: colors.backdropSource
-                   ? mapToItem(colors.backdropSource, 0, 0).y + colors.backdropEpoch * 0 : 0
+    Column {
+        id: rows
+        width: parent.width
+        spacing: 6
 
-        Column {
-            id: rows
-            x: colors.stacked ? 0 : 1
-            y: x
-            width: parent.width - 2 * x
+        Choices {
+            name: "themeMode"
+            label: qsTr("Tema")
+            options: colors.modes
+            value: colors.settings.theme || "dark"
+            swatches: false
+            onChosen: key => {
+                if (key !== value) colors.store.setSetting("theme", key);
+            }
+        }
 
-            ToneLine {
-                title: qsTr("Tema")
-                Choices {
-                    name: "themeMode"
-                    label: qsTr("Tema")
-                    options: colors.modes
-                    value: colors.settings.theme || "dark"
-                    swatches: false
-                    onChosen: key => {
-                        if (key !== value) colors.store.setSetting("theme", key);
+        ToneLine {
+            title: qsTr("Paleta")
+            hint: palette.selected < 0 ? qsTr("Personalizada") : colors.palettes[palette.selected].label
+            Choices {
+                id: palette
+                name: "themePalette"
+                label: qsTr("Paleta")
+                options: colors.palettes
+                value: colors.accent
+                onChosen: hex => colors.chooseAccent(hex)
+            }
+        }
+        ToneLine {
+            title: qsTr("Color del álbum")
+            hint: !colors.follows ? qsTr("Usar el color de la portada")
+                  : Theme.hasAmbientColor ? qsTr("Acento de la portada actual") : qsTr("Sin portada, se usa el respaldo")
+            beside: true
+            Switch {
+                id: album
+                hoverEnabled: true
+                ButtonGesture {
+                    id: albumScore
+                    hovered: album.hovered
+                    held: album.down
+                }
+                objectName: "themeFollowAlbum"
+                Accessible.name: qsTr("Color del álbum")
+                Accessible.role: Accessible.CheckBox
+                Keys.onShortcutOverride: event => {
+                    if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+                }
+                width: 44
+                height: 26
+                padding: 0
+                checked: colors.follows
+                onToggled: {
+                    if (!colors.store.setSetting("followAlbumCoverColor", checked))
+                        checked = Qt.binding(() => colors.follows);
+                }
+                indicator: Rectangle {
+                    anchors.fill: parent
+                    radius: height / 2
+                    color: album.checked ? Theme.accent : Theme.active
+                    border.width: album.visualFocus ? 2 : 1
+                    border.color: album.visualFocus ? Theme.focusRing : Theme.border
+                    Rectangle {
+                        readonly property real stretch: 3 * albumScore.approach + 5 * albumScore.press
+                        x: 3 + (18 - stretch) * album.visualPosition
+                        y: 3
+                        width: 20 + stretch
+                        height: 20
+                        radius: 10
+                        color: album.checked ? Theme.accentText : Theme.textSecondary
+                        Behavior on x { enabled: !album.down && Theme.motion; NumberAnimation { duration: Theme.durFast } }
                     }
                 }
             }
-            ToneLine {
-                title: qsTr("Paleta")
-                hint: palette.selected < 0 ? qsTr("Personalizada") : colors.palettes[palette.selected].label
-                Choices {
-                    id: palette
-                    name: "themePalette"
-                    label: qsTr("Paleta")
-                    options: colors.palettes
-                    value: colors.accent
-                    onChosen: hex => colors.chooseAccent(hex)
-                }
+        }
+        ToneLine {
+            title: qsTr("Color de respaldo")
+            hint: qsTr("Para portadas sin un color útil")
+            Choices {
+                name: "themeFallback"
+                label: qsTr("Color de respaldo")
+                options: colors.backups
+                value: colors.fallback
+                onChosen: hex => colors.chooseFallback(hex)
             }
-            ToneLine {
-                title: qsTr("Color del álbum")
-                hint: qsTr("El acento sigue la portada que suena")
-                beside: true
-                Switch {
-                    id: album
-                    hoverEnabled: true
-                    ButtonGesture {
-                        id: albumScore
-                        hovered: album.hovered
-                        held: album.down
-                    }
-                    objectName: "themeFollowAlbum"
-                    Accessible.name: qsTr("Color del álbum")
-                    Accessible.role: Accessible.CheckBox
-                    Keys.onShortcutOverride: event => {
-                        if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
-                    }
-                    width: 44
-                    height: 26
-                    padding: 0
-                    checked: colors.follows
-                    onToggled: {
-                        if (!colors.store.setSetting("followAlbumCoverColor", checked))
-                            checked = Qt.binding(() => colors.follows);
-                    }
-                    indicator: Rectangle {
-                        anchors.fill: parent
-                        radius: height / 2
-                        color: album.checked ? Theme.accent : Theme.active
-                        border.width: album.visualFocus ? 2 : 1
-                        border.color: album.visualFocus ? Theme.focusRing : Theme.border
-                        Rectangle {
-                            readonly property real stretch: 3 * albumScore.approach + 5 * albumScore.press
-                            x: 3 + (18 - stretch) * album.visualPosition
-                            y: 3
-                            width: 20 + stretch
-                            height: 20
-                            radius: 10
-                            color: album.checked ? Theme.accentText : Theme.textSecondary
-                            Behavior on x { enabled: !album.down && Theme.motion; NumberAnimation { duration: Theme.durFast } }
-                        }
-                    }
-                }
-            }
-            ToneLine {
-                title: qsTr("Color de respaldo")
-                hint: qsTr("Se usa al seguir la carátula si esta no da un color")
-                Choices {
-                    name: "themeFallback"
-                    label: qsTr("Color de respaldo")
-                    options: colors.backups
-                    value: colors.fallback
-                    onChosen: hex => colors.chooseFallback(hex)
-                }
-            }
+        }
 
-            GestureButton {
-                id: more
-                textCue: false
-                panelOpen: colors.customOpen
-                objectName: "themeCustom"
+        GestureButton {
+            id: more
+            textCue: false
+            panelOpen: colors.customOpen
+            objectName: "themeCustom"
+            width: rows.width
+            height: 48
+            leftPadding: 0
+            rightPadding: leftPadding
+            text: qsTr("Colores personalizados")
+            Accessible.expanded: colors.customOpen
+            onClicked: colors.customOpen = !colors.customOpen
+            background: Rectangle {
+                color: more.hovered ? Theme.hover : "transparent"
+                border.width: more.visualFocus ? 2 : 0
+                border.color: Theme.focusRing
+                radius: 8
+            }
+            contentItem: Item {
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: more.text
+                    font.family: Theme.font
+                    font.pixelSize: 15
+                    color: Theme.text
+                }
+                AppIcon {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 16
+                    height: 16
+                    name: "chevron-down"
+                    gesture: more.gesture
+                    rotation: colors.customOpen ? 180 : 0
+                    color: Theme.textSecondary
+                    Behavior on rotation { NumberAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
+                }
+            }
+        }
+        Loader {
+            active: colors.customOpen
+            width: rows.width
+            sourceComponent: Column {
                 width: rows.width
-                height: 48
-                leftPadding: colors.stacked ? 0 : 16
-                rightPadding: leftPadding
-                text: qsTr("Colores personalizados")
-                Accessible.expanded: colors.customOpen
-                onClicked: colors.customOpen = !colors.customOpen
-                background: Rectangle {
-                    color: more.hovered ? Theme.hover : "transparent"
-                    border.width: more.visualFocus ? 2 : 0
-                    border.color: Theme.focusRing
-                    radius: 8
-                }
-                contentItem: Item {
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: more.text
-                        font.family: Theme.font
-                        font.pixelSize: 15
-                        color: Theme.text
-                    }
-                    AppIcon {
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 16
-                        height: 16
-                        name: "chevron-down"
-                        gesture: more.gesture
-                        rotation: colors.customOpen ? 180 : 0
-                        color: Theme.textSecondary
-                        Behavior on rotation { NumberAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
-                    }
-                }
-            }
-            Loader {
-                active: colors.customOpen
-                width: rows.width
-                sourceComponent: Column {
-                    width: rows.width
-                    HexLine { title: qsTr("Acento"); backup: false }
-                    HexLine { title: qsTr("Respaldo"); backup: true }
-                }
+                HexLine { title: qsTr("Acento"); backup: false }
+                HexLine { title: qsTr("Respaldo"); backup: true }
             }
         }
     }
@@ -222,7 +200,7 @@ Column {
         property bool beside: false
         default property alias action: slot.data
         readonly property bool wrap: colors.stacked && !beside
-        readonly property int inset: colors.stacked ? 0 : 16
+        readonly property int inset: 0
         width: rows.width
         height: Math.max(48, 16 + (wrap ? caption.height + 10 + slot.height : Math.max(caption.height, slot.height)))
 
@@ -249,7 +227,7 @@ Column {
                 visible: !!text
                 font.family: Theme.font
                 font.pixelSize: 12
-                color: Theme.muted
+                color: Theme.textSecondary
                 wrapMode: Text.WordWrap
             }
         }
@@ -271,9 +249,8 @@ Column {
         required property string value
         property bool swatches: true
         readonly property int selected: options.findIndex(option => option.value === value)
-        readonly property int target: colors.stacked ? 44 : 30
-        width: colors.stacked ? rows.width : swatches ? options.length * (target + 2) - 2
-              : Math.min(rows.width, options.length * 86 + (options.length - 1) * 8)
+        readonly property int target: colors.stacked ? Math.min(44, Math.max(30, Math.floor((rows.width - 14) / 8))) : 30
+        width: colors.stacked || !swatches ? rows.width : options.length * (target + 2) - 2
         spacing: swatches ? 2 : 8
         padding: 0
         Accessible.role: Accessible.Grouping
@@ -283,7 +260,7 @@ Column {
         Repeater {
             id: buttons
             model: group.options
-            Rectangle {
+            Control {
                 id: option
                 required property int index
                 required property var modelData
@@ -294,140 +271,144 @@ Column {
                 Accessible.role: Accessible.RadioButton
                 Accessible.checkable: true
                 Accessible.checked: selected
-                Accessible.onPressAction: choose(index)
-                radius: group.swatches ? height / 2 : 10
-                height: group.swatches ? group.target : 70
-                width: group.swatches ? group.target : colors.stacked
-                    ? (group.width - (buttons.count - 1) * group.spacing) / buttons.count
-                    : 86
-                color: "transparent"
-                border.width: group.swatches ? (selected ? 2 : 0) : selected ? 2 : 1
-                border.color: group.swatches ? Theme.text
-                            : selected ? Theme.accent
-                            : hover.hovered ? Theme.glassBorderStrong : Theme.glassBorder
+                Accessible.onPressAction: choose(index, false)
+                height: group.swatches ? group.target : colors.posterHeight + 43
+                width: group.swatches ? group.target
+                    : (group.width - (buttons.count - 1) * group.spacing) / buttons.count
+                padding: 0
+                background: Rectangle {
+                    radius: group.swatches ? height / 2 : 10
+                    color: group.swatches ? "transparent" : option.selected ? Theme.accentSoft
+                         : hover.hovered ? Theme.hover : "transparent"
+                    border.width: option.visualFocus ? 2 : 0
+                    border.color: Theme.focusRing
+                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                }
                 ButtonGesture {
                     id: colorScore
                     hovered: hover.hovered
                     held: tap.pressed
                 }
-                Behavior on border.color { ColorAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
-
-                Rectangle {
-                    visible: !group.swatches
-                    anchors.fill: parent
-                    anchors.margins: parent.border.width
-                    radius: Math.max(0, parent.radius - parent.border.width)
-                    color: Theme.accentSoft
-                    opacity: option.selected ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
-                }
-
-                function choose(to) {
+                function choose(to, pointer) {
                     const targetItem = buttons.itemAt(to);
                     if (!targetItem) return;
                     if (to === index) colorScore.activate();
-                    targetItem.forceActiveFocus(Qt.TabFocusReason);
+                    targetItem.forceActiveFocus(pointer ? Qt.MouseFocusReason : Qt.TabFocusReason);
                     group.chosen(targetItem.modelData.value);
                 }
-                Rectangle {
-                    visible: group.swatches
+
+                Loader {
+                    active: group.swatches
                     anchors.centerIn: parent
-                    width: colors.stacked ? 26 : 20
+                    width: colors.stacked ? 27 : 22
                     height: width
-                    radius: width / 2
-                    color: option.modelData.chip || "transparent"
-                    scale: 1 + .16 * colorScore.approach - .13 * colorScore.press
-                    border.color: Theme.borderStrong
-                }
-
-                // Theme mode preview card: a tiny app window (sidebar + accent line)
-                // rendered in the option's own palette, like the 4.6.2 pickers.
-                Item {
-                    visible: !group.swatches
-                    x: 4
-                    y: 4
-                    width: parent.width - 8
-                    height: 38
-                    scale: 1 + .04 * colorScore.approach - .08 * colorScore.press
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 6
-                        clip: true
-                        color: option.modelData.value === "dark" ? "#0c0c0e" : "#f6f7fb"
-                        border.width: 1
-                        border.color: Theme.border
-
-                        Rectangle {
-                            visible: option.modelData.value === "system"
-                            width: parent.width / 2
-                            height: parent.height
-                            color: "#0c0c0e"
-                        }
-                        Rectangle {
-                            x: 5
-                            y: 6
-                            width: 11
-                            height: parent.height - 12
-                            radius: 3
-                            color: option.modelData.value === "light" ? "#e3e5ee"
-                                 : option.modelData.value === "dark" ? "#1d1d21" : "#26262b"
-                        }
-                        Rectangle {
-                            x: 21
-                            y: 6
-                            width: parent.width - 27
-                            height: parent.height - 12
-                            radius: 4
-                            color: option.modelData.value === "light" ? "#ffffff" : "#151518"
-                            border.width: 1
-                            border.color: option.modelData.value === "light" ? Qt.rgba(0, 0, 0, 0.08)
-                                                                             : Qt.rgba(1, 1, 1, 0.10)
-                            Rectangle {
-                                x: 5
-                                y: 6
-                                width: parent.width * 0.5
-                                height: 4
-                                radius: 2
-                                color: Theme.accent
-                            }
-                            Rectangle {
-                                x: 5
-                                y: 14
-                                width: parent.width * 0.72
-                                height: 3
-                                radius: 1.5
-                                color: option.modelData.value === "light" ? Qt.rgba(0, 0, 0, 0.14)
-                                                                         : Qt.rgba(1, 1, 1, 0.18)
-                            }
+                    sourceComponent: Rectangle {
+                        radius: width / 2
+                        color: option.modelData.chip
+                        scale: 1 + .12 * colorScore.approach - .13 * colorScore.press
+                        border.color: Theme.borderStrong
+                        AppIcon {
+                            visible: option.selected
+                            anchors.centerIn: parent
+                            width: 14; height: 14
+                            color: Theme.readableInk(parent.color)
+                            name: "check"
+                            strokeWidth: 2.5
+                            gesture: colorScore
                         }
                     }
                 }
 
-                Text {
-                    visible: !group.swatches
-                    x: 4
-                    y: 46
-                    width: parent.width - 8
-                    height: 18
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    font.weight: option.selected ? 600 : 500
-                    text: option.modelData.label
-                    color: option.selected ? Theme.text : Theme.textSecondary
-                }
-                Rectangle {
-                    visible: option.activeFocus
+                // Compare the same sleeve in the three themes. On hover the
+                // record slips out; changing palette recolors the label.
+                Loader {
+                    active: !group.swatches
                     anchors.fill: parent
-                    anchors.margins: -2
-                    color: "transparent"
-                    radius: parent.radius + 2
-                    border.color: Theme.focusRing
+                    anchors.margins: 4
+                    sourceComponent: Item {
+                        Rectangle {
+                            id: sleeveTray
+                            width: parent.width
+                            height: colors.posterHeight
+                            radius: 9
+                            readonly property bool light: option.modelData.value === "light"
+                            readonly property bool dark: option.modelData.value === "dark"
+                            readonly property real lift: .07 * colorScore.approach - .04 * colorScore.press
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: sleeveTray.light ? "#fafaff" : "#13121b" }
+                                GradientStop { position: .499; color: sleeveTray.light ? "#f5f3fa" : "#201e29" }
+                                GradientStop { position: .5; color: sleeveTray.dark ? "#201e29" : "#f5f3fa" }
+                                GradientStop { position: 1; color: sleeveTray.dark ? "#12111a" : "#e2e0ea" }
+                            }
+                            border.color: Theme.glassBorderStrong
+                            Item {
+                                id: record
+                                width: Math.min(sleeveTray.height * .7, sleeveTray.width * .58)
+                                height: width
+                                anchors.centerIn: parent
+                                Rectangle {
+                                    height: parent.width * .96
+                                    width: height
+                                    y: (parent.height - height) / 2
+                                    x: parent.width * (.22 + sleeveTray.lift)
+                                    radius: width / 2
+                                    color: "#100f16"
+                                    border.color: "#575361"
+                                    Repeater {
+                                        model: 5
+                                        Rectangle {
+                                            required property int index
+                                            anchors.centerIn: parent
+                                            width: parent.width * (.9 - .112 * index)
+                                            height: width
+                                            radius: width / 2
+                                            color: "transparent"
+                                            border.color: "#383645"
+                                        }
+                                    }
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: parent.width * .4
+                                        height: width
+                                        radius: width / 2
+                                        color: Theme.accent
+                                    }
+                                }
+                                OnboardingDemoArt {
+                                    x: -parent.width * (.2 + sleeveTray.lift)
+                                    y: -parent.width * sleeveTray.lift * .6
+                                    width: parent.width
+                                    height: width
+                                    rotation: -4 - colorScore.approach * 4
+                                    motion: Theme.motion
+                                }
+                            }
+                        }
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: sleeveTray.height + 9
+                            spacing: 5
+                            AppIcon {
+                                visible: option.selected && option.width >= 90
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 13; height: 13
+                                name: "check"
+                                color: colors.ink
+                                gesture: colorScore
+                            }
+                            Text {
+                                font.family: Theme.font
+                                font.pixelSize: 13
+                                font.weight: option.selected ? 650 : 500
+                                text: option.modelData.label
+                                color: option.selected || hover.hovered ? Theme.text : Theme.textSecondary
+                            }
+                        }
+                    }
                 }
                 HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { id: tap; onTapped: option.choose(option.index) }
+                TapHandler { id: tap; onTapped: option.choose(option.index, true) }
                 ToolTip.visible: group.swatches && hover.hovered
                 ToolTip.delay: 450
                 ToolTip.text: modelData.label
@@ -447,7 +428,7 @@ Column {
                     default: return;
                     }
                     event.accepted = true;
-                    option.choose(to);
+                    option.choose(to, false);
                 }
             }
         }

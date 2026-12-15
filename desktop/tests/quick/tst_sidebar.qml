@@ -112,6 +112,41 @@ FolderCase {
         verify(!store.searchOpen && !store.nowPlayingOpen)
     }
 
+    function test_settings_focus_after_pointer_data() {
+        return [960, 1400].map(w => ({tag: String(w), w: w}))
+    }
+
+    function test_settings_focus_after_pointer(data) {
+        win.width = data.w
+        win.height = 620
+        waitForPolish(win)
+        const rail = itemNamed("collectionRail")
+        const button = itemNamed("rail-settings")
+        const sources = itemNamed("rail-sources")
+        const cue = findChild(button, "railSettingsKeyCue")
+        const previous = rail.preferHighContrast
+        try {
+            for (const highContrast of [false, true]) {
+                rail.preferHighContrast = highContrast
+                sources.forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Tab)
+                tryCompare(button, "activeFocus", true)
+                verify(button.keyboardCue)
+                compare(cue.visible, !highContrast)
+                compare(button.background.border.width, highContrast ? 3 : 0)
+                mouseClick(button)
+                verify(!button.keyboardCue && !cue.visible)
+                compare(button.background.border.width, 0)
+                // Tab must still work after a pointer action on the same item.
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                tryCompare(sources, "activeFocus", true)
+                verify(sources.keyboardCue && sources.background.border.width >= 2)
+            }
+        } finally {
+            rail.preferHighContrast = previous
+        }
+    }
+
     function test_keyboard_reaches_every_destination_in_short_window() {
         win.width = 960
         win.height = 620
