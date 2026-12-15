@@ -10,8 +10,8 @@ Item {
 
     QtObject {
         id: mock
-        readonly property var currentTrack: ({ id: 1, title: "Prueba", artists: [] })
-        readonly property var settings: ({ karaokeHeuristic: true, liteMode: false,
+        property var currentTrack: ({ id: 1, title: "Prueba", artists: [] })
+        property var settings: ({ karaokeHeuristic: true, liteMode: false,
                                             downloadLyricsOnline: true, localSyncPlan: "turbo" })
         readonly property var queue: []
         readonly property int currentQueueIndex: 0
@@ -29,9 +29,15 @@ Item {
         readonly property string playbackInteractionKey: "1"
         readonly property string artistInfoLoading: ""
         readonly property string lyricsError: ""
-        readonly property string lyricsAlignmentState: "idle"
-        readonly property string lyricsAlignmentStatus: ""
-        readonly property bool lyricsAligning: false
+        property string lyricsAlignmentState: "idle"
+        property string lyricsAlignmentStatus: ""
+        property bool lyricsAligning: false
+        property bool localAlignBusy: false
+        property bool localAlignSupported: true
+        property real localAlignProgress: 0
+        function cancelLocalAlignDownload() { command = "cancelDownload" }
+        function openArtist(name) { command = name }
+        function artistInfoFor(name) { return null }
         readonly property bool lyricsLoading: false
         readonly property bool hasSyncedLyrics: lyricsData.isSynced === true
         property var lyricsData: ({})
@@ -97,7 +103,7 @@ Item {
                 if (!item.visible) continue
                 verify(item.y >= bottom, item.objectName + " overlaps the preceding action")
                 bottom = item.y + item.height
-                if (!target) ++keys
+                if (!target && item.enabled) ++keys
                 if (item.objectName === example.target) target = item
             }
             verify(target && target.enabled)
@@ -113,8 +119,106 @@ Item {
             compare(mock.command, mock.studioOpen ? "" : example.command)
         }
 
+        function test_context_actions_are_explicit() {
+            const action = findChild(player, "lyricsPrimaryAction")
+            mock.command = ""
+            mock.lyricsData = empty
+            tryCompare(action, "text", "Generar letra")
+            compare(mock.command, "")
+            mouseClick(action)
+            compare(mock.command, "align")
+            mock.lyricsData = {text: "Solo texto", lines: [], isSynced: false}
+            tryCompare(action, "text", "Sincronizar")
+            mock.command = ""
+            mouseClick(action)
+            compare(mock.command, "align")
+            mock.lyricsData = words
+            tryCompare(action, "visible", false)
+            const lyrics = findChild(player, "nowLyrics")
+            verify(lyrics.visible && lyrics.hasText)
+            mock.lyricsAligning = true
+            tryCompare(findChild(player, "lyricsFeedback"), "text", "Alineando letra…")
+            verify(lyrics.visible)
+            mock.localAlignBusy = true
+            mock.localAlignProgress = 0.42
+            tryCompare(findChild(player, "lyricsFeedback"), "text", "Preparando el motor de letras… 42 %")
+            const cancel = findChild(player, "lyricsCancelModel")
+            tryVerify(() => cancel.visible && cancel.width > 40)
+            waitForPolish(cancel.parent)
+            mouseClick(cancel)
+            tryCompare(mock, "command", "cancelDownload")
+            mock.localAlignBusy = false
+            mock.lyricsAligning = false
+            mock.lyricsAlignmentState = "failed"
+            mock.lyricsAlignmentStatus = "Cambiar a Studio y reintentar"
+            tryCompare(findChild(player, "lyricsFeedback"), "text", "Cambiar a Studio y reintentar")
+            verify(trigger.enabled && trigger.visible)
+            verify(!findChild(player, "lyricsSource").visible)
+            mock.lyricsAlignmentState = "idle"
+            mock.lyricsAlignmentStatus = ""
+            mock.lyricsData = empty
+            mock.settings = Object.assign({}, mock.settings, {localSyncPlan: "lite"})
+            tryCompare(action, "text", "Buscar letra")
+            mock.command = ""
+            mouseClick(action)
+            compare(mock.command, "search")
+            mock.settings = Object.assign({}, mock.settings, {localSyncPlan: "turbo"})
+        }
+
+        function test_centered_credits_and_long_title() {
+            let names = ["Lucía Núñez", "María del Río", "Martín Vásquez", "Óscar Céspedes"]
+            const title = "El larguísimo viaje nocturno de una canción que no cabe en el primer renglón ni debe tapar los controles"
+            for (const width of [960, 1400]) {
+                player.width = width
+                player.height = width === 960 ? 620 : 926
+                player.wakeChrome()
+                mock.currentTrack = {id: 1, title: title, artists: names}
+                const play = findChild(player, "nowPlay")
+                tryVerify(() => play.enabled)
+                const heading = findChild(player, "nowTrackTitle")
+                verify(heading.lineCount <= 2)
+                compare(heading.text, title)
+                const hero = findChild(player, "nowHero")
+                verify(play.mapToItem(hero, 0, play.height).y <= hero.height,
+                       "alargar un título no empuja Play fuera de la columna")
+                for (let index = 0; index < names.length; ++index) {
+                    const credit = findChild(player, "nowArtist" + index)
+                    verify(credit)
+                    compare(credit.Accessible.name, names[index])
+                    credit.forceActiveFocus(Qt.TabFocusReason)
+                    keyClick(Qt.Key_Return)
+                    compare(mock.command, names[index])
+                }
+            }
+            names = Array.from({length: 10}, (_, i) => "Artista de crédito con acento °" + i)
+            mock.currentTrack = {id: 1, title: title, artists: names}
+            const more = findChild(player, "nowMoreCredits")
+            tryVerify(() => more && more.visible)
+            waitForPolish(more.parent)
+            mouseClick(more)
+            const credits = findChild(player, "nowCreditsMenu")
+            tryVerify(() => credits.opened, 1000, "the overflow menu did not open")
+            compare(credits.count, 10)
+            verify(credits.itemAt(8).enabled)
+            credits.itemAt(8).triggered()
+            compare(mock.command, names[8])
+            credits.close()
+            mock.currentTrack = {id: 1, title: "Prueba", artists: []}
+            player.width = 1280
+            player.height = 800
+        }
+
         function cleanup() {
             if (menu.visible) menu.close()
+            const credits = findChild(player, "nowCreditsMenu")
+            if (credits.visible) credits.close()
+            mock.lyricsAligning = false
+            mock.localAlignBusy = false
+            mock.lyricsAlignmentState = "idle"
+            mock.lyricsAlignmentStatus = ""
+            mock.currentTrack = {id: 1, title: "Prueba", artists: []}
+            player.width = 1280
+            player.height = 800
         }
     }
 }

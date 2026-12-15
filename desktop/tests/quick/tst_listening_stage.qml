@@ -202,6 +202,54 @@ FolderCase {
         tryCompare(app, "queueOpen", false)
     }
 
+    function test_stable_cover_hover_only() {
+        win.width = 1400
+        win.height = 926
+        const scene = itemNamed("nowScene")
+        if (!scene.mayRest) skip("Window/system motion is reduced")
+        const cover = itemNamed("nowCover")
+        const hit = itemNamed("nowCoverHit")
+        const play = itemNamed("nowPlay")
+        const lyrics = itemNamed("nowLyrics")
+        const slot = itemNamed("nowControlsHit")
+        app.seekTo(1280)
+        tryCompare(app, "positionMs", 1280)
+        tryCompare(scene, "resting", true, 3200)
+        tryVerify(() => !scene.chromeAnimating)
+        const target = point(hit)
+        const fixed = point(slot)
+        const highCover = cover.y
+        const lyric = point(lyrics)
+        for (const p of [Qt.point(lyric.x - 30, lyric.y - 30), lyric, Qt.point(2, 400)]) {
+            mouseMove(win.contentItem, p.x, p.y)
+            wait(225)
+            verify(scene.resting, "right pane or background unexpectedly woke the cover")
+            compare(cover.y, highCover)
+        }
+        capture("cover-hover-resting")
+        mouseMove(win.contentItem, target.x, target.y)
+        tryCompare(scene, "resting", false)
+        tryVerify(() => !scene.chromeAnimating)
+        verify(cover.y > highCover, "the active cover does not lower")
+        compare(point(hit), target)
+        compare(point(slot), fixed)
+        compare(point(lyrics), lyric)
+        wait(1840)
+        verify(scene.chromeShown)
+        capture("cover-hover-awake")
+        const p = point(play)
+        mouseMove(win.contentItem, p.x, p.y)
+        wait(1840)
+        verify(scene.chromeShown, "hover over control must keep it usable")
+        mouseClick(win.contentItem, p.x, p.y)
+        tryCompare(app, "playing", true)
+        app.pause()
+        mouseMove(win.contentItem, lyric.x, lyric.y)
+        scene.forceActiveFocus()
+        tryCompare(scene, "resting", true, 3000)
+        compare(point(hit), target)
+    }
+
     function test_zz_long_queue() {
         verify(app.setSetting("reducedMotion", true))
         const count = 2000

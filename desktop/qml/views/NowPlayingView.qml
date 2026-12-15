@@ -453,8 +453,8 @@ Item {
                                 const rows = [[], []];
                                 let line = 0, used = 0;
                                 for (let i = 0; i < credits.length; ++i) {
-                                    const prefix = (i && rows[line].length ? "· " : "");
-                                    const advance = Math.min(width, Math.ceil(creditMetric.advanceWidth(prefix + credits[i])));
+                                    const suffix = i < credits.length - 1 ? " ·" : "";
+                                    const advance = Math.min(width, Math.ceil(creditMetric.advanceWidth(credits[i] + suffix)));
                                     if (rows[line].length && used + advance + 8 + (line === 1 && i < credits.length - 1 ? 48 : 0) > width) {
                                         if (line === 1) break;
                                         ++line;
@@ -491,20 +491,21 @@ Item {
                                             height: 20
                                             font: creditMetric.font
                                             color: Theme.textSecondary
-                                            text: modelData.text
+                                            text: modelData.text + (modelData.index + 1 < artistRow.credits.length ? " ·" : "")
                                             horizontalAlignment: Text.AlignHCenter
                                             Accessible.name: modelData.text
                                             onActivated: root.store.openArtist(modelData.text)
                                             HoverHandler { id: creditHover }
                                             ToolTip.visible: (creditHover.hovered || activeFocus) && truncated
-                                            ToolTip.text: text
+                                            ToolTip.text: modelData.text
                                             ToolTip.delay: 300
                                         }
                                     }
                                     Button {
                                         id: creditsMore
-                                        objectName: "nowMoreCredits"
-                                        visible: artistRow.extra > 0 && creditLine.index === artistRow.packed.length - 1
+                                        readonly property bool tail: creditLine.index === artistRow.packed.length - 1
+                                        objectName: tail ? "nowMoreCredits" : ""
+                                        visible: artistRow.extra > 0 && tail
                                         width: visible ? 40 : 0
                                         height: 20
                                         text: qsTr("+%1").arg(artistRow.extra)
@@ -1155,7 +1156,7 @@ Item {
                 // This line belongs to the lyric header, never overlays a
                 // verse. Work keeps the existing preview and starts only from
                 // an explicit click on the action for the current state.
-                Row {
+                Item {
                     id: lyricContext
                     objectName: "nowLyricContext"
                     anchors.left: parent.left
@@ -1165,7 +1166,6 @@ Item {
                     anchors.top: parent.top
                     anchors.topMargin: 4
                     height: 36
-                    spacing: 8
                     readonly property bool canAlign: root.store.localAlignSupported !== false
                     readonly property bool generationPlan: ["basic", "turbo", "medium", "studio", "auto", "smart"]
                                      .includes(root.store.settings.localSyncPlan || "lite")
@@ -1179,6 +1179,7 @@ Item {
                         id: contextualAlign
                         objectName: "lyricsPrimaryAction"
                         visible: lyricContext.hasAction
+                        anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
                         small: true
                         icon: lyricContext.hasText && lyricContext.canAlign || lyricContext.canGenerate ? "sparkle" : "refresh"
@@ -1194,8 +1195,10 @@ Item {
                     }
 
                     BusyIndicator {
+                        id: lyricBusy
+                        anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        width: visible ? 15 : 0
+                        width: 15
                         height: width
                         visible: lyricContext.busy
                         running: visible && lyricsTab.visible && root.sceneOpen
@@ -1205,9 +1208,11 @@ Item {
                         id: lyricsFeedback
                         objectName: "lyricsFeedback"
                         anchors.verticalCenter: parent.verticalCenter
-                        width: Math.max(0, lyricContext.width - (contextualAlign.visible ? contextualAlign.width + 8 : 0)
-                                       - (lyricContext.busy ? 23 : 0)
-                                       - (cancelEngine.visible ? cancelEngine.width + 8 : 0))
+                        anchors.left: contextualAlign.visible ? contextualAlign.right
+                                      : lyricBusy.visible ? lyricBusy.right : parent.left
+                        anchors.leftMargin: contextualAlign.visible || lyricBusy.visible ? 8 : 0
+                        anchors.right: cancelEngine.visible ? cancelEngine.left : parent.right
+                        anchors.rightMargin: cancelEngine.visible ? 8 : 0
                         visible: text.length > 0
                         text: lyricsMenu.modelDownloadNotice.length > 0 ? lyricsMenu.modelDownloadNotice
                               : root.store.lyricsAligning ? (root.store.lyricsAlignmentStatus || qsTr("Alineando letra…"))
@@ -1231,6 +1236,7 @@ Item {
                         id: cancelEngine
                         objectName: "lyricsCancelModel"
                         visible: lyricContext.preparing && typeof root.store.cancelLocalAlignDownload === "function"
+                        anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         small: true
                         text: qsTr("Cancelar descarga")
