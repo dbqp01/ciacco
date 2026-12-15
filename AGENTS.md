@@ -1,6 +1,6 @@
 # Ciacco — guía para agentes
 
-Lee esto antes de tocar el repo. La rama activa es **v5** (core `5.0.0-alpha.0`).
+Lee esto antes de tocar el repo. La línea de desarrollo es **v5** (este snapshot: core `5.0.0-alpha.1`).
 La app pública **4.6.2** (Tauri 2 + Svelte 5, en `src/`, `src-tauri/`, `package.json`,
 `README.md` y `ROADMAP.md`) es la **referencia de producto, diseño y comportamiento**
 de v5: v5 busca un estilo visual y una experiencia similares o casi idénticos,

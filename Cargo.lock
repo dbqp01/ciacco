@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "android-ffi"
-version = "5.0.0-alpha.0"
+version = "5.0.0-alpha.1"
 dependencies = [
  "ciacco-core",
  "jni",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "ciacco-core"
-version = "5.0.0-alpha.0"
+version = "5.0.0-alpha.1"
 dependencies = [
  "boa_engine",
  "cpal",
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-ffi"
-version = "5.0.0-alpha.0"
+version = "5.0.0-alpha.1"
 dependencies = [
  "ciacco-core",
  "cxx",

@@ -5,7 +5,7 @@ ningún agente confunda un plan viejo con instrucciones actuales.
 
 ## Estado del repositorio (2026-12-14)
 
-- **Rama activa:** `v5`, core `5.0.0-alpha.0`.
+- **Línea de desarrollo:** `v5`. Corte local: core `5.0.0-alpha.1`.
 - **v5 en desarrollo:** `crates/ciacco-core` (Rust puro), `crates/desktop-ffi` (`cxx`),
   `crates/android-ffi` (UniFFI), `desktop/` (Qt 6.12.1 / QML / C++17),
   `devices/` (Jetpack Compose / Kotlin) y `cli/` (`ciacco` + `ciacco mcp`).

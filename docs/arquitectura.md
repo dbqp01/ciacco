@@ -1,6 +1,6 @@
 # Arquitectura v5 — mapa de trabajo
 
-Estado: 2026-12-14, rama `v5` (`ciacco-core 5.0.0-alpha.0`). Este documento
+Estado: 2026-12-14, línea `v5` (`ciacco-core 5.0.0-alpha.1`). Este documento
 sintetiza cómo está montado el código **hoy**; el plan de migración y sus decisiones
 originales están en `docs/plan-core-desktop-devices.md`.
 
