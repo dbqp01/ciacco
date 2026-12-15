@@ -118,6 +118,7 @@ set(CIACCO_SYN_SHADERS
 )
 
 qt6_add_shaders(ciacco_desktop "synesthesia_shaders"
+      BATCHABLE
     PREFIX "/qt/qml/Ciacco/Desktop"
     FILES ${CIACCO_SYN_SHADERS}
 )
@@ -189,6 +190,7 @@ if(BUILD_TESTING)
             QML_FILES ${CIACCO_QML_FILES}
         )
         qt6_add_shaders(ciacco_ui_tests "synesthesia_shaders_tests"
+              BATCHABLE
             PREFIX "/qt/qml/Ciacco/Desktop"
             FILES ${CIACCO_SYN_SHADERS}
         )
