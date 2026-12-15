@@ -464,8 +464,9 @@ Item {
                         icon: "heart"
                         circular: true
                         motion: "heart"
+                        favoriteKey: root.track?.id > 0 ? String(root.track.id) : ""
                         filledIcon: !!root.track && root.track.love > 0
-                        tooltip: qsTr("Me gusta")
+                        tooltip: filledIcon ? qsTr("Quitar de Me gusta") : qsTr("Me gusta")
                         baseColor: filledIcon ? Theme.love : root.secondary
                         onClicked: if (root.track) root.store.toggleLove(root.track)
                     }
@@ -841,6 +842,7 @@ Item {
                 anchors.right: parent.right
                 anchors.verticalCenter: tabs.verticalCenter
                 icon: "queue"
+                motion: "queue"
                 buttonSize: 30
                 iconSize: 17
                 tooltip: qsTr("Abrir cola completa")

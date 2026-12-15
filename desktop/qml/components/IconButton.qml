@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
 
-Item {
+Control {
     id: root
 
     property string icon: "play"
@@ -18,23 +18,43 @@ Item {
     // Characteristic click motion: "pop" | "heart" | "nudge-left" | "nudge-right" | "shuffle" | "repeat" | "timer" | "eq" | "queue" | "moon" | "volume"
     property string motion: "pop"
     property bool timerMenuOpen: false
-    readonly property bool timerCanAnimate: motion === "timer" && Theme.motion && enabled && visible
+    property string favoriteKey: ""
+    readonly property bool glyphOnly: motion === "timer" || motion === "heart" || motion === "queue"
+    readonly property bool hovering: glyphOnly ? glyphHover.hovered : pointer.containsMouse
+    readonly property bool gestureMotion: Theme.motion && enabled && visible
+    readonly property bool timerCanAnimate: motion === "timer" && gestureMotion
+    property string pendingFavoriteKey: ""
+    property bool pointerFocus: false
+    property bool keyboardFocus: false
+    readonly property bool showGlyphKeyFocus: activeFocus && !pointerFocus && (visualFocus || keyboardFocus)
+    property real favoriteFill: filledIcon ? 1 : 0
+    Behavior on favoriteFill {
+        enabled: root.motion === "heart" && root.gestureMotion
+        NumberAnimation { duration: 145; easing.type: Easing.OutCubic }
+    }
 
     signal clicked()
 
     implicitWidth: buttonSize
     implicitHeight: buttonSize
     activeFocusOnTab: true
-    scale: !Theme.motion ? 1 : pointer.pressed ? 0.91 : pointer.containsMouse ? 1.04 : 1
+    scale: glyphOnly || !Theme.motion ? 1 : pointer.pressed ? 0.91 : root.hovering ? 1.04 : 1
     Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
     opacity: enabled ? 1 : 0.38
     Accessible.role: Accessible.Button
     Accessible.name: tooltip.length > 0 ? tooltip : icon
-    Accessible.expanded: motion === "timer" && timerMenuOpen
+    Accessible.expanded: (motion === "timer" && timerMenuOpen) || (motion === "queue" && active)
+    Accessible.checkable: motion === "heart"
+    Accessible.checked: motion === "heart" && filledIcon
     Accessible.onPressAction: root.triggerAction()
 
     function triggerAction() {
         if (!root.enabled) return;
+        if (motion === "heart") {
+            // The request alone is not success. Only pulse after the library
+            // publishes a filled heart for the same track.
+            pendingFavoriteKey = filledIcon ? "" : favoriteKey;
+        }
         playMotion();
         root.clicked();
     }
@@ -43,10 +63,7 @@ Item {
         if (!Theme.motion) return;
         switch (motion) {
         case "heart":
-            heartAnim.restart();
-            if (!root.filledIcon) {
-                heartBurstAnim.restart();
-            }
+            // A declined or stale request never emits a confirmation.
             break;
         case "nudge-left":
             nudgeLeftAnim.restart();
@@ -94,6 +111,48 @@ Item {
         timerChoiceAnim.start();
     }
 
+    onFocusReasonChanged: if (focusReason === Qt.TabFocusReason || focusReason === Qt.BacktabFocusReason)
+        pointerFocus = false
+    onActiveFocusChanged: if (!activeFocus && focusReason !== Qt.PopupFocusReason) {
+        pointerFocus = false;
+        keyboardFocus = false;
+    }
+
+    onFavoriteKeyChanged: if (motion === "heart") {
+        pendingFavoriteKey = "";
+        stopFavoriteMotion();
+    }
+    onFilledIconChanged: {
+        if (motion === "heart" && filledIcon && favoriteKey !== "" && pendingFavoriteKey === favoriteKey) {
+            pendingFavoriteKey = "";
+            if (gestureMotion) {
+                heartAnim.restart();
+                heartBurstAnim.restart();
+            }
+        } else if (motion === "heart" && !filledIcon) {
+            stopFavoriteMotion();
+        }
+    }
+
+    function stopFavoriteMotion() {
+        heartAnim.stop();
+        heartBurstAnim.stop();
+        iconWrap.sx = iconWrap.sy = 1;
+        heartBurst.opacity = 0;
+        heartBurst.reach = 0;
+    }
+
+    onGestureMotionChanged: {
+        if (gestureMotion) return;
+        if (motion === "heart") {
+            pendingFavoriteKey = "";
+            stopFavoriteMotion();
+        } else if (motion === "queue") {
+            queueAnim.stop();
+            iconWrap.offsetY = 0;
+        }
+    }
+
     onTimerCanAnimateChanged: if (motion === "timer" && !timerCanAnimate) resetTimerMotion()
 
     onTimerMenuOpenChanged: {
@@ -106,40 +165,53 @@ Item {
     }
 
     Rectangle {
+        objectName: root.glyphOnly ? "glyphHitHint" : ""
         anchors.fill: parent
         radius: root.circular ? width / 2 : Theme.radiusSm
-        color: (root.active && root.activeStyle === "pill")
-               ? Theme.accentSoft
-               : (pointer.containsMouse ? Theme.glassCardHover : "transparent")
-        border.width: root.activeFocus ? 2 : ((root.active && root.activeStyle === "pill") || pointer.containsMouse ? 1 : 0)
+        color: root.glyphOnly
+               ? (root.hovering ? (Theme.dark ? Qt.rgba(.68, .68, .68, .065)
+                                                      : Qt.rgba(.36, .36, .36, .065)) : "transparent")
+               : (root.active && root.activeStyle === "pill") ? Theme.accentSoft
+                                                             : (root.hovering ? Theme.glassCardHover : "transparent")
+        border.width: root.glyphOnly ? 0
+                     : root.activeFocus ? 2 : ((root.active && root.activeStyle === "pill") || root.hovering ? 1 : 0)
         border.color: root.activeFocus
                       ? Theme.focusRing
                       : ((root.active && root.activeStyle === "pill") ? Theme.navActiveBorder
-                                                                     : (pointer.containsMouse ? Theme.glassBorder : "transparent"))
+                                                                     : (root.hovering ? Theme.glassBorder : "transparent"))
 
         Behavior on color {
-            ColorAnimation { duration: Theme.durFast }
+            ColorAnimation { duration: root.glyphOnly && !root.gestureMotion ? 0 : Theme.durFast }
         }
     }
 
-    // Expanding burst ring for heart-love feedback
-    Rectangle {
+    // Two short sparks on the confirmation edge, not a permanent badge.
+    Item {
         id: heartBurst
         anchors.centerIn: parent
         width: root.iconSize
         height: root.iconSize
-        radius: width / 2
-        color: "transparent"
-        border.width: 1.5
-        border.color: Theme.love
+        property real reach: 0
         opacity: 0
-        scale: 0.7
-        visible: opacity > 0.01
+        visible: opacity > 0
+        Repeater {
+            model: root.motion === "heart" ? 2 : 0
+            Rectangle {
+                required property int index
+                width: index === 0 ? 1.6 : 1.3
+                height: index === 0 ? 4 : 2.7
+                radius: width / 2
+                color: Theme.love
+                x: heartBurst.width * .77 + heartBurst.reach * (index === 0 ? .64 : 1.05)
+                y: heartBurst.height * (index === 0 ? .14 : .42) - heartBurst.reach * (index === 0 ? .85 : .25)
+                rotation: index === 0 ? 39 : 65
+            }
+        }
     }
 
     Item {
         id: iconWrap
-        objectName: root.motion === "timer" ? "sleepTimerGlyph" : ""
+        objectName: root.motion === "timer" ? "sleepTimerGlyph" : root.glyphOnly ? "transportGlyph" : ""
         width: root.iconSize
         height: root.iconSize
         anchors.centerIn: parent
@@ -150,9 +222,14 @@ Item {
         property real sx: 1
         property real sy: 1
         property real rot: 0
+        property real hoverLift: root.motion === "timer" && root.gestureMotion && root.hovering ? -1.6 : 0
+        scale: !root.glyphOnly || !root.gestureMotion ? 1
+               : pointer.pressed ? .94 : root.hovering ? (root.motion === "timer" ? 1.11 : 1.055) : 1
+        Behavior on scale { NumberAnimation { duration: root.gestureMotion ? 140 : 0; easing.type: Easing.OutCubic } }
+        Behavior on hoverLift { NumberAnimation { duration: root.gestureMotion ? 155 : 0; easing.type: Easing.OutBack } }
 
         transform: [
-            Translate { x: iconWrap.offsetX; y: iconWrap.offsetY },
+            Translate { x: iconWrap.offsetX; y: iconWrap.offsetY + iconWrap.hoverLift },
             Scale { origin.x: iconWrap.width / 2; origin.y: iconWrap.height / 2; xScale: iconWrap.sx; yScale: iconWrap.sy },
             Rotation { origin.x: iconWrap.width / 2; origin.y: iconWrap.height / 2; angle: iconWrap.rot }
         ]
@@ -160,10 +237,18 @@ Item {
         AppIcon {
             anchors.fill: parent
             name: root.icon
-            filled: root.filledIcon
+            filled: root.motion !== "heart" && root.filledIcon
             strokeWidth: root.iconStrokeWidth
-            color: root.active ? Theme.accent : (pointer.containsMouse ? Theme.text : root.baseColor)
-            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            color: root.active ? Theme.accent : root.filledIcon && root.motion === "heart" ? Theme.love
+                                               : (root.hovering ? Theme.text : root.baseColor)
+            Behavior on color { ColorAnimation { duration: root.glyphOnly && !root.gestureMotion ? 0 : Theme.durFast } }
+        }
+        Loader {
+            active: root.motion === "heart"
+            anchors.fill: parent
+            opacity: root.favoriteFill
+            visible: opacity > 0
+            sourceComponent: AppIcon { name: root.icon; filled: true; color: Theme.love }
         }
     }
 
@@ -191,11 +276,12 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -2
+        objectName: root.glyphOnly ? "glyphKeyFocus" : ""
         radius: root.circular ? width / 2 : Theme.radiusSm + 2
         color: "transparent"
         border.width: 1
         border.color: Theme.focusRing
-        visible: root.activeFocus
+        visible: root.glyphOnly ? root.showGlyphKeyFocus : root.activeFocus
     }
 
     // ----- Characteristic animations -----
@@ -207,13 +293,14 @@ Item {
 
     SequentialAnimation {
         id: heartAnim
+        objectName: root.motion === "heart" ? "favoriteConfirmationMotion" : ""
         ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 1.34; duration: 110; easing.type: Easing.OutCubic }
-            NumberAnimation { target: iconWrap; property: "sy"; to: 1.34; duration: 110; easing.type: Easing.OutCubic }
+            NumberAnimation { target: iconWrap; property: "sx"; to: 1.18; duration: 110; easing.type: Easing.OutCubic }
+            NumberAnimation { target: iconWrap; property: "sy"; to: 1.18; duration: 110; easing.type: Easing.OutCubic }
         }
         ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 0.90; duration: 95; easing.type: Easing.InOutQuad }
-            NumberAnimation { target: iconWrap; property: "sy"; to: 0.90; duration: 95; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: iconWrap; property: "sx"; to: .97; duration: 70; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: iconWrap; property: "sy"; to: .97; duration: 70; easing.type: Easing.InOutQuad }
         }
         ParallelAnimation {
             NumberAnimation { target: iconWrap; property: "sx"; to: 1.0; duration: 140; easing.type: Easing.OutBack }
@@ -223,10 +310,10 @@ Item {
 
     ParallelAnimation {
         id: heartBurstAnim
-        NumberAnimation { target: heartBurst; property: "scale"; from: 0.7; to: 1.85; duration: 340; easing.type: Easing.OutCubic }
+        NumberAnimation { target: heartBurst; property: "reach"; from: 0; to: 5; duration: 250; easing.type: Easing.OutCubic }
         SequentialAnimation {
-            NumberAnimation { target: heartBurst; property: "opacity"; from: 0.85; to: 0.85; duration: 70 }
-            NumberAnimation { target: heartBurst; property: "opacity"; to: 0; duration: 270; easing.type: Easing.OutQuad }
+            NumberAnimation { target: heartBurst; property: "opacity"; from: 0; to: .88; duration: 55 }
+            NumberAnimation { target: heartBurst; property: "opacity"; to: 0; duration: 195; easing.type: Easing.OutQuad }
         }
     }
 
@@ -297,8 +384,9 @@ Item {
 
     SequentialAnimation {
         id: queueAnim
-        NumberAnimation { target: iconWrap; property: "offsetY"; from: 0; to: -3.5; duration: 100; easing.type: Easing.OutCubic }
-        NumberAnimation { target: iconWrap; property: "offsetY"; to: 0; duration: 150; easing.type: Easing.OutBack }
+        objectName: root.motion === "queue" ? "queueGlyphMotion" : ""
+        NumberAnimation { target: iconWrap; property: "offsetY"; to: 3.6; duration: 95; easing.type: Easing.OutCubic }
+        NumberAnimation { target: iconWrap; property: "offsetY"; to: 0; duration: 155; easing.type: Easing.OutBack }
     }
 
     SequentialAnimation {
@@ -316,26 +404,42 @@ Item {
         NumberAnimation { target: iconWrap; property: "offsetX"; to: 0; duration: 60; easing.type: Easing.OutQuad }
     }
 
+    HoverHandler {
+        id: glyphHover
+        enabled: root.glyphOnly && root.enabled
+        cursorShape: Qt.PointingHandCursor
+    }
+
     MouseArea {
         id: pointer
         anchors.fill: parent
         enabled: root.enabled
-        hoverEnabled: true
+        hoverEnabled: !root.glyphOnly
         cursorShape: Qt.PointingHandCursor
         onClicked: {
-            root.forceActiveFocus();
+            root.forceActiveFocus(root.glyphOnly ? Qt.MouseFocusReason : Qt.OtherFocusReason);
+            if (root.glyphOnly) {
+                root.pointerFocus = true;
+                root.keyboardFocus = false;
+            }
             root.triggerAction();
         }
     }
 
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            if (root.motion !== "timer" || !event.isAutoRepeat) root.triggerAction();
+            if (!root.glyphOnly || !event.isAutoRepeat) {
+                if (root.glyphOnly) {
+                    root.pointerFocus = false;
+                    root.keyboardFocus = true;
+                }
+                root.triggerAction();
+            }
             event.accepted = true;
         }
     }
 
-    ToolTip.visible: pointer.containsMouse && tooltip.length > 0
+    ToolTip.visible: root.hovering && tooltip.length > 0
     ToolTip.text: tooltip
     ToolTip.delay: 480
 }

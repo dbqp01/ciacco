@@ -375,6 +375,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             icon: "heart"
             motion: "heart"
+            favoriteKey: root.store.currentTrack?.id > 0 ? String(root.store.currentTrack.id) : ""
             circular: true
             filledIcon: root.store.currentTrack !== null && root.store.currentTrack.love > 0
             baseColor: root.store.currentTrack !== null && root.store.currentTrack.love > 0

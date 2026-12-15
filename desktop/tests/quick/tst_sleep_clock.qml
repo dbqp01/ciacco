@@ -10,7 +10,11 @@ Item {
 
     QtObject {
         id: model
-        readonly property var currentTrack: ({ id: 1, title: "Umbral", artists: [] })
+        property int fixtureTrack: 1
+        property bool loved: false
+        property int loveRequests: 0
+        property int playRequests: 0
+        readonly property var currentTrack: ({ id: fixtureTrack, title: "Umbral", artists: [], love: loved ? 1 : 0 })
         readonly property int currentId: currentTrack.id
         readonly property var settings: ({ karaokeHeuristic: true, liteMode: true, ambientMode: false,
                                             downloadLyricsOnline: false, localSyncPlan: "lite" })
@@ -19,18 +23,18 @@ Item {
         readonly property int trackCount: 1
         readonly property var nextUpTrack: null
         readonly property bool shuffle: false
-        readonly property bool queueOpen: false
-        readonly property bool eqOpen: false
+        property bool queueOpen: false
+        property bool eqOpen: false
         readonly property bool nowPlayingOpen: scene.full
         readonly property bool effectsVisible: false
         readonly property string loopMode: "off"
-        readonly property bool playing: false
+        property bool playing: false
         readonly property var meters: ({ low: 0, mid: 0, high: 0, level: 0 })
         readonly property var player: ({ volume: .65, muted: false })
         readonly property int positionMs: 0
         readonly property int durationMs: 47000
         readonly property real progressFraction: 0
-        readonly property string playbackInteractionKey: "1"
+        readonly property string playbackInteractionKey: String(currentId)
         readonly property string artistInfoLoading: ""
         readonly property string lyricsError: ""
         readonly property string lyricsAlignmentState: "idle"
@@ -45,7 +49,10 @@ Item {
         property int updates: 0
         property bool reject: false
 
-        function hasControl(which) { return which === "sleep" }
+        function hasControl(which) { return which === "sleep" || which === "queue" }
+        // The view receives an acknowledgment separately from the click.
+        function toggleLove(track) { if (track) ++loveRequests; }
+        function togglePlay() { ++playRequests; }
         function formatTime(ms) { return Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0") }
         function setSleep(next) {
             ++updates;
@@ -54,6 +61,16 @@ Item {
         function sleepOff() { setSleep({ kind: "off" }); }
         function sleepEndOfTrack() { setSleep({ kind: "end_of_track" }); }
         function sleepMinutes(minutes) { setSleep({ kind: "minutes", minutes }); }
+    }
+
+    function tabTo(test, button) {
+        // Leave the current control first; forcing active focus on an item
+        // that already owns focus does not replay a Tab focus event.
+        for (let i = 0; i < 24; ++i) {
+            test.keyClick(Qt.Key_Tab);
+            if (button.activeFocus) break;
+        }
+        test.tryCompare(button, "activeFocus", true);
     }
 
     property bool full: false
@@ -190,8 +207,16 @@ Item {
         function test_hover_and_choice_are_distinct() {
             Theme.motion = true;
             const target = componentSet(false);
+            const hint = findChild(target.button, "glyphHitHint");
+            mouseMove(scene, scene.width / 2, 2);
+            tryVerify(() => hint.color.a === 0);
+            if (captureDir) verify(shell.captureWindow(scene.Window.window, captureDir + "/clock-idle.png"));
             mouseMove(target.button, target.button.width / 2, target.button.height / 2);
-            tryVerify(() => target.button.scale > 1.025);
+            tryVerify(() => target.glyph.scale > 1.075 && target.glyph.hoverLift < -1);
+            compare(target.button.scale, 1);
+            tryVerify(() => hint.color.a > .055 && hint.color.a < .075);
+            if (captureDir) verify(shell.captureWindow(scene.Window.window, captureDir + "/clock-hover.png"));
+            compare(hint.border.width, 0);
             compare(target.glyph.rot, 0);
             compare(target.glyph.offsetY, 0);
             compare(target.button.active, false);
@@ -202,6 +227,12 @@ Item {
             compare(target.glyph.rot, 0);
             compare(model.sleepMode.minutes, 45);
             tryCompare(target.glyph, "offsetY", 0);
+            mouseMove(scene, scene.width / 2, 2);
+            tryVerify(() => hint.color.a === 0);
+            verify(!findChild(target.button, "glyphKeyFocus").visible);
+            compare(target.button.active, true);
+            scene.tabTo(qa, target.button);
+            tryVerify(() => findChild(target.button, "glyphKeyFocus").visible);
         }
 
         function test_rejected_choice_stays_off() {
@@ -232,6 +263,125 @@ Item {
             compare(target.menu.opened, true);
             compare(model.updates, 0);
             keyClick(Qt.Key_Escape);
+        }
+    }
+
+    TestCase {
+        id: transport
+        name: "TransportGestures"
+        when: windowShown
+        property bool savedMotion: false
+        Component { id: motionStart; SignalSpy { signalName: "started" } }
+
+        function init() {
+            savedMotion = Theme.motion;
+            scene.full = false;
+            model.queueOpen = false;
+            model.playing = false;
+            model.loved = false;
+            model.fixtureTrack = 1;
+            model.loveRequests = 0;
+            model.playRequests = 0;
+            Theme.motion = true;
+        }
+
+        function cleanup() {
+            Theme.motion = savedMotion;
+        }
+
+        function observeStart(animation) {
+            const result = createTemporaryObject(motionStart, transport, {target: animation});
+            verify(result.valid);
+            return result;
+        }
+
+        function test_queue_moves_as_one_icon_and_has_no_pointer_selection() {
+            const button = findChild(dock, "dockQueue");
+            const glyph = findChild(button, "transportGlyph");
+            const hint = findChild(button, "glyphHitHint");
+            const keyFocus = findChild(button, "glyphKeyFocus");
+            const move = findChild(button, "queueGlyphMotion");
+            const spy = transport.observeStart(move);
+            mouseClick(button);
+            compare(model.queueOpen, true);
+            compare(spy.count, 1);
+            tryVerify(() => glyph.offsetY > 1.0);
+            compare(button.scale, 1);
+            compare(hint.border.width, 0);
+            compare(keyFocus.visible, false);
+            tryCompare(move, "running", false);
+            compare(glyph.offsetY, 0);
+            mouseMove(findChild(dock, "dock-play"));
+            tryVerify(() => hint.color.a === 0);
+            scene.tabTo(transport, button);
+            tryCompare(keyFocus, "visible", true);
+            Theme.motion = false;
+            keyClick(Qt.Key_Space);
+            compare(model.queueOpen, false);
+            compare(spy.count, 1);
+            compare(glyph.offsetY, 0);
+        }
+
+        function test_favorite_confirmation_data() {
+            return [{tag: "dock-mouse", full: false}, {tag: "stage-keyboard", full: true}];
+        }
+
+        function test_favorite_confirmation(row) {
+            scene.full = row.full;
+            const button = findChild(row.full ? playing : dock, row.full ? "nowLove" : "dock-love");
+            tryVerify(() => !!button && button.visible && button.width >= 20);
+            const move = findChild(button, "favoriteConfirmationMotion");
+            const spy = transport.observeStart(move);
+            if (row.full) {
+                button.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+            } else {
+                mouseClick(button);
+            }
+            compare(model.loveRequests, 1);
+            compare(spy.count, 0);
+            compare(button.filledIcon, false);
+            model.loved = true;
+            tryCompare(spy, "count", 1);
+            compare(move.running, true);
+            // A second already-favorited track must not inherit the sparks.
+            model.fixtureTrack = 2;
+            compare(move.running, false);
+            tryCompare(button, "favoriteFill", 1);
+            model.loved = false;
+            compare(spy.count, 1);
+
+            mouseClick(button);
+            compare(model.loveRequests, 2);
+            model.fixtureTrack = 3;
+            model.loved = true;
+            tryCompare(button, "favoriteFill", 1);
+            compare(spy.count, 1);
+        }
+
+        function test_play_morph_follows_confirmed_state_and_reduced_motion() {
+            const button = findChild(dock, "dock-play");
+            const move = findChild(button, "playGlyphMorph");
+            const glyph = move.target;
+            const spy = transport.observeStart(move);
+            mouseClick(button);
+            compare(model.playRequests, 1);
+            compare(glyph.morphProgress, 0);
+            compare(spy.count, 0);
+            if (captureDir) verify(shell.captureWindow(scene.Window.window, captureDir + "/play-glyph.png"));
+            model.playing = true;
+            tryCompare(spy, "count", 1);
+            tryVerify(() => glyph.morphProgress > 0 && glyph.morphProgress < 1);
+            tryCompare(glyph, "morphProgress", 1);
+            if (captureDir) verify(shell.captureWindow(scene.Window.window, captureDir + "/pause-glyph.png"));
+            model.playing = false;
+            tryCompare(spy, "count", 2);
+            Theme.motion = false;
+            compare(move.running, false);
+            compare(glyph.morphProgress, 0);
+            model.playing = true;
+            compare(spy.count, 2);
+            compare(glyph.morphProgress, 1);
         }
     }
 }
