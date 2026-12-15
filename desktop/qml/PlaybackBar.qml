@@ -708,6 +708,16 @@ Item {
                 id: sleepMenu
                 objectName: "dockSleepMenu"
                 width: 200
+                // Match the dock instead of flashing a light sheet over it.
+                // Keep the OS colors when its high-contrast mode is selected.
+                readonly property bool systemContrast: Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast
+                SystemPalette { id: sleepSystemPalette }
+                palette.window: systemContrast ? sleepSystemPalette.window : Theme.side
+                palette.windowText: systemContrast ? sleepSystemPalette.windowText : Theme.text
+                palette.dark: systemContrast ? sleepSystemPalette.dark : Theme.borderStrong
+                palette.light: systemContrast ? sleepSystemPalette.light : Theme.hover
+                palette.mid: systemContrast ? sleepSystemPalette.mid : Theme.border
+                palette.midlight: systemContrast ? sleepSystemPalette.midlight : Theme.active
 
                 MenuItem {
                     text: qsTr("Desactivado")
