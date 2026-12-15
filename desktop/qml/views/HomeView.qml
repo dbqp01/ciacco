@@ -765,7 +765,7 @@ Item {
                                                 required property string modelData
                                                 objectName: "homeLeadArtist" + index
                                                 width: Math.min(implicitWidth, copyBlock.width * (albumName.visible ? 0.65 : 1))
-                                                enabled: !root.store.pluginLyricRef && root.lead?.sessionOnly !== true
+                                                enabled: root.lead?.sessionOnly !== true
                                                 activeFocusOnTab: enabled && x < artistClip.width
                                                 text: modelData + (index + 1 < root.leadArtists.length ? ", " : "")
                                                 onActivated: if (enabled) root.store.openArtist(modelData)
