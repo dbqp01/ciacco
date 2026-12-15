@@ -29,6 +29,7 @@ class CoreBridge final : public QObject
     Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged)
     Q_PROPERTY(QVariantList marketplacePlugins READ marketplacePlugins NOTIFY marketplacePluginsChanged)
     Q_PROPERTY(bool pluginPlayPending READ pluginPlayPending NOTIFY pluginPlayPendingChanged)
+    Q_PROPERTY(QString pluginNextSourceId READ pluginNextSourceId NOTIFY pluginPlayPendingChanged)
     Q_PROPERTY(QVariantMap localAlignStatus READ localAlignStatus NOTIFY localAlignStatusChanged)
     Q_PROPERTY(QString bootError READ bootError CONSTANT)
     Q_PROPERTY(QString coreVersion READ coreVersion CONSTANT)
@@ -58,6 +59,7 @@ public:
     QVariantList plugins() const { return m_plugins; }
     QVariantList marketplacePlugins() const { return m_marketplacePlugins; }
     bool pluginPlayPending() const { return m_pluginPlayRequestId != 0; }
+    QString pluginNextSourceId() const { return m_pluginNextSourceId; }
     QVariantMap localAlignStatus() const { return m_localAlignStatus; }
     QString bootError() const { return m_bootProblem.title; }
     StartupProblem bootProblem() const { return m_bootProblem; }
@@ -153,6 +155,8 @@ public:
                                      const QString &album,
                                      qint64 durationMs,
                                      const QString &artworkUrl);
+    Q_INVOKABLE bool playPluginTracks(const QString &pluginId, const QVariantList &rows, int startIndex);
+    Q_INVOKABLE bool playPluginQueueIndex(const QString &pluginId, int index, const QString &entryId);
     Q_INVOKABLE bool cancelPluginPlay();
     Q_INVOKABLE int downloadPluginTrack(const QString &pluginId,
                                         const QString &remoteId,
@@ -171,6 +175,9 @@ signals:
     void queueChanged();
     void progressChanged();
     void pluginPlayPendingChanged();
+    void pluginPlayFinished(const QString &pluginId, const QString &error, const QVariantMap &result);
+    void pluginQueuePlaybackWarning(const QString &entryId, const QString &pluginId,
+                                    const QString &title, bool skipped);
     void settingsChanged();
     void libraryChanged();
     void jobsChanged();
@@ -238,6 +245,7 @@ private:
     void applySettingsPayload(const QJsonValue &data);
     void updateTrackInLibrary(const QVariantMap &track);
     bool applyEnvelope(const QString &raw, QJsonValue *data, QString *error, bool reportError);
+    bool beginPluginPlay(const QString &raw, const QString &pluginId, bool advancing = false);
     int trackAsyncRequest(const QString &raw, const QString &kind, const QString &subject = QString());
 
     std::unique_ptr<CoreHolder> m_core;
@@ -266,6 +274,7 @@ private:
     QVariantMap m_localAlignStatus;
     QHash<qint64, PendingRequest> m_pending;
     qint64 m_pluginPlayRequestId = 0;
+    QString m_pluginNextSourceId;
     qint64 m_pluginHomeRequestId = 0;
     qint64 m_pluginHealthRequestId = 0;
     qint64 m_pluginSearchRequestId = 0;

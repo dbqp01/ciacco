@@ -218,6 +218,18 @@ mod ffi {
         fn cancel_plugin_play(core: &DesktopCore, request_id: u64) -> bool;
         fn plugins_marketplace_request(core: &DesktopCore) -> String;
         fn plugin_install_request(core: &DesktopCore, url: &str, sha256: &str) -> String;
+        fn plugin_play_queue_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            rows_json: &str,
+            start_index: usize,
+        ) -> String;
+        fn plugin_next_request(core: &DesktopCore) -> String;
+        fn plugin_play_queue_index_request(
+            core: &DesktopCore,
+            index: usize,
+            entry_id: &str,
+        ) -> String;
         fn plugin_search_request(
             core: &DesktopCore,
             plugin_id: &str,
@@ -2046,28 +2058,142 @@ pub fn plugin_play_request(
         duration_ms,
         artwork_url,
     );
-    let uri = ciacco_core::plugins::format_plugin_uri(plugin_id, &meta.remote_id);
-    let track = Track {
+    let covers = native_plugin_covers(core, plugin_id, &[meta.clone()]);
+    let track = match native_plugin_track(plugin_id, meta) {
+        Ok(track) => track,
+        Err(err) => return err_json(err),
+    };
+    let request = core.inner.player.begin_plugin_play(track);
+    schedule_plugin_play(core, request, Some(covers))
+}
+
+/// Select the chosen occurrence only if its first packet can be decoded. No
+/// list metadata is written to the local library; queue order follows input.
+pub fn plugin_play_queue_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    rows_json: &str,
+    start_index: usize,
+) -> String {
+    if let Err(err) = ciacco_core::plugins::validate_plugin_id(plugin_id) {
+        return err_json(err);
+    }
+    if rows_json.len() > 4 * 1024 * 1024 {
+        return err_json("La lista remota supera el tamaño admitido");
+    }
+    let rows: Vec<ciacco_core::plugins::PluginTrack> = match serde_json::from_str(rows_json) {
+        Ok(rows) => rows,
+        Err(_) => return err_json("La fuente no entregó una lista de pistas válida"),
+    };
+    if rows.len() > ciacco_core::player::queue::MAX_STORED_QUEUE || start_index >= rows.len() {
+        return err_json("No se puede iniciar esa posición de la lista");
+    }
+    let covers = native_plugin_covers(core, plugin_id, &rows);
+    let tracks = rows
+        .into_iter()
+        .map(|row| native_plugin_track(plugin_id, row))
+        .collect::<Result<Vec<_>, _>>();
+    let tracks = match tracks {
+        Ok(tracks) => tracks,
+        Err(err) => return err_json(err),
+    };
+    let request = core.inner.player.begin_plugin_queue(tracks, start_index);
+    schedule_plugin_play(core, request, Some(covers))
+}
+
+/// A blank reply means the ordinary local/stop path must be used. The
+/// request contains no resolved media URL or authentication metadata.
+pub fn plugin_next_request(core: &DesktopCore) -> String {
+    match core.inner.player.begin_plugin_next() {
+        Ok(Some(request)) => schedule_plugin_play(core, Ok(request), None),
+        Ok(None) => String::new(),
+        Err(err) => err_json(err),
+    }
+}
+
+/// Play an existing remote occurrence without blocking the Qt event loop or
+/// replacing the queue. An out-of-date index must never start a different row.
+pub fn plugin_play_queue_index_request(core: &DesktopCore, index: usize, entry_id: &str) -> String {
+    let request = core.inner.player.begin_plugin_queue_index(index, entry_id);
+    schedule_plugin_play(core, request, None)
+}
+
+fn native_plugin_covers(
+    core: &DesktopCore,
+    plugin_id: &str,
+    rows: &[ciacco_core::plugins::PluginTrack],
+) -> std::collections::BTreeMap<String, String> {
+    let Ok(info) = core.inner.plugins.get_plugin(plugin_id) else {
+        return Default::default();
+    };
+    if !info.enabled {
+        return Default::default();
+    }
+    rows.iter()
+        .filter_map(|row| {
+            let cover = ciacco_core::plugins::public_catalog_artwork(
+                &info.manifest,
+                row.artwork_url.clone(),
+            )?;
+            Some((
+                ciacco_core::plugins::format_plugin_uri(plugin_id, row.remote_id.trim()),
+                cover,
+            ))
+        })
+        .collect()
+}
+
+fn native_plugin_track(
+    plugin_id: &str,
+    meta: ciacco_core::plugins::PluginTrack,
+) -> Result<Track, &'static str> {
+    let remote_id = meta.remote_id.trim();
+    if remote_id.is_empty() || remote_id.len() > 512 || remote_id.chars().any(char::is_control) {
+        return Err("Identificador remoto de pista inválido");
+    }
+    let title = meta.title.trim();
+    let title = if title.is_empty() { remote_id } else { title };
+    Ok(Track {
         id: 0,
-        path: uri,
-        file_name: meta.remote_id.clone(),
-        title: meta.title,
-        artists: meta.artists,
-        album_title: meta.album,
+        path: ciacco_core::plugins::format_plugin_uri(plugin_id, remote_id),
+        file_name: remote_id.to_string(),
+        title: title.chars().take(512).collect(),
+        artists: meta
+            .artists
+            .into_iter()
+            .take(16)
+            .map(|artist| artist.trim().chars().take(256).collect::<String>())
+            .filter(|artist| !artist.is_empty())
+            .collect(),
+        album_title: meta.album.trim().chars().take(512).collect(),
         duration_ms: meta.duration_ms,
         ..Track::default()
-    };
-    let request = match core.inner.player.begin_plugin_play(track) {
+    })
+}
+
+fn schedule_plugin_play(
+    core: &DesktopCore,
+    request: ciacco_core::contracts::CoreResult<ciacco_core::player::PluginPlayRequest>,
+    covers: Option<std::collections::BTreeMap<String, String>>,
+) -> String {
+    let request = match request {
         Ok(request) => request,
         Err(err) => return err_json(err),
     };
+    let plugin_id = request.source_id().to_string();
     let cancellation = request.cancellation();
     let result = spawn_async(core, "plugin_play", async move {
         tokio::task::spawn_blocking(move || request.finish())
             .await
-            .map_err(|err| err.to_string())?
-            .map_err(|err| err.to_string())?;
-        Ok(serde_json::Value::Null)
+            .map_err(|_| "No se pudo preparar la pista de la fuente".to_string())?
+            .map_err(|err| match err {
+                ciacco_core::contracts::CoreError::Conflict(_) => err.to_string(),
+                ciacco_core::contracts::CoreError::NotFound(_) => {
+                    "No se encuentra el manifiesto de esta fuente".to_string()
+                }
+                _ => "La fuente no pudo reproducir esta pista".to_string(),
+            })?;
+        Ok(serde_json::json!({"covers": covers}))
     });
     match result {
         Ok(id) => {
@@ -2078,7 +2204,9 @@ pub fn plugin_play_request(
             if let Some((_, previous)) = pending.replace((id, cancellation)) {
                 previous.cancel();
             }
-            request_started(id, "plugin_play")
+            ok_json(
+                serde_json::json!({"requestId": id, "kind": "plugin_play", "pluginId": plugin_id}),
+            )
         }
         Err(err) => err_json(err),
     }
@@ -3918,7 +4046,7 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
         fs::write(src.join("index.js"), "globalThis.plugin = {};").unwrap();
         core.inner.plugins.install_from_dir(&src).unwrap();
         for (provider, expected) in [
-            ("missing-fixture", "manifest"),
+            ("missing-fixture", "manifiesto"),
             ("catalog-only", "'stream'"),
         ] {
             let started = ok_envelope(&plugin_play_request(
@@ -3941,7 +4069,9 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
                     assert_eq!(responses[0]["id"], id);
                     assert_eq!(responses[0]["kind"], "plugin_play");
                     assert!(responses[0]["data"].is_null());
-                    assert!(responses[0]["error"].as_str().unwrap().contains(expected));
+                    let notice = responses[0]["error"].as_str().unwrap();
+                    assert!(notice.contains(expected));
+                    assert!(!notice.contains(root.to_str().unwrap()));
                     break;
                 }
                 assert!(start.elapsed() < std::time::Duration::from_secs(4));

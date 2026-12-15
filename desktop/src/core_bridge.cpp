@@ -362,6 +362,12 @@ void CoreBridge::handleEvent(const QVariantMap &event)
         refreshSyncStatus();
     } else if (name == QStringLiteral("media_control_action")) {
         emit mediaControlAction(event.value(QStringLiteral("action")).toString());
+    } else if (name == QStringLiteral("playback_warning")) {
+        emit pluginQueuePlaybackWarning(
+            event.value(QStringLiteral("entry_id")).toString(),
+            event.value(QStringLiteral("plugin_id")).toString(),
+            event.value(QStringLiteral("title")).toString(),
+            event.value(QStringLiteral("skipped")).toBool());
     }
 }
 
@@ -478,6 +484,8 @@ void CoreBridge::handleResponse(qint64 requestId,
     } else if (kind == QStringLiteral("plugin_play")) {
         if (pending.kind == kind && requestId == m_pluginPlayRequestId) {
             m_pluginPlayRequestId = 0;
+            m_pluginNextSourceId.clear();
+            emit pluginPlayFinished(pending.subject, error, data.toObject().toVariantMap());
             emit pluginPlayPendingChanged();
             if (!error.isEmpty()) {
                 emit errorOccurred(error);
@@ -514,6 +522,19 @@ bool CoreBridge::command(const QVariantMap &command)
     if (!m_ready) {
         emit errorOccurred(bootError());
         return false;
+    }
+    const QString action = command.value(QStringLiteral("kind")).toString();
+    if (action == QStringLiteral("next")) {
+        if (!m_pluginNextSourceId.isEmpty())
+            return cancelPluginPlay();
+        const QString request = rustString(plugin_next_request(**m_core->core));
+        if (!request.isEmpty())
+            return beginPluginPlay(request, {}, true);
+    } else if (!m_pluginNextSourceId.isEmpty()
+               && (action == QStringLiteral("stop") || action == QStringLiteral("pause")
+                   || action == QStringLiteral("toggle") || action == QStringLiteral("previous")
+                   || action == QStringLiteral("seek"))) {
+        cancelPluginPlay();
     }
     const QByteArray payload =
         QJsonDocument(QJsonObject::fromVariantMap(command)).toJson(QJsonDocument::Compact);
@@ -835,6 +856,8 @@ bool CoreBridge::playTracks(const QVariantList &trackIds, int startIndex)
     }
     const QString ids = idsJson(trackIds);
     const QByteArray idsUtf8 = ids.toUtf8();
+    if (!m_pluginNextSourceId.isEmpty())
+        cancelPluginPlay();
     const QString raw = rustString(
         play_tracks_json(**m_core->core, rustStr(idsUtf8), size_t(startIndex < 0 ? 0 : startIndex)));
     QJsonValue data;
@@ -870,6 +893,8 @@ bool CoreBridge::playPath(const QString &path)
     if (!m_ready) {
         return false;
     }
+    if (!m_pluginNextSourceId.isEmpty())
+        cancelPluginPlay();
     const QByteArray utf8 = path.toUtf8();
     const QString raw = rustString(play_path_json(**m_core->core, rustStr(utf8)));
     QJsonValue data;
@@ -886,6 +911,8 @@ bool CoreBridge::openPaths(const QStringList &paths)
     if (!m_ready || paths.isEmpty()) {
         return false;
     }
+    if (!m_pluginNextSourceId.isEmpty())
+        cancelPluginPlay();
     QJsonArray array;
     for (const QString &path : paths) {
         array.append(path);
@@ -906,6 +933,8 @@ bool CoreBridge::playQueueIndex(int index)
     if (!m_ready || index < 0) {
         return false;
     }
+    if (!m_pluginNextSourceId.isEmpty())
+        cancelPluginPlay();
     const QString raw = rustString(queue_play_index_json(**m_core->core, size_t(index)));
     QJsonValue data;
     QString error;
@@ -1749,13 +1778,45 @@ bool CoreBridge::playPluginTrack(const QString &pluginId,
         rustStr(albumUtf8),
         qint64(qMax<qint64>(0, durationMs)),
         rustStr(artworkUtf8)));
-    const int requestId = trackAsyncRequest(raw, QStringLiteral("plugin_play"), pluginId);
+    return beginPluginPlay(raw, pluginId);
+}
+
+bool CoreBridge::playPluginTracks(const QString &pluginId, const QVariantList &rows, int startIndex)
+{
+    if (!m_ready || startIndex < 0 || startIndex >= rows.size() || rows.size() > 4000)
+        return false;
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QByteArray payload = QJsonDocument(QJsonArray::fromVariantList(rows)).toJson(QJsonDocument::Compact);
+    const QString raw = rustString(plugin_play_queue_request(
+        **m_core->core, rustStr(idUtf8), rustStr(payload), size_t(startIndex)));
+    return beginPluginPlay(raw, pluginId);
+}
+
+bool CoreBridge::playPluginQueueIndex(const QString &pluginId, int index, const QString &entryId)
+{
+    if (!m_ready || index < 0 || entryId.isEmpty())
+        return false;
+    const QByteArray entryUtf8 = entryId.toUtf8();
+    const QString raw = rustString(plugin_play_queue_index_request(
+        **m_core->core, size_t(index), rustStr(entryUtf8)));
+    return beginPluginPlay(raw, pluginId);
+}
+
+bool CoreBridge::beginPluginPlay(const QString &raw, const QString &pluginId, bool advancing)
+{
+    const QString source = advancing
+        ? QJsonDocument::fromJson(raw.toUtf8()).object().value(QStringLiteral("data"))
+              .toObject().value(QStringLiteral("pluginId")).toString()
+        : pluginId;
+    const int requestId = trackAsyncRequest(raw, QStringLiteral("plugin_play"), source);
     if (requestId <= 0) {
         return false;
     }
     const bool wasPending = pluginPlayPending();
+    const QString oldNext = m_pluginNextSourceId;
     m_pluginPlayRequestId = requestId;
-    if (!wasPending) {
+    m_pluginNextSourceId = advancing ? source : QString();
+    if (!wasPending || oldNext != m_pluginNextSourceId) {
         emit pluginPlayPendingChanged();
     }
     return true;
@@ -1769,6 +1830,7 @@ bool CoreBridge::cancelPluginPlay()
     }
     m_pending.remove(m_pluginPlayRequestId);
     m_pluginPlayRequestId = 0;
+    m_pluginNextSourceId.clear();
     emit pluginPlayPendingChanged();
     return true;
 }

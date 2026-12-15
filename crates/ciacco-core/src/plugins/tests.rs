@@ -1531,8 +1531,14 @@ fn transactional_plugin_play_prepares_media_once_and_preserves_the_local_session
         matches!(abandoned.finish(), Err(CoreError::Conflict(message)) if message.contains("canceló"))
     );
     assert_eq!(resolve_count.load(Ordering::Relaxed), 0);
+    let provider = "transactional-fixture";
+    let rows = vec![
+        remote(provider, "slow"),
+        remote(provider, "invalid"),
+        remote(provider, "good"),
+    ];
     assert!(player
-        .begin_plugin_play(remote("transactional-fixture", "invalid"))
+        .begin_plugin_queue(rows, 1)
         .unwrap()
         .finish()
         .is_err());
@@ -1554,7 +1560,14 @@ fn transactional_plugin_play_prepares_media_once_and_preserves_the_local_session
         .unwrap();
     let latest_session = fs::read(paths.session_path()).unwrap();
     let newest = player
-        .begin_plugin_play(remote("transactional-fixture", "good"))
+        .begin_plugin_queue(
+            vec![
+                remote(provider, "good-alt"),
+                remote(provider, "good"),
+                remote(provider, "good-alt"),
+            ],
+            1,
+        )
         .unwrap();
     release.send(()).unwrap();
     assert!(matches!(
@@ -1569,11 +1582,12 @@ fn transactional_plugin_play_prepares_media_once_and_preserves_the_local_session
     let success = newest.finish().unwrap();
     assert!(!late_cancel.cancel());
     assert!(success.playing && !success.paused);
-    assert_eq!(success.queue_len, 1);
-    assert_eq!(
-        player.queue()[0].path,
-        "plugin://transactional-fixture/good"
-    );
+    assert_eq!(success.queue_len, 3);
+    assert_eq!(success.queue_index, 1);
+    let source_queue = player.queue();
+    assert_eq!(source_queue[1].path, "plugin://transactional-fixture/good");
+    assert_eq!(source_queue[0].path, source_queue[2].path);
+    assert_ne!(source_queue[0].entry_id, source_queue[2].entry_id);
     assert_eq!(resolve_count.load(Ordering::Relaxed), 3);
     assert_eq!(open_count.load(Ordering::Relaxed), 3);
     let persisted = fs::read_to_string(paths.session_path()).unwrap();
@@ -1595,26 +1609,130 @@ fn transactional_plugin_play_prepares_media_once_and_preserves_the_local_session
     assert_eq!(player.queue(), active_remote);
     assert_eq!(fs::read_to_string(paths.session_path()).unwrap(), persisted);
 
-    // Losing a provider inside a mixed queue may stop the selected entry, but
-    // must retain the other occurrences and allow continuing with local audio.
-    plugins.set_enabled("transactional-fixture", false).unwrap();
-    player
-        .play_queue(
-            vec![
-                tracks[0].clone(),
-                remote("transactional-fixture", "good"),
-                tracks[1].clone(),
-            ],
-            0,
-        )
+    assert!(player
+        .begin_plugin_queue_index(0, &active_remote[2].entry_id)
+        .is_err());
+    assert_eq!(player.queue(), active_remote);
+
+    // Removing consent while the first packet is in flight must not commit.
+    let pending = player.begin_plugin_play(remote(provider, "slow")).unwrap();
+    let waiting = std::thread::spawn(move || pending.finish());
+    at_media.recv_timeout(Duration::from_secs(4)).unwrap();
+    plugins.set_enabled(provider, false).unwrap();
+    release.send(()).unwrap();
+    assert!(waiting.join().unwrap().is_err());
+    assert_eq!(player.queue(), active_remote);
+    assert_eq!(player.snapshot().queue_index, 1);
+
+    // A wholly remote list exposes the failed selection for manual retry,
+    // without probing every row or destroying duplicates.
+    let stopped = player.dispatch(PlayerCommand::Next).unwrap();
+    assert!(!stopped.playing && !stopped.paused);
+    assert_eq!(stopped.queue_index, 2);
+    assert_eq!(player.queue(), active_remote);
+    assert_eq!(resolve_count.load(Ordering::Relaxed), 5);
+    plugins.set_enabled(provider, true).unwrap();
+    let resumed = player
+        .begin_plugin_queue_index(2, &active_remote[2].entry_id)
+        .unwrap()
+        .finish()
         .unwrap();
-    let mixed_queue = player.queue();
-    assert!(player.dispatch(PlayerCommand::Next).is_err());
-    assert_eq!(player.queue(), mixed_queue);
+    assert!(resumed.playing);
+    assert_eq!(resumed.queue_index, 2);
+    let after_retry = player.queue();
+    assert_eq!(after_retry[..2], active_remote[..2]);
+    assert_eq!(after_retry[2].entry_id, active_remote[2].entry_id);
+    assert_eq!(after_retry[2].path, active_remote[2].path);
+    assert_eq!(after_retry[2].duration_ms, 2_000);
+
+    // Desktop Next does not acquire the transport while media is waiting.
+    // A newer stop invalidates the request even if the HTTP read later succeeds.
+    let list = vec![
+        tracks[0].clone(),
+        remote(provider, "slow"),
+        tracks[1].clone(),
+    ];
+    player.play_queue(list, 0).unwrap();
+    let pending_next = player.begin_plugin_next().unwrap().unwrap();
+    assert_eq!(pending_next.source_id(), provider);
+    let q = player.queue();
+    let waiting = std::thread::spawn(move || pending_next.finish());
+    at_media.recv_timeout(Duration::from_secs(4)).unwrap();
+    assert!(player.snapshot().playing);
+    assert_eq!(player.snapshot().track_id, Some(tracks[0].id));
+    player.dispatch(PlayerCommand::Stop).unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        waiting.join().unwrap(),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(!player.snapshot().playing);
+    assert_eq!(player.queue(), q);
+
+    // A failed direct choice in a mixed list leaves the old local audio
+    // selected, and normal Next can safely continue to the next local row.
+    let list = vec![
+        tracks[0].clone(),
+        remote(provider, "invalid"),
+        tracks[1].clone(),
+    ];
+    player.play_queue(list, 0).unwrap();
+    let mixed = player.queue();
+    assert!(player
+        .begin_plugin_queue_index(1, &mixed[1].entry_id)
+        .unwrap()
+        .finish()
+        .is_err());
+    assert_eq!(player.snapshot().track_id, Some(tracks[0].id));
+    assert!(player.snapshot().playing);
+    assert_eq!(player.queue(), mixed);
+    plugins.set_enabled(provider, false).unwrap();
     let local = player.dispatch(PlayerCommand::Next).unwrap();
     assert!(local.playing);
     assert_eq!(local.track_id, Some(tracks[1].id));
-    assert_eq!(resolve_count.load(Ordering::Relaxed), 4);
+    assert_eq!(local.queue_index, 2);
+    assert_eq!(player.queue(), mixed);
+    assert_eq!(resolve_count.load(Ordering::Relaxed), 8);
+}
+
+#[test]
+fn native_decoder_seeks_past_the_first_http_range_and_reads_audio() {
+    let wav = build_wav_bytes(44_100, 2, 8.0);
+    let seen = Arc::new(AtomicU64::new(0));
+    let last = Arc::clone(&seen);
+    let server = spawn_test_server(move |target, headers, _| {
+        assert_eq!(target, "/generated.wav");
+        let bytes = headers["range"].strip_prefix("bytes=").unwrap();
+        let (first, last_pos) = bytes.split_once('-').unwrap();
+        let first: usize = first.parse().unwrap();
+        let last_pos = last_pos
+            .parse::<usize>()
+            .unwrap_or(wav.len() - 1)
+            .min(wav.len() - 1);
+        last.fetch_max(first as u64, Ordering::Relaxed);
+        (
+            206,
+            vec![
+                (
+                    "Content-Range".into(),
+                    format!("bytes {first}-{last_pos}/{}", wav.len()),
+                ),
+                ("Content-Type".into(), "audio/wav".into()),
+            ],
+            wav[first..=last_pos].to_vec(),
+        )
+    });
+    let mut decoder = SymphoniaDecoder::open_url(
+        &format!("{}/generated.wav", server.base_url),
+        HttpStreamOptions::default(),
+    )
+    .unwrap();
+    let reached = decoder.seek(5_750).unwrap();
+    assert!(reached.abs_diff(5_750) < 50, "seek reached {reached}");
+    let mut output = Vec::new();
+    assert!(decoder.decode_next(&mut output).unwrap());
+    assert!(output.iter().any(|s| s.abs() > 0.04));
+    assert!(seen.load(Ordering::Relaxed) > 256 * 1024);
 }
 
 #[test]

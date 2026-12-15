@@ -200,8 +200,7 @@ Item {
             sourceSize: Qt.size(144, 144)
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
-            source: root.visible && root.track && root.track.artworkId && !root.store.settings.liteMode
-                    ? root.store.fileUrl(root.track.artworkId) : ""
+            source: root.visible && !root.store.settings.liteMode ? root.coverSource : ""
             opacity: status === Image.Ready ? (Theme.dark ? 0.80 : 0.60) : 0
             Behavior on opacity { NumberAnimation { duration: Theme.durSlow } }
             layer.enabled: source.toString().length > 0
@@ -261,6 +260,9 @@ Item {
     }
 
     readonly property color secondary: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
+    readonly property string coverSource: typeof root.store.coverUrlForTrack === "function"
+        ? root.store.coverUrlForTrack(root.track)
+        : (root.track?.artworkId ? root.store.fileUrl(root.track.artworkId) : "")
     readonly property color detail: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
     readonly property string qualityLabel: {
         if (!track) return "";
@@ -466,12 +468,12 @@ Item {
                             CoverArt {
                                 id: cover
                                 anchors.fill: parent
-                                visible: !!root.track && !!root.track.artworkId
+                                visible: root.coverSource.length > 0
                                 animateReveal: !root.coverInFlight && !trackMotion.running
                                 radius: 14
                                 masked: true
                                 title: root.track ? root.track.title : ""
-                                source: root.track && root.track.artworkId ? root.store.fileUrl(root.track.artworkId) : ""
+                                source: root.coverSource
                                 scale: 1 + (Theme.motion && root.store.playing ? 0.012 * Math.min(1, root.store.meters.low * 2) : 0)
                             }
                             Rectangle {
@@ -657,6 +659,7 @@ Item {
                         id: love
                         HoverHandler { id: loveHover }
                         objectName: "nowLove"
+                        visible: (root.track?.id || 0) > 0
                         anchors.right: parent.right
                         buttonSize: 48
                         iconSize: 22
@@ -766,12 +769,13 @@ Item {
                         }
 
                         IconButton {
-                            icon: "next"
+                            icon: root.store.pluginNextPending ? "close" : "next"
                             objectName: "nowNext"
                             filledIcon: true
                             buttonSize: 44
                             iconSize: 30
-                            tooltip: qsTr("Siguiente")
+                            tooltip: root.store.pluginNextPending ? qsTr("Cancelar preparación de la siguiente pista")
+                                                               : qsTr("Siguiente")
                             anchors.verticalCenter: parent.verticalCenter
                             onClicked: root.store.next()
                         }
@@ -1241,7 +1245,9 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         radius: Theme.radiusSm
                         title: modelData.title || ""
-                        source: modelData.artworkId ? root.store.fileUrl(modelData.artworkId) : ""
+                         source: typeof root.store.coverUrlForTrack === "function"
+                             ? root.store.coverUrlForTrack(modelData)
+                             : (modelData.artworkId ? root.store.fileUrl(modelData.artworkId) : "")
                     }
 
                     Text {
@@ -1335,6 +1341,31 @@ Item {
                         info: root.artistInfo
                         onChoose: name => root.store.openArtist(name)
                         onArtistChanged: artistTab.contentY = artistTab.originY
+                    }
+
+                    Flow {
+                        width: parent.width
+                        spacing: 8
+                        visible: root.store.canExploreCurrentPlugin === true
+                        ActionButton {
+                            text: qsTr("Radio de esta pista")
+                            icon: "radio"
+                            small: true
+                            onClicked: root.store.openPluginRadioFromCurrentTrack()
+                        }
+                        ActionButton {
+                            text: qsTr("Contenido relacionado")
+                            icon: "search"
+                            small: true
+                            onClicked: root.store.openPluginRelatedFromCurrentTrack()
+                        }
+                        ActionButton {
+                            visible: root.artistName.length > 0
+                            text: qsTr("Buscar artista en la fuente")
+                            icon: "search"
+                            small: true
+                            onClicked: root.store.openPluginArtistSearchForCurrentTrack()
+                        }
                     }
 
                 }

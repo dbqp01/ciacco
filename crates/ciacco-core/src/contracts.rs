@@ -274,6 +274,14 @@ pub enum CoreEvent {
         state: String,
         progress: f32,
     },
+    /// Failed remote occurrence; the queue order remains intact.
+    PlaybackWarning {
+        track_id: i64,
+        entry_id: String,
+        plugin_id: String,
+        title: String,
+        skipped: bool,
+    },
     MediaControlAction(String),
 }
 

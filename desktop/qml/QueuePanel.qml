@@ -294,11 +294,13 @@ FocusScope {
                 x: 8; width: 36; height: 36; radius: 5; masked: true
                 anchors.verticalCenter: parent.verticalCenter
                 title: queueRow.modelData.album || ""
-                source: queueRow.modelData.artworkId ? root.store.fileUrl(queueRow.modelData.artworkId) : ""
+                source: typeof root.store.coverUrlForTrack === "function"
+                    ? root.store.coverUrlForTrack(queueRow.modelData)
+                    : (queueRow.modelData.artworkId ? root.store.fileUrl(queueRow.modelData.artworkId) : "")
             }
             Rectangle {
                 anchors.fill: cover; radius: cover.radius
-                visible: !queueRow.modelData.artworkId
+                visible: String(cover.source).length === 0
                 color: Theme.coverBg
                 AppIcon {
                     anchors.centerIn: parent

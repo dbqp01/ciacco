@@ -104,7 +104,15 @@ vacía. Si el proveedor devuelve
 
 Las pistas remotas usan URI `plugin://<plugin_id>/<remote_id>`. El audio resuelto
 entra por `HttpRangeSource` y el mismo motor Symphonia/DSP que un archivo local;
-no hay un segundo pipeline de audio.
+no hay un segundo pipeline de audio. «Reproducir pista» sustituye la cola por
+esa pista; «Reproducir lista» prepara primero la pista elegida y recién entonces
+sustituye la cola. La selección fallida no interrumpe lo que ya sonaba ni carga
+un archivo local en la biblioteca. Si una fila remota falla al avanzar, las
+filas no se reordenan ni se eliminan: se puede reintentar, elegir otra o
+continuar con la siguiente fila inmediata si es local. Siguiente prepara una
+fila remota de forma asíncrona; volver a pulsar Siguiente, parar o cambiar de
+pista descarta la transición pendiente. El seek sólo funciona
+cuando el medio y el servidor autorizan acceso por rangos.
 
 - `description`, `author`, `license`, `homepage` (opcionales): metadatos que la UI de
   Fuentes muestra en cada tarjeta (licencia, autor, enlaces legales).

@@ -275,6 +275,21 @@ Item {
         return pluginHomeChecked ? "ready" : "idle";
     }
     property string pluginHomeHealth: "unsupported"
+    // Retry uses the exact provider reference, or the stable occurrence ID
+    // when the selection belongs to the current queue. Never re-add rows.
+    property var pendingPluginPlayback: null
+    readonly property string pluginNextSourceId: core.pluginNextSourceId || ""
+    readonly property bool pluginNextPending: pluginNextSourceId.length > 0
+    property var currentPluginCovers: ({})
+    property var failedPluginPlayback: null
+    readonly property var pluginPlaybackRetry: {
+        const failed = failedPluginPlayback;
+        const info = failed ? pluginById(failed.pluginId) : null;
+        if (!info?.enabled || !info.manifest?.capabilities?.includes("stream")) return null;
+        if (failed.entryId && !Array.from(queue || []).some(row => row.entryId === failed.entryId)) return null;
+        return { pluginId: failed.pluginId, title: failed.title,
+                 remoteId: failed.remoteId, message: failed.message };
+    }
 
     // ----- Jobs -----
     readonly property var activeJobs: {
@@ -765,6 +780,37 @@ Item {
         }
     }
 
+    Connections {
+        target: typeof core.playPluginTracks === "function" ? core : null
+
+        function onPluginPlayFinished(pluginId, error, result) {
+            const pending = store.pendingPluginPlayback;
+            if (!pending || pending.pluginId !== pluginId) return;
+            store.pendingPluginPlayback = null;
+            if (error) {
+                store.failedPluginPlayback = Object.assign({}, pending, { message: error });
+            } else if (result?.covers) {
+                store.currentPluginCovers = result.covers;
+            }
+        }
+
+        function onPluginPlayPendingChanged() {
+            if (!core.pluginPlayPending || store.pluginNextPending) store.pendingPluginPlayback = null;
+        }
+
+        function onPluginQueuePlaybackWarning(entryId, pluginId, title, skipped) {
+            const row = Array.from(store.queue || []).find(item => item.entryId === entryId);
+            const ref = store.pluginReferenceForPath(row?.path);
+            if (!row || !ref || ref.pluginId !== pluginId) return;
+            const message = skipped
+                ? qsTr("No se pudo reproducir «%1». Se pasó a la siguiente pista local.").arg(title)
+                : qsTr("La fuente no pudo reproducir «%1». Puedes reintentar o elegir otra pista.").arg(title);
+            store.failedPluginPlayback = { pluginId: pluginId, entryId: entryId,
+                                             remoteId: ref.remoteId, title: title, message: message };
+            store.showToast(message);
+        }
+    }
+
     Component.onCompleted: {
         applyTheme();
         onboardingOpen = settings.onboardingVersion === undefined || settings.onboardingVersion < 1;
@@ -996,7 +1042,12 @@ Item {
     }
 
     function next() {
-        core.command({ kind: "next" });
+        if (pluginNextPending) return cancelRemoteNext();
+        return core.command({ kind: "next" });
+    }
+
+    function cancelRemoteNext() {
+        return pluginNextPending && core.cancelPluginPlay();
     }
 
     function previous() {
@@ -1108,16 +1159,12 @@ Item {
     }
 
     function toggleLove(track) {
-        if (!track) {
-            return;
-        }
+        if (!(track?.id > 0)) return;
         core.setLove(track.id, !(track.love > 0));
     }
 
     function setTrackRating(track, stars) {
-        if (!track) {
-            return;
-        }
+        if (!(track?.id > 0)) return;
         core.setRating(track.id, stars * 2);
     }
 
@@ -1152,10 +1199,15 @@ Item {
     }
 
     function playQueueIndex(index) {
-        if (index < 0 || index >= queue.length) {
-            return;
+        if (index < 0 || index >= queue.length) return false;
+        const row = queue[index];
+        const ref = pluginReferenceForPath(row?.path);
+        if (ref && typeof core.playPluginQueueIndex === "function") {
+            if (!row.entryId) return false;
+            return startPluginPlayback({ pluginId: ref.pluginId, remoteId: ref.remoteId,
+                                         title: row.title, entryId: row.entryId });
         }
-        core.playQueueIndex(index);
+        return core.playQueueIndex(index);
     }
 
     function queueMove(from, to) {
@@ -1830,19 +1882,96 @@ Item {
         return true;
     }
 
+    function coverUrlForTrack(row) {
+        if (row?.artworkId) return fileUrl(row.artworkId);
+        const ref = pluginReferenceForPath(row?.path);
+        if (!ref || pluginById(ref.pluginId)?.enabled !== true) return "";
+        return currentPluginCovers[row.path] || "";
+    }
+
+    readonly property bool canExploreCurrentPlugin: {
+        const ref = pluginReferenceForPath(currentTrack?.path);
+        return !!ref && searchSources.some(p => p.id === ref.pluginId);
+    }
+
+    function openPluginRelatedFromCurrentTrack() {
+        const ref = pluginReferenceForPath(currentTrack?.path);
+        if (!ref || !preparePluginSource(ref.pluginId)) return;
+        openPluginRelated(ref.pluginId, ref.remoteId, currentTrack.title || "");
+    }
+
+    function openPluginRadioFromCurrentTrack() {
+        const ref = pluginReferenceForPath(currentTrack?.path);
+        if (!ref || !preparePluginSource(ref.pluginId)) return;
+        openPluginRadio(ref.pluginId, "track", ref.remoteId, currentTrack.title || "");
+    }
+
+    function openPluginArtistSearchForCurrentTrack() {
+        const ref = pluginReferenceForPath(currentTrack?.path);
+        const name = currentTrack?.artists?.[0] || "";
+        if (!ref || !name || !preparePluginSource(ref.pluginId)) return;
+        searchPlugin(ref.pluginId, name, "artist", 0);
+    }
+
+    function pluginReferenceForPath(path) {
+        if (typeof path !== "string" || !path.startsWith("plugin://")) return null;
+        const ref = path.slice("plugin://".length);
+        const separator = ref.indexOf("/");
+        if (separator <= 0 || separator >= ref.length - 1) return null;
+        return { pluginId: ref.slice(0, separator), remoteId: ref.slice(separator + 1) };
+    }
+
     function playPluginTrack(pluginId, item) {
-        if (!item) {
-            return false;
+        return !!item && playPluginTracks(pluginId, [item], 0);
+    }
+
+    function playPluginTracks(pluginId, items, startIndex) {
+        const list = items ? Array.from(items) : [];
+        if (!list.length || list.length > 4000 || !Number.isInteger(startIndex)
+                || startIndex < 0 || startIndex >= list.length) return false;
+        const rows = list.map(item => {
+            if (!item?.remoteId || (item.kind && item.kind !== "track")) return null;
+            return { remoteId: String(item.remoteId), title: String(item.title || item.remoteId),
+                     artists: Array.from(item.artists || []), album: String(item.album || ""),
+                     durationMs: Math.max(0, Math.round(item.durationMs || 0)),
+                     artworkUrl: String(item.artworkUrl || "") };
+        });
+        if (rows.some(row => !row)) return false;
+        const row = rows[startIndex];
+        return startPluginPlayback({ pluginId: pluginId, remoteId: row.remoteId,
+                                     title: row.title, rows: rows, startIndex: startIndex });
+    }
+
+    function startPluginPlayback(selection) {
+        if (!selection?.pluginId) return false;
+        // The native worker checks the live stream grant before any network
+        // request. Missing/uninstalled providers still return a correlated,
+        // asynchronous error without touching the current playback.
+        let started = false;
+        failedPluginPlayback = null;
+        if (selection.entryId) {
+            const index = Array.from(queue || []).findIndex(row => row.entryId === selection.entryId);
+            if (index < 0) return false;
+            started = core.playPluginQueueIndex(selection.pluginId, index, selection.entryId);
+        } else if (typeof core.playPluginTracks === "function") {
+            started = core.playPluginTracks(selection.pluginId, selection.rows, selection.startIndex);
+        } else if (selection.rows.length === 1) {
+            const row = selection.rows[0];
+            started = core.playPluginTrack(selection.pluginId, row.remoteId, row.title,
+                                           row.artists.join(", "), row.album, row.durationMs, "");
         }
-        return core.playPluginTrack(
-            pluginId,
-            item.remoteId || "",
-            item.title || "",
-            (item.artists || []).join(", "),
-            item.album || "",
-            item.durationMs || 0,
-            item.artworkUrl || ""
-        );
+        if (started) {
+            pendingPluginPlayback = selection;
+        } else {
+            failedPluginPlayback = Object.assign({}, selection, {
+                message: qsTr("No se pudo preparar esta pista. Vuelve a intentarlo.")
+            });
+        }
+        return started;
+    }
+
+    function retryPluginPlayback() {
+        return !!pluginPlaybackRetry && startPluginPlayback(failedPluginPlayback);
     }
 
     function selectPluginHomeSource(pluginId) {

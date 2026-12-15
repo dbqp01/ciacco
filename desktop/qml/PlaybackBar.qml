@@ -225,8 +225,9 @@ Item {
             masked: true
             anchors.verticalCenter: parent.verticalCenter
             title: root.store.currentTrack ? (root.store.currentTrack.albumTitle || root.store.currentTrack.title || "") : ""
-            source: (root.store.currentTrack && root.store.currentTrack.artworkId)
-                    ? root.store.fileUrl(root.store.currentTrack.artworkId) : ""
+            source: typeof root.store.coverUrlForTrack === "function"
+                ? root.store.coverUrlForTrack(root.store.currentTrack)
+                : (root.store.currentTrack?.artworkId ? root.store.fileUrl(root.store.currentTrack.artworkId) : "")
             scale: !Theme.motion ? 1 : (coverPointer.pressed ? 0.95 : (coverPointer.containsMouse ? 1.045 : 1))
 
             Behavior on scale {
@@ -236,7 +237,7 @@ Item {
             BlankCover {
                 objectName: "dock-empty-cover"
                 anchors.fill: parent
-                visible: !root.store.currentTrack?.artworkId
+                visible: String(cover.source).length === 0
             }
 
             DockLink {
@@ -379,7 +380,7 @@ Item {
         IconButton {
             id: heartButton
             objectName: "dock-love"
-            visible: root.store.currentTrack !== null
+            visible: (root.store.currentTrack?.id || 0) > 0
             x: Math.min(parent.width - width, cover.width + 12 + Math.max(title.implicitWidth, artistLine.implicitWidth) + 12)
             anchors.verticalCenter: parent.verticalCenter
             icon: "heart"
@@ -573,16 +574,17 @@ Item {
             }
 
             IconButton {
-                icon: "next"
+                icon: root.store.pluginNextPending ? "close" : "next"
                 objectName: "dockNext"
                 motion: "nudge-right"
                 circular: true
                 filledIcon: true
                 enabled: root.store.currentTrack !== null
                 visible: root.store.hasControl("next")
-                tooltip: root.store.nextUpTrack
-                         ? qsTr("Siguiente (Ctrl+→) · ") + root.store.nextUpTrack.title
-                         : qsTr("Siguiente (Ctrl+→)")
+                tooltip: root.store.pluginNextPending ? qsTr("Cancelar preparación de la siguiente pista")
+                         : root.store.nextUpTrack
+                           ? qsTr("Siguiente (Ctrl+→) · ") + root.store.nextUpTrack.title
+                           : qsTr("Siguiente (Ctrl+→)")
                 anchors.verticalCenter: parent.verticalCenter
                 buttonSize: 36
                 iconSize: 18

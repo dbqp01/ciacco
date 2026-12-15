@@ -224,6 +224,7 @@ struct PlayerInner {
     // The state mutex stays short-lived: never hold it across an audio request
     // because output-device callbacks can read state on the audio worker.
     transport: Mutex<u64>,
+    plugin_preparations: AtomicU8,
     state: Mutex<PlayerState>,
 }
 
@@ -245,9 +246,54 @@ pub struct Player {
 pub struct PluginPlayRequest {
     player: Player,
     track: Track,
+    source_uri: String,
+    plan: PluginPlayPlan,
     generation: u64,
     epoch: u64,
     cancellation: PluginPlayCancellation,
+}
+
+enum PluginPlayPlan {
+    New {
+        queue: Vec<QueueItem>,
+        index: usize,
+    },
+    Existing {
+        index: usize,
+        entry_id: String,
+        advance: Option<PluginAdvance>,
+    },
+}
+
+struct PluginAdvance {
+    previous: QueueItem,
+    count_as_play: bool,
+}
+
+struct PluginPreparation<'a>(&'a AtomicU8);
+
+impl<'a> PluginPreparation<'a> {
+    fn try_reserve(attempts: &'a AtomicU8) -> Option<Self> {
+        let mut count = attempts.load(Ordering::Acquire);
+        while count < 2 {
+            match attempts.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(attempts)),
+                Err(observed) => count = observed,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for PluginPreparation<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 const PLUGIN_PLAY_PENDING: u8 = 0;
@@ -296,28 +342,73 @@ impl PluginPlayRequest {
         self.cancellation.clone()
     }
 
+    pub fn source_id(&self) -> &str {
+        crate::plugins::parse_plugin_uri(&self.source_uri)
+            .map(|(id, _)| id)
+            .unwrap_or("")
+    }
+
     /// Call on a worker that may block on provider and media I/O.
     pub fn finish(self) -> CoreResult<PlayerSnapshot> {
         let Self {
             player,
             track,
+            source_uri,
+            plan,
             generation,
             epoch,
             cancellation,
         } = self;
         cancellation.check()?;
         player.check_plugin_play(generation)?;
-        let item = queue_item(&track);
-        // The old session is untouched during resolution and the first decode.
-        let resolved = player.resolve_playback_input(track);
-        cancellation.check()?;
-        player.check_plugin_play(generation)?;
-        let (track, options) = resolved?;
-        let prepared = PreparedPlayback::open(&track.path, options);
-        cancellation.check()?;
-        player.check_plugin_play(generation)?;
-        let prepared = prepared.map_err(|err| CoreError::Internal(err.to_string()))?;
-        player.commit_plugin_play(generation, epoch, item, track, prepared, cancellation)
+        // Cancellation suppresses the commit immediately, even if a socket
+        // is still within its timeout. Never stack more than two opens.
+        let _attempt = PluginPreparation::try_reserve(&player.inner.plugin_preparations)
+            .ok_or_else(|| {
+                CoreError::Conflict(
+                    "La fuente todavía está preparando una pista. Vuelve a intentarlo.".into(),
+                )
+            })?;
+        let needs_provider = track.path.starts_with("plugin://");
+        let resolve = (|| {
+            if needs_provider {
+                player.check_remote_playback(&source_uri)?;
+            }
+            let resolved = player.resolve_playback_input(track);
+            cancellation.check()?;
+            player.check_plugin_play(generation)?;
+            let (track, options) = resolved?;
+            let result = PreparedPlayback::open(&track.path, options);
+            cancellation.check()?;
+            player.check_plugin_play(generation)?;
+            let prepared = result.map_err(|err| CoreError::Internal(err.to_string()))?;
+            if needs_provider {
+                player.check_remote_playback(&source_uri)?;
+            }
+            Ok((track, prepared))
+        })();
+        match resolve {
+            Ok((track, prepared)) => {
+                player.commit_plugin_play(generation, epoch, plan, track, prepared, cancellation)
+            }
+            Err(err) => match plan {
+                // An ordinary click preserves old playback. Manual Next, an
+                // explicit queue transition, reports a failed occurrence.
+                PluginPlayPlan::Existing {
+                    index,
+                    entry_id,
+                    advance: Some(advance),
+                } => player.commit_failed_plugin_next(
+                    generation,
+                    epoch,
+                    index,
+                    &entry_id,
+                    advance,
+                    cancellation,
+                ),
+                _ => Err(err),
+            },
+        }
     }
 }
 
@@ -358,6 +449,7 @@ impl Player {
             paths,
             plugins: Mutex::new(None),
             transport: Mutex::new(0),
+            plugin_preparations: AtomicU8::new(0),
             state: Mutex::new(state),
         });
 
@@ -517,24 +609,175 @@ impl Player {
     }
 
     pub fn begin_plugin_play(&self, track: Track) -> CoreResult<PluginPlayRequest> {
-        if crate::plugins::parse_plugin_uri(&track.path).is_none() {
+        self.begin_plugin_queue(vec![track], 0)
+    }
+
+    /// The selected row is opened before replacing the queue. The remaining
+    /// rows carry catalogue metadata only and resolve on demand.
+    pub fn begin_plugin_queue(
+        &self,
+        tracks: Vec<Track>,
+        start_index: usize,
+    ) -> CoreResult<PluginPlayRequest> {
+        let Some(track) = tracks.get(start_index) else {
             return Err(CoreError::InvalidArgument(
-                "La pista remota no es válida".into(),
+                "La pista no está en esta lista".into(),
+            ));
+        };
+        let provider = crate::plugins::parse_plugin_uri(&track.path).map(|(p, _)| p);
+        if tracks.len() > MAX_STORED_QUEUE
+            || provider.is_none()
+            || tracks
+                .iter()
+                .any(|t| crate::plugins::parse_plugin_uri(&t.path).map(|(p, _)| p) != provider)
+        {
+            return Err(CoreError::InvalidArgument(
+                "Elige una lista de pistas de una sola fuente".into(),
             ));
         }
-        let mut state = match self.inner.transport.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(err)) => err.into_inner(),
-            Err(TryLockError::WouldBlock) => return Err(plugin_play_conflict()),
-        };
-        *state = state.wrapping_add(1);
+        let mut transport = self.try_plugin_transport()?;
+        *transport = transport.wrapping_add(1);
         Ok(PluginPlayRequest {
             player: self.clone(),
-            track,
-            generation: *state,
+            track: track.clone(),
+            source_uri: track.path.clone(),
+            plan: PluginPlayPlan::New {
+                queue: tracks.iter().map(queue_item).collect(),
+                index: start_index,
+            },
+            generation: *transport,
             epoch: self.inner.audio.transport_epoch(),
             cancellation: PluginPlayCancellation::default(),
         })
+    }
+
+    /// Prepares an existing occurrence without discarding local audio if the
+    /// remote row is down, and refuses a stale selection after move/remove.
+    pub fn begin_plugin_queue_index(
+        &self,
+        index: usize,
+        entry_id: &str,
+    ) -> CoreResult<PluginPlayRequest> {
+        let mut transport = self.try_plugin_transport()?;
+        let item =
+            self.lock_state().queue.get(index).cloned().ok_or_else(|| {
+                CoreError::InvalidArgument("La fila ya no existe en la cola".into())
+            })?;
+        if entry_id.is_empty() || entry_id != item.entry_id {
+            return Err(plugin_play_conflict());
+        }
+        let track = self.resolve_track(&item);
+        *transport = transport.wrapping_add(1);
+        Ok(PluginPlayRequest {
+            player: self.clone(),
+            track,
+            source_uri: item.path,
+            plan: PluginPlayPlan::Existing {
+                index,
+                entry_id: item.entry_id,
+                advance: None,
+            },
+            generation: *transport,
+            epoch: self.inner.audio.transport_epoch(),
+            cancellation: PluginPlayCancellation::default(),
+        })
+    }
+
+    /// Only a planned remote successor uses deferred preparation. When the
+    /// normal policy selects local audio, stop, or sleep, the caller must
+    /// take the unchanged local transport path.
+    pub fn begin_plugin_next(&self) -> CoreResult<Option<PluginPlayRequest>> {
+        if Self::remote_next_index(&self.lock_state()).is_none() {
+            return Ok(None);
+        }
+        let mut transport = self.try_plugin_transport()?;
+        let live = self.live_audio_position();
+        let selected = {
+            let state = self.lock_state();
+            Self::remote_next_index(&state)
+                .zip(state.current_item())
+                .map(|(index, prior)| {
+                    let at = live.unwrap_or(state.position_ms);
+                    let count_as_play = if state.duration_ms > 0 {
+                        at >= (state.duration_ms as f64 * 0.3) as u64
+                    } else {
+                        at >= 30_000
+                    };
+                    (
+                        index,
+                        state.queue[index].clone(),
+                        PluginAdvance {
+                            previous: prior.clone(),
+                            count_as_play,
+                        },
+                    )
+                })
+        };
+        let Some((index, item, advance)) = selected else {
+            return Ok(None);
+        };
+        let track = self.resolve_track(&item);
+        if !track.path.starts_with("plugin://") {
+            // A downloaded copy is already local. Keep the original local
+            // transport and do not ask the provider to play that file.
+            return Ok(None);
+        }
+        *transport = transport.wrapping_add(1);
+        Ok(Some(PluginPlayRequest {
+            player: self.clone(),
+            track,
+            source_uri: item.path,
+            plan: PluginPlayPlan::Existing {
+                index,
+                entry_id: item.entry_id,
+                advance: Some(advance),
+            },
+            generation: *transport,
+            epoch: self.inner.audio.transport_epoch(),
+            cancellation: PluginPlayCancellation::default(),
+        }))
+    }
+
+    fn remote_next_index(state: &PlayerState) -> Option<usize> {
+        let (index, current) = state.queue_index.zip(state.current_item())?;
+        match plan_next(
+            true,
+            state.sleep_timer_mode,
+            current.track_id,
+            index,
+            state.queue.len(),
+            state.loop_mode,
+        ) {
+            NextPlan::Play { index }
+                if state
+                    .queue
+                    .get(index)
+                    .is_some_and(|item| item.path.starts_with("plugin://")) =>
+            {
+                Some(index)
+            }
+            _ => None,
+        }
+    }
+
+    fn try_plugin_transport(&self) -> CoreResult<MutexGuard<'_, u64>> {
+        match self.inner.transport.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(err)) => Ok(err.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(plugin_play_conflict()),
+        }
+    }
+
+    fn check_remote_playback(&self, path: &str) -> CoreResult<()> {
+        let (plugin_id, _) = crate::plugins::parse_plugin_uri(path)
+            .ok_or_else(|| CoreError::InvalidArgument("La pista remota no es válida".into()))?;
+        self.inner
+            .plugins
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .ok_or_else(|| CoreError::Internal("No se puede consultar la fuente".into()))?
+            .check_capability(plugin_id, crate::plugins::PluginCapability::Stream)
     }
 
     fn check_plugin_play(&self, generation: u64) -> CoreResult<()> {
@@ -550,11 +793,12 @@ impl Player {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn commit_plugin_play(
         &self,
         generation: u64,
         epoch: u64,
-        mut item: QueueItem,
+        plan: PluginPlayPlan,
         track: Track,
         prepared: PreparedPlayback,
         cancellation: PluginPlayCancellation,
@@ -568,6 +812,25 @@ impl Player {
             .unwrap_or_else(|p| p.into_inner());
         if *transport != generation {
             return Err(plugin_play_conflict());
+        }
+        let source_path = match &plan {
+            PluginPlayPlan::New { queue, index } => queue[*index].path.clone(),
+            PluginPlayPlan::Existing {
+                index, entry_id, ..
+            } => {
+                let state = self.lock_state();
+                let item = state
+                    .queue
+                    .get(*index)
+                    .filter(|i| &i.entry_id == entry_id)
+                    .ok_or_else(plugin_play_conflict)?;
+                item.path.clone()
+            }
+        };
+        // A slow media open must not commit playback after permissions were
+        // withdrawn. No secret or resolved URL is persisted in queue rows.
+        if track.path.starts_with("https://") || track.path.starts_with("http://") {
+            self.check_remote_playback(&source_path)?;
         }
         cancellation.claim_commit()?;
         let fallback_duration = if track.duration_ms > 0 {
@@ -588,29 +851,86 @@ impl Player {
             };
         *transport = transport.wrapping_add(1);
         self.apply_track_audio_settings(track_id);
-        if item.duration_ms == 0 {
-            item.duration_ms = duration_ms;
+        if let PluginPlayPlan::Existing {
+            advance: Some(a), ..
+        } = &plan
+        {
+            self.record_transition(&a.previous.path, a.previous.track_id, a.count_as_play);
         }
         {
             let mut state = self.lock_state();
-            state.original_queue = if state.shuffle {
-                vec![item.clone()]
-            } else {
-                Vec::new()
+            let selected = match plan {
+                PluginPlayPlan::New { mut queue, index } => {
+                    if queue[index].duration_ms == 0 {
+                        queue[index].duration_ms = duration_ms;
+                    }
+                    if state.shuffle {
+                        state.original_queue = queue.clone();
+                        let selected =
+                            shuffle_preserving_current(&mut queue, Some(index), entropy_seed());
+                        state.queue = queue;
+                        selected
+                    } else {
+                        state.original_queue.clear();
+                        state.queue = queue;
+                        Some(index)
+                    }
+                }
+                PluginPlayPlan::Existing { index, .. } => {
+                    if state.queue[index].duration_ms == 0 {
+                        state.queue[index].duration_ms = duration_ms;
+                    }
+                    Some(index)
+                }
             };
-            state.queue = vec![item];
-            state.queue_index = Some(0);
+            state.queue_index = selected;
             state.playing = playing;
             state.paused = paused;
             state.position_ms = 0;
             state.duration_ms = duration_ms;
             state.restored_pending_seek_ms = None;
         }
-        // The worker discarded its old preload. A single remote row cannot
-        // be preloaded, and waiting for the now-playing network decoder would
-        // extend the transport lock unnecessarily.
+        // Only a local successor is preloaded. The rest of a remote list
+        // must not trigger resolver or media traffic before its turn.
+        self.refresh_preload();
         self.persist_session();
         Ok(self.emit_snapshot())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_failed_plugin_next(
+        &self,
+        generation: u64,
+        epoch: u64,
+        index: usize,
+        entry_id: &str,
+        advance: PluginAdvance,
+        cancellation: PluginPlayCancellation,
+    ) -> CoreResult<PlayerSnapshot> {
+        let mut transport = self.try_plugin_transport()?;
+        if *transport != generation || self.inner.audio.transport_epoch() != epoch {
+            return Err(plugin_play_conflict());
+        }
+        let item = {
+            let mut state = self.lock_state();
+            let item = state
+                .queue
+                .get(index)
+                .filter(|i| i.entry_id == entry_id)
+                .cloned()
+                .ok_or_else(plugin_play_conflict)?;
+            cancellation.claim_commit()?;
+            state.queue_index = Some(index);
+            state.reset_selection(false);
+            item
+        };
+        *transport = transport.wrapping_add(1);
+        self.record_transition(
+            &advance.previous.path,
+            advance.previous.track_id,
+            advance.count_as_play,
+        );
+        self.failed_plugin_transition(index, item)
     }
 
     fn replace_queue(&self, tracks: Vec<Track>, start_index: usize) -> CoreResult<PlayerSnapshot> {
@@ -1264,22 +1584,7 @@ impl Player {
             )
         };
 
-        if track_id > 0 {
-            match self
-                .inner
-                .db
-                .record_playback_outcome(track_id, Some(&track_path), count_as_play)
-            {
-                Ok(true) => self
-                    .inner
-                    .sink
-                    .emit(CoreEvent::TrackStatisticsChanged { track_id }),
-                Ok(false) => {}
-                Err(err) => {
-                    log::warn!("[Player] Could not record statistics for track {track_id}: {err}")
-                }
-            }
-        }
+        self.record_transition(&track_path, track_id, count_as_play);
 
         if plan == NextPlan::SleepStop {
             let mut state = self.lock_state();
@@ -1300,8 +1605,94 @@ impl Player {
 
         match plan {
             NextPlan::SleepStop | NextPlan::Stop => self.stop(),
-            NextPlan::Play { index } => self.play_index(index),
+            NextPlan::Play { index } => self.play_next_index(index),
         }
+    }
+
+    fn record_transition(&self, track_path: &str, track_id: i64, count_as_play: bool) {
+        if track_id > 0 {
+            match self
+                .inner
+                .db
+                .record_playback_outcome(track_id, Some(track_path), count_as_play)
+            {
+                Ok(true) => self
+                    .inner
+                    .sink
+                    .emit(CoreEvent::TrackStatisticsChanged { track_id }),
+                Ok(false) => {}
+                Err(err) => {
+                    log::warn!("[Player] Could not record statistics for track {track_id}: {err}")
+                }
+            }
+        }
+    }
+
+    fn play_next_index(&self, index: usize) -> CoreResult<PlayerSnapshot> {
+        let item =
+            self.lock_state().queue.get(index).cloned().ok_or_else(|| {
+                CoreError::InvalidArgument("La fila ya no existe en la cola".into())
+            })?;
+        if crate::plugins::parse_plugin_uri(&item.path).is_none() {
+            // Do not change the error behavior or loop policy of local files.
+            return self.play_index(index);
+        }
+        if let Ok(snapshot) = self.try_play_index(index) {
+            return Ok(snapshot);
+        }
+        self.failed_plugin_transition(index, item)
+    }
+
+    fn failed_plugin_transition(
+        &self,
+        index: usize,
+        item: QueueItem,
+    ) -> CoreResult<PlayerSnapshot> {
+        let Some((plugin_id, _)) = crate::plugins::parse_plugin_uri(&item.path) else {
+            return self.stop();
+        };
+        // One network attempt per transition. Do not stall the player while
+        // probing a long provider list during an outage. If the immediate
+        // next row is local, it can still play; otherwise expose the failed
+        // occurrence for an explicit retry or skip.
+        let successor = {
+            let state = self.lock_state();
+            let next = if index + 1 < state.queue.len() {
+                Some(index + 1)
+            } else if state.loop_mode == LoopMode::All && state.queue.len() > 1 {
+                Some(0)
+            } else {
+                None
+            };
+            next.filter(|&i| {
+                state.loop_mode != LoopMode::One && !state.queue[i].path.starts_with("plugin://")
+            })
+        };
+        self.inner.sink.emit(CoreEvent::PlaybackWarning {
+            track_id: item.track_id,
+            entry_id: item.entry_id,
+            plugin_id: plugin_id.into(),
+            title: item.title,
+            skipped: successor.is_some(),
+        });
+        if let Some(next) = successor {
+            self.play_index(next)
+        } else {
+            self.stop()
+        }
+    }
+
+    fn try_play_index(&self, index: usize) -> CoreResult<PlayerSnapshot> {
+        let item = {
+            let mut state = self.lock_state();
+            let item = state.queue.get(index).cloned().ok_or_else(|| {
+                CoreError::InvalidArgument("La fila ya no existe en la cola".into())
+            })?;
+            state.queue_index = Some(index);
+            state.reset_selection(false);
+            item
+        };
+        self.try_start_track(self.resolve_track(&item), 0)
     }
 
     fn adopt_promotion(&self, incoming: &Track, position_ms: u64) -> bool {
