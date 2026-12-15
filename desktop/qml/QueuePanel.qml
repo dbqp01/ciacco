@@ -253,7 +253,10 @@ FocusScope {
             }
             onAccepted: root.saveQueue()
             Keys.onEscapePressed: event => {
-                if (!root.inlineMode) return;
+                if (!root.inlineMode || playlistName.inputMethodComposing) {
+                    event.accepted = false;
+                    return;
+                }
                 root.savingPlaylist = false;
                 saveToggle.forceActiveFocus(Qt.ShortcutFocusReason);
                 event.accepted = true;
@@ -539,6 +542,6 @@ FocusScope {
             event.accepted = false;
             return;
         }
-        root.store.queueOpen = false;
+        root.dismissed();
     }
 }

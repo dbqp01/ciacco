@@ -177,7 +177,7 @@ FolderCase {
         compare(itemNamed("queueSubtitle").text, "4 canciones")
         compare(itemNamed("queueTrack-2").height, 48)
         compare(itemNamed("queueCover-2").width, 36)
-        compare(itemNamed("queueTrack-3").y - itemNamed("queueTrack-2").y, 50)
+        compare(itemNamed("queueTrack-3").mapToItem(drawer, 0, 0).y - itemNamed("queueTrack-2").mapToItem(drawer, 0, 0).y, 50)
         verify(itemNamed("queueTrack-2").current && !itemNamed("queueTrack-0").current)
         capture("queue-" + data.tag)
 
