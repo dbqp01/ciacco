@@ -146,10 +146,11 @@ Item {
 
         ActionButton {
             id: clearQuery
+            objectName: "clearSearchQuery"
             anchors.right: parent.right
             anchors.rightMargin: Theme.pagePadding
             anchors.top: parent.top
-            anchors.topMargin: 20
+            anchors.topMargin: 30
             visible: root.store.searchQuery.length > 0
             text: qsTr("Limpiar")
             icon: "close"

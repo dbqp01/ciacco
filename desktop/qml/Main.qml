@@ -19,6 +19,7 @@ Window {
     flags: Qt.Window | Qt.FramelessWindowHint
 
     property alias store: app
+    property var captionController: shell
     property int smokeIndex: -1
     property bool smokeDone: false
     property Item focusBeforeSearch: null
@@ -514,65 +515,60 @@ Window {
     }
     } // end glassScene
 
-    // ----- Title bar -----
+    // Floating window controls leave the current view visible to the top edge.
+    // Only this 20 dp strip starts native moves; the caption buttons own
+    // their separate hit targets and never give up the current page on click.
     Item {
         id: titleBar
+        objectName: "windowChrome"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: Theme.titlebarHeight
+        height: 25
         z: 90
 
         MouseArea {
+            objectName: "windowDragStrip"
             anchors.left: parent.left
             anchors.right: windowControlsRow.left
             anchors.top: parent.top
-            anchors.bottom: parent.bottom
+            height: 20
             onPressed: win.startSystemMove()
             onDoubleClicked: win.maximized ? win.showNormal() : win.showMaximized()
         }
 
-        Text {
-            x: sidebar.width + Theme.pagePadding
-            anchors.verticalCenter: parent.verticalCenter
-            visible: !app.nowPlayingOpen && !app.studioOpen && !app.onboardingOpen
-            text: win.sectionLabel
-            color: Theme.muted
-            font.family: Theme.font
-            font.pixelSize: 12
-            font.weight: 500
-        }
+        component CaptionButton: Button {
+            id: caption
+            required property string glyph
+            property bool dangerHover: false
 
-        Rectangle {
-            anchors.centerIn: parent
-            visible: !!app.syncInfo.running
-            height: 22
-            width: syncBadgeText.implicitWidth + 22
-            radius: 11
-            color: Theme.accentSoft
-            border.width: 1
-            border.color: Theme.navActiveBorder
+            width: 32
+            height: 24
+            padding: 0
+            hoverEnabled: true
+            // Keyboard focus remains available, but pointer use must not steal
+            // focus from the current page when restoring or minimizing.
+            focusPolicy: Qt.TabFocus
+            Accessible.name: text
+            Keys.onReturnPressed: clicked()
+            Keys.onEnterPressed: clicked()
 
-            Row {
-                anchors.centerIn: parent
-                spacing: 6
+            background: Rectangle {
+                color: "transparent"
+                radius: 4
+                border.width: caption.visualFocus ? 1 : 0
+                border.color: Theme.focusRing
+            }
 
-                Rectangle {
-                    width: 6
-                    height: 6
-                    radius: 3
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Theme.success
-                }
-
-                Text {
-                    id: syncBadgeText
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("Sync LAN activa")
-                    color: Theme.ink
-                    font.family: Theme.font
-                    font.pixelSize: 11
-                    font.weight: 600
+            contentItem: Item {
+                AppIcon {
+                    anchors.centerIn: parent
+                    width: 11
+                    height: 11
+                    name: caption.glyph
+                    color: !caption.hovered ? Theme.textSecondary
+                        : caption.dangerHover ? (Theme.dark ? "#ff6b6b" : "#c42b1c")
+                        : Theme.text
                 }
             }
         }
@@ -580,78 +576,30 @@ Window {
         Row {
             id: windowControlsRow
             anchors.right: parent.right
-            anchors.rightMargin: 8
+            anchors.rightMargin: 2
             anchors.top: parent.top
-            anchors.topMargin: 5
-            spacing: 3
+            anchors.topMargin: 1
 
-            Rectangle {
-                width: 38
-                height: 22
-                radius: Theme.radiusSm
-                color: minHover.hovered ? Theme.hover : "transparent"
-
-                AppIcon {
-                    anchors.centerIn: parent
-                    width: 11
-                    height: 11
-                    name: "minimize"
-                    color: Theme.textSecondary
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: shell.minimize()
-                }
-
-                HoverHandler { id: minHover }
+            CaptionButton {
+                objectName: "windowMinimize"
+                glyph: "minimize"
+                text: qsTr("Minimizar")
+                onClicked: win.captionController.minimize()
             }
 
-            Rectangle {
-                width: 38
-                height: 22
-                radius: Theme.radiusSm
-                color: maxHover.hovered ? Theme.hover : "transparent"
-
-                AppIcon {
-                    anchors.centerIn: parent
-                    width: 10
-                    height: 10
-                    name: win.maximized ? "restore" : "maximize"
-                    color: Theme.textSecondary
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: shell.toggleMaximize()
-                }
-
-                HoverHandler { id: maxHover }
+            CaptionButton {
+                objectName: "windowMaximize"
+                glyph: win.maximized ? "restore" : "maximize"
+                text: win.maximized ? qsTr("Restaurar") : qsTr("Maximizar")
+                onClicked: win.captionController.toggleMaximize()
             }
 
-            Rectangle {
-                width: 38
-                height: 22
-                radius: Theme.radiusSm
-                color: closeHover.hovered ? "#c42b1c" : "transparent"
-
-                AppIcon {
-                    anchors.centerIn: parent
-                    width: 11
-                    height: 11
-                    name: "close"
-                    color: closeHover.hovered ? "#ffffff" : Theme.textSecondary
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: shell.quit()
-                }
-
-                HoverHandler { id: closeHover }
+            CaptionButton {
+                objectName: "windowClose"
+                glyph: "close"
+                text: qsTr("Cerrar")
+                dangerHover: true
+                onClicked: win.captionController.quit()
             }
         }
     }
@@ -693,9 +641,10 @@ Window {
 
     Loader {
         id: viewLoader
+        objectName: "collectionViewport"
         parent: glassScene
         x: sidebar.width + Math.max(0, (win.width - sidebar.width - 1600) / 2)
-        y: Theme.titlebarHeight + sidebar.searchInset
+        y: sidebar.searchInset > 0 ? Theme.titlebarHeight + sidebar.searchInset : 0
         width: Math.min(1600, win.width - sidebar.width)
         height: Math.max(0, win.height - y - footer.height)
         z: 1
@@ -770,7 +719,7 @@ Window {
     MouseArea {
         anchors.left: sidebar.right
         anchors.right: queuePanel.left
-        anchors.top: titleBar.bottom
+        anchors.top: parent.top
         anchors.bottom: footer.top
         visible: app.queueOpen && !app.nowPlayingOpen
         z: 30
@@ -787,9 +736,9 @@ Window {
         property string originSection: ""
         property real slide: app.queueOpen || !Theme.controlMotion ? 0 : 36
         x: win.width - width + slide
-        y: Theme.titlebarHeight
+        y: 0
         width: implicitWidth
-        height: win.height - y - Theme.footerHeight
+        height: win.height - Theme.footerHeight
         visible: app.queueOpen && !app.nowPlayingOpen
         enabled: visible
         store: app

@@ -153,8 +153,10 @@ FocusScope {
 
     Item {
         id: header
+        // Only the full-height drawer must clear the floating window controls.
+        readonly property int chromeInset: root.inlineMode ? 0 : 26
         width: parent.width
-        height: root.inlineMode ? 43 : 71
+        height: root.inlineMode ? 43 : 71 + chromeInset
 
         Rectangle {
             visible: root.inlineMode
@@ -168,7 +170,7 @@ FocusScope {
         Text {
             objectName: "queueHeading"
             visible: !root.inlineMode
-            x: 15; y: 14
+            x: 15; y: 14 + header.chromeInset
             width: actions.x - x - 5; height: 23
             text: qsTr("A continuación")
             color: Theme.text; elide: Text.ElideRight
@@ -177,7 +179,7 @@ FocusScope {
         }
         Text {
             objectName: "queueSubtitle"
-            x: root.inlineMode ? root.editorialGap + 4 : 15; y: root.inlineMode ? 9 : 38
+            x: root.inlineMode ? root.editorialGap + 4 : 15; y: root.inlineMode ? 9 : 38 + header.chromeInset
             width: actions.x - x - 5; height: 21
             text: root.store.queue.length === 1 ? qsTr("1 canción")
                                                : qsTr("%1 canciones").arg(root.store.queue.length)
@@ -188,7 +190,7 @@ FocusScope {
         Row {
             id: actions
             anchors.right: parent.right; anchors.rightMargin: 14
-            y: root.inlineMode ? 3 : 22; spacing: 4
+            y: root.inlineMode ? 3 : 22 + header.chromeInset; spacing: 4
 
             TextAction {
                 id: editInline
