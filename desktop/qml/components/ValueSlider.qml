@@ -1,7 +1,7 @@
 import QtQuick
 import Ciacco.Desktop
 
-Item {
+KeyboardTarget {
     id: root
 
     property real value: 0
@@ -93,21 +93,22 @@ Item {
             x: root.compact ? area.width * root.normalized - width / 2
                             : Math.max(0, Math.min(area.width - width, area.width * root.normalized - width / 2))
             anchors.verticalCenter: parent.verticalCenter
-            visible: root.compact || pointer.containsMouse || pointer.pressed || root.activeFocus
-            scale: root.compact && (pointer.containsMouse || root.activeFocus) ? 1.2 : 1
+            visible: root.compact || pointer.containsMouse || pointer.pressed || root.keyboardFocus
+            scale: root.compact && (pointer.containsMouse || root.keyboardFocus) ? 1.2 : 1
             Behavior on scale {
                 NumberAnimation { duration: Theme.motion ? 120 : 0; easing.type: Easing.OutQuart }
             }
         }
 
         Rectangle {
-            anchors.fill: parent
-            anchors.margins: -2
-            radius: 3
-            color: "transparent"
-            border.width: 1
-            border.color: Theme.accentRing
-            visible: root.activeFocus
+            objectName: "keyboardCue"
+            x: Math.max(0, Math.min(area.width - width, area.width * root.normalized - width / 2))
+            width: Math.min(14, area.width)
+            anchors.bottom: parent.bottom
+            height: root.focusCueHeight
+            color: Theme.focusRing
+            radius: height / 2
+            visible: root.keyboardFocus
         }
 
         MouseArea {
@@ -123,7 +124,7 @@ Item {
             }
 
             onPressed: function (mouse) {
-                root.forceActiveFocus();
+                root.usePointer();
                 root.dragStarted();
                 root.commit(valueAt(mouse.x));
             }
@@ -135,16 +136,21 @@ Item {
                 }
             }
             onWheel: function (wheel) {
-                root.commit(root.value + (wheel.angleDelta.y > 0 ? root.step : -root.step));
+                const delta = wheel.angleDelta.y || wheel.angleDelta.x;
+                if (!delta) { wheel.accepted = false; return; }
+                root.usePointer(false);
+                root.commit(root.value + (delta > 0 ? root.step : -root.step));
             }
         }
     }
 
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Right || event.key === Qt.Key_Up) {
+            root.useKeys();
             root.commit(Math.min(root.maximum, root.value + root.step));
             event.accepted = true;
         } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Down) {
+            root.useKeys();
             root.commit(Math.max(root.minimum, root.value - root.step));
             event.accepted = true;
         }

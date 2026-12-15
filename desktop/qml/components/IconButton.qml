@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
 
-Item {
+KeyboardTarget {
     id: root
 
     // A virtual delegate increments this only when its identity changes.
@@ -113,11 +113,9 @@ Item {
         color: (root.active && root.activeStyle === "pill")
                ? Theme.accentSoft
                : (pointer.containsMouse || root.surfaceOpen ? Theme.glassCardHover : "transparent")
-        border.width: root.activeFocus ? 2 : ((root.active && root.activeStyle === "pill") || pointer.containsMouse ? 1 : 0)
-        border.color: root.activeFocus
-                      ? Theme.focusRing
-                      : ((root.active && root.activeStyle === "pill") ? Theme.navActiveBorder
-                                                                     : (pointer.containsMouse ? Theme.glassBorder : "transparent"))
+        border.width: (root.active && root.activeStyle === "pill") || pointer.containsMouse ? 1 : 0
+        border.color: root.active && root.activeStyle === "pill" ? Theme.navActiveBorder
+                                                                 : (pointer.containsMouse ? Theme.glassBorder : "transparent")
 
         Behavior on color {
             ColorAnimation { duration: Theme.controlFade }
@@ -203,13 +201,15 @@ Item {
     }
 
     Rectangle {
-        anchors.fill: parent
-        anchors.margins: -2
-        radius: root.circular ? width / 2 : Theme.radiusSm + 2
-        color: "transparent"
-        border.width: 1
-        border.color: Theme.focusRing
-        visible: root.activeFocus
+        objectName: "keyboardCue"
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.activeStyle === "underline" && root.active ? 6 : 3
+        width: Math.min(16, Math.max(6, root.width - 10))
+        height: root.focusCueHeight
+        radius: height / 2
+        color: Theme.focusRing
+        visible: root.keyboardFocus
     }
 
     MouseArea {
@@ -222,7 +222,7 @@ Item {
         onPressed: pressedRevision = root.gestureRevision
         onClicked: {
             if (pressedRevision !== root.gestureRevision) return;
-            root.forceActiveFocus();
+            root.usePointer();
             if (root.nativeClickMotion) { root.triggerAction(); return; }
             root.pointerActivation = true;
             try { root.triggerAction(); }
@@ -235,6 +235,7 @@ Item {
     }
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            root.useKeys();
             root.triggerAction();
             event.accepted = true;
         }

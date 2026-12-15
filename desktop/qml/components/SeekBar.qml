@@ -2,7 +2,7 @@ import QtQuick
 import Ciacco.Desktop
 
 // A drag changes only the visible preview unless this is a live control (volume).
-Item {
+KeyboardTarget {
     id: root
 
     property real value: 0
@@ -28,7 +28,7 @@ Item {
 
     readonly property real clamped: clamp(value)
     readonly property real displayFraction: dragging ? previewFraction : clamped
-    readonly property bool highlighted: pointer.containsMouse || dragging || activeFocus
+    readonly property bool highlighted: pointer.containsMouse || dragging || keyboardFocus
     readonly property bool drawable: visible && Window.window !== null
                                          && Window.window.visible
                                          && Window.window.visibility !== Window.Minimized
@@ -179,14 +179,14 @@ Item {
     }
 
     Rectangle {
-        anchors.fill: parent
-        anchors.topMargin: 3
-        anchors.bottomMargin: 3
-        color: "transparent"
-        border.width: 1
-        border.color: Theme.focusRing
+        objectName: "keyboardCue"
+        x: Math.max(0, Math.min(root.width - width, root.thumbX - width / 2))
+        width: Math.min(14, root.width)
+        anchors.bottom: parent.bottom
+        height: root.focusCueHeight
+        color: Theme.focusRing
         radius: height / 2
-        visible: root.activeFocus
+        visible: root.keyboardFocus
     }
 
     MouseArea {
@@ -198,7 +198,7 @@ Item {
         preventStealing: true
 
         onPressed: function (mouse) {
-            root.forceActiveFocus();
+            root.usePointer();
             root.lastContinuousFraction = -1;
             root.dragging = true;
             root.setPreview(mouse.x);
@@ -228,6 +228,7 @@ Item {
         } else {
             return;
         }
+        root.useKeys();
         event.accepted = true;
     }
 }
