@@ -3,9 +3,9 @@
 Empezar por aquí. Este índice separa lo **vigente** de lo **histórico** para que
 ningún agente confunda un plan viejo con instrucciones actuales.
 
-## Estado del repositorio (2026-12-14)
+## Estado del repositorio (2026-12-15)
 
-- **Rama activa:** `v5`, core `5.0.0-alpha.0`.
+- **Rama activa:** `v5`. Base local: `v5.0.0-alpha.1` (`e6e6ee09`).
 - **v5 en desarrollo:** `crates/ciacco-core` (Rust puro), `crates/desktop-ffi` (`cxx`),
   `crates/android-ffi` (UniFFI), `desktop/` (Qt 6.12.1 / QML / C++17),
   `devices/` (Jetpack Compose / Kotlin) y `cli/` (`ciacco` + `ciacco mcp`).
@@ -25,6 +25,8 @@ apunta a esta misma fuente de verdad.
 
 | Documento | Qué fija | Estado |
 |---|---|---|
+| [Alcance de la primera estable](alcance-v5.md) | Decisiones, límites y pruebas de salida para Windows nativo | Alcance de trabajo, no estado verificado |
+| [Filosofía y relato](filosofia-y-relato.md) | Identidad de Ciacco, iconos y gestos para Letras y Sinestesia | Dirección de diseño; gestos por validar |
 | `docs/arquitectura.md` | Capas, módulos, modelos, flujos y límites reales de v5 | Vigente |
 | `docs/plan-core-desktop-devices.md` | Carta de arquitectura y decisiones de migración v5 | Vigente como plan; el avance está en el checklist |
 | `docs/checklist-producto-1.0.md` | Criterios de producto y estado verificado por plataforma | Vigente |
