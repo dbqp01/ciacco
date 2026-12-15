@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Shapes
 import Ciacco.Desktop
 
 Control {
@@ -153,10 +154,17 @@ Control {
         }
     }
 
-    onTimerCanAnimateChanged: if (motion === "timer" && !timerCanAnimate) resetTimerMotion()
+    onHoveringChanged: if (hovering && timerCanAnimate && !timerMenuOpen && !pointer.pressed)
+        timerSplash.item?.launch()
+
+    onTimerCanAnimateChanged: if (motion === "timer" && !timerCanAnimate) {
+        resetTimerMotion();
+        timerSplash.item?.settle();
+    }
 
     onTimerMenuOpenChanged: {
         if (timerMenuOpen && timerCanAnimate) {
+            timerSplash.item?.settle();
             resetTimerMotion();
             timerOpenAnim.start();
         } else if (timerOpenAnim.running) {
@@ -229,9 +237,16 @@ Control {
         Behavior on hoverLift { NumberAnimation { duration: root.gestureMotion ? 155 : 0; easing.type: Easing.OutBack } }
 
         transform: [
-            Translate { x: iconWrap.offsetX; y: iconWrap.offsetY + iconWrap.hoverLift },
+            Translate {
+                x: iconWrap.offsetX
+                y: iconWrap.offsetY + iconWrap.hoverLift + (timerSplash.item?.jumpY ?? 0)
+            },
             Scale { origin.x: iconWrap.width / 2; origin.y: iconWrap.height / 2; xScale: iconWrap.sx; yScale: iconWrap.sy },
-            Rotation { origin.x: iconWrap.width / 2; origin.y: iconWrap.height / 2; angle: iconWrap.rot }
+            Rotation {
+                origin.x: iconWrap.width / 2
+                origin.y: iconWrap.height / 2
+                angle: iconWrap.rot + (timerSplash.item?.twist ?? 0)
+            }
         ]
 
         AppIcon {
@@ -249,6 +264,72 @@ Control {
             opacity: root.favoriteFill
             visible: opacity > 0
             sourceComponent: AppIcon { name: root.icon; filled: true; color: Theme.love }
+        }
+    }
+
+    // One quiet ejection per mouse entry, using the three teardrops from
+    // the original clock gesture. Only transform and opacity change in flight.
+    Loader {
+        id: timerSplash
+        active: root.motion === "timer"
+        anchors.fill: parent
+        sourceComponent: Item {
+            id: splash
+            property real phase: 1
+            readonly property real arc: Math.sin(Math.PI * Math.max(0, Math.min(1, (phase - .05) / .55)))
+            readonly property real jumpY: phase >= .60 ? 0 : -4.0 * arc
+            readonly property real twist: phase >= .60 ? 0 : -8 * arc
+
+            function launch() {
+                // Brief reversals across a hitbox edge cannot restart a burst
+                // halfway through.
+                if (!flightAnimation.running) flightAnimation.start();
+            }
+
+            function settle() {
+                flightAnimation.stop();
+                phase = 1;
+            }
+
+            NumberAnimation {
+                id: flightAnimation
+                objectName: "sleepDropFlight"
+                target: splash
+                property: "phase"
+                from: 0
+                to: 1
+                duration: 395
+            }
+
+            Repeater {
+                model: 3
+                Shape {
+                    id: drop
+                    required property int index
+                    objectName: "sleepDrop" + index
+                    readonly property real flight: Math.max(0, Math.min(1, (splash.phase - [.12, .18, .23][index]) / [.64, .70, .69][index]))
+                    readonly property real reach: 1 - (1 - flight) * (1 - flight)
+                    width: 7
+                    height: 9
+                    x: splash.width / 2 + [7.5, -7, 3][index] - width / 2
+                    y: splash.height / 2 + [-6, -7, -9][index] - height / 2
+                    preferredRendererType: Shape.CurveRenderer
+                    rotation: [42, -48, -8][index] + [17, -19, -12][index] * reach
+                    scale: [.96, .93, .84][index] + .11 * reach
+                    opacity: Math.min(1, flight * 9) * (1 - flight * flight) * [.88, .82, .94][index]
+                    visible: opacity > .01
+                    transform: Translate {
+                        x: [7.5, -7.5, 1.3][drop.index] * drop.reach
+                        y: [-20, -25, -30][drop.index] * drop.flight + [23, 25, 29][drop.index] * drop.flight * drop.flight
+                    }
+
+                    ShapePath {
+                        strokeWidth: -1
+                        fillColor: Theme.text
+                        PathSvg { path: "M3.3 1 C6.5 3.8 6.5 7.1 4.1 7.4 C1.5 7.8 .8 5.3 3.3 1 Z" }
+                    }
+                }
+            }
         }
     }
 

@@ -235,6 +235,65 @@ Item {
             tryVerify(() => findChild(target.button, "glyphKeyFocus").visible);
         }
 
+        function test_hover_drops_data() {
+            return [{tag: "dock", full: false}, {tag: "ahora-suena", full: true}];
+        }
+
+        function test_hover_drops(row) {
+            Theme.motion = true;
+            const target = componentSet(row.full);
+            const animation = findChild(target.button, "sleepDropFlight");
+            const spy = createTemporaryObject(watch, qa, {target: animation});
+            const drops = [0, 1, 2].map(i => findChild(target.button, "sleepDrop" + i));
+            verify(spy.valid && drops.every(drop => !!drop));
+            const box = target.button.mapToItem(scene, 0, 0);
+            mouseMove(scene, 4, 3);
+            tryCompare(target.button, "hovering", false);
+            verify(drops.every(drop => !drop.visible));
+            mouseMove(target.button, target.button.width / 2, target.button.height / 2);
+            tryCompare(spy, "count", 1);
+            tryVerify(() => animation.running && animation.target.jumpY < -2);
+            tryVerify(() => drops.every(drop => drop.visible && drop.opacity > .15));
+            tryCompare(animation, "running", false);
+            verify(drops.every(drop => !drop.visible));
+            wait(430); // More than one complete flight without leaving the hitbox.
+            compare(spy.count, 1);
+            compare(target.button.mapToItem(scene, 0, 0), box);
+            compare(target.button.scale, 1);
+            compare(model.updates, 0);
+            compare(target.menu.opened, false);
+            // Closing the menu over a stationary pointer isn't another entry.
+            mouseClick(target.button);
+            tryCompare(target.menu, "opened", true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(target.menu, "opened", false);
+            wait(425);
+            compare(spy.count, 1);
+            mouseMove(scene, 4, 3);
+            tryCompare(target.button, "hovering", false);
+
+            target.button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(target.menu, "opened", true);
+            compare(spy.count, 1);
+            keyClick(Qt.Key_Escape);
+            tryCompare(target.menu, "opened", false);
+
+            mouseMove(target.button, target.button.width / 2, target.button.height / 2);
+            tryCompare(spy, "count", 2);
+            Theme.motion = false;
+            compare(animation.running, false);
+            verify(drops.every(drop => !drop.visible));
+            compare(animation.target.jumpY, 0);
+            mouseMove(scene, 4, 3);
+            tryCompare(target.button, "hovering", false);
+            mouseMove(target.button, target.button.width / 2, target.button.height / 2);
+            tryCompare(target.button, "hovering", true);
+            compare(spy.count, 2);
+            verify(drops.every(drop => !drop.visible));
+            compare(model.updates, 0);
+        }
+
         function test_rejected_choice_stays_off() {
             Theme.motion = true;
             model.reject = true;
