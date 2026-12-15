@@ -1245,10 +1245,39 @@ QVariantMap CoreBridge::cachedArtistProfiles() const
 {
     // Rust owns this JSON cache. This read-only projection never upgrades a
     // cache miss, stale biography or missing file into a provider request.
-    const QDir cache(QDir(m_appData).filePath(QStringLiteral("Cache")));
-    QFile json(cache.filePath(QStringLiteral("artist-info-cache.json")));
+    // Canonicalize the profile once, but do not follow a link or junction
+    // from one of its cache children into another directory.
+    const QString requestedProfile = QDir::fromNativeSeparators(m_appData);
+    if (requestedProfile.startsWith(QStringLiteral("//"))) {
+        return {};
+    }
+    const QString profile = QDir::fromNativeSeparators(QFileInfo(requestedProfile).canonicalFilePath());
+    if (profile.isEmpty() || profile.startsWith(QStringLiteral("//"))) {
+        return {};
+    }
+    const auto child = [](const QString &parent, const QString &name, bool directory) -> QString {
+        const QString expected = QDir(parent).filePath(name);
+        const QFileInfo item(expected);
+        if (item.isSymLink() || !(directory ? item.isDir() : item.isFile())) {
+            return {};
+        }
+        const QString resolved = QDir::fromNativeSeparators(item.canonicalFilePath());
+#ifdef Q_OS_WIN
+        constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+        constexpr auto pathCase = Qt::CaseSensitive;
+#endif
+        return !resolved.isEmpty() && resolved.compare(expected, pathCase) == 0
+            ? resolved : QString();
+    };
+    const QString cache = child(profile, QStringLiteral("Cache"), true);
+    if (cache.isEmpty()) {
+        return {};
+    }
+    const QString metadata = child(cache, QStringLiteral("artist-info-cache.json"), false);
+    QFile json(metadata);
     constexpr qint64 maxBytes = 16 * 1024 * 1024;
-    if (!json.open(QIODevice::ReadOnly) || json.size() > maxBytes) {
+    if (metadata.isEmpty() || !json.open(QIODevice::ReadOnly) || json.size() > maxBytes) {
         return {};
     }
     const QByteArray bytes = json.read(maxBytes + 1);
@@ -1257,8 +1286,10 @@ QVariantMap CoreBridge::cachedArtistProfiles() const
     }
     const QJsonObject entries = QJsonDocument::fromJson(bytes).object()
         .value(QStringLiteral("entries")).toObject();
-    const QDir images(cache.filePath(QStringLiteral("artist-images")));
-    const QStringList files = images.entryList(QDir::Files | QDir::NoSymLinks, QDir::NoSort);
+    const QString imageDirectory = child(cache, QStringLiteral("artist-images"), true);
+    const QDir images(imageDirectory);
+    const QStringList files = imageDirectory.isEmpty() ? QStringList()
+        : images.entryList(QDir::Files | QDir::NoSymLinks, QDir::NoSort);
     QSet<QString> available;
     for (const QString &file : files) {
         available.insert(file);
