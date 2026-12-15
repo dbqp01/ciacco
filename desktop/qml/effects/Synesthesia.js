@@ -4,6 +4,30 @@
 // the clock and paint backend are owned by QML, not by this module.
 const MAX_ORBS = 28;
 
+// One silent rehearsal shared by onboarding and Settings. No synthetic data is
+// ever fed to the player. From left to right: pulse, centre, stereo + air.
+function demoMeters(part) {
+    const t = Number.isFinite(part) ? Math.max(0, Math.min(1, part)) : 0;
+    const fade = Math.min(1, 48 * t, 16 * (1 - t));
+    const beat = t * 6;
+    const offset = beat % 1;
+    const pulse = Math.exp(-offset * 7.5);
+    const opening = Math.max(0, Math.min(1, (t - 0.29) * 12));
+    const spread = Math.max(0, Math.min(1, (t - 0.61) * 8));
+    const low = fade * (.012 + .128 * Math.exp(-offset * 3.6)) * (1 - .85 * opening + .54 * spread);
+    const mid = fade * (.009 + opening * (.065 + .022 * Math.sin(beat * Math.PI * 2)));
+    const high = fade * (.002 + spread * (.013 + .051 * Math.exp(-(beat * 2 % 1) * 5)));
+    return {
+        low, mid, high,
+        kick: fade * pulse * (.81 - .72 * opening + .44 * spread),
+        pan: spread * Math.sin((t - .62) * 21) * .74,
+        midLevel: Math.sqrt(low * low + mid * mid + high * high),
+        sideLevel: spread * mid * .96,
+        transient: fade * Math.max(.48 * pulse, spread * .78 * Math.exp(-(beat * 2 % 1) * 8)),
+        centroid: (.08 * low + .50 * mid + high) / Math.max(.0001, low + mid + high)
+    };
+}
+
 function rgbToHsl(r, g, b) {
     r /= 255;
     g /= 255;
