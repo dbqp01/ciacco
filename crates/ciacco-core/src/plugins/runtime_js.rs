@@ -20,8 +20,9 @@ use crate::contracts::{CoreError, CoreResult};
 
 use super::manifest::{is_safe_stream_url, is_url_allowed, PluginManifest};
 use super::{
-    plugin_http_client, run_plugin_async, PluginAlbumDetail, PluginPlaylistDetail,
-    PluginPlaylistsPage, PluginProvider, PluginSearchResult, PluginTracksPage, ResolvedStream,
+    plugin_http_client, run_plugin_async, PluginAlbumDetail, PluginArtistDetail, PluginHomeFeed,
+    PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider, PluginRelated, PluginSearchResult,
+    PluginTracksPage, ResolvedStream,
 };
 
 const DEFAULT_LOOP_ITERATION_LIMIT: u64 = 200_000;
@@ -267,6 +268,10 @@ impl PluginProvider for JsPluginProvider {
         &self.manifest
     }
 
+    fn get_home(&self) -> CoreResult<PluginHomeFeed> {
+        self.call_method("getHome", &[])
+    }
+
     fn search(&self, query: &str, kind: &str, page: u32) -> CoreResult<PluginSearchResult> {
         self.call_method(
             "search",
@@ -305,6 +310,25 @@ impl PluginProvider for JsPluginProvider {
 
     fn get_playlist(&self, remote_id: &str) -> CoreResult<PluginPlaylistDetail> {
         self.call_method("getPlaylist", &[Value::String(remote_id.to_string())])
+    }
+
+    fn get_artist(&self, remote_id: &str) -> CoreResult<PluginArtistDetail> {
+        self.call_method("getArtist", &[Value::String(remote_id.to_string())])
+    }
+
+    fn get_radio(&self, kind: &str, remote_id: &str, page: u32) -> CoreResult<PluginTracksPage> {
+        self.call_method(
+            "getRadio",
+            &[
+                Value::String(kind.to_string()),
+                Value::String(remote_id.to_string()),
+                Value::from(page),
+            ],
+        )
+    }
+
+    fn get_related(&self, remote_id: &str) -> CoreResult<PluginRelated> {
+        self.call_method("getRelated", &[Value::String(remote_id.to_string())])
     }
 
     fn list_user_playlists(&self, page: u32) -> CoreResult<PluginPlaylistsPage> {

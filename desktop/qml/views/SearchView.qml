@@ -70,6 +70,79 @@ Item {
                                        || store.searchAlbumResults.length > 0
                                        || store.searchArtistResults.length > 0
                                        || store.searchCommandResults.length > 0
+    readonly property var pluginDetail: store.pluginDetail
+
+    function usableCapabilities(source) {
+        const caps = (source && source.capabilities) || [];
+        return source && source.sessionOnly === true
+             ? caps.filter(cap => cap !== "download" && !cap.startsWith("import_"))
+             : caps;
+    }
+
+    component PluginHeading: Text {
+        color: Theme.textSecondary
+        font.family: Theme.font
+        font.pixelSize: 11
+        font.weight: 600
+    }
+
+    component PluginTrackRow: Item {
+        id: trackRow
+        required property var modelData
+        readonly property var source: root.store.activeSource
+        readonly property var caps: root.usableCapabilities(source)
+        readonly property string pluginId: source ? source.id : ""
+        width: parent ? parent.width : 0
+        height: 52
+
+        IconButton {
+            id: trackPlay
+            enabled: !root.preparing
+            anchors.verticalCenter: parent.verticalCenter
+            visible: trackRow.caps.includes("stream")
+            icon: "play"
+            tooltip: qsTr("Reproducir %1").arg(trackRow.modelData.title || "")
+            onClicked: root.startSource(trackRow.modelData, trackPlay)
+        }
+        Column {
+            anchors.left: parent.left
+            anchors.leftMargin: trackPlay.visible ? trackPlay.width + 12 : 0
+            anchors.right: trackDownload.left
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            Text {
+                width: parent.width
+                text: trackRow.modelData.title || trackRow.modelData.remoteId || ""
+                textFormat: Text.PlainText
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 13
+                font.weight: 600
+                elide: Text.ElideRight
+            }
+            Text {
+                width: parent.width
+                visible: text.length > 0
+                text: [(trackRow.modelData.artists || []).join(", "),
+                       trackRow.modelData.album || ""].filter(Boolean).join("  /  ")
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+        }
+        ActionButton {
+            id: trackDownload
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: trackRow.caps.includes("download")
+            text: qsTr("Descargar")
+            small: true
+            onClicked: root.store.downloadPluginTrack(trackRow.pluginId, trackRow.modelData)
+        }
+    }
 
     Item {
         id: header
@@ -248,7 +321,7 @@ Item {
                 spacing: 12
                 visible: !root.store.commandQuery && root.store.searchSources.length > 0
                 readonly property var source: root.store.activeSource
-                readonly property var caps: source ? source.capabilities : []
+                readonly property var caps: root.usableCapabilities(source)
 
                 Flow {
                     width: parent.width
@@ -272,14 +345,308 @@ Item {
                     }
                 }
 
+                Column {
+                    objectName: "pluginDetail"
+                    visible: !!root.pluginDetail
+                    width: parent.width
+                    spacing: 12
+
+                    ActionButton {
+                        small: true
+                        objectName: "pluginDetailBack"
+                        icon: "chevron-left"
+                        text: qsTr("Volver")
+                        enabled: !root.store.pluginDetailLoading
+                        onClicked: root.store.closePluginDetail()
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: 14
+
+                        CoverArt {
+                            width: 84
+                            height: 84
+                            radius: Theme.radiusMd
+                            title: root.pluginDetail ? (root.pluginDetail.title || "") : ""
+                            source: root.pluginDetail ? (root.pluginDetail.artworkUrl || "") : ""
+                        }
+
+                        Column {
+                            width: parent.width - 84 - 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 4
+
+                            Text {
+                                width: parent.width
+                                text: root.pluginDetail ? (root.pluginDetail.title || qsTr("Detalle")) : ""
+                                textFormat: Text.PlainText
+                                color: Theme.text
+                                font.family: Theme.display
+                                font.pixelSize: 22
+                                font.weight: 700
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                width: parent.width
+                                visible: text.length > 0
+                                text: root.pluginDetail ? (root.pluginDetail.subtitle || "") : ""
+                                textFormat: Text.PlainText
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                width: parent.width
+                                visible: root.store.pluginDetailLoading === true
+                                text: qsTr("Cargando…")
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                            }
+                            Text {
+                                width: parent.width
+                                visible: (root.store.pluginDetailError || "").length > 0
+                                text: root.store.pluginDetailError || ""
+                                textFormat: Text.PlainText
+                                color: Theme.danger
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: !!root.pluginDetail && String(root.pluginDetail.description || "").length > 0
+                        text: root.pluginDetail ? (root.pluginDetail.description || "") : ""
+                        textFormat: Text.PlainText
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        lineHeight: 1.4
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: !!root.pluginDetail && root.pluginDetail.incomplete === true
+                        text: qsTr("La fuente devolvió solo parte de esta playlist; se muestran las pistas disponibles.")
+                        textFormat: Text.PlainText
+                        color: Theme.warning
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+
+                    Flow {
+                        width: parent.width
+                        spacing: 8
+                        visible: !!root.pluginDetail && root.store.pluginDetailLoading !== true
+
+                        ActionButton {
+                            visible: !!root.pluginDetail && root.pluginDetail.kind === "playlist"
+                                     && sources.caps.includes("import_playlists")
+                            text: qsTr("Importar playlist")
+                            small: true
+                            onClicked: root.store.importPluginPlaylist(sources.source ? sources.source.id : "",
+                                                                       root.pluginDetail.remoteId)
+                        }
+                        ActionButton {
+                            visible: !!root.pluginDetail && root.pluginDetail.kind === "artist"
+                                     && String(root.pluginDetail.radioId || "").length > 0
+                                     && sources.caps.includes("search")
+                            text: qsTr("Radio del artista")
+                            icon: "radio"
+                            small: true
+                            onClicked: root.store.openPluginRadio(sources.source ? sources.source.id : "",
+                                                                  "artist", root.pluginDetail.radioId,
+                                                                  (root.pluginDetail.title || "") + " · Radio")
+                        }
+                        ActionButton {
+                            visible: !!root.pluginDetail && root.pluginDetail.kind === "related"
+                                     && sources.caps.includes("search")
+                            text: qsTr("Radio de esta pista")
+                            icon: "radio"
+                            small: true
+                            onClicked: root.store.openPluginRadio(sources.source ? sources.source.id : "",
+                                                                  "track", root.pluginDetail.remoteId,
+                                                                  root.pluginDetail.title || "")
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: 2
+                        visible: !!root.pluginDetail && (root.pluginDetail.tracks || []).length > 0
+                        PluginHeading {
+                            text: root.pluginDetail && root.pluginDetail.kind === "artist"
+                                  ? qsTr("Pistas populares")
+                                  : root.pluginDetail && root.pluginDetail.kind === "radio"
+                                  ? qsTr("Pistas de radio") : qsTr("Pistas")
+                        }
+                        Repeater {
+                            model: root.pluginDetail ? root.pluginDetail.tracks : []
+                            PluginTrackRow {}
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: 2
+                        visible: !!root.pluginDetail && (root.pluginDetail.otherVersions || []).length > 0
+                        PluginHeading { text: qsTr("Otras versiones") }
+                        Repeater {
+                            model: root.pluginDetail ? root.pluginDetail.otherVersions : []
+                            PluginTrackRow {}
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: 6
+                        visible: !!root.pluginDetail && (root.pluginDetail.albums || []).length > 0
+                        PluginHeading { text: qsTr("Álbumes") }
+                        Flow {
+                            width: parent.width
+                            spacing: 6
+                            Repeater {
+                                model: root.pluginDetail ? root.pluginDetail.albums : []
+                                ActionButton {
+                                    required property var modelData
+                                    text: (modelData.title || modelData.remoteId || "")
+                                          + (modelData.year ? " · " + modelData.year : "")
+                                    small: true
+                                    onClicked: root.store.openPluginAlbum(sources.source ? sources.source.id : "",
+                                                                          modelData.remoteId, modelData.title)
+                                }
+                            }
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: 6
+                        visible: !!root.pluginDetail && (root.pluginDetail.playlists || []).length > 0
+                        PluginHeading { text: qsTr("Playlists") }
+                        Repeater {
+                            model: root.pluginDetail ? root.pluginDetail.playlists : []
+                            Row {
+                                required property var modelData
+                                width: parent ? parent.width : 0
+                                spacing: 8
+                                ActionButton {
+                                    text: (modelData.title || modelData.remoteId || "")
+                                          + (modelData.trackCount ? " · " + qsTr("%1 pistas").arg(modelData.trackCount) : "")
+                                    small: true
+                                    onClicked: root.store.openPluginPlaylist(sources.source ? sources.source.id : "",
+                                                                             modelData.remoteId, modelData.title)
+                                }
+                                ActionButton {
+                                    visible: sources.caps.includes("import_playlists")
+                                    text: qsTr("Importar")
+                                    small: true
+                                    onClicked: root.store.importPluginPlaylist(sources.source ? sources.source.id : "",
+                                                                              modelData.remoteId)
+                                }
+                            }
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: 6
+                        visible: !!root.pluginDetail && (root.pluginDetail.similarArtists || []).length > 0
+                        PluginHeading { text: qsTr("Artistas similares") }
+                        Flow {
+                            width: parent.width
+                            spacing: 6
+                            Repeater {
+                                model: root.pluginDetail ? root.pluginDetail.similarArtists : []
+                                ActionButton {
+                                    required property var modelData
+                                    text: modelData.name || modelData.remoteId || ""
+                                    small: true
+                                    onClicked: root.store.openPluginArtist(sources.source ? sources.source.id : "",
+                                                                            modelData.remoteId, modelData.name)
+                                }
+                            }
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: 6
+                        visible: !!root.pluginDetail && (root.pluginDetail.artists || []).length > 0
+                        PluginHeading { text: qsTr("Artistas") }
+                        Flow {
+                            width: parent.width
+                            spacing: 6
+                            Repeater {
+                                model: root.pluginDetail ? root.pluginDetail.artists : []
+                                ActionButton {
+                                    required property var modelData
+                                    text: modelData.name || modelData.remoteId || ""
+                                    small: true
+                                    onClicked: root.store.openPluginArtist(sources.source ? sources.source.id : "",
+                                                                            modelData.remoteId, modelData.name)
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: !!root.pluginDetail && root.store.pluginDetailLoading !== true
+                                 && !root.store.pluginDetailError
+                                 && (root.pluginDetail.tracks || []).length === 0
+                                 && (root.pluginDetail.otherVersions || []).length === 0
+                                 && (root.pluginDetail.albums || []).length === 0
+                                 && (root.pluginDetail.playlists || []).length === 0
+                                 && (root.pluginDetail.artists || []).length === 0
+                                 && (root.pluginDetail.similarArtists || []).length === 0
+                        text: qsTr("La fuente no devolvió pistas para este elemento.")
+                        textFormat: Text.PlainText
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                    }
+                }
+
+                Row {
+                    visible: !!sources.source && !root.pluginDetail
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { kind: "track", label: qsTr("Pistas") },
+                            { kind: "album", label: qsTr("Álbumes") },
+                            { kind: "artist", label: qsTr("Artistas") },
+                            { kind: "playlist", label: qsTr("Playlists") }
+                        ]
+                        ActionButton {
+                            required property var modelData
+                            text: modelData.label
+                            small: true
+                            primary: root.store.pluginSearchKind === modelData.kind
+                            enabled: !root.store.pluginSearching
+                            onClicked: root.store.searchPlugin(sources.source.id,
+                                                               root.store.trimmedQuery,
+                                                               modelData.kind, 0)
+                        }
+                    }
+                }
+
                 // Only show notices for the enabled Audius source. External links
                 // are fixed here, never taken from plugin or track input.
                 Flow {
                     objectName: "audius-notices"
                     width: parent.width
                     spacing: 6
-                    visible: (sources.source ? [sources.source] : root.store.searchSources)
-                        .some(p => p.id === "audius" && (p.allowedDomains || []).includes("api.audius.co"))
+                    visible: !root.pluginDetail
+                             && (sources.source ? [sources.source] : root.store.searchSources)
+                                .some(p => p.id === "audius" && (p.allowedDomains || []).includes("api.audius.co"))
 
                     Text {
                         width: Math.min(implicitWidth, parent.width)
@@ -311,9 +678,11 @@ Item {
 
                 Text {
                     width: parent.width
-                    visible: !!sources.source && root.store.pluginSearchResults.length === 0
+                    visible: !!sources.source && !root.pluginDetail && root.store.pluginSearchResults.length === 0
                     text: root.store.pluginSearching ? qsTr("Consultando la fuente…")
-                        : root.store.pluginSearchError || qsTr("No hay coincidencias en esta fuente.")
+                        : root.store.pluginSearchError || (root.store.trimmedQuery.length === 0
+                            ? qsTr("Escribe en Buscar para explorar la fuente.")
+                            : qsTr("No hay coincidencias en esta fuente."))
                     textFormat: Text.PlainText
                     color: root.store.pluginSearchError ? Theme.danger : Theme.textSecondary
                     font.family: Theme.font
@@ -325,7 +694,7 @@ Item {
                     id: sourceList
                     width: parent.width
                     height: Math.min(count, 6) * 56
-                    visible: count > 0
+                    visible: count > 0 && !root.pluginDetail
                     clip: true
                     model: sources.source ? root.store.pluginSearchResults : []
                     boundsBehavior: Flickable.StopAtBounds
@@ -334,6 +703,24 @@ Item {
                         id: hit
                         required property var modelData
                         readonly property bool track: modelData.kind === "track"
+                        readonly property bool artist: modelData.kind === "artist"
+                        readonly property string detailText: {
+                            if (modelData.kind === "artist") {
+                                return [qsTr("Artista"), modelData.subscriberCount
+                                        ? qsTr("%1 suscriptores").arg(modelData.subscriberCount)
+                                        : ""].filter(Boolean).join("  ·  ");
+                            }
+                            if (modelData.kind === "playlist") {
+                                return [modelData.trackCount
+                                        ? qsTr("%1 pistas").arg(modelData.trackCount) : "",
+                                        sources.source ? (sources.source.name || sources.source.id) : ""]
+                                        .filter(Boolean).join("  /  ");
+                            }
+                            const parts = [(modelData.artists || []).join(", "), modelData.album,
+                                           modelData.year || "",
+                                           sources.source ? (sources.source.name || sources.source.id) : ""];
+                            return parts.filter(Boolean).join("  /  ");
+                        }
                         width: sourceList.width - 12
                         height: 56
                         IconButton {
@@ -354,7 +741,7 @@ Item {
                             spacing: 3
                             Text {
                                 width: parent.width
-                                text: hit.modelData.title || hit.modelData.remoteId || ""
+                                text: hit.modelData.title || hit.modelData.name || hit.modelData.remoteId || ""
                                 textFormat: Text.PlainText
                                 color: Theme.text
                                 font.family: Theme.font
@@ -364,7 +751,7 @@ Item {
                             }
                             Text {
                                 width: parent.width
-                                text: [(hit.modelData.artists || []).join(", "), hit.modelData.album].filter(Boolean).join("  /  ")
+                                text: hit.detailText
                                 visible: text.length > 0
                                 textFormat: Text.PlainText
                                 color: Theme.textSecondary
@@ -378,6 +765,22 @@ Item {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 6
+                            ActionButton {
+                                visible: (hit.artist || hit.modelData.kind === "album" || hit.modelData.kind === "playlist")
+                                         && sources.caps.includes("search")
+                                text: qsTr("Abrir")
+                                small: true
+                                onClicked: {
+                                    const id = sources.source.id;
+                                    const item = hit.modelData;
+                                    if (item.kind === "artist")
+                                        root.store.openPluginArtist(id, item.remoteId, item.name);
+                                    else if (item.kind === "album")
+                                        root.store.openPluginAlbum(id, item.remoteId, item.title);
+                                    else
+                                        root.store.openPluginPlaylist(id, item.remoteId, item.title);
+                                }
+                            }
                             ActionButton {
                                 visible: hit.track && sources.caps.includes("download")
                                 text: qsTr("Descargar")

@@ -14,8 +14,9 @@ use crate::contracts::{CoreError, CoreResult};
 
 use super::manifest::{is_safe_stream_url, is_url_allowed, validate_plugin_id, PluginManifest};
 use super::{
-    plugin_http_client_for, run_plugin_async, PluginAlbumDetail, PluginPlaylistDetail,
-    PluginPlaylistsPage, PluginProvider, PluginSearchResult, PluginTracksPage, ResolvedStream,
+    plugin_http_client_for, run_plugin_async, PluginAlbumDetail, PluginArtistDetail,
+    PluginHomeFeed, PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider, PluginRelated,
+    PluginSearchResult, PluginTracksPage, ResolvedStream,
 };
 
 /// JSON responses from a plugin sidecar are metadata only; cap the buffered body.
@@ -187,6 +188,11 @@ impl PluginProvider for HttpPluginAdapter {
         &self.manifest
     }
 
+    fn get_home(&self) -> CoreResult<PluginHomeFeed> {
+        let url = self.endpoint(&["v1", "home"], &[])?;
+        self.send_json(reqwest::Method::GET, url, None)
+    }
+
     fn search(&self, query: &str, kind: &str, page: u32) -> CoreResult<PluginSearchResult> {
         let page_str = page.to_string();
         let url = self.endpoint(
@@ -219,6 +225,22 @@ impl PluginProvider for HttpPluginAdapter {
 
     fn get_playlist(&self, remote_id: &str) -> CoreResult<PluginPlaylistDetail> {
         let url = self.endpoint(&["v1", "playlists", remote_id], &[])?;
+        self.send_json(reqwest::Method::GET, url, None)
+    }
+
+    fn get_artist(&self, remote_id: &str) -> CoreResult<PluginArtistDetail> {
+        let url = self.endpoint(&["v1", "artists", remote_id], &[])?;
+        self.send_json(reqwest::Method::GET, url, None)
+    }
+
+    fn get_radio(&self, kind: &str, remote_id: &str, page: u32) -> CoreResult<PluginTracksPage> {
+        let page_str = page.to_string();
+        let url = self.endpoint(&["v1", "radio", kind, remote_id], &[("page", &page_str)])?;
+        self.send_json(reqwest::Method::GET, url, None)
+    }
+
+    fn get_related(&self, remote_id: &str) -> CoreResult<PluginRelated> {
+        let url = self.endpoint(&["v1", "related", remote_id], &[])?;
         self.send_json(reqwest::Method::GET, url, None)
     }
 

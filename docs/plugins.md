@@ -43,6 +43,12 @@ Campos relevantes del manifiesto:
   `entry` (JS) o `endpoint` (HTTP).
 - `capabilities`: permisos reales, no solo informativos. El host rechaza la operación
   antes de ejecutar el proveedor si falta el permiso.
+  - `home`: publicar estantes de inicio (`PluginHomeFeed`) que Home integra como
+    música nativa. No concede `stream` para reproducir ni `search` para abrir
+    colecciones; las tarjetas sin permiso son informativas. El resumen admite
+    hasta 16 estantes con 48 ítems cada uno. Para las carátulas declara el dominio
+    de imágenes en `allowedDomains` o usa el mismo origen de loopback declarado
+    y autorizado. El cliente de imágenes no recibe el token del adaptador.
   - `search`: buscar catálogo.
   - `stream`: resolver una pista para escuchar.
   - `download`: descargar una copia local (usa `resolveStream`, no concede streaming).
@@ -69,12 +75,24 @@ Operaciones del proveedor (todas opcionales según permisos):
 
 | Operación | Contrato HTTP del sidecar |
 |---|---|
-| `search(query, kind, page)` | `GET /v1/search?q=&kind=&page=` |
+| `getHome()` | `GET /v1/home` → `{ shelves: [{ id, title, subtitle?, items: [...] }] }` (requiere `home`; los ítems reutilizan el contrato de búsqueda) |
+| `search(query, kind, page)` | `GET /v1/search?q=&kind=&page=`; `kind` = `track`, `album`, `artist` o `playlist` |
 | `resolveStream(remoteId, quality)` | `POST /v1/streams/resolve` → `{ url, headers?, mime?, bitrate?, expiresAt? }` |
 | `getAlbum(remoteId)` | `GET /v1/albums/{id}` |
 | `getPlaylist(remoteId)` | `GET /v1/playlists/{id}` |
+| `getArtist(remoteId)` | `GET /v1/artists/{id}` → `{ artist, description?, tracks, albums, playlists, similarArtists?, radioId? }` |
+| `getRadio(kind, remoteId, page)` | `GET /v1/radio/{kind}/{id}?page=` → `{ tracks, nextPage? }`; `kind` = `track`, `artist` o `playlist` |
+| `getRelated(remoteId)` | `GET /v1/related/{id}` → `{ tracks, otherVersions, albums, artists, playlists }` |
 | `listUserPlaylists(page)` | `GET /v1/user/playlists?page=` |
 | `getLikes(page)` | `GET /v1/user/likes?page=` |
+
+Un ítem de búsqueda `kind: "artist"` es `{ remoteId, name, artworkUrl?, subscriberCount? }`.
+Si el proveedor no puede leer todas las páginas de una playlist, devuelve las pistas
+que sí obtuvo con `incomplete: true` y el detalle de la lista lo indica.
+La búsqueda de escritorio permite alternar `Pistas`, `Álbumes`, `Artistas` y
+`Playlists`. Los detalles de las colecciones, la radio del artista y el contenido
+relacionado usan `search`. Volver desde el primer detalle abierto en Inicio
+regresa a Inicio.
 
 Las pistas remotas usan URI `plugin://<plugin_id>/<remote_id>`. El audio resuelto
 entra por `HttpRangeSource` y el mismo motor Symphonia/DSP que un archivo local;
@@ -127,8 +145,18 @@ no hay un segundo pipeline de audio.
     comunitarios con catálogo cacheado.
   - Ajustes → Integraciones apunta a Fuentes; Buscar sugiere Fuentes si no hay
     fuente activa; la barra lateral conserva Streaming para lo instalado.
-  - El onboarding (paso «Letras e integraciones») ofrece instalar las fuentes
-    incluidas en un clic.
+  - **Home:** si hay una fuente activa con capacidad `home`, Ciacco pide su inicio
+    (`refreshPluginHome`) y renderiza los estantes con tarjetas y portadas
+    (`desktop/qml/components/PluginHomeFeed.qml`). Las pistas se reproducen con la
+    cola y el motor nativos; álbumes, playlists y artistas abren el detalle de
+    plugin existente. Funciona también con la biblioteca local vacía; sin fuente
+    activa, Home conserva la vista local de siempre.
+  - **Onboarding:** «Comenzar → Conexiones → Gestionar plugins y repositorios»
+    o «Ajustar a mano → Fuentes → Plugins y repositorios» abren el catálogo.
+    Muestra tarjetas dinámicas de los plugins incluidos y los registros configurados
+    (`pluginRegistries`); permite añadir/quitar URLs `registry.json`, actualizar,
+    instalar y activar fuentes sin hardcodear proveedores. El resumen enlaza a
+    Fuentes y muestra las fuentes activas.
 - CLI: `ciacco plugin list|marketplace|install|uninstall|search|resolve|download|import-playlist|import-likes`.
 - Esquema SQLite: `PluginState` y `PluginTrackMap`.
 

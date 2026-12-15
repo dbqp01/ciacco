@@ -205,23 +205,51 @@ Item {
     property var bundledPlugins: []
     readonly property var searchSources: (plugins || []).filter(p => p.enabled && p.manifest
         && (p.manifest.capabilities || []).includes("search")).map(p => p.manifest)
+    readonly property var homeSources: (plugins || []).filter(p => p.enabled && p.manifest
+        && (p.manifest.capabilities || []).includes("home")).map(p => p.manifest)
     readonly property var streamingSources: (plugins || []).filter(p => p.enabled && p.manifest
-        && (p.manifest.capabilities || []).some(c => c === "search" || c === "stream" || c === "download" || c === "import_playlists" || c === "import_likes")).map(p => p.manifest)
+        && (p.manifest.capabilities || []).some(c => c === "home" || c === "search" || c === "stream" || c === "download" || c === "import_playlists" || c === "import_likes")).map(p => p.manifest)
     readonly property var likesImportSources: (plugins || []).filter(p => p.enabled && p.manifest
         && (p.manifest.capabilities || []).includes("import_likes")).map(p => p.manifest)
     readonly property var activeSource: searchSources.find(p => p.id === pluginSearchPluginId) || null
     property var pluginSearchResults: []
     onTrimmedQueryChanged: clearSourceResults()
     onSearchOpenChanged: if (!searchOpen) clearSourceResults()
+    onSearchSourcesChanged: {
+        if (pluginSearchPluginId && !searchSources.some(p => p.id === pluginSearchPluginId))
+            clearSourceResults();
+    }
 
     function clearSourceResults() {
         pluginSearchPluginId = "";
         pluginSearchResults = [];
         pluginSearchError = "";
+        pluginSearchKind = "track";
+        pluginDetail = null;
+        pluginDetailBack = [];
+        pluginDetailFromHome = false;
+        pluginDetailLoading = false;
+        pluginDetailError = "";
     }
     property string pluginSearchPluginId: ""
+    property string pluginSearchKind: "track"
     property bool pluginSearching: false
     property string pluginSearchError: ""
+    property var pluginDetail: null
+    property var pluginDetailBack: []
+    property bool pluginDetailFromHome: false
+    property bool pluginDetailLoading: false
+    property string pluginDetailError: ""
+    property string pluginHomePluginId: ""
+    readonly property string pluginHomeSourceId: {
+        if (pluginHomePluginId && homeSources.some(p => p.id === pluginHomePluginId))
+            return pluginHomePluginId;
+        return homeSources.length > 0 ? homeSources[0].id : "";
+    }
+    onPluginHomeSourceIdChanged: Qt.callLater(refreshPluginHome)
+    property var pluginHomeFeed: ({ shelves: [], pluginId: "" })
+    property bool pluginHomeLoading: false
+    property string pluginHomeError: ""
 
     // ----- Jobs -----
     readonly property var activeJobs: {
@@ -623,6 +651,44 @@ Item {
             store.pluginSearchError = error;
         }
 
+        function onPluginHomeReady(pluginId, result) {
+            if (!store.pluginHomeLoading || pluginId !== store.pluginHomePluginId
+                    || pluginId !== store.pluginHomeSourceId) return;
+            store.pluginHomeLoading = false;
+            store.pluginHomeError = "";
+            store.pluginHomeFeed = store.normalizePluginHome(result, pluginId);
+        }
+
+        function onPluginHomeFailed(pluginId, error) {
+            if (!store.pluginHomeLoading || pluginId !== store.pluginHomePluginId
+                    || pluginId !== store.pluginHomeSourceId) return;
+            store.pluginHomeLoading = false;
+            store.pluginHomeError = error || "";
+        }
+
+        function onPluginDetailReady(pluginId, kind, remoteId, result) {
+            if (!store.pluginDetailLoading || pluginId !== store.pluginSearchPluginId
+                    || store.pluginDetail?.requestKind !== kind
+                    || store.pluginDetail?.remoteId !== remoteId) return;
+            store.pluginDetailLoading = false;
+            store.pluginDetailError = "";
+            store.applyPluginDetail(kind, remoteId, result);
+        }
+
+        function onPluginDetailFailed(pluginId, kind, remoteId, error) {
+            if (!store.pluginDetailLoading || pluginId !== store.pluginSearchPluginId
+                    || store.pluginDetail?.requestKind !== kind
+                    || store.pluginDetail?.remoteId !== remoteId) return;
+            store.pluginDetailLoading = false;
+            store.pluginDetailError = error;
+            if (store.pluginDetail) {
+                const next = Object.assign({}, store.pluginDetail);
+                next.loading = false;
+                store.pluginDetail = next;
+            }
+            store.showToast(error);
+        }
+
         function onPluginDownloadFinished(result) {
             store.showToast(result && result.reusedExisting
                             ? "Ya descargado en tu biblioteca."
@@ -666,9 +732,13 @@ Item {
         }
         refreshLocalAlignStatus();
         loadBundledCatalog();
+        Qt.callLater(function () { refreshPluginHome(); });
     }
 
-    onIsReadyChanged: if (isReady) loadBundledCatalog()
+    onIsReadyChanged: if (isReady) {
+        loadBundledCatalog();
+        Qt.callLater(refreshPluginHome);
+    }
 
     onCurrentTrackChanged: {
         if (settings.followAlbumCoverColor) applyTheme();
@@ -1382,6 +1452,7 @@ Item {
 
     function pluginCapabilityLabels(capabilities) {
         const labels = {
+            home: "Inicio",
             search: "Buscar",
             stream: "Escuchar en streaming",
             download: "Descargar",
@@ -1488,10 +1559,188 @@ Item {
         clearSourceResults();
         pluginSearching = true;
         pluginSearchPluginId = pluginId;
+        pluginSearchKind = kind || "track";
         if (core.searchPlugin(pluginId, query || "", kind || "track", page || 0) < 0) {
             pluginSearching = false;
             pluginSearchError = qsTr("No se pudo iniciar la búsqueda. Vuelve a intentarlo.");
         }
+    }
+
+    function openPluginDetail(pluginId, kind, remoteId, title) {
+        const cleanKind = String(kind || "").trim().toLowerCase();
+        const cleanRemote = String(remoteId || "").trim();
+        if (!pluginId || !cleanRemote || !searchSources.some(p => p.id === pluginId)) {
+            showToast(qsTr("Activa la fuente en Fuentes para explorar su catálogo."));
+            return;
+        }
+        if (pluginDetailLoading) return;
+        if (pluginSearchPluginId !== pluginId) {
+            pluginSearchResults = [];
+            pluginSearchError = "";
+            pluginDetailBack = [];
+        } else if (pluginDetail) {
+            const stack = pluginDetailBack.slice(-15);
+            stack.push(pluginDetail);
+            pluginDetailBack = stack;
+        }
+        pluginSearchPluginId = pluginId;
+        pluginDetailLoading = true;
+        pluginDetailError = "";
+        pluginDetail = {
+            kind: cleanKind.indexOf("radio-") === 0 ? "radio" : cleanKind,
+            requestKind: cleanKind,
+            remoteId: cleanRemote,
+            title: title || "",
+            subtitle: "",
+            description: "",
+            artworkUrl: "",
+            tracks: [],
+            otherVersions: [],
+            albums: [],
+            playlists: [],
+            artists: [],
+            similarArtists: [],
+            incomplete: false,
+            radioId: "",
+            loading: true
+        };
+        if (core.openPluginDetail(pluginId, cleanKind, cleanRemote) < 0) {
+            pluginDetailLoading = false;
+            pluginDetailError = qsTr("No se pudo abrir el detalle. Vuelve a intentarlo.");
+            const next = Object.assign({}, pluginDetail);
+            next.loading = false;
+            pluginDetail = next;
+        }
+    }
+
+    function openPluginArtist(pluginId, remoteId, title) {
+        openPluginDetail(pluginId, "artist", remoteId, title || "");
+    }
+
+    function openPluginAlbum(pluginId, remoteId, title) {
+        openPluginDetail(pluginId, "album", remoteId, title || "");
+    }
+
+    function openPluginPlaylist(pluginId, remoteId, title) {
+        openPluginDetail(pluginId, "playlist", remoteId, title || "");
+    }
+
+    function openPluginRelated(pluginId, remoteId, title) {
+        openPluginDetail(pluginId, "related", remoteId, title || qsTr("Contenido relacionado"));
+    }
+
+    function openPluginRadio(pluginId, radioKind, remoteId, title) {
+        openPluginDetail(pluginId, "radio-" + radioKind, remoteId, title || qsTr("Radio"));
+    }
+
+    function applyPluginDetail(kind, remoteId, result) {
+        const data = result || {};
+        // Core signals deliver QVariantList as a Qt sequence, not a JS Array.
+        const list = value => Array.isArray(value) ? value
+            : (value && typeof value.length === "number" ? Array.prototype.slice.call(value) : []);
+        const base = pluginDetail || {};
+        let next = {
+            kind: kind.indexOf("radio-") === 0 ? "radio" : kind,
+            requestKind: kind,
+            remoteId: remoteId,
+            title: base.title || "",
+            subtitle: "",
+            description: "",
+            artworkUrl: "",
+            tracks: [],
+            otherVersions: [],
+            albums: [],
+            playlists: [],
+            artists: [],
+            similarArtists: [],
+            incomplete: false,
+            radioId: "",
+            loading: false
+        };
+        if (kind === "album") {
+            const album = data.album || {};
+            next = Object.assign(next, {
+                remoteId: album.remoteId || remoteId,
+                title: album.title || next.title,
+                subtitle: [(album.artists || []).join(", "), album.year || ""].filter(Boolean).join("  ·  "),
+                artworkUrl: album.artworkUrl || "",
+                tracks: list(data.tracks)
+            });
+        } else if (kind.indexOf("radio-") === 0) {
+            next = Object.assign(next, {
+                title: next.title || qsTr("Radio"),
+                subtitle: kind === "radio-artist"
+                          ? qsTr("Radio del artista · generada por la fuente")
+                          : qsTr("Radio de la pista · generada por la fuente"),
+                tracks: list(data.tracks)
+            });
+        } else if (kind === "playlist") {
+            const playlist = data.playlist || {};
+            const tracks = list(data.tracks);
+            next = Object.assign(next, {
+                remoteId: playlist.remoteId || remoteId,
+                title: playlist.title || next.title,
+                subtitle: qsTr("%1 pistas").arg(playlist.trackCount || tracks.length),
+                artworkUrl: playlist.artworkUrl || "",
+                tracks: tracks,
+                incomplete: data.incomplete === true
+            });
+        } else if (kind === "artist") {
+            const artist = data.artist || {};
+            next = Object.assign(next, {
+                remoteId: artist.remoteId || remoteId,
+                title: artist.name || next.title,
+                subtitle: artist.subscriberCount ? qsTr("%1 suscriptores").arg(artist.subscriberCount)
+                                                 : qsTr("Artista"),
+                description: data.description || "",
+                artworkUrl: artist.artworkUrl || "",
+                tracks: list(data.tracks),
+                albums: list(data.albums),
+                playlists: list(data.playlists),
+                similarArtists: list(data.similarArtists),
+                radioId: data.radioId || ""
+            });
+        } else if (kind === "related") {
+            next = Object.assign(next, {
+                title: next.title || qsTr("Contenido relacionado"),
+                subtitle: qsTr("Relacionado con esta pista"),
+                tracks: list(data.tracks),
+                otherVersions: list(data.otherVersions),
+                albums: list(data.albums),
+                artists: list(data.artists),
+                playlists: list(data.playlists)
+            });
+        } else {
+            next = Object.assign(next, { tracks: list(data.tracks) });
+        }
+        pluginDetail = next;
+    }
+
+    function closePluginDetail() {
+        if (pluginDetailLoading) return;
+        const stack = pluginDetailBack.slice();
+        if (stack.length > 0) {
+            pluginDetail = stack.pop();
+            pluginDetailBack = stack;
+        } else {
+            pluginDetail = null;
+            if (pluginDetailFromHome) closeSearch();
+        }
+        pluginDetailError = "";
+    }
+
+    function preparePluginSource(pluginId) {
+        if (!pluginId) return false;
+        if (!searchSources.some(p => p.id === pluginId)) {
+            showToast(qsTr("Activa la fuente en Fuentes para explorar su catálogo."));
+            return false;
+        }
+        clearSourceResults();
+        openSearch();
+        nowPlayingOpen = false;
+        similarOpen = false;
+        pluginSearchPluginId = pluginId;
+        return true;
     }
 
     function playPluginTrack(pluginId, item) {
@@ -1507,6 +1756,88 @@ Item {
             item.durationMs || 0,
             item.artworkUrl || ""
         );
+    }
+
+    function refreshPluginHome(force) {
+        const id = pluginHomeSourceId;
+        if (!id) {
+            pluginHomeLoading = false;
+            pluginHomeError = "";
+            pluginHomePluginId = "";
+            if ((pluginHomeFeed && pluginHomeFeed.pluginId) || (pluginHomeFeed?.shelves || []).length > 0)
+                pluginHomeFeed = ({ shelves: [], pluginId: "" });
+            return;
+        }
+        if (!isReady || (pluginHomePluginId === id
+                && (pluginHomeLoading || (!force && (pluginHomeFeed?.shelves || []).length > 0))))
+            return;
+        pluginHomePluginId = id;
+        pluginHomeFeed = ({ shelves: [], pluginId: id });
+        pluginHomeLoading = true;
+        pluginHomeError = "";
+        if (typeof core.fetchPluginHome !== "function" || core.fetchPluginHome(id) < 0) {
+            pluginHomeLoading = false;
+            pluginHomeError = qsTr("No se pudo iniciar la carga de la fuente.");
+        }
+    }
+
+    function normalizePluginHome(payload, pluginId) {
+        // C++ signal maps expose nested lists as Qt sequences, not JS arrays.
+        const list = value => Array.isArray(value) ? value
+            : (value && typeof value.length === "number" ? Array.prototype.slice.call(value) : []);
+        const normalizeItem = function (raw) {
+            const item = raw || {};
+            const kind = item.kind;
+            if (!["artist", "album", "playlist", "track"].includes(kind)
+                    || typeof item.remoteId !== "string" || !item.remoteId.trim()) return null;
+            if (kind === "artist") {
+                return { kind: kind, remoteId: item.remoteId || "", name: item.name || "",
+                         artworkUrl: item.artworkUrl || "",
+                         subscriberCount: item.subscriberCount || 0 };
+            }
+            if (kind === "album") {
+                return { kind: kind, remoteId: item.remoteId || "", title: item.title || "",
+                         artists: list(item.artists), year: item.year || 0,
+                         artworkUrl: item.artworkUrl || "" };
+            }
+            if (kind === "playlist") {
+                return { kind: kind, remoteId: item.remoteId || "", title: item.title || "",
+                         trackCount: item.trackCount || 0, artworkUrl: item.artworkUrl || "" };
+            }
+            return { kind: "track", remoteId: item.remoteId || "", title: item.title || "",
+                     artists: list(item.artists), album: item.album || "",
+                     durationMs: item.durationMs || 0, artworkUrl: item.artworkUrl || "" };
+        };
+        const shelves = [];
+        const rawShelves = list(payload && payload.shelves);
+        for (let i = 0; i < rawShelves.length; ++i) {
+            const shelf = rawShelves[i] || {};
+            const items = list(shelf.items).map(normalizeItem).filter(function (item) {
+                return item !== null;
+            });
+            if (items.length === 0) continue;
+            shelves.push({
+                id: shelf.id || ("shelf-" + i),
+                title: shelf.title || qsTr("Para ti"),
+                subtitle: shelf.subtitle || "",
+                items: items
+            });
+        }
+        return { pluginId: pluginId, shelves: shelves };
+    }
+
+    function openPluginHomeDetail(pluginId, item) {
+        if (!item || pluginId !== pluginHomeSourceId || !item.remoteId
+                || !["artist", "album", "playlist"].includes(item.kind)
+                || !preparePluginSource(pluginId)) return;
+        searchQuery = "";
+        pluginDetailFromHome = true;
+        if (item.kind === "artist")
+            openPluginArtist(pluginId, item.remoteId, item.name || "");
+        else if (item.kind === "album")
+            openPluginAlbum(pluginId, item.remoteId, item.title || "");
+        else if (item.kind === "playlist")
+            openPluginPlaylist(pluginId, item.remoteId, item.title || "");
     }
 
     function downloadPluginTrack(pluginId, item) {

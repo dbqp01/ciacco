@@ -55,6 +55,7 @@ set(CIACCO_QML_FILES
         qml/components/AlbumCard.qml
         qml/components/HomeShelves.qml
         qml/components/HomeContext.qml
+        qml/components/PluginHomeFeed.qml
         qml/components/TrackRow.qml
         qml/components/ToggleSwitch.qml
         qml/components/SettingsColors.qml

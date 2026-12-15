@@ -19,6 +19,7 @@ pub enum PluginRuntimeKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginCapability {
+    Home,
     Search,
     Stream,
     Download,
@@ -30,6 +31,7 @@ pub enum PluginCapability {
 impl PluginCapability {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Home => "home",
             Self::Search => "search",
             Self::Stream => "stream",
             Self::Download => "download",

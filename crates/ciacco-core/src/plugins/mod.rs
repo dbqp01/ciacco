@@ -72,12 +72,70 @@ pub struct PluginPlaylist {
     pub artwork_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginArtist {
+    pub remote_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub subscriber_count: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PluginSearchItem {
     Track(PluginTrack),
     Album(PluginAlbum),
     Playlist(PluginPlaylist),
+    Artist(PluginArtist),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginHomeShelf {
+    #[serde(default)]
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub items: Vec<PluginSearchItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginHomeFeed {
+    #[serde(default)]
+    pub shelves: Vec<PluginHomeShelf>,
+}
+
+// QML loads cover URLs separately, without the provider's authenticated client.
+// Only publish public allowlisted images or the declared literal loopback origin.
+fn catalog_artwork(manifest: &PluginManifest, artwork: &mut Option<String>) {
+    let Some(raw) = artwork.as_deref() else {
+        return;
+    };
+    let permitted = reqwest::Url::parse(raw).is_ok_and(|url| {
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || !matches!(url.scheme(), "https" | "http")
+        {
+            return false;
+        }
+        is_url_allowed(raw, &manifest.allowed_domains, false)
+            || (manifest.allow_localhost
+                && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+                && manifest
+                    .endpoint
+                    .as_deref()
+                    .and_then(|s| reqwest::Url::parse(s).ok())
+                    .is_some_and(|base| base.origin() == url.origin()))
+    });
+    if !permitted {
+        *artwork = None;
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -103,6 +161,27 @@ pub struct PluginPlaylistDetail {
     pub playlist: PluginPlaylist,
     #[serde(default)]
     pub tracks: Vec<PluginTrack>,
+    /// The provider hit a page budget or a later page failed; `tracks` is a partial list.
+    #[serde(default)]
+    pub incomplete: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginArtistDetail {
+    pub artist: PluginArtist,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tracks: Vec<PluginTrack>,
+    #[serde(default)]
+    pub albums: Vec<PluginAlbum>,
+    #[serde(default)]
+    pub playlists: Vec<PluginPlaylist>,
+    #[serde(default)]
+    pub similar_artists: Vec<PluginArtist>,
+    #[serde(default)]
+    pub radio_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -121,6 +200,21 @@ pub struct PluginTracksPage {
     pub tracks: Vec<PluginTrack>,
     #[serde(default)]
     pub next_page: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRelated {
+    #[serde(default)]
+    pub tracks: Vec<PluginTrack>,
+    #[serde(default)]
+    pub other_versions: Vec<PluginTrack>,
+    #[serde(default)]
+    pub albums: Vec<PluginAlbum>,
+    #[serde(default)]
+    pub artists: Vec<PluginArtist>,
+    #[serde(default)]
+    pub playlists: Vec<PluginPlaylist>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,10 +259,14 @@ pub fn is_session_only_uri(path: &str, sources: &HashSet<String>) -> bool {
 
 pub trait PluginProvider: Send + Sync {
     fn manifest(&self) -> &PluginManifest;
+    fn get_home(&self) -> CoreResult<PluginHomeFeed>;
     fn search(&self, query: &str, kind: &str, page: u32) -> CoreResult<PluginSearchResult>;
     fn resolve_stream(&self, remote_id: &str, quality: Option<&str>) -> CoreResult<ResolvedStream>;
     fn get_album(&self, remote_id: &str) -> CoreResult<PluginAlbumDetail>;
     fn get_playlist(&self, remote_id: &str) -> CoreResult<PluginPlaylistDetail>;
+    fn get_artist(&self, remote_id: &str) -> CoreResult<PluginArtistDetail>;
+    fn get_radio(&self, kind: &str, remote_id: &str, page: u32) -> CoreResult<PluginTracksPage>;
+    fn get_related(&self, remote_id: &str) -> CoreResult<PluginRelated>;
     fn list_user_playlists(&self, page: u32) -> CoreResult<PluginPlaylistsPage>;
     fn get_likes(&self, page: u32) -> CoreResult<PluginTracksPage>;
 }
@@ -529,6 +627,28 @@ impl PluginManager {
         registry::fetch_registries(&urls, &self.registry_cache_dir)
     }
 
+    pub fn get_home(&self, plugin_id: &str) -> CoreResult<PluginHomeFeed> {
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Home)?
+            .into_provider()?;
+        let mut feed = provider.get_home()?;
+        // This is a preview, not an unbounded import into the scene graph.
+        feed.shelves.truncate(16);
+        for shelf in &mut feed.shelves {
+            shelf.items.truncate(48);
+            for item in &mut shelf.items {
+                let artwork = match item {
+                    PluginSearchItem::Track(t) => &mut t.artwork_url,
+                    PluginSearchItem::Artist(a) => &mut a.artwork_url,
+                    PluginSearchItem::Album(a) => &mut a.artwork_url,
+                    PluginSearchItem::Playlist(p) => &mut p.artwork_url,
+                };
+                catalog_artwork(provider.manifest(), artwork);
+            }
+        }
+        Ok(feed)
+    }
+
     pub fn search(
         &self,
         plugin_id: &str,
@@ -539,6 +659,61 @@ impl PluginManager {
         self.prepare_operation(plugin_id, PluginCapability::Search)?
             .into_provider()?
             .search(query, kind, page)
+    }
+
+    pub fn get_artist(&self, plugin_id: &str, remote_id: &str) -> CoreResult<PluginArtistDetail> {
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Search)?
+            .into_provider()?;
+        let mut detail = provider.get_artist(remote_id)?;
+        catalog_artwork(provider.manifest(), &mut detail.artist.artwork_url);
+        Ok(detail)
+    }
+
+    pub fn get_album(&self, plugin_id: &str, remote_id: &str) -> CoreResult<PluginAlbumDetail> {
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Search)?
+            .into_provider()?;
+        let mut detail = provider.get_album(remote_id)?;
+        catalog_artwork(provider.manifest(), &mut detail.album.artwork_url);
+        Ok(detail)
+    }
+
+    pub fn get_playlist(
+        &self,
+        plugin_id: &str,
+        remote_id: &str,
+    ) -> CoreResult<PluginPlaylistDetail> {
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Search)?
+            .into_provider()?;
+        let mut detail = provider.get_playlist(remote_id)?;
+        catalog_artwork(provider.manifest(), &mut detail.playlist.artwork_url);
+        Ok(detail)
+    }
+
+    pub fn get_radio(
+        &self,
+        plugin_id: &str,
+        kind: &str,
+        remote_id: &str,
+        page: u32,
+    ) -> CoreResult<PluginTracksPage> {
+        let kind = kind.trim().to_ascii_lowercase();
+        if !matches!(kind.as_str(), "track" | "artist" | "playlist") {
+            return Err(CoreError::InvalidArgument(format!(
+                "tipo de radio no soportado: {kind}"
+            )));
+        }
+        self.prepare_operation(plugin_id, PluginCapability::Search)?
+            .into_provider()?
+            .get_radio(&kind, remote_id, page)
+    }
+
+    pub fn get_related(&self, plugin_id: &str, remote_id: &str) -> CoreResult<PluginRelated> {
+        self.prepare_operation(plugin_id, PluginCapability::Search)?
+            .into_provider()?
+            .get_related(remote_id)
     }
 
     pub fn resolve_stream(

@@ -434,6 +434,31 @@ void CoreBridge::handleResponse(qint64 requestId,
         } else {
             emit pluginSearchReady(pending.subject, data.toObject().toVariantMap());
         }
+    } else if (kind == QStringLiteral("plugin_home")) {
+        if (requestId != m_pluginHomeRequestId || pending.kind != kind)
+            return;
+        m_pluginHomeRequestId = 0;
+        if (!error.isEmpty()) {
+            emit pluginHomeFailed(pending.subject, error);
+        } else {
+            emit pluginHomeReady(pending.subject, data.toObject().toVariantMap());
+        }
+    } else if (kind == QStringLiteral("plugin_artist")) {
+        if (!error.isEmpty()) {
+            emit pluginArtistFailed(pending.subject, error);
+        } else {
+            emit pluginArtistReady(pending.subject, data.toObject().toVariantMap());
+        }
+    } else if (kind == QStringLiteral("plugin_detail")) {
+        const QStringList parts = pending.subject.split(QChar(0x1f), Qt::KeepEmptyParts);
+        const QString pluginId = parts.value(0);
+        const QString detailKind = parts.value(1);
+        const QString remoteId = parts.mid(2).join(QChar(0x1f));
+        if (!error.isEmpty()) {
+            emit pluginDetailFailed(pluginId, detailKind, remoteId, error);
+        } else {
+            emit pluginDetailReady(pluginId, detailKind, remoteId, data.toObject().toVariantMap());
+        }
     } else if (kind == QStringLiteral("plugin_play")) {
         if (pending.kind == kind && requestId == m_pluginPlayRequestId) {
             m_pluginPlayRequestId = 0;
@@ -1625,6 +1650,46 @@ int CoreBridge::searchPlugin(const QString &pluginId, const QString &query, cons
         rustStr(kindUtf8),
         quint32(qMax(0, page))));
     return trackAsyncRequest(raw, QStringLiteral("plugin_search"), pluginId);
+}
+
+int CoreBridge::fetchPluginHome(const QString &pluginId)
+{
+    if (!m_ready) {
+        return -1;
+    }
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QString raw = rustString(plugin_home_request(**m_core->core, rustStr(idUtf8)));
+    const int request = trackAsyncRequest(raw, QStringLiteral("plugin_home"), pluginId);
+    m_pluginHomeRequestId = request;
+    return request;
+}
+
+int CoreBridge::openPluginArtist(const QString &pluginId, const QString &remoteId)
+{
+    if (!m_ready) {
+        return -1;
+    }
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QByteArray remoteUtf8 = remoteId.toUtf8();
+    const QString raw = rustString(plugin_artist_request(
+        **m_core->core, rustStr(idUtf8), rustStr(remoteUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_artist"), pluginId);
+}
+
+int CoreBridge::openPluginDetail(const QString &pluginId, const QString &kind, const QString &remoteId)
+{
+    if (!m_ready) {
+        return -1;
+    }
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QByteArray kindUtf8 = kind.toUtf8();
+    const QByteArray remoteUtf8 = remoteId.toUtf8();
+    const QString raw = rustString(plugin_detail_request(
+        **m_core->core, rustStr(idUtf8), rustStr(kindUtf8), rustStr(remoteUtf8)));
+    const QString normalizedKind = kind.trimmed().toLower();
+    const QString normalizedRemote = remoteId.trimmed();
+    const QString subject = pluginId + QChar(0x1f) + normalizedKind + QChar(0x1f) + normalizedRemote;
+    return trackAsyncRequest(raw, QStringLiteral("plugin_detail"), subject);
 }
 
 bool CoreBridge::playPluginTrack(const QString &pluginId,

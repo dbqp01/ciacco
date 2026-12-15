@@ -21,7 +21,10 @@ use crate::settings::SettingsStore;
 use super::manifest::{is_url_allowed, PluginConfigField, PluginManifest, PluginRuntimeKind};
 use super::registry::sha256_hex;
 use super::runtime_js::JsPluginProvider;
-use super::{plugin_runtime, PluginCapability, PluginManager, PluginProvider, PluginSearchItem};
+use super::{
+    plugin_runtime, PluginCapability, PluginManager, PluginProvider, PluginSearchItem,
+    PluginSearchResult,
+};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -617,6 +620,7 @@ fn legacy_manifest_without_capabilities_remains_configurable_but_cannot_call_a_p
         .capabilities
         .is_empty());
     for cap in [
+        PluginCapability::Home,
         PluginCapability::Search,
         PluginCapability::Stream,
         PluginCapability::Download,
@@ -642,6 +646,24 @@ fn http_plugin_adapter_against_mock_json_server() {
         observed.fetch_add(1, Ordering::Relaxed);
         if headers.get("authorization").map(String::as_str) != Some("Bearer external-token") {
             return (401, vec![], b"unauthorized".to_vec());
+        }
+        if target == "/v1/home" {
+            let payload = serde_json::to_vec(&json!({
+                "shelves": [{
+                    "id": "for-you",
+                    "title": "Para ti",
+                    "items": [{
+                        "kind": "track",
+                        "remoteId": "ext-99",
+                        "title": "External Daemon Track",
+                        "artists": ["Sidecar"],
+                        "album": "HTTP Adapter",
+                        "durationMs": 2000
+                    }]
+                }]
+            }))
+            .unwrap();
+            return (200, vec![], payload);
         }
         if target.starts_with("/v1/search") {
             let payload = serde_json::to_vec(&json!({
@@ -682,7 +704,11 @@ fn http_plugin_adapter_against_mock_json_server() {
         runtime: PluginRuntimeKind::Http,
         entry: String::new(),
         endpoint: None,
-        capabilities: vec![PluginCapability::Search, PluginCapability::Stream],
+        capabilities: vec![
+            PluginCapability::Home,
+            PluginCapability::Search,
+            PluginCapability::Stream,
+        ],
         session_only: false,
         allowed_domains: Vec::new(),
         allow_localhost: true,
@@ -739,6 +765,11 @@ fn http_plugin_adapter_against_mock_json_server() {
     assert!(env.db.get_tracks(None).unwrap().is_empty());
     assert!(env.db.get_custom_playlists().unwrap().is_empty());
 
+    let home = env.plugins.get_home("external-daemon").expect("HTTP home");
+    assert_eq!(home.shelves.len(), 1);
+    assert_eq!(home.shelves[0].title, "Para ti");
+    assert_eq!(home.shelves[0].items.len(), 1);
+
     let search = env
         .plugins
         .search("external-daemon", "daemon", "track", 1)
@@ -751,7 +782,7 @@ fn http_plugin_adapter_against_mock_json_server() {
         .expect("HTTP resolve");
     assert_eq!(resolved.url, "https://cdn.example.com/audio/ext-99.flac");
     assert_eq!(resolved.mime.as_deref(), Some("audio/flac"));
-    assert_eq!(count.load(Ordering::Relaxed), 2);
+    assert_eq!(count.load(Ordering::Relaxed), 3);
     env.plugins
         .set_config("external-daemon", json!({}), Some(false))
         .unwrap();
@@ -759,7 +790,60 @@ fn http_plugin_adapter_against_mock_json_server() {
         env.plugins.search("external-daemon", "fixture", "track", 1),
         Err(CoreError::Conflict(message)) if message.contains("disabled")
     ));
-    assert_eq!(count.load(Ordering::Relaxed), 2);
+    assert!(matches!(
+        env.plugins.get_home("external-daemon"),
+        Err(CoreError::Conflict(message)) if message.contains("disabled")
+    ));
+    assert_eq!(count.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn js_home_feed_requires_declared_capability() {
+    let env = TestEnv::new("js_home");
+    let src = env.root.join("src_home");
+    let mut manifest = sample_js_manifest("home-js", vec!["cdn.example".into()], false);
+    manifest.capabilities = vec![PluginCapability::Home];
+    let script = r#"
+        globalThis.plugin = {
+            getHome() {
+                return {
+                    shelves: [{
+                        id: "mixes",
+                        title: "Mezclas",
+                        subtitle: "Para empezar",
+                        items: [
+                            { kind: "playlist", remoteId: "pl-1", title: "Noche", trackCount: 3, artworkUrl:"file:///fixture.png" },
+                            { kind: "album", remoteId: "al-1", title: "Disco", artists: ["Banda"], year: 2024, artworkUrl:"https://cdn.example/album.png" },
+                            { kind: "artist", remoteId: "ar-1", name: "Banda", subscriberCount: 10, artworkUrl:"https://other.example/artist.png" },
+                            { kind: "track", remoteId: "t-1", title: "Tema", artists: ["Banda"], durationMs: 1000 }
+                        ]
+                    }]
+                };
+            }
+        };
+    "#;
+    write_test_plugin(&src, &manifest, script);
+    env.plugins.install_from_dir(&src).unwrap();
+
+    let feed = env.plugins.get_home("home-js").expect("JS home feed");
+    assert_eq!(feed.shelves.len(), 1);
+    assert_eq!(feed.shelves[0].subtitle, "Para empezar");
+    let items = &feed.shelves[0].items;
+    assert_eq!(items.len(), 4);
+    assert!(matches!(&items[0], PluginSearchItem::Playlist(pl) if pl.artwork_url.is_none()));
+    assert!(
+        matches!(&items[1], PluginSearchItem::Album(al) if al.artwork_url.as_deref() == Some("https://cdn.example/album.png"))
+    );
+    assert!(matches!(&items[2], PluginSearchItem::Artist(ar) if ar.artwork_url.is_none()));
+    assert!(matches!(
+        env.plugins.search("home-js", "x", "track", 0),
+        Err(CoreError::Conflict(message)) if message.contains("'search'")
+    ));
+    let info = env.plugins.list_plugins().unwrap();
+    assert!(info[0]
+        .manifest
+        .capabilities
+        .contains(&PluginCapability::Home));
 }
 
 #[test]
@@ -1109,6 +1193,75 @@ fn importer_deduplicates_local_tracks_preserves_plugin_uris_and_marks_likes() {
         .expect("remote like cached");
     assert!(cached_cloud.local_track_id.is_none());
     assert_eq!(cached_cloud.title, "Favorite Cloud Song");
+}
+
+#[test]
+fn js_provider_returns_artist_detail_and_artist_search_items() {
+    let env = TestEnv::new("artist_detail");
+    let src = env.root.join("src_artist");
+    let mut manifest = sample_js_manifest("artist-plugin", vec![], true);
+    manifest.capabilities = vec![PluginCapability::Search];
+    let script = r#"
+        globalThis.plugin = {
+            getArtist(id) {
+                return {
+                    artist: {
+                        remoteId: id,
+                        name: "Bridge Artist",
+                        artworkUrl: "https://example.com/artist.jpg",
+                        subscriberCount: 1234
+                    },
+                    description: "A test artist",
+                    tracks: [
+                        {
+                            remoteId: "artist-track",
+                            title: "Top Song",
+                            artists: ["Bridge Artist"],
+                            album: "Debut",
+                            durationMs: 180000
+                        }
+                    ],
+                    albums: [
+                        { remoteId: "artist-album", title: "Debut", artists: ["Bridge Artist"] }
+                    ],
+                    playlists: [],
+                    similarArtists: [],
+                    radioId: "radio-artist-1"
+                };
+            }
+        };
+    "#;
+    write_test_plugin(&src, &manifest, script);
+    env.plugins.install_from_dir(&src).unwrap();
+
+    let detail = env
+        .plugins
+        .get_artist("artist-plugin", "artist-1")
+        .expect("artist detail");
+    assert_eq!(detail.artist.remote_id, "artist-1");
+    assert_eq!(detail.artist.name, "Bridge Artist");
+    assert_eq!(detail.artist.subscriber_count, Some(1234));
+    assert_eq!(detail.tracks.len(), 1);
+    assert_eq!(detail.albums.len(), 1);
+    assert_eq!(detail.radio_id.as_deref(), Some("radio-artist-1"));
+
+    // The bridge returns this shape from `kind=artist`; the host must not drop it.
+    let search: PluginSearchResult = serde_json::from_value(json!({
+        "items": [{
+            "kind": "artist",
+            "remoteId": "artist-1",
+            "name": "Bridge Artist",
+            "artworkUrl": "https://example.com/artist.jpg",
+            "subscriberCount": 1234
+        }],
+        "nextPage": null
+    }))
+    .expect("artist search payload");
+    assert!(matches!(
+        search.items.first(),
+        Some(PluginSearchItem::Artist(artist))
+            if artist.remote_id == "artist-1" && artist.subscriber_count == Some(1234)
+    ));
 }
 
 #[test]
@@ -1868,4 +2021,179 @@ fn bundled_plugins_install_without_network_and_keep_state() {
     assert_eq!(local.manifest.id, "local-zip");
     env.plugins.uninstall("internet-radio").expect("uninstall");
     assert!(env.plugins.get_plugin("internet-radio").is_err());
+}
+
+#[test]
+fn http_plugin_adapter_serves_catalog_navigation() {
+    let server = spawn_test_server(|target, _headers, _body| {
+        let payload = match target.as_str() {
+            "/v1/albums/alb-1" => json!({
+                "album": {
+                    "remoteId": "alb-1",
+                    "title": "Album One",
+                    "artists": ["Artist One"],
+                    "year": 2024,
+                    "artworkUrl": "https://cdn.example.com/alb.jpg"
+                },
+                "tracks": [{
+                    "remoteId": "t-alb",
+                    "title": "Album Track",
+                    "artists": ["Artist One"],
+                    "album": "Album One",
+                    "durationMs": 1000
+                }]
+            }),
+            "/v1/playlists/pl-1" => json!({
+                "playlist": {
+                    "remoteId": "pl-1",
+                    "title": "Playlist One",
+                    "trackCount": 2
+                },
+                "tracks": [{
+                    "remoteId": "t-pl",
+                    "title": "Playlist Track",
+                    "artists": ["Artist One"],
+                    "durationMs": 1000
+                }],
+                "incomplete": true
+            }),
+            "/v1/artists/ar-1" => json!({
+                "artist": {
+                    "remoteId": "ar-1",
+                    "name": "Artist One",
+                    "subscriberCount": 42
+                },
+                "description": "Biography",
+                "tracks": [],
+                "albums": [{
+                    "remoteId": "alb-1",
+                    "title": "Album One",
+                    "artists": ["Artist One"]
+                }],
+                "playlists": [{
+                    "remoteId": "pl-1",
+                    "title": "Playlist One",
+                    "trackCount": 2
+                }],
+                "similarArtists": [{
+                    "remoteId": "ar-2",
+                    "name": "Artist Two"
+                }],
+                "radioId": "radio-ar"
+            }),
+            "/v1/radio/track/t-1?page=2" => json!({
+                "tracks": [{
+                    "remoteId": "t-radio",
+                    "title": "Radio Track",
+                    "artists": ["Artist Two"],
+                    "durationMs": 1200
+                }],
+                "nextPage": null
+            }),
+            "/v1/related/t-1" => json!({
+                "tracks": [{
+                    "remoteId": "t-related",
+                    "title": "Related Track",
+                    "artists": ["Artist Two"],
+                    "durationMs": 1200
+                }],
+                "otherVersions": [{
+                    "remoteId": "t-version",
+                    "title": "Related Version",
+                    "artists": ["Artist One"],
+                    "durationMs": 1100
+                }],
+                "albums": [{
+                    "remoteId": "alb-1",
+                    "title": "Album One",
+                    "artists": ["Artist One"]
+                }],
+                "artists": [{
+                    "remoteId": "ar-1",
+                    "name": "Artist One"
+                }],
+                "playlists": [{
+                    "remoteId": "pl-1",
+                    "title": "Playlist One",
+                    "trackCount": 2
+                }]
+            }),
+            _ => return (404, vec![], b"missing".to_vec()),
+        };
+        (200, vec![], serde_json::to_vec(&payload).unwrap())
+    });
+
+    let env = TestEnv::new("http_nav");
+    let src = env.root.join("src_nav");
+    let manifest = PluginManifest {
+        id: "nav-daemon".into(),
+        name: "Nav Daemon".into(),
+        version: "0.1.0".into(),
+        api_version: 1,
+        runtime: PluginRuntimeKind::Http,
+        entry: String::new(),
+        endpoint: None,
+        capabilities: vec![PluginCapability::Search],
+        session_only: false,
+        allowed_domains: Vec::new(),
+        allow_localhost: true,
+        config_schema: Vec::new(),
+        description: String::new(),
+        author: None,
+        license: None,
+        homepage: None,
+        default_enabled: true,
+    };
+    write_test_plugin(&src, &manifest, "");
+    env.plugins.install_from_dir(&src).unwrap();
+    env.plugins
+        .set_config(
+            "nav-daemon",
+            json!({ "baseUrl": server.base_url }),
+            Some(true),
+        )
+        .unwrap();
+
+    let album = env.plugins.get_album("nav-daemon", "alb-1").expect("album");
+    assert_eq!(album.album.title, "Album One");
+    assert_eq!(album.tracks[0].remote_id, "t-alb");
+
+    let playlist = env
+        .plugins
+        .get_playlist("nav-daemon", "pl-1")
+        .expect("playlist");
+    assert_eq!(playlist.playlist.title, "Playlist One");
+    assert!(playlist.incomplete);
+    assert_eq!(playlist.tracks.len(), 1);
+
+    let artist = env
+        .plugins
+        .get_artist("nav-daemon", "ar-1")
+        .expect("artist");
+    assert_eq!(artist.artist.name, "Artist One");
+    assert_eq!(artist.description.as_deref(), Some("Biography"));
+    assert_eq!(artist.radio_id.as_deref(), Some("radio-ar"));
+    assert_eq!(artist.similar_artists.len(), 1);
+
+    let radio = env
+        .plugins
+        .get_radio("nav-daemon", "track", "t-1", 2)
+        .expect("radio");
+    assert_eq!(radio.tracks[0].remote_id, "t-radio");
+    assert!(radio.next_page.is_none());
+
+    let related = env
+        .plugins
+        .get_related("nav-daemon", "t-1")
+        .expect("related");
+    assert_eq!(related.tracks[0].remote_id, "t-related");
+    assert_eq!(related.other_versions[0].remote_id, "t-version");
+    assert_eq!(related.albums[0].remote_id, "alb-1");
+    assert_eq!(related.artists[0].remote_id, "ar-1");
+    assert_eq!(related.playlists[0].remote_id, "pl-1");
+
+    assert!(matches!(
+        env.plugins.get_radio("nav-daemon", "album", "t-1", 0),
+        Err(CoreError::InvalidArgument(_))
+    ));
 }

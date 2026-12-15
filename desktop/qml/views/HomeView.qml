@@ -199,6 +199,8 @@ Item {
     }
 
     readonly property bool empty: store.trackCount === 0
+    readonly property string pluginHomeSourceId: (root.store && root.store.pluginHomeSourceId) || ""
+    readonly property bool showPluginHome: pluginHomeSourceId.length > 0
     onEmptyChanged: if (scroller) scroller.contentY = 0
 
     Flickable {
@@ -354,7 +356,7 @@ Item {
             Item {
                 id: emptyHome
                 objectName: "homeEmpty"
-                visible: root.empty
+                visible: root.empty && !root.showPluginHome
                 width: parent.width
                 readonly property real innerWidth: Math.max(0, width - 48)
                 readonly property bool beside: copy.width + notes.width + 56 <= innerWidth
@@ -537,7 +539,7 @@ Item {
             // A compact window keeps the context rail below the collection.
             Item {
                 id: body
-                visible: !root.empty
+                visible: !root.empty || root.showPluginHome
                 width: parent.width
                 readonly property bool alongside: root.windowWidth > 1080 && rightColumn.visible
                 height: !rightColumn.visible ? shelves.height : alongside
@@ -549,11 +551,20 @@ Item {
                     width: body.alongside ? body.width - 310 : body.width
                     spacing: 28
 
+                    PluginHomeFeed {
+                        id: pluginFeed
+                        objectName: "homePluginFeed"
+                        width: parent.width
+                        store: root.store
+                        visible: root.showPluginHome
+                    }
+
                     // In 4.6.2 the lead is a track, not the first album
                     // alphabetically. Its surface opens the player; the
                     // circular control toggles playback independently.
                     Item {
                         id: heroSlot
+                        visible: !root.empty
                         width: parent.width
                         height: hero.height
 
@@ -918,6 +929,7 @@ Item {
                     HomeShelves {
                         id: collections
                         objectName: "homeCollections"
+                        visible: !root.empty
                         width: parent.width
                         store: root.store
                         recent: root.recent

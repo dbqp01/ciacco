@@ -35,6 +35,55 @@ public:
     Q_INVOKABLE QUrl createHighlightsFixture() const { return createAlbumFixture(false); }
     Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
 
+    // No provider, network, paths or executable code supplied by QML. This
+    // fixture exists only in ciacco_ui_tests, under its current temporary root.
+    Q_INVOKABLE QString createHomePluginFixture(bool expanded) const
+    {
+        if (!m_profiles.isValid() || m_run < 1)
+            return {};
+        const QDir dir(m_profiles.filePath(QString::number(m_run)
+                       + (expanded ? QStringLiteral("/source-v2") : QStringLiteral("/source-v1"))));
+        if (!dir.mkpath(QStringLiteral(".")))
+            return {};
+        const QByteArray capabilities = expanded ? R"(["home","search","stream"])"
+                                                 : R"(["home","search"])";
+        const QByteArray manifest = QByteArray(R"({"id":"fixture-home","name":"Fixture Home",
+            "version":"1","apiVersion":1,"runtime":"js","entry":"index.js","sessionOnly":true,
+            "defaultEnabled":true,"capabilities":)") + capabilities + "}";
+        const QByteArray script = R"JS(
+            globalThis.plugin = {
+                getHome() {
+                    return {shelves:[{id:"night",title:"Night",items:[
+                        {kind:"artist",remoteId:"who",name:"Fixture Artist"},
+                        {kind:"album",remoteId:"record",title:"Fixture Album"},
+                        {kind:"playlist",remoteId:"collection",title:"Fixture Playlist"},
+                        {kind:"track",remoteId:"solo",title:"Fixture Track"}
+                    ]}]};
+                },
+                getArtist(id) {
+                    return { artist:{remoteId:id,name:"Fixture Artist"}, description:"Biography",
+                             albums:[{remoteId:"record",title:"Fixture Album"}] };
+                },
+                getAlbum(id) {
+                    return { album:{remoteId:id,title:"Fixture Album"},
+                             tracks:[{remoteId:"solo",title:"Fixture Track"}] };
+                },
+                getPlaylist(id) {
+                    return { playlist:{remoteId:id,title:"Fixture Playlist"}, incomplete:true };
+                }
+            };
+        )JS";
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile file(dir.filePath(name));
+            return file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+                && file.write(bytes) == bytes.size() && file.flush();
+        };
+        if (!write(QStringLiteral("manifest.json"), manifest)
+            || !write(QStringLiteral("index.js"), script))
+            return {};
+        return dir.path();
+    }
+
     // Engine-local text files only. No file name, content or directory comes
     // from QML, and the production reader is exercised even for invalid bytes.
     Q_INVOKABLE QVariantMap createAutoEqFixtures() const

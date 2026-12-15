@@ -225,6 +225,14 @@ mod ffi {
             kind: &str,
             page: u32,
         ) -> String;
+        fn plugin_home_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_artist_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String;
+        fn plugin_detail_request(
+            core: &DesktopCore,
+            plugin_id: &str,
+            detail_kind: &str,
+            remote_id: &str,
+        ) -> String;
         fn plugin_download_request(
             core: &DesktopCore,
             plugin_id: &str,
@@ -2129,6 +2137,29 @@ pub fn plugin_install_request(core: &DesktopCore, url: &str, sha256: &str) -> St
     }
 }
 
+pub fn plugin_home_request(core: &DesktopCore, plugin_id: &str) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Home)
+    {
+        return err_json(err);
+    }
+    let plugin_id = plugin_id.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_home", async move {
+        let feed = tokio::task::spawn_blocking(move || inner.plugins.get_home(&plugin_id))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(feed).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_home"),
+        Err(err) => err_json(err),
+    }
+}
+
 pub fn plugin_search_request(
     core: &DesktopCore,
     plugin_id: &str,
@@ -2163,6 +2194,117 @@ pub fn plugin_search_request(
     });
     match result {
         Ok(id) => request_started(id, "plugin_search"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_artist_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Search)
+    {
+        return err_json(err);
+    }
+    let remote_id = remote_id.trim().to_string();
+    if remote_id.is_empty() {
+        return err_json("remoteId de artista vacío");
+    }
+    let plugin_id = plugin_id.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_artist", async move {
+        let res =
+            tokio::task::spawn_blocking(move || inner.plugins.get_artist(&plugin_id, &remote_id))
+                .await
+                .map_err(|err| err.to_string())?
+                .map_err(|err| err.to_string())?;
+        serde_json::to_value(res).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_artist"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_detail_request(
+    core: &DesktopCore,
+    plugin_id: &str,
+    detail_kind: &str,
+    remote_id: &str,
+) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Search)
+    {
+        return err_json(err);
+    }
+    let plugin_id = plugin_id.to_string();
+    let detail_kind = detail_kind.trim().to_ascii_lowercase();
+    let remote_id = remote_id.trim().to_string();
+    if remote_id.is_empty() {
+        return err_json("identificador remoto vacío");
+    }
+    if !matches!(
+        detail_kind.as_str(),
+        "album"
+            | "playlist"
+            | "artist"
+            | "related"
+            | "radio-track"
+            | "radio-artist"
+            | "radio-playlist"
+    ) {
+        return err_json(format!("tipo de detalle no soportado: {detail_kind}"));
+    }
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_detail", async move {
+        tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+            let json = match detail_kind.as_str() {
+                "album" => serde_json::to_value(
+                    inner
+                        .plugins
+                        .get_album(&plugin_id, &remote_id)
+                        .map_err(|err| err.to_string())?,
+                ),
+                "playlist" => serde_json::to_value(
+                    inner
+                        .plugins
+                        .get_playlist(&plugin_id, &remote_id)
+                        .map_err(|err| err.to_string())?,
+                ),
+                "artist" => serde_json::to_value(
+                    inner
+                        .plugins
+                        .get_artist(&plugin_id, &remote_id)
+                        .map_err(|err| err.to_string())?,
+                ),
+                "related" => serde_json::to_value(
+                    inner
+                        .plugins
+                        .get_related(&plugin_id, &remote_id)
+                        .map_err(|err| err.to_string())?,
+                ),
+                other => {
+                    let page = inner
+                        .plugins
+                        .get_radio(
+                            &plugin_id,
+                            other.trim_start_matches("radio-"),
+                            &remote_id,
+                            0,
+                        )
+                        .map_err(|err| err.to_string())?;
+                    serde_json::to_value(page)
+                }
+            };
+            json.map_err(|err| err.to_string())
+        })
+        .await
+        .map_err(|err| err.to_string())?
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_detail"),
         Err(err) => err_json(err),
     }
 }
@@ -3555,7 +3697,7 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
                 "apiVersion": 1,
                 "runtime": "js",
                 "entry": "index.js",
-                "capabilities": ["search", "stream"],
+                "capabilities": ["home", "search", "stream"],
                 "allowedDomains": ["example.com"],
                 "configSchema": [
                     { "key": "apiKey", "label": "API Key", "type": "string", "secret": true }
@@ -3567,6 +3709,23 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
             sample_dir.join("index.js"),
             r#"
             globalThis.plugin = {
+                getHome() {
+                    return {
+                        shelves: [{
+                            id: "demo",
+                            title: "Demo shelf",
+                            items: [{
+                                kind: "track",
+                                remoteId: "t1",
+                                title: "Home track",
+                                artists: ["Demo"],
+                                album: "Live",
+                                durationMs: 0,
+                                artworkUrl: null
+                            }]
+                        }]
+                    };
+                },
                 search(q) {
                     return {
                         items: [{
@@ -3632,6 +3791,22 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert_eq!(search_data["items"][0]["title"], "Station ambient");
+
+        let home_req = ok_envelope(&plugin_home_request(&core, "demo-radio"));
+        let home_id = home_req["requestId"].as_u64().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let home_data = loop {
+            let responses: Vec<serde_json::Value> =
+                serde_json::from_str(&poll_responses_json(&core)).unwrap_or_default();
+            if let Some(found) = responses.into_iter().find(|r| r["id"] == home_id) {
+                assert!(found["error"].is_null(), "home failed: {found}");
+                break found["data"].clone();
+            }
+            assert!(Instant::now() < deadline, "plugin_home response timed out");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(home_data["shelves"][0]["title"], "Demo shelf");
+        assert_eq!(home_data["shelves"][0]["items"][0]["title"], "Home track");
 
         let requests_before = core.requests.load(Ordering::Relaxed);
         for (raw, capability) in [

@@ -35,6 +35,10 @@ FolderCase {
                 property var pluginSearchResults: []
                 property string pluginSearchError: ""
                 property bool pluginSearching: false
+                property string pluginSearchKind: "track"
+                property var pluginDetail: null
+                property bool pluginDetailLoading: false
+                property string pluginDetailError: ""
             }
         }
     }
