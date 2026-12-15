@@ -84,6 +84,30 @@ public:
         return dir.path();
     }
 
+    // Test-only manifest for the synthetic HTTP fixture. The port is chosen
+    // by a loopback server controlled by the test harness, never by QML.
+    Q_INVOKABLE QString createNativeHttpPluginFixture(bool browser = false) const
+    {
+        bool ok = false;
+        const int port = qEnvironmentVariableIntValue(browser ? "CIACCO_TEST_NATIVE_BROWSER_PORT"
+                                                              : "CIACCO_TEST_NATIVE_SOURCE_PORT", &ok);
+        if (!m_profiles.isValid() || m_run < 1 || !ok || port < 1 || port > 65535)
+            return {};
+        const QDir dir(m_profiles.filePath(QString::number(m_run) + QStringLiteral("/native-http-fixture")));
+        if (!dir.mkpath(QStringLiteral(".")))
+            return {};
+        const QByteArray body = QByteArrayLiteral(
+            "{\"id\":\"native-qa\",\"name\":\"Synthetic Source\",\"version\":\"1\","
+            "\"apiVersion\":1,\"runtime\":\"http\",\"sessionOnly\":true,\"defaultEnabled\":true,"
+            "\"allowLocalhost\":true,\"capabilities\":[\"home\",\"search\",\"health\",\"stream\",\"lyrics\"],"
+            "\"endpoint\":\"http://127.0.0.1:") + QByteArray::number(port) + QByteArrayLiteral("\"}");
+        QFile file(dir.filePath(QStringLiteral("manifest.json")));
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+            || file.write(body) != body.size() || !file.flush())
+            return {};
+        return dir.path();
+    }
+
     // Engine-local text files only. No file name, content or directory comes
     // from QML, and the production reader is exercised even for invalid bytes.
     Q_INVOKABLE QVariantMap createAutoEqFixtures() const

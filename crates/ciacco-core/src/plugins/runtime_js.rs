@@ -21,8 +21,8 @@ use crate::contracts::{CoreError, CoreResult};
 use super::manifest::{is_safe_stream_url, is_url_allowed, PluginManifest};
 use super::{
     plugin_http_client, run_plugin_async, PluginAlbumDetail, PluginArtistDetail, PluginHealth,
-    PluginHomeFeed, PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider, PluginRelated,
-    PluginSearchResult, PluginTracksPage, ResolvedStream,
+    PluginHomeFeed, PluginLyrics, PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider,
+    PluginRelated, PluginSearchResult, PluginTracksPage, ResolvedStream,
 };
 
 const DEFAULT_LOOP_ITERATION_LIMIT: u64 = 200_000;
@@ -333,6 +333,10 @@ impl PluginProvider for JsPluginProvider {
 
     fn get_related(&self, remote_id: &str) -> CoreResult<PluginRelated> {
         self.call_method("getRelated", &[Value::String(remote_id.to_string())])
+    }
+
+    fn get_lyrics(&self, remote_id: &str) -> CoreResult<PluginLyrics> {
+        self.call_method("getLyrics", &[Value::String(remote_id.to_string())])
     }
 
     fn list_user_playlists(&self, page: u32) -> CoreResult<PluginPlaylistsPage> {

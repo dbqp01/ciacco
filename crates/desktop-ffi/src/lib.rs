@@ -239,6 +239,7 @@ mod ffi {
         ) -> String;
         fn plugin_home_request(core: &DesktopCore, plugin_id: &str) -> String;
         fn plugin_health_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_lyrics_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String;
         fn plugin_artist_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String;
         fn plugin_detail_request(
             core: &DesktopCore,
@@ -2308,6 +2309,34 @@ pub fn plugin_health_request(core: &DesktopCore, plugin_id: &str) -> String {
     });
     match result {
         Ok(id) => request_started(id, "plugin_health"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_lyrics_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Lyrics)
+    {
+        return err_json(err);
+    }
+    let plugin_id = plugin_id.to_string();
+    let remote_id = remote_id.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_lyrics", async move {
+        let lyric =
+            tokio::task::spawn_blocking(move || inner.plugins.get_lyrics(&plugin_id, &remote_id))
+                .await
+                .map_err(|_| "No se pudo preparar la letra de la fuente".to_string())?
+                .map_err(|err| match err {
+                    ciacco_core::contracts::CoreError::Conflict(_) => err.to_string(),
+                    _ => "La letra no está disponible en esta fuente".to_string(),
+                })?;
+        serde_json::to_value(lyric).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_lyrics"),
         Err(err) => err_json(err),
     }
 }

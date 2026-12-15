@@ -1102,7 +1102,8 @@ Item {
                         }
                         contentItem: Text {
                             objectName: "lyricsMetadataSource"
-                            text: lyricView.sourceLabel
+                            text: lyricView.sourceLabel + (root.store.pluginLyricsTrack && root.store.lyricsData?.footer
+                                   ? "\n" + root.store.lyricsData.footer : "")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 12
@@ -1157,8 +1158,8 @@ Item {
                 anchors.verticalCenter: tabs.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 visible: root.tab === 0 && root.sceneOpen && root.store.remoteLyricsUnavailable === true
-                         && root.store.pluginLyricsTrack !== true
-                text: qsTr("Esta fuente no ofrece letras")
+                          && root.store.pluginLyricsSupported !== true
+                text: root.store.pluginLyricsUnavailableMessage || qsTr("Esta fuente no ofrece letras")
                 elide: Text.ElideRight
                 font.family: Theme.font
                 font.pixelSize: 12
@@ -1196,7 +1197,7 @@ Item {
                     listeningLayout: true
                     showSourceBadge: false
                     retainViewport: root.sceneOpen
-                    visible: (root.store.pluginLyricsTrack || !root.store.remoteLyricsUnavailable)
+                    visible: (root.store.pluginLyricsSupported || !root.store.remoteLyricsUnavailable)
                              && (!root.store.lyricsAligning || hasText)
                     anchors.left: parent.left
                     anchors.right: parent.right
@@ -1208,7 +1209,9 @@ Item {
                     loading: root.store.lyricsLoading
                     positionMs: root.store.positionMs
                     playing: root.store.playing && !root.store.studioOpen
-                    heuristic: root.store.settings.karaokeHeuristic !== false
+                    heuristic: root.store.pluginLyricsTrack !== true && root.store.settings.karaokeHeuristic !== false
+                    refreshAvailable: root.store.pluginLyricsTrack !== true || root.store.pluginLyricsSupported === true
+                    emptyText: root.store.pluginLyricsSupported ? root.store.lyricsError || "" : ""
                     onSeekRequested: function(ms) { root.store.seekTo(ms); }
                     onRefreshRequested: root.store.requestLyrics()
                 }

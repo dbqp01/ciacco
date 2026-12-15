@@ -325,6 +325,47 @@ fn optional_health_is_permission_gated_and_does_not_assert_playback() {
 }
 
 #[test]
+fn provider_lyrics_require_consent_exact_identity_and_real_timestamps() {
+    let env = TestEnv::new("provider-lyrics");
+    let src = env.root.join("lyrics_provider");
+    let mut manifest = sample_js_manifest("provider-lyrics", vec![], false);
+    manifest.capabilities = vec![PluginCapability::Search];
+    let script = r#"
+        globalThis.plugin = {
+            getLyrics(id) {
+                if (id === "timed") {
+                    return {remoteId:id, lrc:"[00:00.90]Una línea sin palabras marcadas\n[00:02.00]<00:02.00>Luz <00:02.40>azul", footer:"Original de prueba"};
+                }
+                if (id === "plain") return {remoteId:id, body:"Texto original"};
+                return {remoteId:"different", body:"Texto de una pista ajena"};
+            }
+        };
+    "#;
+    write_test_plugin(&src, &manifest, script);
+    env.plugins.install_from_dir(&src).unwrap();
+    assert!(env.plugins.get_lyrics(&manifest.id, "timed").is_err());
+
+    manifest.capabilities.push(PluginCapability::Lyrics);
+    write_test_plugin(&src, &manifest, script);
+    assert!(!env.plugins.install_from_dir(&src).unwrap().enabled);
+    assert!(env.plugins.get_lyrics(&manifest.id, "timed").is_err());
+    env.plugins.set_enabled(&manifest.id, true).unwrap();
+    let plain = env.plugins.get_lyrics(&manifest.id, "plain").unwrap();
+    assert_eq!(plain.text, "Texto original");
+    assert!(!plain.is_synced && plain.lines.is_empty());
+    let synced = env.plugins.get_lyrics(&manifest.id, "timed").unwrap();
+    assert!(synced.is_synced && synced.has_word_timing);
+    assert_eq!(synced.footer, "Original de prueba");
+    assert_eq!(synced.lines[0].time_ms, 900);
+    assert!(synced.lines[0].words.is_empty(), "no synthetic timings");
+    assert_eq!(synced.lines[1].words[1].time_ms, 2400);
+    assert!(matches!(
+        env.plugins.get_lyrics(&manifest.id, "another"),
+        Err(CoreError::Conflict(_))
+    ));
+}
+
+#[test]
 fn manifest_validation_and_url_allowlist() {
     let mut bad = sample_js_manifest("Invalid Slug!", vec!["example.com".into()], false);
     assert!(bad.validate().is_err());

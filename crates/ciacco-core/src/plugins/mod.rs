@@ -264,6 +264,29 @@ pub struct PluginRelated {
     pub playlists: Vec<PluginPlaylist>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginLyrics {
+    #[serde(default)]
+    pub remote_id: Option<String>,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub lrc: Option<String>,
+    #[serde(default)]
+    pub footer: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginLyricDocument {
+    pub text: String,
+    pub footer: String,
+    pub lines: Vec<crate::models::LyricsLine>,
+    pub is_synced: bool,
+    pub has_word_timing: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedStream {
@@ -315,6 +338,7 @@ pub trait PluginProvider: Send + Sync {
     fn get_artist(&self, remote_id: &str) -> CoreResult<PluginArtistDetail>;
     fn get_radio(&self, kind: &str, remote_id: &str, page: u32) -> CoreResult<PluginTracksPage>;
     fn get_related(&self, remote_id: &str) -> CoreResult<PluginRelated>;
+    fn get_lyrics(&self, remote_id: &str) -> CoreResult<PluginLyrics>;
     fn list_user_playlists(&self, page: u32) -> CoreResult<PluginPlaylistsPage>;
     fn get_likes(&self, page: u32) -> CoreResult<PluginTracksPage>;
 }
@@ -797,6 +821,73 @@ impl PluginManager {
             catalog_artwork(manifest, &mut playlist.artwork_url);
         }
         Ok(result)
+    }
+
+    pub fn get_lyrics(&self, plugin_id: &str, remote_id: &str) -> CoreResult<PluginLyricDocument> {
+        if remote_id.is_empty() || remote_id.len() > 512 || remote_id.chars().any(char::is_control)
+        {
+            return Err(CoreError::InvalidArgument(
+                "Identificador remoto inválido".into(),
+            ));
+        }
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Lyrics)?
+            .into_provider()?;
+        let lyric = provider.get_lyrics(remote_id)?;
+        if lyric.remote_id.as_deref().is_some_and(|id| id != remote_id) {
+            return Err(CoreError::Conflict(
+                "La letra no corresponde a esta pista".into(),
+            ));
+        }
+        const MAX_LYRIC_BYTES: usize = 128 * 1024;
+        const MAX_TIMING_MS: u64 = 24 * 60 * 60 * 1000;
+        if lyric.body.len() > MAX_LYRIC_BYTES
+            || lyric
+                .lrc
+                .as_ref()
+                .is_some_and(|lrc| lrc.len() > MAX_LYRIC_BYTES)
+            || lyric
+                .footer
+                .as_ref()
+                .is_some_and(|footer| footer.len() > 4096)
+        {
+            return Err(CoreError::InvalidArgument(
+                "La letra de la fuente es demasiado larga".into(),
+            ));
+        }
+        let mut lines = lyric
+            .lrc
+            .as_deref()
+            .map(crate::integrations::lyrics::parse_lrc)
+            .unwrap_or_default();
+        lines.retain(|line| line.time_ms < MAX_TIMING_MS && !line.text.trim().is_empty());
+        for line in &mut lines {
+            // The shared parser synthesizes word timing for local karaoke.
+            // For provider content, use only supplied word cues.
+            line.words.retain(|word| {
+                !word.synthetic
+                    && word.time_ms < MAX_TIMING_MS
+                    && word
+                        .end_ms
+                        .is_none_or(|end| end >= word.time_ms && end < MAX_TIMING_MS)
+            });
+        }
+        let text = if lyric.body.trim().is_empty() {
+            lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            lyric.body.trim().to_string()
+        };
+        Ok(PluginLyricDocument {
+            text,
+            footer: lyric.footer.unwrap_or_default().trim().to_string(),
+            is_synced: !lines.is_empty(),
+            has_word_timing: lines.iter().any(|line| !line.words.is_empty()),
+            lines,
+        })
     }
 
     pub fn resolve_stream(

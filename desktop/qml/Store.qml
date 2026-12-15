@@ -144,6 +144,32 @@ Item {
         return track?.id === 0 && String(track.path || "").startsWith("plugin://");
     }
     readonly property bool remoteLyricsUnavailable: pluginWithoutLyrics(currentTrack)
+    readonly property var pluginLyricRef: remoteLyricsUnavailable ? pluginReferenceForPath(currentTrack.path) : null
+    readonly property bool pluginLyricsTrack: pluginLyricRef !== null
+    readonly property string pluginLyricsUnavailableMessage: {
+        const info = pluginLyricRef ? pluginById(pluginLyricRef.pluginId) : null;
+        return info && !info.enabled && info.manifest?.capabilities?.includes("lyrics")
+            ? qsTr("Activa la fuente para ver sus letras.")
+            : qsTr("Esta fuente no ofrece letras");
+    }
+    readonly property bool pluginLyricsSupported: {
+        if (!pluginLyricRef || typeof core.requestPluginLyrics !== "function") return false;
+        const info = pluginById(pluginLyricRef.pluginId);
+        return !!info?.enabled && !!info.manifest?.capabilities?.includes("lyrics");
+    }
+    onPluginLyricsSupportedChanged: {
+        if (pluginLyricsTrack && nowPlayingOpen) {
+            forgetPluginLyricsRequest();
+            if (!pluginLyricsSupported) {
+                lyricsData = ({});
+                if (pluginLyricRef) invalidatePluginLyrics(pluginLyricRef.pluginId);
+            }
+            ensureLyrics(false);
+        }
+    }
+    property string pluginLyricPath: ""
+    property int pluginLyricRequestId: 0
+    property var pluginLyricsCache: ({})
     property var lyricsData: ({})
     property var lyricsCache: ({})
     property bool lyricsLoading: false
@@ -153,7 +179,7 @@ Item {
     readonly property string lyricsAlignmentState: currentLyricsAlignment.state || "idle"
     readonly property string lyricsAlignmentError: currentLyricsAlignment.error || ""
     readonly property string lyricsAlignmentStatus: {
-        if (remoteLyricsUnavailable) return qsTr("Esta fuente no ofrece letras");
+        if (remoteLyricsUnavailable) return pluginLyricsSupported ? "" : pluginLyricsUnavailableMessage;
         if (lyricsAlignmentState === "running") return qsTr("Alineando letra…");
         if (lyricsAlignmentState === "succeeded") return qsTr("Letra sincronizada.");
         return lyricsAlignmentError;
@@ -670,6 +696,7 @@ Item {
                           ? info.manifest.name
                           : (info && info.id ? info.id : "");
             store.showToast("Plugin instalado: " + label);
+            if (info?.manifest?.id) store.invalidatePluginLyrics(info.manifest.id);
             if (info?.manifest?.id === store.pluginHomeSourceId)
                 store.refreshPluginHome(true);
         }
@@ -811,6 +838,30 @@ Item {
         }
     }
 
+    Connections {
+        target: typeof core.requestPluginLyrics === "function" ? core : null
+
+        function onPluginLyricsReady(requestId, trackPath, result, error) {
+            if (requestId !== store.pluginLyricRequestId || trackPath !== store.pluginLyricPath
+                    || trackPath !== store.currentTrack?.path || !store.pluginLyricsSupported) return;
+            store.forgetPluginLyricsRequest();
+            if (error) {
+                store.lyricsError = error;
+                return;
+            }
+            const lyric = { source: "plugin", text: result?.text || "", footer: result?.footer || "",
+                            isSynced: result?.isSynced === true, lines: Array.from(result?.lines || []),
+                            hasWordTiming: result?.hasWordTiming === true, createdLyrics: false };
+            const cache = Object.assign({}, store.pluginLyricsCache);
+            delete cache[trackPath];
+            cache[trackPath] = lyric;
+            const paths = Object.keys(cache);
+            for (let i = 0; i < paths.length - 24; ++i) delete cache[paths[i]];
+            store.pluginLyricsCache = cache;
+            store.displayProviderLyrics(lyric);
+        }
+    }
+
     Component.onCompleted: {
         applyTheme();
         onboardingOpen = settings.onboardingVersion === undefined || settings.onboardingVersion < 1;
@@ -833,8 +884,20 @@ Item {
     onCurrentTrackChanged: {
         if (settings.followAlbumCoverColor) applyTheme();
         paletteTimer.restart();
-        if (nowPlayingOpen || studioOpen || pluginWithoutLyrics(currentTrack)) {
+        if (pluginLyricPath && currentTrack?.path !== pluginLyricPath) {
+            forgetPluginLyricsRequest();
+            pluginLyricPath = "";
+            lyricsData = ({});
+            lyricsTrackId = -1;
+            lyricsError = "";
+        }
+        if (nowPlayingOpen || studioOpen) {
             ensureLyrics(false);
+        } else if (pluginWithoutLyrics(currentTrack)) {
+            forgetPluginLyricsRequest();
+            lyricsData = ({});
+            lyricsTrackId = -1;
+            lyricsError = "";
         }
     }
 
@@ -1558,6 +1621,7 @@ Item {
         const labels = {
             home: "Inicio",
             health: "Estado de la fuente",
+            lyrics: "Letras de la fuente",
             search: "Buscar",
             stream: "Escuchar en streaming",
             download: "Descargar",
@@ -1641,6 +1705,7 @@ Item {
 
     function uninstallPlugin(pluginId) {
         if (core.uninstallPlugin(pluginId)) {
+            invalidatePluginLyrics(pluginId);
             if (pluginSearchPluginId === pluginId) {
                 pluginSearchPluginId = "";
                 pluginSearchResults = [];
@@ -1653,6 +1718,8 @@ Item {
     function setPluginConfig(pluginId, enabled, config) {
         if (core.setPluginConfig(pluginId, enabled === true, config || ({}))) {
             showToast("Configuración del plugin guardada.");
+            if (!enabled || (config && Object.keys(config).length > 0))
+                invalidatePluginLyrics(pluginId);
             if (enabled && pluginId === pluginHomeSourceId && config && Object.keys(config).length > 0) {
                 pluginHomeFeed = ({ shelves: [], pluginId: pluginId });
                 refreshPluginHome(true, true);
@@ -2222,7 +2289,13 @@ Item {
 
     function ensureLyrics(force, alignAfterSearch) {
         const track = currentTrack;
-        if (!track || track.id === undefined || track.id === null || pluginWithoutLyrics(track)) {
+        // Provider content stays tied to its case-sensitive path, not the
+        // sentinel id shared by all remote tracks. Never invoke local models.
+        if (pluginWithoutLyrics(track)) {
+            ensurePluginLyrics(track, pluginReferenceForPath(track.path), force === true);
+            return;
+        }
+        if (!track || track.id === undefined || track.id === null) {
             lyricsData = ({});
             lyricsError = "";
             lyricsTrackId = -1;
@@ -2263,8 +2336,69 @@ Item {
         lyricsError = "";
     }
 
+    function ensurePluginLyrics(track, ref, force) {
+        if (pluginLyricPath !== track.path) {
+            forgetPluginLyricsRequest();
+            pluginLyricPath = track.path;
+            lyricsData = ({});
+            lyricsTrackId = 0;
+            lyricsError = "";
+        }
+        if (!ref || !pluginLyricsSupported) {
+            lyricsData = ({});
+            forgetPluginLyricsRequest();
+            lyricsError = "";
+            return;
+        }
+        if (!force && pluginLyricsCache[track.path]) {
+            displayProviderLyrics(pluginLyricsCache[track.path]);
+            return;
+        }
+        if (!force && pluginLyricRequestId > 0) return;
+        const requestId = core.requestPluginLyrics(ref.pluginId, ref.remoteId);
+        if (requestId <= 0) {
+            forgetPluginLyricsRequest();
+            lyricsError = qsTr("No se pudo solicitar la letra a la fuente.");
+            return;
+        }
+        pluginLyricRequestId = requestId;
+        lyricsLoading = true;
+        lyricsError = "";
+    }
+
+    function forgetPluginLyricsRequest() {
+        pluginLyricRequestId = 0;
+        lyricsLoading = false;
+    }
+
+    function invalidatePluginLyrics(pluginId) {
+        const prefix = "plugin://" + pluginId + "/";
+        const cache = Object.assign({}, pluginLyricsCache);
+        for (const path of Object.keys(cache)) {
+            if (path.startsWith(prefix)) delete cache[path];
+        }
+        pluginLyricsCache = cache;
+        if (pluginLyricPath.startsWith(prefix)) {
+            forgetPluginLyricsRequest();
+            lyricsData = ({});
+            if (nowPlayingOpen && currentTrack?.path === pluginLyricPath) ensureLyrics(false);
+        }
+    }
+
+    function displayProviderLyrics(lyric) {
+        lyricsData = lyric;
+        lyricsTrackId = 0;
+        lyricsError = lyric.text ? "" : qsTr("La fuente no tiene letra para esta pista.");
+        lyricsRevision += 1;
+    }
+
     function requestLyrics(alignAfterSearch) {
-        if (!currentTrack || remoteLyricsUnavailable || lyricsAligning) return;
+        if (!currentTrack || lyricsAligning) return;
+        if (pluginLyricsTrack) {
+            if (pluginLyricsSupported) ensureLyrics(true);
+            return;
+        }
+        if (remoteLyricsUnavailable) return;
         setLyricsAlignment(currentTrack.id, -1, "idle", "");
         ensureLyrics(true, alignAfterSearch === true && settings.downloadLyricsOnline === true);
     }

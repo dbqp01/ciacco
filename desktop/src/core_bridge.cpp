@@ -462,6 +462,9 @@ void CoreBridge::handleResponse(qint64 requestId,
         } else {
             emit pluginHomeReady(pending.subject, data.toObject().toVariantMap());
         }
+    } else if (kind == QStringLiteral("plugin_lyrics")) {
+        if (pending.kind == kind)
+            emit pluginLyricsReady(requestId, pending.subject, data.toObject().toVariantMap(), error);
     } else if (kind == QStringLiteral("plugin_artist")) {
         if (!error.isEmpty()) {
             emit pluginArtistFailed(pending.subject, error);
@@ -1720,6 +1723,18 @@ int CoreBridge::fetchPluginHome(const QString &pluginId)
     const int request = trackAsyncRequest(raw, QStringLiteral("plugin_home"), pluginId);
     m_pluginHomeRequestId = request;
     return request;
+}
+
+int CoreBridge::requestPluginLyrics(const QString &pluginId, const QString &remoteId)
+{
+    if (!m_ready)
+        return -1;
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QByteArray remoteUtf8 = remoteId.toUtf8();
+    const QString raw = rustString(plugin_lyrics_request(
+        **m_core->core, rustStr(idUtf8), rustStr(remoteUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_lyrics"),
+                             QStringLiteral("plugin://") + pluginId + QLatin1Char('/') + remoteId);
 }
 
 int CoreBridge::openPluginArtist(const QString &pluginId, const QString &remoteId)

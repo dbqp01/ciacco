@@ -35,6 +35,12 @@ TestCase {
                 property bool systemDark: true
                 property var lookups: []
                 property var alignments: []
+                property var detailCalls: []
+                property var providerLyricCalls: []
+                function requestPluginLyrics(pluginId, remoteId) {
+                    providerLyricCalls = providerLyricCalls.concat([{ pluginId, remoteId }])
+                    return providerLyricCalls.length
+                }
                 function requestLyrics(trackId, force) {
                     lookups = lookups.concat([trackId])
                     return lookups.length
@@ -42,6 +48,10 @@ TestCase {
                 function requestAlignment(trackId, payload) {
                     alignments = alignments.concat([trackId])
                     return {requestId: 100 + alignments.length}
+                }
+                function openPluginDetail(pluginId, kind, remoteId) {
+                    detailCalls = detailCalls.concat([{ pluginId: pluginId, kind: kind, remoteId: remoteId }])
+                    return detailCalls.length
                 }
 
                 signal lyricsResponse(var requestId, var trackId, var kind, var lyrics, var error)
@@ -59,8 +69,15 @@ TestCase {
                 signal marketplaceFailed(var error)
                 signal pluginInstalled(var info)
                 signal pluginInstallFailed(var error)
+                signal pluginHomeReady(var pluginId, var result)
+                signal pluginHomeFailed(var pluginId, var error)
+                signal localAlignPrepareFinished(var result, var error)
+                signal localAlignRemoveFinished(var result, var error)
+                signal pluginLyricsReady(var requestId, var trackPath, var result, var error)
                 signal pluginSearchReady(var pluginId, var result)
                 signal pluginSearchFailed(var pluginId, var error)
+                signal pluginDetailReady(var pluginId, var kind, var remoteId, var result)
+                signal pluginDetailFailed(var pluginId, var kind, var remoteId, var error)
                 signal pluginDownloadFinished(var result)
                 signal pluginDownloadFailed(var error)
                 signal pluginImportFinished(var kind, var summary)
@@ -107,11 +124,10 @@ TestCase {
         return {text, isSynced: true, lines: [{timeMs: 0, text}]}
     }
 
-    function verifyRemote() {
-        compare(app.lyricsTrackId, -1)
+    function verifyRemote(trackId) {
+        compare(app.lyricsTrackId, trackId === undefined ? 0 : trackId)
         verify(!app.hasSyncedLyrics && !app.lyricsLoading && !app.lyricsAligning)
         verify(!app.lyricsData.text)
-        compare(app.lyricsError, "")
         compare(app.lyricsAlignmentState, "idle")
         compare(app.lyricsAlignmentStatus, "Esta fuente no ofrece letras")
     }
@@ -124,17 +140,20 @@ TestCase {
         app.requestAlignment(true, true)
         compare(api.lookups.length, 0)
         compare(api.alignments.length, 0)
+        compare(api.detailCalls.length, 0)
         verifyRemote()
+        compare(app.lyricsError, "")
         const view = createTemporaryObject(scene, frame.contentItem)
         verify(!!view)
         const label = findChild(view, "nowLyricsUnavailable")
         const menu = findChild(view, "lyricsAssistantTrigger")
         verify(!!label && !!menu)
-        tryVerify(() => label.visible && !menu.visible)
-        compare(label.text, "Esta fuente no ofrece letras")
-        compare(label.color, Theme.textSecondary)
+        tryVerify(() => !menu.visible && label.visible)
+        const lyricView = findChild(view, "nowLyrics")
+        verify(!!lyricView && !lyricView.visible && !lyricView.hasText)
         select(2)
         verifyRemote()
+        compare(api.detailCalls.length, 0)
         compare(api.lookups.length, 0)
         select(0)
         compare(api.lookups.join(","), "11")
@@ -154,9 +173,11 @@ TestCase {
         verify(app.lyricsLoading)
         app.nowPlayingOpen = false
         select(1)
-        verifyRemote()
+        verifyRemote(-1)
+        compare(app.lyricsError, "")
         api.lyricsResponse(2, 11, "lyrics", synced("Nueva"), "")
-        verifyRemote()
+        verifyRemote(-1)
+        compare(api.detailCalls.length, 0)
         compare(api.alignments.length, 0)
         app.openNowPlaying()
         select(0)
@@ -171,5 +192,130 @@ TestCase {
         select(0)
         compare(app.lyricsAlignmentState, "succeeded")
         compare(app.lyricsData.text, "Alineada")
+    }
+
+    function test_plugin_lyrics_fetch_cache_and_reject_stale_requests() {
+        api.plugins = [{ id: "fixture", enabled: true,
+                         manifest: { id: "fixture", name: "Fixture",
+                                     capabilities: ["search", "stream", "lyrics"], runtime: "http" } }]
+        compare(app.searchSources.length, 1)
+        select(1)
+        app.openNowPlaying()
+        tryCompare(api, "providerLyricCalls", [{ pluginId: "fixture", remoteId: "Ab2" }])
+        verify(app.lyricsLoading)
+        compare(app.lyricsTrackId, 0)
+        app.requestLyrics(true)
+        compare(api.providerLyricCalls.length, 2)
+        api.pluginLyricsReady(1, "plugin://fixture/Ab2", { text: "Vieja" }, "")
+        verify(app.lyricsLoading)
+        verify(!app.lyricsData.text)
+        api.pluginLyricsReady(2, "plugin://fixture/Ab2", { text: "Primera línea", footer: "Autor" }, "")
+        verify(!app.lyricsLoading && !app.hasSyncedLyrics && !app.lyricsAligning)
+        compare(app.lyricsError, "")
+        compare(app.lyricsData.source, "plugin")
+        compare(app.lyricsData.text, "Primera línea")
+        compare(app.lyricsData.footer, "Autor")
+        compare(app.lyricsAlignmentStatus, "")
+        compare(api.lookups.length, 0)
+        const view = createTemporaryObject(scene, frame.contentItem)
+        verify(!!view)
+        const lyricView = findChild(view, "nowLyrics")
+        tryVerify(() => lyricView.visible && lyricView.hasText)
+        compare(lyricView.plain, app.lyricsData.text)
+        verify(lyricView.sourceLabel.indexOf("fuente") >= 0)
+        select(2)
+        compare(api.providerLyricCalls.length, 3)
+        compare(api.providerLyricCalls[2].remoteId, "ab2")
+        verify(app.lyricsLoading)
+        api.pluginLyricsReady(2, "plugin://fixture/Ab2", { text: "No debe mostrarse" }, "")
+        verify(app.lyricsLoading)
+        verify(!app.lyricsData.text)
+        api.pluginLyricsReady(3, "plugin://fixture/ab2", {}, "Sin conexión")
+        verify(!app.lyricsLoading)
+        compare(app.lyricsError, "Sin conexión")
+        verify(!app.lyricsData.text)
+        select(1)
+        compare(api.providerLyricCalls.length, 3)
+        compare(app.lyricsError, "")
+        compare(app.lyricsData.text, "Primera línea")
+        app.requestLyrics(true)
+        compare(api.providerLyricCalls.length, 4)
+        api.plugins = [{ id: "fixture", enabled: false,
+                         manifest: { id: "fixture", name: "Fixture",
+                                     capabilities: ["search", "stream", "lyrics"] } }]
+        api.pluginLyricsReady(4, "plugin://fixture/Ab2", { text: "Desactivada" }, "")
+        verify(!app.lyricsData.text)
+        verify(!app.pluginLyricsSupported)
+        view.destroy()
+        wait(0)
+    }
+
+    function test_plugin_detail_navigation_and_radio() {
+        api.plugins = [{ id: "fixture", enabled: true,
+                         manifest: { id: "fixture", name: "Fixture", capabilities: ["search", "stream"], runtime: "http" } }]
+        app.openPluginArtist("fixture", "ar-1", "Artista")
+        verify(app.pluginDetailLoading)
+        compare(app.pluginDetail.kind, "artist")
+        compare(api.detailCalls[0].kind, "artist")
+        compare(api.detailCalls[0].remoteId, "ar-1")
+        api.pluginDetailReady("fixture", "artist", "ar-1", {
+            artist: { remoteId: "ar-1", name: "Artista", subscriberCount: 10 },
+            description: "Descripción",
+            radioId: "ar-1",
+            tracks: [{ remoteId: "t-1", title: "Pista", artists: ["Artista"] }],
+            albums: [{ remoteId: "al-1", title: "Disco" }],
+            similarArtists: [{ remoteId: "ar-2", name: "Similar" }]
+        })
+        verify(!app.pluginDetailLoading && !app.pluginDetail.loading)
+        compare(app.pluginDetail.title, "Artista")
+        compare(app.pluginDetail.description, "Descripción")
+        compare(app.pluginDetail.radioId, "ar-1")
+        compare(app.pluginDetail.tracks.length, 1)
+        compare(app.pluginDetail.albums.length, 1)
+        compare(app.pluginDetail.similarArtists.length, 1)
+
+        app.openPluginAlbum("fixture", "al-1", "Disco")
+        compare(app.pluginDetailBack.length, 1)
+        api.pluginDetailReady("fixture", "album", "al-1", {
+            album: { remoteId: "al-1", title: "Disco", artists: ["Artista"], year: 2024 },
+            tracks: []
+        })
+        compare(app.pluginDetail.kind, "album")
+        compare(app.pluginDetail.title, "Disco")
+        verify(app.pluginDetail.subtitle.indexOf("2024") >= 0)
+        app.closePluginDetail()
+        compare(app.pluginDetail.kind, "artist")
+        app.closePluginDetail()
+        compare(app.pluginDetail, null)
+
+        app.openPluginRadio("fixture", "track", "t-1", "Pista · Radio")
+        api.pluginDetailReady("fixture", "radio-track", "t-1", {
+            tracks: [{ remoteId: "t-2", title: "Siguiente", artists: ["Artista"] }]
+        })
+        compare(app.pluginDetail.kind, "radio")
+        compare(app.pluginDetail.requestKind, "radio-track")
+        compare(app.pluginDetail.tracks.length, 1)
+        verify(app.pluginDetail.subtitle.indexOf("Radio") >= 0)
+
+        app.openPluginRelated("fixture", "t-1", "Pista")
+        api.pluginDetailReady("fixture", "related", "t-1", {
+            tracks: [], otherVersions: [], albums: [], artists: [], playlists: []
+        })
+        compare(app.pluginDetail.kind, "related")
+        verify(app.pluginDetail.subtitle.indexOf("Relacionado") >= 0)
+
+        app.closePluginDetail()
+        app.openPluginPlaylist("fixture", "pl-1", "Lista")
+        api.pluginDetailReady("fixture", "playlist", "pl-1", {
+            playlist: { remoteId: "pl-1", title: "Lista", trackCount: 2 },
+            // Core signals expose QVariantList as a Qt sequence, not a JS Array.
+            tracks: { length: 1, 0: { remoteId: "t-3", title: "Una", artists: ["Artista"] } },
+            incomplete: true
+        })
+        compare(app.pluginDetail.kind, "playlist")
+        verify(app.pluginDetail.incomplete)
+        compare(app.pluginDetail.subtitle, "2 pistas")
+        compare(app.pluginDetail.tracks.length, 1)
+        compare(app.pluginDetail.tracks[0].title, "Una")
     }
 }

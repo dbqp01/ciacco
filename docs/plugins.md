@@ -53,6 +53,9 @@ Campos relevantes del manifiesto:
     catálogo. No prueba que una pista se pueda reproducir. Sin este permiso se
     muestra únicamente el resultado de la última carga del catálogo.
   - `search`: buscar catálogo.
+  - `lyrics`: leer la letra de un ID de pista. El host no invoca la IA ni busca
+    por título cuando la letra no está disponible. No guarda letras de fuentes
+    en la biblioteca ni habilita Studio para una pista remota.
   - `stream`: resolver una pista para escuchar.
   - `download`: descargar una copia local (usa `resolveStream`, no concede streaming).
   - `import_playlists`, `import_likes`: importar listas o favoritos.
@@ -87,6 +90,7 @@ Operaciones del proveedor (todas opcionales según permisos):
 | `getArtist(remoteId)` | `GET /v1/artists/{id}` → `{ artist, description?, tracks, albums, playlists, similarArtists?, radioId? }` |
 | `getRadio(kind, remoteId, page)` | `GET /v1/radio/{kind}/{id}?page=` → `{ tracks, nextPage? }`; `kind` = `track`, `artist` o `playlist` |
 | `getRelated(remoteId)` | `GET /v1/related/{id}` → `{ tracks, otherVersions, albums, artists, playlists }` |
+| `getLyrics(remoteId)` | `GET /v1/lyrics/{id}` → `{ remoteId?, body?, lrc?, footer? }` (requiere `lyrics`) |
 | `listUserPlaylists(page)` | `GET /v1/user/playlists?page=` |
 | `getLikes(page)` | `GET /v1/user/likes?page=` |
 

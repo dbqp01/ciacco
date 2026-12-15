@@ -58,7 +58,7 @@ Item {
         default: return "";
         }
     }
-    readonly property bool plugin: store.pluginLyricsTrack === true
+    readonly property bool plugin: store.pluginLyricsSupported === true
     readonly property bool available: sceneOpen && !!store.currentTrack
                                       && (plugin || !store.remoteLyricsUnavailable)
     readonly property bool online: store.settings.downloadLyricsOnline !== false

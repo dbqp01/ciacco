@@ -13,6 +13,8 @@ Item {
     property bool playing: false
     property bool loading: false
     property bool heuristic: true
+    property string emptyText: ""
+    property bool refreshAvailable: true
     property bool motion: Theme.motion
     // The listening stage has room for a quiet lead-in; the existing compact
     // lyrics surfaces keep their original first-row and centering rules.
@@ -52,7 +54,8 @@ Item {
         if (!lyrics || !hasText) return "";
         const source = lyrics.createdLyrics ? qsTr("Letra generada")
                        : lyrics.source === "embedded" ? qsTr("Letra incrustada")
-                       : lyrics.source === "lrclib" ? "LRCLIB" : qsTr("Letra local");
+                       : lyrics.source === "lrclib" ? "LRCLIB"
+                       : lyrics.source === "plugin" ? qsTr("Letra de la fuente") : qsTr("Letra local");
         if (!synced) return source + qsTr(" · sin sincronizar");
         if (lyrics.hasWordTiming) return source + qsTr(" · por palabra");
         const estimated = wordsByLine.some(words => words.length && words.every(word => word.synthetic));
@@ -875,7 +878,7 @@ Item {
             width: parent.width
             text: root.loading ? qsTr("Buscando la letra…")
                                : !root.trackKey ? qsTr("Reproduce una pista para ver su letra.")
-                                                : qsTr("No encontramos la letra de esta canción.")
+                                                : (root.emptyText || qsTr("No encontramos la letra de esta canción."))
             font.family: Theme.font
             font.pixelSize: 13
             color: Theme.textSecondary
@@ -887,7 +890,7 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             text: qsTr("Buscar de nuevo")
             small: true
-            visible: !root.loading && !!root.trackKey
+            visible: root.refreshAvailable && !root.loading && !!root.trackKey
             icon: "refresh"
             onClicked: root.refreshRequested()
         }

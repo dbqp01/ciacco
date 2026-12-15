@@ -21,6 +21,7 @@ pub enum PluginRuntimeKind {
 pub enum PluginCapability {
     Home,
     Health,
+    Lyrics,
     Search,
     Stream,
     Download,
@@ -34,6 +35,7 @@ impl PluginCapability {
         match self {
             Self::Home => "home",
             Self::Health => "health",
+            Self::Lyrics => "lyrics",
             Self::Search => "search",
             Self::Stream => "stream",
             Self::Download => "download",

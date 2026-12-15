@@ -15,8 +15,8 @@ use crate::contracts::{CoreError, CoreResult};
 use super::manifest::{is_safe_stream_url, is_url_allowed, validate_plugin_id, PluginManifest};
 use super::{
     plugin_http_client_for, run_plugin_async, PluginAlbumDetail, PluginArtistDetail, PluginHealth,
-    PluginHomeFeed, PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider, PluginRelated,
-    PluginSearchResult, PluginTracksPage, ResolvedStream,
+    PluginHomeFeed, PluginLyrics, PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider,
+    PluginRelated, PluginSearchResult, PluginTracksPage, ResolvedStream,
 };
 
 /// JSON responses from a plugin sidecar are metadata only; cap the buffered body.
@@ -246,6 +246,11 @@ impl PluginProvider for HttpPluginAdapter {
 
     fn get_related(&self, remote_id: &str) -> CoreResult<PluginRelated> {
         let url = self.endpoint(&["v1", "related", remote_id], &[])?;
+        self.send_json(reqwest::Method::GET, url, None)
+    }
+
+    fn get_lyrics(&self, remote_id: &str) -> CoreResult<PluginLyrics> {
+        let url = self.endpoint(&["v1", "lyrics", remote_id], &[])?;
         self.send_json(reqwest::Method::GET, url, None)
     }
 

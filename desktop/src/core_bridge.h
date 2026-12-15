@@ -146,6 +146,7 @@ public:
     Q_INVOKABLE int searchPlugin(const QString &pluginId, const QString &query, const QString &kind, int page);
     Q_INVOKABLE int checkPluginHealth(const QString &pluginId);
     Q_INVOKABLE int fetchPluginHome(const QString &pluginId);
+    Q_INVOKABLE int requestPluginLyrics(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int openPluginArtist(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int openPluginDetail(const QString &pluginId, const QString &kind, const QString &remoteId);
     Q_INVOKABLE bool playPluginTrack(const QString &pluginId,
@@ -211,6 +212,8 @@ signals:
     void pluginHealthReady(const QString &pluginId, const QString &status);
     void pluginHomeReady(const QString &pluginId, const QVariantMap &result);
     void pluginHomeFailed(const QString &pluginId, const QString &error);
+    void pluginLyricsReady(qint64 requestId, const QString &trackPath,
+                           const QVariantMap &lyrics, const QString &error);
     void pluginArtistReady(const QString &pluginId, const QVariantMap &result);
     void pluginArtistFailed(const QString &pluginId, const QString &error);
     void pluginDetailReady(const QString &pluginId, const QString &kind, const QString &remoteId, const QVariantMap &result);

@@ -1,0 +1,139 @@
+"""Synthetic, unauthenticated HTTP provider for tst_plugin_native_flow.qml.
+
+Run with --ready-file in a scratch directory and --delay-last-ms 550 for
+the cancellation cases. Set CIACCO_TEST_NATIVE_SOURCE_PORT to the chosen
+loopback port and stop this process when Qt tests finish.
+No provider, music service, other workstation or profile data is involved.
+"""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+from pathlib import Path
+import re
+import time
+import wave
+from urllib.parse import parse_qs, urlsplit
+
+def pcm():
+    out = io.BytesIO()
+    with wave.open(out, "wb") as file:
+        file.setparams((2, 2, 44_100, 0, "NONE", "not compressed"))
+        file.writeframes(b"\x00" * (44_100 * 4 * 8))
+    return out.getvalue()
+
+WAV = pcm()
+SVG = (b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+       b'<rect width="64" height="64" fill="#572370"/></svg>')
+
+class NativeFixture(BaseHTTPRequestHandler):
+    home_checks = 0
+    gap_resolves = 0
+    empty_searches = 0
+
+    def origin(self):
+        return f"http://127.0.0.1:{self.server.server_port}"
+
+    def tracks(self):
+        return [{"remoteId": key, "title": title, "artists": ["Synthetic"],
+                 "album": "Fixture album", "durationMs": 8000,
+                 "artworkUrl": f"{self.origin()}/art.svg"}
+                for key, title in (("first", "Primer pulso"), ("gap", "Segundo pulso"),
+                                   ("last", "Tercer pulso"))]
+
+    def send(self, status, content, mime="application/json", headers=()):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(content)))
+        for key, value in headers:
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(content)
+
+    def result(self, value, status=200):
+        self.send(status, json.dumps(value).encode())
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/v1/health":
+            if self.empty_searches:
+                self.result({"status": "unexpected_empty_search"}, 409)
+                return
+            self.result({"status": "degraded" if self.home_checks == 1 else "ok"})
+        elif path == "/v1/home":
+            type(self).home_checks += 1
+            if self.home_checks == 2:
+                self.result({}, 503)
+                return
+            self.result({"shelves": [{"id":"real-shelf", "title":"Fixture shelf", "items":[
+                {"kind":"album", "remoteId":"record", "title":"Fixture album"}
+            ]}]})
+        elif path == "/v1/albums/record":
+            self.result({"album":{"remoteId":"record", "title":"Fixture album"}, "tracks":self.tracks()})
+        elif path == "/v1/search":
+            query = parse_qs(urlsplit(self.path).query).get("q", [""])[0].strip()
+            if not query:
+                type(self).empty_searches += 1
+                self.result({}, 400)
+                return
+            self.result({"items":[{"kind":"track", **track} for track in self.tracks()
+                                  if query.lower() in track["title"].lower()]})
+        elif path == "/v1/lyrics/first":
+            self.result({"remoteId":"first", "lrc":"[00:00.20]La luz cae\n[00:02.10]<00:02.10>Luz <00:02.40>azul",
+                         "footer":"Original de prueba"})
+        elif path == "/v1/lyrics/gap":
+            self.result({"remoteId":"gap", "body":"Una estrofa sin tiempos"})
+        elif path == "/v1/lyrics/last":
+            self.result({"remoteId":"wrong", "body":"No debe aparecer"})
+        elif path == "/art.svg":
+            if "Authorization" in self.headers or "Cookie" in self.headers:
+                self.result({}, 403)
+                return
+            self.send(200, SVG, "image/svg+xml")
+        elif path == "/generated.wav":
+            pick = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+            if not pick:
+                self.send(200, WAV, "audio/wav")
+                return
+            first = int(pick[1])
+            last = min(int(pick[2]) if pick[2] else len(WAV) - 1, len(WAV) - 1)
+            if first > last:
+                self.result({}, 416)
+                return
+            self.send(206, WAV[first:last + 1], "audio/wav",
+                      (("Content-Range", f"bytes {first}-{last}/{len(WAV)}"),))
+        else:
+            self.result({}, 404)
+
+    def do_POST(self):
+        if self.path != "/v1/streams/resolve":
+            self.result({}, 404)
+            return
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size < 4096:
+            self.result({}, 400)
+            return
+        row = json.loads(self.rfile.read(size)).get("remoteId")
+        if row == "gap":
+            type(self).gap_resolves += 1
+            if self.gap_resolves <= 2:
+                self.result({}, 503)
+                return
+        if row not in ("first", "gap", "last"):
+            self.result({}, 404)
+            return
+        if row == "last" and self.server.delay_last_ms:
+            time.sleep(self.server.delay_last_ms / 1000)
+        self.result({"url": f"{self.origin()}/generated.wav", "mime": "audio/wav"})
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ready-file", type=Path, required=True)
+    parser.add_argument("--delay-last-ms", default=0, type=int)
+    args = parser.parse_args()
+    if not 0 <= args.delay_last_ms <= 2000:
+        parser.error("--delay-last-ms must be between 0 and 2000")
+    with ThreadingHTTPServer(("127.0.0.1", 0), NativeFixture) as fixture:
+        fixture.delay_last_ms = args.delay_last_ms
+        args.ready_file.write_text(str(fixture.server_port), encoding="ascii")
+        fixture.serve_forever()
