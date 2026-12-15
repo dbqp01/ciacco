@@ -159,6 +159,8 @@ FolderCase {
         panel.save()
         compare(fake.saves, 1)
         verify(panel.dirty && fake.studioOpen)
+        verify(panel.saveError.includes("El borrador sigue abierto"))
+        verify(findChild(panel, "studioStatus").visible)
         fake.currentTrack = { id: 11, title: "Dos" }
         panel.save()
         compare(fake.saves, 1)
@@ -168,6 +170,7 @@ FolderCase {
         tryCompare(panel, "selectedTime", 2000)
         compare(panel.selectedWord, -1)
         verify(!panel.dirty)
+        compare(panel.saveError, "")
         panel.splitWords()
         compare(panel.words.length, 2)
         compare(panel.words[1].timeMs, 4000)

@@ -17,7 +17,7 @@ FolderCase {
         store.finishOnboarding()
         win.requestActivate()
         tryCompare(win, "active", true)
-        Theme.motion = false
+        verify(store.setSetting("reducedMotion", true))
         verify(store.setSetting("downloadLyricsOnline", false))
         verify(store.setSetting("saveLyricsToLrc", true))
         verify(store.addFolder(musicFolder))
@@ -44,7 +44,10 @@ FolderCase {
         tryCompare(editor, "activeFocus", true)
         tryVerify(() => editor.line !== null)
         verify(editor.saveSidecar)
-        mouseClick(itemNamed("studioNudge10"))
+        const nudge = itemNamed("studioNudge10")
+        tryVerify(() => nudge && nudge.enabled && nudge.width > 0)
+        waitForPolish(win)
+        mouseClick(nudge)
         compare(editor.selectedTime, 110)
         const output = editor.buildLrc()
         const revision = store.lyricsRevision
