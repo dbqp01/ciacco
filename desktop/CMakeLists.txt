@@ -4,6 +4,11 @@ project(CiaccoDesktop VERSION 5.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Large generated QML units exceed the standard PE/COFF section count in GNU Debug builds.
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wa,-mbig-obj>")
+endif()
+
 find_package(Qt6 6.12 REQUIRED COMPONENTS
     Quick
     QuickControls2
