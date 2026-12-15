@@ -1963,24 +1963,36 @@ Item {
         let accent = (config.followAlbumCoverColor ? config.fallbackAccentColor : config.accentColor)
                      || String(Theme.defaultAccent);
         let ambient = Theme.light ? "#e6e6eb" : "#18181b";
-        let hasAmbient = false;
+        let coverAccent = "";
+        let localLights = [];
         if (currentTrack && currentTrack.artworkId) {
             const cached = coverPaletteCache[currentTrack.artworkId];
             if (cached && cached.accent) {
-                ambient = cached.accent;
-                hasAmbient = true;
+                coverAccent = cached.accent;
+                ambient = coverAccent;
                 if (config.followAlbumCoverColor) {
-                    accent = cached.accent;
+                    accent = coverAccent;
+                    const air = cached.atmosphere;
+                    // The in-memory entry is already keyed to this cover.
+                    // Legacy or malformed fields never replace its old wash.
+                    if (typeof air?.field === "string" && /^#[0-9a-f]{6}$/i.test(air.field)) {
+                        ambient = air.field;
+                        if (Array.isArray(air.lights))
+                            localLights = air.lights.slice(0, 2).filter(color => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color));
+                    }
                 }
             }
         }
         Theme.accentColor = accent;
         Theme.accentTextColor = Theme.readableInk(Theme.accent);
         Theme.ambientColor = ambient;
-        Theme.hasAmbientColor = hasAmbient;
+        Theme.hasAmbientColor = !!coverAccent;
+        Theme.coverLocalLight = localLights[0] || "transparent";
+        Theme.coverOtherLight = localLights[1] || "transparent";
 
-        // Derive v4.6.2-style interpreted palette stops (bloomLow/Mid/High + ambient2) from the cover color.
-        const bloom = deriveBloomStops(hasAmbient ? ambient : accent, Theme.light, hasAmbient);
+        // Keep the existing effect ramp on the interactive cover accent.
+        // The atmospheric field and lights are decorative only.
+        const bloom = deriveBloomStops(coverAccent || accent, Theme.light, !!coverAccent);
         Theme.ambient2Color = bloom.ambient2;
         Theme.bloomLowColor = bloom.low;
         Theme.bloomMidColor = bloom.mid;

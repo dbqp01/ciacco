@@ -166,6 +166,68 @@ TestCase {
         accent("#f78f1e")
     }
 
+    function test_atmosphere_stays_with_its_cover_and_does_not_recolor_the_accent() {
+        const old = {accent: "#f2bb23", secondary: "#832e27"}
+        const air = {field: "#402a51", lights: ["#dea700", "#8e383b"]}
+        api.replies[otherCover] = Object.assign({}, old, {atmosphere: air})
+        api.player = {trackId: 2}
+        patch({theme: "dark", followAlbumCoverColor: true})
+        accent(old.accent)
+        tryCompare(Theme, "ambientColor", Qt.color(air.field))
+        compare(Theme.coverLocalLight, Qt.color(air.lights[0]))
+        compare(Theme.coverOtherLight, Qt.color(air.lights[1]))
+        const dial = app.deriveBloomStops(old.accent, false, true)
+        compare(Theme.bloomLowColor, dial.low)
+        compare(Theme.bloomMidColor, dial.mid)
+        compare(Theme.bloomHighColor, dial.high)
+        compare(Theme.accentText, Theme.readableInk(Qt.color(old.accent)))
+
+        // Another cover's asynchronous response must not leak its lights.
+        api.coverPaletteReady(realCover, {accent: "#aaaacc", atmosphere: {field: "#fed800", lights: ["#ee0000"]}})
+        compare(Theme.ambientColor, Qt.color(air.field))
+        compare(Theme.coverOtherLight, Qt.color(air.lights[1]))
+        patch({theme: "light"})
+        compare(Theme.ambientColor, Qt.color(air.field))
+        accent(old.accent)
+        compare(api.requests.length, 1)
+
+        patch({followAlbumCoverColor: false, accentColor: "#19acc3"})
+        accent("#19acc3")
+        compare(Theme.ambientColor, Qt.color(old.accent)) // historical behavior
+        compare(Theme.coverLocalLight.a, 0)
+        compare(Theme.coverOtherLight.a, 0)
+        api.coverPaletteReady(otherCover, {accent: "#22cc00", atmosphere: {field: "#88ccdd", lights: ["#ff2211"]}})
+        accent("#19acc3")
+
+        patch({followAlbumCoverColor: true})
+        compare(Theme.ambientColor, Qt.color(air.field))
+        compare(api.requests.length, 1)
+        api.player = {trackId: 3}
+        tryCompare(Theme, "accentColor", Qt.color("#88c0d0"))
+        compare(Theme.hasAmbientColor, false)
+        compare(Theme.coverLocalLight.a, 0)
+        compare(Theme.coverOtherLight.a, 0)
+        api.coverPaletteReady(otherCover, api.replies[otherCover])
+        compare(Theme.hasAmbientColor, false)
+    }
+
+    function test_absent_atmosphere_and_invalid_swatches_leave_historical_paint_available() {
+        api.replies[otherCover] = {accent: "#336699", atmosphere: {field: "not hex", lights: ["#ff1244"]}}
+        api.player = {trackId: 2}
+        patch({followAlbumCoverColor: true})
+        accent("#336699")
+        compare(Theme.ambientColor, Qt.color("#336699"))
+        compare(Theme.coverLocalLight.a, 0)
+        compare(Theme.coverOtherLight.a, 0)
+        api.coverPaletteReady(otherCover, {accent: "#336699"})
+        compare(Theme.ambientColor, Qt.color("#336699"))
+        compare(Theme.coverLocalLight.a, 0)
+        api.coverPaletteReady(otherCover, {accent: "#336699", atmosphere: {field: "#20304b", lights: ["#ff1244", "not hex"]}})
+        compare(Theme.ambientColor, Qt.color("#20304b"))
+        compare(Theme.coverLocalLight, Qt.color("#ff1244"))
+        compare(Theme.coverOtherLight.a, 0)
+    }
+
     function test_do_not_open_network_sources() {
         for (const path of ["https://example.invalid/cover.png", "file://host/f.png",
                             "//host/f.png", "\\\\host\\f.png"]) {

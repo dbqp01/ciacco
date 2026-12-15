@@ -14,6 +14,10 @@ QtObject {
     property color accentTextColor: light ? "#ffffff" : "#0a0a0c"
     property color ambientColor: light ? "#e6e6eb" : "#18181b"
     property color ambient2Color: light ? "#eef1f7" : "#1e1e22"
+    // Optional, decorative lights from the current automatic cover.
+    // Transparent means each surface keeps its historical paint.
+    property color coverLocalLight: "transparent"
+    property color coverOtherLight: "transparent"
     property color bloomLowColor: light ? "#8f9bb0" : "#52525b"
     property color bloomMidColor: light ? "#a6b2c6" : "#71717a"
     property color bloomHighColor: light ? "#c7d1e0" : "#a1a1aa"
