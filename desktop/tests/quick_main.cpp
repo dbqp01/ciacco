@@ -266,6 +266,7 @@ public slots:
                                       false, false, false, true, engine);
         auto *shell = new ShellController(root.path(), false, engine);
         shell->setCoreBridge(bridge);
+        bridge->installListeningCoverProvider(*engine);
         auto *context = engine->rootContext();
         context->setContextProperty(QStringLiteral("core"), bridge);
         context->setContextProperty(QStringLiteral("shell"), shell);

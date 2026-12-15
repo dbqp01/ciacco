@@ -106,6 +106,7 @@ Item {
             rating: 0
         };
     }
+    readonly property bool originalArtworkAvailable: core.listeningCoverAvailable === true
     readonly property string playbackInteractionKey: currentId === 0
                                                         ? "0:" + (currentTrack ? currentTrack.path || currentTrack.title : "")
                                                         : String(currentId)

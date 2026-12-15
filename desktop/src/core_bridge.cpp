@@ -2,6 +2,12 @@
 
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QBuffer>
+#include <QImageReader>
+#include <QQmlEngine>
+#include <QQuickImageProvider>
+#include <QRunnable>
+#include <QThreadPool>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -18,6 +24,7 @@
 #include <QThread>
 #include <QUrl>
 
+#include <atomic>
 #include <optional>
 #include <thread>
 
@@ -29,6 +36,93 @@ struct CoreHolder {
 };
 
 namespace {
+
+// Private provider for the expanded desktop cover. The engine cancels stale
+// URL requests. A single dedicated worker keeps reads/decodes off both the
+// GUI thread and the image loader used by library rows.
+class ListeningCoverResponse final : public QQuickImageResponse, public QRunnable {
+public:
+    ListeningCoverResponse(std::shared_ptr<const CoreHolder> core, qint64 id, QSize limit)
+        : m_core(std::move(core)), m_id(id), m_limit(limit)
+    {
+        setAutoDelete(false);
+    }
+
+    void cancel() override { m_cancelled.store(true); }
+
+    void run() override
+    {
+        if (m_id > 0 && m_core->core && !m_cancelled.load()) {
+            const auto raw = listening_cover_bytes(**m_core->core, m_id);
+            if (!raw.empty() && !m_cancelled.load()) {
+                // The Rust side checked type, dimensions and byte budget; do
+                // the actual bounded, orientation-aware decode only once.
+                const auto bytes = QByteArray::fromRawData(reinterpret_cast<const char*>(raw.data()),
+                                                           qsizetype(raw.size()));
+                QBuffer buffer;
+                buffer.setData(bytes);
+                if (buffer.open(QIODevice::ReadOnly)) {
+                    QImageReader reader(&buffer);
+                    reader.setAutoTransform(true);
+                    const QSize original = reader.size();
+                    if (original.isValid() && !original.isEmpty() && original.width() <= 4096
+                            && original.height() <= 4096) {
+                        QSize wanted = original;
+                        if (wanted.width() > m_limit.width() || wanted.height() > m_limit.height())
+                            wanted.scale(m_limit, Qt::KeepAspectRatio);
+                        if (wanted != original)
+                            reader.setScaledSize(wanted);
+                        m_image = reader.read();
+                    }
+                }
+            }
+        }
+        if (m_cancelled.load())
+            m_image = {};
+        emit finished();
+    }
+
+    QString errorString() const override
+    {
+        return m_image.isNull() ? QStringLiteral("No usable original cover for this track") : QString();
+    }
+
+    QQuickTextureFactory *textureFactory() const override
+    {
+        return m_image.isNull() ? nullptr : QQuickTextureFactory::textureFactoryForImage(m_image);
+    }
+
+private:
+    const std::shared_ptr<const CoreHolder> m_core;
+    const qint64 m_id;
+    const QSize m_limit;
+    std::atomic_bool m_cancelled{false};
+    QImage m_image;
+};
+
+class ListeningCoverProvider final : public QQuickAsyncImageProvider {
+public:
+    explicit ListeningCoverProvider(std::shared_ptr<const CoreHolder> core)
+        : m_core(std::move(core))
+    {
+        m_pool.setMaxThreadCount(1);
+    }
+
+    QQuickImageResponse *requestImageResponse(const QString &key, const QSize &requested) override
+    {
+        bool validId = false;
+        const qint64 id = key.toLongLong(&validId);
+        const int maxSide = 1536;
+        const int pixels = requested.isEmpty() ? 768 : qBound(64, qMax(requested.width(), requested.height()), maxSide);
+        auto *response = new ListeningCoverResponse(m_core, validId ? id : 0, QSize(pixels, pixels));
+        m_pool.start(response);
+        return response;
+    }
+
+private:
+    const std::shared_ptr<const CoreHolder> m_core;
+    QThreadPool m_pool;
+};
 
 QString rustString(const rust::String &value)
 {
@@ -76,7 +170,7 @@ CoreBridge::CoreBridge(const QString &appData,
                        bool smokeMode,
                        QObject *parent)
     : QObject(parent)
-    , m_core(std::make_unique<CoreHolder>())
+    , m_core(std::make_shared<CoreHolder>())
     , m_appData(appData)
     , m_playlists(playlists)
     , m_enableAudio(enableAudio)
@@ -112,6 +206,12 @@ CoreBridge::~CoreBridge()
     m_pollTimer.stop();
     // DesktopCore::drop shuts the core session down on the Rust side.
     m_core.reset();
+}
+
+void CoreBridge::installListeningCoverProvider(QQmlEngine &engine) const
+{
+    if (m_ready)
+        engine.addImageProvider(QStringLiteral("listening-cover"), new ListeningCoverProvider(m_core));
 }
 
 QString CoreBridge::qtVersion() const

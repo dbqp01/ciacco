@@ -745,6 +745,113 @@ fn save_cover_bytes(raw_bytes: &[u8], album_key: &str, cover_art_dir: &Path) -> 
     Some(artwork_id)
 }
 
+/// Original bytes for an already indexed track. This is an on-demand read,
+/// not part of indexing and not a replacement for the library thumbnail.
+pub fn listening_cover_for_track(db: &Database, track_id: i64) -> Option<Vec<u8>> {
+    use std::io::{self, Read, Seek, SeekFrom};
+
+    const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_PROBE_BYTES: u64 = 32 * 1024 * 1024;
+
+    struct MetadataBudget {
+        file: fs::File,
+        remaining: u64,
+    }
+    impl Read for MetadataBudget {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.remaining == 0 && !out.is_empty() {
+                return Err(io::Error::other("artwork metadata budget exhausted"));
+            }
+            let take = out.len().min(self.remaining as usize);
+            let count = self.file.read(&mut out[..take])?;
+            self.remaining -= count as u64;
+            Ok(count)
+        }
+    }
+    impl Seek for MetadataBudget {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.file.seek(pos)
+        }
+    }
+
+    fn area(bytes: &[u8]) -> Option<u64> {
+        if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_BYTES {
+            return None;
+        }
+        let (width, height) = image::ImageReader::new(io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()?;
+        if width == 0
+            || height == 0
+            || width > MAX_COVER_SOURCE_DIMENSION
+            || height > MAX_COVER_SOURCE_DIMENSION
+        {
+            return None;
+        }
+        Some(u64::from(width) * u64::from(height))
+    }
+
+    let track = db.get_track_by_id(track_id).ok().flatten()?;
+    if track_id <= 0 {
+        return None;
+    }
+    let audio_path = Path::new(&track.path);
+    if !audio_path.is_absolute() || !audio_path.is_file() {
+        return None;
+    }
+
+    let embedded = || {
+        let limited = MetadataBudget {
+            file: fs::File::open(audio_path).ok()?,
+            remaining: MAX_PROBE_BYTES,
+        };
+        let tagged = Probe::new(io::BufReader::new(limited))
+            .guess_file_type()
+            .ok()?
+            .options(
+                ParseOptions::new()
+                    .read_properties(false)
+                    .read_cover_art(true),
+            )
+            .read()
+            .ok()?;
+        let pic = cover_picture(&tagged)?;
+        Some((area(pic.data())?, pic.data().to_vec()))
+    };
+    let sidecar = || {
+        let path = find_folder_cover(audio_path)?;
+        // A folder image may be a symlink. Never follow one outside the
+        // indexed track's directory for this request.
+        let image_path = fs::canonicalize(path).ok()?;
+        let directory = fs::canonicalize(audio_path.parent()?).ok()?;
+        if image_path.parent()? != directory || !image_path.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(image_path)
+            .ok()?
+            .take(MAX_IMAGE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some((area(&bytes)?, bytes))
+    };
+    match (embedded(), sidecar()) {
+        (Some((a, embedded)), Some((b, sidecar))) => Some(if b > a { sidecar } else { embedded }),
+        (Some((_, bytes)), None) | (None, Some((_, bytes))) => Some(bytes),
+        (None, None) => None,
+    }
+}
+
+fn cover_picture(tagged: &lofty::file::TaggedFile) -> Option<&lofty::picture::Picture> {
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+    tag.pictures()
+        .iter()
+        .find(|p| p.pic_type() == PictureType::CoverFront)
+        .or_else(|| tag.pictures().first())
+}
+
 fn read_embedded_art_from_file(audio_path: &Path) -> Option<Vec<u8>> {
     let parse_opts = ParseOptions::new()
         .read_properties(false)
@@ -754,12 +861,7 @@ fn read_embedded_art_from_file(audio_path: &Path) -> Option<Vec<u8>> {
         .options(parse_opts)
         .read()
         .ok()?;
-    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
-    let pic = tag
-        .pictures()
-        .iter()
-        .find(|p| p.pic_type() == PictureType::CoverFront)
-        .or_else(|| tag.pictures().first())?;
+    let pic = cover_picture(&tagged)?;
     if pic.data().is_empty() {
         None
     } else {

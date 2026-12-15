@@ -361,8 +361,16 @@ Item {
                         }
                         CoverArt {
                             id: cover
+                            objectName: "nowArtwork"
                             anchors.fill: parent
                             visible: !!root.track && !!root.track.artworkId
+                            originalSource: root.sceneOpen && root.store.originalArtworkAvailable === true
+                                            && root.track.id > 0 && !root.temporarySource
+                                            ? "image://listening-cover/" + root.track.id : ""
+                            // Quantize the decode against maximum resting size,
+                            // not a per-frame scale. Only the cover requests it.
+                            originalPixels: Math.min(1536, 128 * Math.ceil(
+                                hero.restSize * Math.max(1, root.Screen.devicePixelRatio) * 1.04 / 128))
                             animateReveal: true
                             radius: 14
                             masked: true

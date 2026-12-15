@@ -7,6 +7,10 @@ Item {
     id: root
 
     property url source: ""
+    property url originalSource: ""
+    property int originalPixels: 0
+    readonly property size decodedOriginal: original.status === Image.Ready ? original.sourceSize : Qt.size(0, 0)
+    readonly property bool showingOriginal: original.status === Image.Ready
     property string title: ""
     property real radius: Theme.coverRadius
     property bool masked: false
@@ -42,7 +46,7 @@ Item {
     // GraphicsInfo updates when the item is attached to a rendering window.
     readonly property bool useMask: root.masked && Theme.glassBlur
                                     && GraphicsInfo.api !== GraphicsInfo.Software
-                                    && cover.status === Image.Ready
+                                    && (cover.status === Image.Ready || original.status === Image.Ready)
 
     Rectangle {
         id: frame
@@ -102,12 +106,37 @@ Item {
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
-            visible: status === Image.Ready
-            layer.enabled: root.useMask
+            visible: status === Image.Ready && !root.showingOriginal
+            layer.enabled: visible && root.useMask
             layer.effect: MultiEffect {
                 maskEnabled: true
                 maskSource: mask
             }
+        }
+
+        // This Loader-free binding is empty for every library thumbnail: no
+        // request or decode at all unless the focal listening stage opts in.
+        Loader {
+            active: String(root.originalSource).length > 0 && root.originalPixels > 0
+            anchors.fill: parent
+            sourceComponent: Image {
+                id: high
+                source: root.originalSource
+                sourceSize: Qt.size(root.originalPixels, root.originalPixels)
+                asynchronous: true
+                cache: false
+                retainWhileLoading: false
+                fillMode: Image.PreserveAspectCrop
+                visible: status === Image.Ready
+                layer.enabled: visible && root.useMask
+                layer.effect: MultiEffect { maskEnabled: true; maskSource: mask }
+            }
+            id: originalLoader
+        }
+        QtObject {
+            id: original
+            readonly property int status: originalLoader.item?.status ?? Image.Null
+            readonly property size sourceSize: originalLoader.item?.sourceSize ?? Qt.size(0,0)
         }
 
         Item {

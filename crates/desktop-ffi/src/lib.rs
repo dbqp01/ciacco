@@ -148,6 +148,7 @@ mod ffi {
         fn start_local_align_library_json(core: &DesktopCore) -> String;
         fn output_devices_json() -> String;
         fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String;
+        fn listening_cover_bytes(core: &DesktopCore, track_id: i64) -> Vec<u8>;
         fn similar_tracks_json(core: &DesktopCore, track_id: i64, limit: usize) -> String;
         fn lyrics_request(core: &DesktopCore, track_id: i64, force: bool) -> String;
         fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &str) -> String;
@@ -1226,6 +1227,11 @@ pub fn start_local_align_library_json(core: &DesktopCore) -> String {
 pub fn output_devices_json() -> String {
     serde_json::to_string(&ciacco_core::audio::list_output_devices())
         .unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn listening_cover_bytes(core: &DesktopCore, track_id: i64) -> Vec<u8> {
+    ciacco_core::db::indexer::listening_cover_for_track(&core.inner.db, track_id)
+        .unwrap_or_default()
 }
 
 pub fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String {

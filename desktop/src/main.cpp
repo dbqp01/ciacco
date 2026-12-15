@@ -144,6 +144,7 @@ int main(int argc, char *argv[])
     QObject::connect(&shell, &ShellController::openPathsRequested, &bridge, &CoreBridge::openPaths);
 
     QQmlApplicationEngine engine;
+    bridge.installListeningCoverProvider(engine);
     engine.rootContext()->setContextProperty(QStringLiteral("core"), &bridge);
     engine.rootContext()->setContextProperty(QStringLiteral("shell"), &shell);
     engine.rootContext()->setContextProperty(QStringLiteral("smokeMode"), options.smoke);

@@ -13,6 +13,7 @@
 #include <memory>
 
 class CoreHolder;
+class QQmlEngine;
 
 /// Qt facade over `ciacco-core` (via `desktop-ffi`). All state is real core state;
 /// QML never invents library, playback or settings data.
@@ -36,6 +37,7 @@ class CoreBridge final : public QObject
     Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
     Q_PROPERTY(bool systemDark READ systemDark NOTIFY systemDarkChanged)
     Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
+    Q_PROPERTY(bool listeningCoverAvailable READ ready CONSTANT)
     Q_PROPERTY(bool smokeMode READ smokeMode CONSTANT)
 
 public:
@@ -62,6 +64,7 @@ public:
     QString bootError() const { return m_bootProblem.title; }
     StartupProblem bootProblem() const { return m_bootProblem; }
     QString coreVersion() const { return m_coreVersion; }
+    void installListeningCoverProvider(QQmlEngine &engine) const;
     QString appVersion() const { return m_appVersion; }
     QString qtVersion() const;
     bool systemDark() const { return m_systemDark; }
@@ -229,7 +232,7 @@ private:
     bool applyEnvelope(const QString &raw, QJsonValue *data, QString *error, bool reportError);
     int trackAsyncRequest(const QString &raw, const QString &kind, const QString &subject = QString());
 
-    std::unique_ptr<CoreHolder> m_core;
+    std::shared_ptr<CoreHolder> m_core;
     QTimer m_pollTimer;
     QString m_appData;
     QString m_playlists;
