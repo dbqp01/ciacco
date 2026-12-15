@@ -20,6 +20,7 @@ pub enum PluginRuntimeKind {
 #[serde(rename_all = "snake_case")]
 pub enum PluginCapability {
     Home,
+    Health,
     Search,
     Stream,
     Download,
@@ -32,6 +33,7 @@ impl PluginCapability {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Home => "home",
+            Self::Health => "health",
             Self::Search => "search",
             Self::Stream => "stream",
             Self::Download => "download",

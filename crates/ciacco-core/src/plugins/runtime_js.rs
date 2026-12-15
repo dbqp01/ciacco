@@ -20,9 +20,9 @@ use crate::contracts::{CoreError, CoreResult};
 
 use super::manifest::{is_safe_stream_url, is_url_allowed, PluginManifest};
 use super::{
-    plugin_http_client, run_plugin_async, PluginAlbumDetail, PluginArtistDetail, PluginHomeFeed,
-    PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider, PluginRelated, PluginSearchResult,
-    PluginTracksPage, ResolvedStream,
+    plugin_http_client, run_plugin_async, PluginAlbumDetail, PluginArtistDetail, PluginHealth,
+    PluginHomeFeed, PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider, PluginRelated,
+    PluginSearchResult, PluginTracksPage, ResolvedStream,
 };
 
 const DEFAULT_LOOP_ITERATION_LIMIT: u64 = 200_000;
@@ -266,6 +266,10 @@ impl JsPluginProvider {
 impl PluginProvider for JsPluginProvider {
     fn manifest(&self) -> &PluginManifest {
         &self.manifest
+    }
+
+    fn get_health(&self) -> CoreResult<PluginHealth> {
+        self.call_method("getHealth", &[])
     }
 
     fn get_home(&self) -> CoreResult<PluginHomeFeed> {

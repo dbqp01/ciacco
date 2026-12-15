@@ -49,6 +49,9 @@ Campos relevantes del manifiesto:
     hasta 16 estantes con 48 ítems cada uno. Para las carátulas declara el dominio
     de imágenes en `allowedDomains` o usa el mismo origen de loopback declarado
     y autorizado. El cliente de imágenes no recibe el token del adaptador.
+  - `health`: consultar el estado del proveedor sólo al abrir o actualizar su
+    catálogo. No prueba que una pista se pueda reproducir. Sin este permiso se
+    muestra únicamente el resultado de la última carga del catálogo.
   - `search`: buscar catálogo.
   - `stream`: resolver una pista para escuchar.
   - `download`: descargar una copia local (usa `resolveStream`, no concede streaming).
@@ -76,6 +79,7 @@ Operaciones del proveedor (todas opcionales según permisos):
 | Operación | Contrato HTTP del sidecar |
 |---|---|
 | `getHome()` | `GET /v1/home` → `{ shelves: [{ id, title, subtitle?, items: [...] }] }` (requiere `home`; los ítems reutilizan el contrato de búsqueda) |
+| `getHealth()` | `GET /v1/health` → `{ status: "ok" \| "degraded" }` (requiere `health`) |
 | `search(query, kind, page)` | `GET /v1/search?q=&kind=&page=`; `kind` = `track`, `album`, `artist` o `playlist` |
 | `resolveStream(remoteId, quality)` | `POST /v1/streams/resolve` → `{ url, headers?, mime?, bitrate?, expiresAt? }` |
 | `getAlbum(remoteId)` | `GET /v1/albums/{id}` |
@@ -92,7 +96,11 @@ que sí obtuvo con `incomplete: true` y el detalle de la lista lo indica.
 La búsqueda de escritorio permite alternar `Pistas`, `Álbumes`, `Artistas` y
 `Playlists`. Los detalles de las colecciones, la radio del artista y el contenido
 relacionado usan `search`. Volver desde el primer detalle abierto en Inicio
-regresa a Inicio.
+regresa a Inicio. La búsqueda remota sólo se envía al pulsar Buscar y no se
+envían consultas vacías al entrar en un catálogo con Inicio. Las fuentes que
+sólo ofrecen búsqueda, como Radio, conservan el listado inicial por consulta
+vacía. Si el proveedor devuelve
+`nextPage`, sólo se carga otra página al pedirla.
 
 Las pistas remotas usan URI `plugin://<plugin_id>/<remote_id>`. El audio resuelto
 entra por `HttpRangeSource` y el mismo motor Symphonia/DSP que un archivo local;

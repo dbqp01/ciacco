@@ -224,6 +224,10 @@ Item {
         pluginSearchPluginId = "";
         pluginSearchResults = [];
         pluginSearchError = "";
+        pluginSearching = false;
+        pluginSearchQuery = "";
+        pluginSearchNextPage = null;
+        pluginSearchPage = 0;
         pluginSearchKind = "track";
         pluginDetail = null;
         pluginDetailBack = [];
@@ -234,22 +238,43 @@ Item {
     property string pluginSearchPluginId: ""
     property string pluginSearchKind: "track"
     property bool pluginSearching: false
+    property string pluginSearchQuery: ""
+    property var pluginSearchNextPage: null
+    property int pluginSearchPage: 0
     property string pluginSearchError: ""
     property var pluginDetail: null
     property var pluginDetailBack: []
     property bool pluginDetailFromHome: false
     property bool pluginDetailLoading: false
     property string pluginDetailError: ""
+    // The preference is independent of the last completed/in-flight request.
+    property string preferredPluginHomeSourceId: ""
     property string pluginHomePluginId: ""
     readonly property string pluginHomeSourceId: {
-        if (pluginHomePluginId && homeSources.some(p => p.id === pluginHomePluginId))
-            return pluginHomePluginId;
+        if (preferredPluginHomeSourceId && homeSources.some(p => p.id === preferredPluginHomeSourceId))
+            return preferredPluginHomeSourceId;
         return homeSources.length > 0 ? homeSources[0].id : "";
     }
-    onPluginHomeSourceIdChanged: Qt.callLater(refreshPluginHome)
+    onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
+    function reconcilePluginHomeSource() {
+        if (preferredPluginHomeSourceId && !homeSources.some(p => p.id === preferredPluginHomeSourceId))
+            preferredPluginHomeSourceId = "";
+        if (pluginHomeBookmark && pluginHomeBookmark.pluginId !== pluginHomeSourceId)
+            pluginHomeBookmark = null;
+        refreshPluginHome();
+    }
     property var pluginHomeFeed: ({ shelves: [], pluginId: "" })
+    property var pluginHomeBookmark: null
     property bool pluginHomeLoading: false
+    property bool pluginHomeChecked: false
     property string pluginHomeError: ""
+    readonly property string pluginHomeStatus: {
+        if (!pluginHomeSourceId || pluginHomePluginId !== pluginHomeSourceId) return "idle";
+        if (pluginHomeLoading) return "loading";
+        if (pluginHomeError) return "unavailable";
+        return pluginHomeChecked ? "ready" : "idle";
+    }
+    property string pluginHomeHealth: "unsupported"
 
     // ----- Jobs -----
     readonly property var activeJobs: {
@@ -630,6 +655,8 @@ Item {
                           ? info.manifest.name
                           : (info && info.id ? info.id : "");
             store.showToast("Plugin instalado: " + label);
+            if (info?.manifest?.id === store.pluginHomeSourceId)
+                store.refreshPluginHome(true);
         }
 
         function onPluginInstallFailed(error) {
@@ -639,16 +666,21 @@ Item {
         }
 
         function onPluginSearchReady(pluginId, result) {
+            if (!store.pluginSearching || pluginId !== store.pluginSearchPluginId) return;
             store.pluginSearching = false;
-            if (pluginId !== store.pluginSearchPluginId) return;
-            store.pluginSearchResults = result && result.items ? result.items : [];
+            const items = result?.items ? Array.from(result.items) : [];
+            store.pluginSearchResults = store.pluginSearchPage > 0
+                                      ? store.pluginSearchResults.concat(items) : items;
+            const after = result?.nextPage;
+            store.pluginSearchNextPage = Number.isInteger(after) && after > store.pluginSearchPage
+                                       ? after : null;
             store.pluginSearchError = "";
         }
 
         function onPluginSearchFailed(pluginId, error) {
+            if (!store.pluginSearching || pluginId !== store.pluginSearchPluginId) return;
             store.pluginSearching = false;
-            if (pluginId !== store.pluginSearchPluginId) return;
-            store.pluginSearchError = error;
+            store.pluginSearchError = error || qsTr("No se pudo consultar la fuente.");
         }
 
         function onPluginHomeReady(pluginId, result) {
@@ -656,6 +688,7 @@ Item {
                     || pluginId !== store.pluginHomeSourceId) return;
             store.pluginHomeLoading = false;
             store.pluginHomeError = "";
+            store.pluginHomeChecked = true;
             store.pluginHomeFeed = store.normalizePluginHome(result, pluginId);
         }
 
@@ -663,7 +696,8 @@ Item {
             if (!store.pluginHomeLoading || pluginId !== store.pluginHomePluginId
                     || pluginId !== store.pluginHomeSourceId) return;
             store.pluginHomeLoading = false;
-            store.pluginHomeError = error || "";
+            store.pluginHomeChecked = true;
+            store.pluginHomeError = error || qsTr("El catálogo no respondió.");
         }
 
         function onPluginDetailReady(pluginId, kind, remoteId, result) {
@@ -721,6 +755,16 @@ Item {
         }
     }
 
+    Connections {
+        target: typeof core.checkPluginHealth === "function" ? core : null
+
+        function onPluginHealthReady(pluginId, status) {
+            if (pluginId !== store.pluginHomeSourceId || pluginId !== store.pluginHomePluginId
+                    || store.pluginHomeHealth !== "checking") return;
+            store.pluginHomeHealth = status === "ok" || status === "degraded" ? status : "unavailable";
+        }
+    }
+
     Component.onCompleted: {
         applyTheme();
         onboardingOpen = settings.onboardingVersion === undefined || settings.onboardingVersion < 1;
@@ -764,12 +808,19 @@ Item {
     }
 
     function openPluginSource(pluginId) {
-        if (!pluginId) return;
+        const hasSearch = searchSources.some(p => p.id === pluginId);
+        const hasHome = homeSources.some(p => p.id === pluginId);
+        if (!hasSearch && !hasHome) return false;
+        searchQuery = "";
+        clearSourceResults();
+        if (hasHome) selectPluginHomeSource(pluginId);
+        if (!hasSearch) {
+            go("home");
+            return true;
+        }
         openSearch();
         pluginSearchPluginId = pluginId;
-        if (searchSources.some(p => p.id === pluginId) && trimmedQuery.length > 0) {
-            searchPlugin(pluginId, trimmedQuery, "track", 0);
-        }
+        return true;
     }
 
     function openSearch() {
@@ -1359,8 +1410,9 @@ Item {
     function finishOnboarding() {
         const next = clone(settings);
         next.onboardingVersion = 1;
-        saveSettings(next);
+        if (!saveSettings(next)) return false;
         onboardingOpen = false;
+        return true;
     }
 
     function replayOnboarding() {
@@ -1372,8 +1424,8 @@ Item {
     }
 
     function completeOnboarding() {
-        finishOnboarding();
-        if (trackCount === 0) {
+        if (!finishOnboarding()) return;
+        if (trackCount === 0 && !pluginHomeSourceId) {
             openSettings(0);
         }
     }
@@ -1453,6 +1505,7 @@ Item {
     function pluginCapabilityLabels(capabilities) {
         const labels = {
             home: "Inicio",
+            health: "Estado de la fuente",
             search: "Buscar",
             stream: "Escuchar en streaming",
             download: "Descargar",
@@ -1548,37 +1601,63 @@ Item {
     function setPluginConfig(pluginId, enabled, config) {
         if (core.setPluginConfig(pluginId, enabled === true, config || ({}))) {
             showToast("Configuración del plugin guardada.");
+            if (enabled && pluginId === pluginHomeSourceId && config && Object.keys(config).length > 0) {
+                pluginHomeFeed = ({ shelves: [], pluginId: pluginId });
+                refreshPluginHome(true, true);
+            }
             return true;
         }
         return false;
     }
 
     function searchPlugin(pluginId, query, kind, page) {
-        // The bridge identifies replies by source, not by query. Keep one request in flight.
-        if (pluginSearching || !searchSources.some(p => p.id === pluginId)) return;
-        clearSourceResults();
+        const text = String(query || "").trim();
+        if (!searchSources.some(p => p.id === pluginId)) return false;
+        // Legacy search-only providers such as Radio use an empty query for
+        // their preset list; sources with Home already have a browse endpoint.
+        if (!text && homeSources.some(p => p.id === pluginId)) return openPluginSource(pluginId);
+        const selectedKind = kind || "track";
+        const requestedPage = page || 0;
+        if (requestedPage > 0) {
+            if (pluginSearching || pluginSearchPluginId !== pluginId || pluginSearchQuery !== text
+                    || pluginSearchKind !== selectedKind || pluginSearchNextPage !== requestedPage)
+                return false;
+        } else {
+            clearSourceResults();
+        }
         pluginSearching = true;
         pluginSearchPluginId = pluginId;
-        pluginSearchKind = kind || "track";
-        if (core.searchPlugin(pluginId, query || "", kind || "track", page || 0) < 0) {
+        pluginSearchQuery = text;
+        pluginSearchKind = selectedKind;
+        pluginSearchPage = requestedPage;
+        pluginSearchError = "";
+        if (core.searchPlugin(pluginId, text, selectedKind, requestedPage) < 0) {
             pluginSearching = false;
             pluginSearchError = qsTr("No se pudo iniciar la búsqueda. Vuelve a intentarlo.");
+            return false;
         }
+        return true;
     }
 
-    function openPluginDetail(pluginId, kind, remoteId, title) {
+    function loadMorePluginSearch() {
+        return pluginSearchNextPage !== null
+            && searchPlugin(pluginSearchPluginId, pluginSearchQuery, pluginSearchKind, pluginSearchNextPage);
+    }
+
+    function openPluginDetail(pluginId, kind, remoteId, title, replaceCurrent) {
         const cleanKind = String(kind || "").trim().toLowerCase();
         const cleanRemote = String(remoteId || "").trim();
         if (!pluginId || !cleanRemote || !searchSources.some(p => p.id === pluginId)) {
             showToast(qsTr("Activa la fuente en Fuentes para explorar su catálogo."));
-            return;
+            return false;
         }
-        if (pluginDetailLoading) return;
+        if (pluginDetailLoading) return false;
         if (pluginSearchPluginId !== pluginId) {
             pluginSearchResults = [];
             pluginSearchError = "";
+            pluginSearchNextPage = null;
             pluginDetailBack = [];
-        } else if (pluginDetail) {
+        } else if (pluginDetail && replaceCurrent !== true) {
             const stack = pluginDetailBack.slice(-15);
             stack.push(pluginDetail);
             pluginDetailBack = stack;
@@ -1610,7 +1689,15 @@ Item {
             const next = Object.assign({}, pluginDetail);
             next.loading = false;
             pluginDetail = next;
+            return false;
         }
+        return true;
+    }
+
+    function retryPluginDetail() {
+        const detail = pluginDetail;
+        return !!detail && !!pluginDetailError
+            && openPluginDetail(pluginSearchPluginId, detail.requestKind, detail.remoteId, detail.title, true);
     }
 
     function openPluginArtist(pluginId, remoteId, title) {
@@ -1717,7 +1804,7 @@ Item {
     }
 
     function closePluginDetail() {
-        if (pluginDetailLoading) return;
+        pluginDetailLoading = false;
         const stack = pluginDetailBack.slice();
         if (stack.length > 0) {
             pluginDetail = stack.pop();
@@ -1758,27 +1845,44 @@ Item {
         );
     }
 
-    function refreshPluginHome(force) {
+    function selectPluginHomeSource(pluginId) {
+        if (!homeSources.some(p => p.id === pluginId)) return false;
+        preferredPluginHomeSourceId = pluginId;
+        refreshPluginHome();
+        return true;
+    }
+
+    function refreshPluginHome(force, replaceInFlight) {
         const id = pluginHomeSourceId;
         if (!id) {
             pluginHomeLoading = false;
+            pluginHomeChecked = false;
             pluginHomeError = "";
+            pluginHomeHealth = "unsupported";
             pluginHomePluginId = "";
-            if ((pluginHomeFeed && pluginHomeFeed.pluginId) || (pluginHomeFeed?.shelves || []).length > 0)
-                pluginHomeFeed = ({ shelves: [], pluginId: "" });
-            return;
+            if (pluginHomeFeed?.pluginId) pluginHomeFeed = ({ shelves: [], pluginId: "" });
+            return false;
         }
-        if (!isReady || (pluginHomePluginId === id
-                && (pluginHomeLoading || (!force && (pluginHomeFeed?.shelves || []).length > 0))))
-            return;
+        if (!isReady || (pluginHomePluginId === id && replaceInFlight !== true
+                && (pluginHomeLoading || (!force && pluginHomeChecked))))
+            return false;
+        if (pluginHomeFeed?.pluginId !== id)
+            pluginHomeFeed = ({ shelves: [], pluginId: id });
         pluginHomePluginId = id;
-        pluginHomeFeed = ({ shelves: [], pluginId: id });
         pluginHomeLoading = true;
         pluginHomeError = "";
+        const manifest = homeSources.find(p => p.id === id);
+        const health = manifest?.capabilities?.includes("health")
+            && typeof core.checkPluginHealth === "function";
+        pluginHomeHealth = health ? "checking" : "unsupported";
+        if (health && core.checkPluginHealth(id) < 0) pluginHomeHealth = "unavailable";
         if (typeof core.fetchPluginHome !== "function" || core.fetchPluginHome(id) < 0) {
             pluginHomeLoading = false;
+            pluginHomeChecked = true;
             pluginHomeError = qsTr("No se pudo iniciar la carga de la fuente.");
+            return false;
         }
+        return true;
     }
 
     function normalizePluginHome(payload, pluginId) {
@@ -1815,10 +1919,11 @@ Item {
             const items = list(shelf.items).map(normalizeItem).filter(function (item) {
                 return item !== null;
             });
-            if (items.length === 0) continue;
+            const title = String(shelf.title || "").trim();
+            if (items.length === 0 || !title) continue;
             shelves.push({
                 id: shelf.id || ("shelf-" + i),
-                title: shelf.title || qsTr("Para ti"),
+                title: title,
                 subtitle: shelf.subtitle || "",
                 items: items
             });

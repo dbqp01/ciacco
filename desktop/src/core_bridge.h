@@ -142,6 +142,7 @@ public:
     Q_INVOKABLE bool uninstallPlugin(const QString &pluginId);
     Q_INVOKABLE bool setPluginConfig(const QString &pluginId, bool enabled, const QVariantMap &config);
     Q_INVOKABLE int searchPlugin(const QString &pluginId, const QString &query, const QString &kind, int page);
+    Q_INVOKABLE int checkPluginHealth(const QString &pluginId);
     Q_INVOKABLE int fetchPluginHome(const QString &pluginId);
     Q_INVOKABLE int openPluginArtist(const QString &pluginId, const QString &remoteId);
     Q_INVOKABLE int openPluginDetail(const QString &pluginId, const QString &kind, const QString &remoteId);
@@ -200,6 +201,7 @@ signals:
     void pluginInstallFailed(const QString &error);
     void pluginSearchReady(const QString &pluginId, const QVariantMap &result);
     void pluginSearchFailed(const QString &pluginId, const QString &error);
+    void pluginHealthReady(const QString &pluginId, const QString &status);
     void pluginHomeReady(const QString &pluginId, const QVariantMap &result);
     void pluginHomeFailed(const QString &pluginId, const QString &error);
     void pluginArtistReady(const QString &pluginId, const QVariantMap &result);
@@ -265,5 +267,8 @@ private:
     QHash<qint64, PendingRequest> m_pending;
     qint64 m_pluginPlayRequestId = 0;
     qint64 m_pluginHomeRequestId = 0;
+    qint64 m_pluginHealthRequestId = 0;
+    qint64 m_pluginSearchRequestId = 0;
+    qint64 m_pluginDetailRequestId = 0;
     int m_tick = 0;
 };

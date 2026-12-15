@@ -226,6 +226,7 @@ mod ffi {
             page: u32,
         ) -> String;
         fn plugin_home_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_health_request(core: &DesktopCore, plugin_id: &str) -> String;
         fn plugin_artist_request(core: &DesktopCore, plugin_id: &str, remote_id: &str) -> String;
         fn plugin_detail_request(
             core: &DesktopCore,
@@ -2160,6 +2161,29 @@ pub fn plugin_home_request(core: &DesktopCore, plugin_id: &str) -> String {
     }
 }
 
+pub fn plugin_health_request(core: &DesktopCore, plugin_id: &str) -> String {
+    if let Err(err) = core
+        .inner
+        .plugins
+        .check_capability(plugin_id, PluginCapability::Health)
+    {
+        return err_json(err);
+    }
+    let plugin_id = plugin_id.to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_health", async move {
+        let health = tokio::task::spawn_blocking(move || inner.plugins.get_health(&plugin_id))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(health).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_health"),
+        Err(err) => err_json(err),
+    }
+}
+
 pub fn plugin_search_request(
     core: &DesktopCore,
     plugin_id: &str,
@@ -2176,6 +2200,18 @@ pub fn plugin_search_request(
     }
     let plugin_id = plugin_id.to_string();
     let query = query.trim().to_string();
+    if query.len() > 512 {
+        return err_json("La búsqueda de fuente admite hasta 512 bytes");
+    }
+    if query.is_empty()
+        && core
+            .inner
+            .plugins
+            .check_capability(plugin_id.as_str(), PluginCapability::Home)
+            .is_ok()
+    {
+        return err_json("Abre el catálogo de inicio de la fuente o escribe qué buscar");
+    }
     let kind_trimmed = kind.trim();
     let kind = if kind_trimmed.is_empty() {
         "track".to_string()

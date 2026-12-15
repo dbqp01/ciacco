@@ -14,7 +14,7 @@ use crate::contracts::{CoreError, CoreResult};
 
 use super::manifest::{is_safe_stream_url, is_url_allowed, validate_plugin_id, PluginManifest};
 use super::{
-    plugin_http_client_for, run_plugin_async, PluginAlbumDetail, PluginArtistDetail,
+    plugin_http_client_for, run_plugin_async, PluginAlbumDetail, PluginArtistDetail, PluginHealth,
     PluginHomeFeed, PluginPlaylistDetail, PluginPlaylistsPage, PluginProvider, PluginRelated,
     PluginSearchResult, PluginTracksPage, ResolvedStream,
 };
@@ -186,6 +186,11 @@ impl HttpPluginAdapter {
 impl PluginProvider for HttpPluginAdapter {
     fn manifest(&self) -> &PluginManifest {
         &self.manifest
+    }
+
+    fn get_health(&self) -> CoreResult<PluginHealth> {
+        let url = self.endpoint(&["v1", "health"], &[])?;
+        self.send_json(reqwest::Method::GET, url, None)
     }
 
     fn get_home(&self) -> CoreResult<PluginHomeFeed> {

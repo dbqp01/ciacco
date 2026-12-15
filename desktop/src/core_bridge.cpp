@@ -429,10 +429,23 @@ void CoreBridge::handleResponse(qint64 requestId,
             emit pluginInstalled(data.toObject().toVariantMap());
         }
     } else if (kind == QStringLiteral("plugin_search")) {
+        if (requestId != m_pluginSearchRequestId || pending.kind != kind)
+            return;
+        m_pluginSearchRequestId = 0;
         if (!error.isEmpty()) {
             emit pluginSearchFailed(pending.subject, error);
         } else {
             emit pluginSearchReady(pending.subject, data.toObject().toVariantMap());
+        }
+    } else if (kind == QStringLiteral("plugin_health")) {
+        if (requestId != m_pluginHealthRequestId || pending.kind != kind)
+            return;
+        m_pluginHealthRequestId = 0;
+        if (!error.isEmpty()) {
+            emit pluginHealthReady(pending.subject, QStringLiteral("unavailable"));
+        } else {
+            emit pluginHealthReady(pending.subject,
+                                   data.toObject().value(QStringLiteral("status")).toString());
         }
     } else if (kind == QStringLiteral("plugin_home")) {
         if (requestId != m_pluginHomeRequestId || pending.kind != kind)
@@ -454,6 +467,9 @@ void CoreBridge::handleResponse(qint64 requestId,
         const QString pluginId = parts.value(0);
         const QString detailKind = parts.value(1);
         const QString remoteId = parts.mid(2).join(QChar(0x1f));
+        if (requestId != m_pluginDetailRequestId || pending.kind != kind)
+            return;
+        m_pluginDetailRequestId = 0;
         if (!error.isEmpty()) {
             emit pluginDetailFailed(pluginId, detailKind, remoteId, error);
         } else {
@@ -1649,7 +1665,20 @@ int CoreBridge::searchPlugin(const QString &pluginId, const QString &query, cons
         rustStr(queryUtf8),
         rustStr(kindUtf8),
         quint32(qMax(0, page))));
-    return trackAsyncRequest(raw, QStringLiteral("plugin_search"), pluginId);
+    const int request = trackAsyncRequest(raw, QStringLiteral("plugin_search"), pluginId);
+    m_pluginSearchRequestId = request > 0 ? request : 0;
+    return request;
+}
+
+int CoreBridge::checkPluginHealth(const QString &pluginId)
+{
+    if (!m_ready)
+        return -1;
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QString raw = rustString(plugin_health_request(**m_core->core, rustStr(idUtf8)));
+    const int request = trackAsyncRequest(raw, QStringLiteral("plugin_health"), pluginId);
+    m_pluginHealthRequestId = request > 0 ? request : 0;
+    return request;
 }
 
 int CoreBridge::fetchPluginHome(const QString &pluginId)
@@ -1689,7 +1718,9 @@ int CoreBridge::openPluginDetail(const QString &pluginId, const QString &kind, c
     const QString normalizedKind = kind.trimmed().toLower();
     const QString normalizedRemote = remoteId.trimmed();
     const QString subject = pluginId + QChar(0x1f) + normalizedKind + QChar(0x1f) + normalizedRemote;
-    return trackAsyncRequest(raw, QStringLiteral("plugin_detail"), subject);
+    const int request = trackAsyncRequest(raw, QStringLiteral("plugin_detail"), subject);
+    m_pluginDetailRequestId = request > 0 ? request : 0;
+    return request;
 }
 
 bool CoreBridge::playPluginTrack(const QString &pluginId,

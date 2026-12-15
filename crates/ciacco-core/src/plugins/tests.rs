@@ -270,6 +270,61 @@ where
 }
 
 #[test]
+fn optional_health_is_permission_gated_and_does_not_assert_playback() {
+    use super::PluginHealthStatus;
+
+    let env = TestEnv::new("provider-health");
+    let requests = Arc::new(AtomicU64::new(0));
+    let observed = Arc::clone(&requests);
+    let server = spawn_test_server(move |target, _, _| {
+        assert_eq!(target, "/v1/health");
+        let (status, body) = match observed.fetch_add(1, Ordering::Relaxed) {
+            0 => (200, r#"{"status":"ok"}"#),
+            1 => (200, r#"{"status":"degraded"}"#),
+            2 => (200, r#"{"status":"maybe"}"#),
+            _ => (503, r#"{"status":"ok"}"#),
+        };
+        (status, Vec::new(), body.as_bytes().to_vec())
+    });
+    let src = env.root.join("health_provider");
+    let mut manifest = sample_js_manifest("provider-health", vec![], true);
+    manifest.entry.clear();
+    manifest.runtime = PluginRuntimeKind::Http;
+    manifest.default_enabled = false;
+    manifest.endpoint = Some(server.base_url.clone());
+    manifest.capabilities = vec![PluginCapability::Home];
+    write_test_plugin(&src, &manifest, "");
+    env.plugins.install_from_dir(&src).unwrap();
+    env.plugins.set_enabled(&manifest.id, true).unwrap();
+
+    assert!(env.plugins.get_health(&manifest.id).is_err());
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+
+    manifest.capabilities.push(PluginCapability::Health);
+    write_test_plugin(&src, &manifest, "");
+    assert!(!env.plugins.install_from_dir(&src).unwrap().enabled);
+    assert!(env.plugins.get_health(&manifest.id).is_err());
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+    env.plugins.set_enabled(&manifest.id, true).unwrap();
+
+    assert_eq!(
+        env.plugins.get_health(&manifest.id).unwrap().status,
+        PluginHealthStatus::Ok
+    );
+    assert_eq!(
+        env.plugins.get_health(&manifest.id).unwrap().status,
+        PluginHealthStatus::Degraded
+    );
+    assert!(env.plugins.get_health(&manifest.id).is_err());
+    assert!(env.plugins.get_health(&manifest.id).is_err());
+    assert!(env
+        .plugins
+        .resolve_stream(&manifest.id, "no-media", None)
+        .is_err());
+    assert_eq!(requests.load(Ordering::Relaxed), 4);
+}
+
+#[test]
 fn manifest_validation_and_url_allowlist() {
     let mut bad = sample_js_manifest("Invalid Slug!", vec!["example.com".into()], false);
     assert!(bad.validate().is_err());

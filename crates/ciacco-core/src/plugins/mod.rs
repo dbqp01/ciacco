@@ -111,6 +111,20 @@ pub struct PluginHomeFeed {
     pub shelves: Vec<PluginHomeShelf>,
 }
 
+/// A successful health check confirms only the provider control plane, not that
+/// any particular catalogue item has playable media.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginHealthStatus {
+    Ok,
+    Degraded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginHealth {
+    pub status: PluginHealthStatus,
+}
+
 // QML loads cover URLs separately, without the provider's authenticated client.
 // Only publish public allowlisted images or the declared literal loopback origin.
 fn catalog_artwork(manifest: &PluginManifest, artwork: &mut Option<String>) {
@@ -120,6 +134,13 @@ fn catalog_artwork(manifest: &PluginManifest, artwork: &mut Option<String>) {
     let permitted = reqwest::Url::parse(raw).is_ok_and(|url| {
         if !url.username().is_empty()
             || url.password().is_some()
+            || url.fragment().is_some()
+            || url.query_pairs().any(|(key, _)| {
+                !matches!(
+                    key.as_ref(),
+                    "w" | "h" | "width" | "height" | "size" | "quality" | "fit" | "format" | "crop"
+                )
+            })
             || !matches!(url.scheme(), "https" | "http")
         {
             return false;
@@ -135,6 +156,32 @@ fn catalog_artwork(manifest: &PluginManifest, artwork: &mut Option<String>) {
     });
     if !permitted {
         *artwork = None;
+    }
+}
+
+/// Recheck candidate artwork provided by a presentation client before giving
+/// it a media URL. This URL never carries the sidecar's request headers.
+pub fn public_catalog_artwork(
+    manifest: &PluginManifest,
+    mut artwork: Option<String>,
+) -> Option<String> {
+    catalog_artwork(manifest, &mut artwork);
+    artwork
+}
+
+fn catalog_item_artwork(manifest: &PluginManifest, item: &mut PluginSearchItem) {
+    let artwork = match item {
+        PluginSearchItem::Track(t) => &mut t.artwork_url,
+        PluginSearchItem::Artist(a) => &mut a.artwork_url,
+        PluginSearchItem::Album(a) => &mut a.artwork_url,
+        PluginSearchItem::Playlist(p) => &mut p.artwork_url,
+    };
+    catalog_artwork(manifest, artwork);
+}
+
+fn catalog_track_artwork(manifest: &PluginManifest, tracks: &mut [PluginTrack]) {
+    for track in tracks {
+        catalog_artwork(manifest, &mut track.artwork_url);
     }
 }
 
@@ -260,6 +307,7 @@ pub fn is_session_only_uri(path: &str, sources: &HashSet<String>) -> bool {
 pub trait PluginProvider: Send + Sync {
     fn manifest(&self) -> &PluginManifest;
     fn get_home(&self) -> CoreResult<PluginHomeFeed>;
+    fn get_health(&self) -> CoreResult<PluginHealth>;
     fn search(&self, query: &str, kind: &str, page: u32) -> CoreResult<PluginSearchResult>;
     fn resolve_stream(&self, remote_id: &str, quality: Option<&str>) -> CoreResult<ResolvedStream>;
     fn get_album(&self, remote_id: &str) -> CoreResult<PluginAlbumDetail>;
@@ -627,6 +675,12 @@ impl PluginManager {
         registry::fetch_registries(&urls, &self.registry_cache_dir)
     }
 
+    pub fn get_health(&self, plugin_id: &str) -> CoreResult<PluginHealth> {
+        self.prepare_operation(plugin_id, PluginCapability::Health)?
+            .into_provider()?
+            .get_health()
+    }
+
     pub fn get_home(&self, plugin_id: &str) -> CoreResult<PluginHomeFeed> {
         let provider = self
             .prepare_operation(plugin_id, PluginCapability::Home)?
@@ -637,13 +691,7 @@ impl PluginManager {
         for shelf in &mut feed.shelves {
             shelf.items.truncate(48);
             for item in &mut shelf.items {
-                let artwork = match item {
-                    PluginSearchItem::Track(t) => &mut t.artwork_url,
-                    PluginSearchItem::Artist(a) => &mut a.artwork_url,
-                    PluginSearchItem::Album(a) => &mut a.artwork_url,
-                    PluginSearchItem::Playlist(p) => &mut p.artwork_url,
-                };
-                catalog_artwork(provider.manifest(), artwork);
+                catalog_item_artwork(provider.manifest(), item);
             }
         }
         Ok(feed)
@@ -656,9 +704,14 @@ impl PluginManager {
         kind: &str,
         page: u32,
     ) -> CoreResult<PluginSearchResult> {
-        self.prepare_operation(plugin_id, PluginCapability::Search)?
-            .into_provider()?
-            .search(query, kind, page)
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Search)?
+            .into_provider()?;
+        let mut result = provider.search(query, kind, page)?;
+        for item in &mut result.items {
+            catalog_item_artwork(provider.manifest(), item);
+        }
+        Ok(result)
     }
 
     pub fn get_artist(&self, plugin_id: &str, remote_id: &str) -> CoreResult<PluginArtistDetail> {
@@ -666,7 +719,18 @@ impl PluginManager {
             .prepare_operation(plugin_id, PluginCapability::Search)?
             .into_provider()?;
         let mut detail = provider.get_artist(remote_id)?;
-        catalog_artwork(provider.manifest(), &mut detail.artist.artwork_url);
+        let manifest = provider.manifest();
+        catalog_artwork(manifest, &mut detail.artist.artwork_url);
+        catalog_track_artwork(manifest, &mut detail.tracks);
+        for album in &mut detail.albums {
+            catalog_artwork(manifest, &mut album.artwork_url);
+        }
+        for playlist in &mut detail.playlists {
+            catalog_artwork(manifest, &mut playlist.artwork_url);
+        }
+        for artist in &mut detail.similar_artists {
+            catalog_artwork(manifest, &mut artist.artwork_url);
+        }
         Ok(detail)
     }
 
@@ -676,6 +740,7 @@ impl PluginManager {
             .into_provider()?;
         let mut detail = provider.get_album(remote_id)?;
         catalog_artwork(provider.manifest(), &mut detail.album.artwork_url);
+        catalog_track_artwork(provider.manifest(), &mut detail.tracks);
         Ok(detail)
     }
 
@@ -689,6 +754,7 @@ impl PluginManager {
             .into_provider()?;
         let mut detail = provider.get_playlist(remote_id)?;
         catalog_artwork(provider.manifest(), &mut detail.playlist.artwork_url);
+        catalog_track_artwork(provider.manifest(), &mut detail.tracks);
         Ok(detail)
     }
 
@@ -705,15 +771,32 @@ impl PluginManager {
                 "tipo de radio no soportado: {kind}"
             )));
         }
-        self.prepare_operation(plugin_id, PluginCapability::Search)?
-            .into_provider()?
-            .get_radio(&kind, remote_id, page)
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Search)?
+            .into_provider()?;
+        let mut result = provider.get_radio(&kind, remote_id, page)?;
+        catalog_track_artwork(provider.manifest(), &mut result.tracks);
+        Ok(result)
     }
 
     pub fn get_related(&self, plugin_id: &str, remote_id: &str) -> CoreResult<PluginRelated> {
-        self.prepare_operation(plugin_id, PluginCapability::Search)?
-            .into_provider()?
-            .get_related(remote_id)
+        let provider = self
+            .prepare_operation(plugin_id, PluginCapability::Search)?
+            .into_provider()?;
+        let mut result = provider.get_related(remote_id)?;
+        let manifest = provider.manifest();
+        catalog_track_artwork(manifest, &mut result.tracks);
+        catalog_track_artwork(manifest, &mut result.other_versions);
+        for album in &mut result.albums {
+            catalog_artwork(manifest, &mut album.artwork_url);
+        }
+        for artist in &mut result.artists {
+            catalog_artwork(manifest, &mut artist.artwork_url);
+        }
+        for playlist in &mut result.playlists {
+            catalog_artwork(manifest, &mut playlist.artwork_url);
+        }
+        Ok(result)
     }
 
     pub fn resolve_stream(
