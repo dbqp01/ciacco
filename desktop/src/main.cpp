@@ -16,6 +16,7 @@
 #include "core_bridge.h"
 #include "desktop-ffi/src/lib.rs.h"
 #include "shell_controller.h"
+#include "synesthesia_pass.h"
 #include "startup_problem.h"
 
 namespace {
@@ -142,6 +143,8 @@ int main(int argc, char *argv[])
 
     shell.setCoreBridge(&bridge);
     QObject::connect(&shell, &ShellController::openPathsRequested, &bridge, &CoreBridge::openPaths);
+
+    qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");
 
     QQmlApplicationEngine engine;
     bridge.installListeningCoverProvider(engine);

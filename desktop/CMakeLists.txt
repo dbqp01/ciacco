@@ -8,6 +8,7 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS
     Quick
     QuickControls2
     QuickEffects
+    ShaderTools
     Widgets
     Network
     Svg
@@ -22,6 +23,8 @@ set(CIACCO_CORE_SOURCES
     src/core_bridge.cpp
     src/shell_controller.h
     src/shell_controller.cpp
+    src/synesthesia_pass.h
+    src/synesthesia_pass.cpp
 )
 
 qt_add_executable(ciacco_desktop src/main.cpp ${CIACCO_CORE_SOURCES})
@@ -107,6 +110,18 @@ qt_add_resources(ciacco_desktop "app_assets"
         assets/ciacco-mark.png
 )
 
+set(CIACCO_SYN_SHADERS
+    qml/effects/shaders/syn_orbs.vert
+    qml/effects/shaders/syn_orbs.frag
+    qml/effects/shaders/syn_blur.frag
+    qml/effects/shaders/syn_comp.frag
+)
+
+qt6_add_shaders(ciacco_desktop "synesthesia_shaders"
+    PREFIX "/qt/qml/Ciacco/Desktop"
+    FILES ${CIACCO_SYN_SHADERS}
+)
+
 # Match the C++ profile; a Release shell linked against the debug core is slow.
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(_ciacco_default_rust_profile debug)
@@ -172,6 +187,10 @@ if(BUILD_TESTING)
             OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/Ciacco/Desktop"
             NO_CACHEGEN NO_LINT NO_GENERATE_QMLTYPES
             QML_FILES ${CIACCO_QML_FILES}
+        )
+        qt6_add_shaders(ciacco_ui_tests "synesthesia_shaders_tests"
+            PREFIX "/qt/qml/Ciacco/Desktop"
+            FILES ${CIACCO_SYN_SHADERS}
         )
         ciacco_link_native(ciacco_ui_tests)
         target_include_directories(ciacco_ui_tests PRIVATE src)
