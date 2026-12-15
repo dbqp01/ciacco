@@ -19,6 +19,7 @@ Item {
     property bool listeningLayout: false
     property bool retainViewport: false
     property bool resumeAfterReveal: false
+    property var viewportOnHide: null
     readonly property real focusBand: Math.floor(list.height * 0.34)
     property real positionMs: 0
     signal seekRequested(real milliseconds)
@@ -141,6 +142,7 @@ Item {
         sample(true);
         resumeTimer.stop();
         resumeAfterReveal = false;
+        viewportOnHide = null;
         scroll.stop();
         positioned = false;
         Qt.callLater(positionInstantly);
@@ -218,14 +220,29 @@ Item {
         if (!retainViewport) resetPresentation();
         else if (!visible) {
             resumeAfterReveal = resumeTimer.running;
+            viewportOnHide = {line: activeLineIndex, width: list.width, height: list.height,
+                              y: list.contentY, plainY: plainView.contentY, track: trackKey};
             resumeTimer.stop();
             scroll.stop();
         } else {
+            const saved = viewportOnHide;
+            viewportOnHide = null;
             sample(true);
             if (resumeAfterReveal) {
                 resumeAfterReveal = false;
                 resumeTimer.restart();
-            } else {
+            }
+            if (saved && saved.track === trackKey && saved.width === list.width && saved.height === list.height
+                      && (manualScrollPaused || saved.line === activeLineIndex)) {
+                scroll.stop();
+                Qt.callLater(function() {
+                    if (!visible || trackKey !== saved.track || list.width !== saved.width || list.height !== saved.height) return;
+                    if (synced) {
+                        list.forceLayout();
+                        list.contentY = saved.y;
+                    } else plainView.contentY = saved.plainY;
+                });
+            } else if (!manualScrollPaused) {
                 Qt.callLater(follow);
             }
         }
