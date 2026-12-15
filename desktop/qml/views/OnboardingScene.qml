@@ -15,6 +15,7 @@ Item {
     required property int tracks
     required property int albums
     required property int artists
+    property Item fieldHost: scene
     objectName: "onboardingScene"
 
     readonly property bool lyric: chapter === 4 || chapter === 5
@@ -207,12 +208,16 @@ Item {
             readonly property bool activeField: scene.chapter === 1 && scene.playing && !quiet
 
             Loader {
+                // Paint the single rehearsal field behind the whole tour, not
+                // into a clipped tile around the disc. It still lives only
+                // while this chapter's silent score is running.
+                parent: scene.fieldHost
                 anchors.fill: parent
                 active: recordStage.activeField
                 sourceComponent: Component {
                     EffectCanvas {
                         intensity: 0.8
-                        opacity: 0.68
+                        opacity: (Theme.light ? .21 : .32) * Math.min(1, scene.part * 9, (1 - scene.part) * 7)
                         // Use the production renderer but a synthetic meter, never core.
                         store: QtObject {
                             readonly property bool nowPlayingOpen: true

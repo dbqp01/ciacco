@@ -275,6 +275,11 @@ Rectangle {
         spotB: [.85, .61, .24, .41]
         spotC: [.52, .72, .43, .46]
     }
+    Item {
+        id: wholeSurface
+        anchors.fill: parent
+        clip: true
+    }
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.AllButtons
@@ -562,6 +567,7 @@ Rectangle {
             height: parent.height
             OnboardingScene {
                 anchors.fill: parent
+                fieldHost: wholeSurface
                 visible: !root.summary && !root.reviewing
                 chapter: root.step
                 settings: root.settings
