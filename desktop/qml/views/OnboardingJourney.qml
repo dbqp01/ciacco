@@ -12,6 +12,9 @@ Rectangle {
     objectName: "onboardingView"
     property Component sourceBrowser
     property bool browsing: false
+    property string workshopPage: ""
+    readonly property bool exploring: workshopPage !== ""
+    property var workshopOrigin: null
     readonly property bool hasCatalog: (browser.item?.lastStep || 0) > 5
     color: Theme.bg
     focus: true
@@ -128,6 +131,15 @@ Rectangle {
         browsing = false;
         page.forceActiveFocus(Qt.OtherFocusReason);
     }
+    function rehearse(key) {
+        workshopOrigin = Window.window?.activeFocusItem || page;
+        workshopPage = key;
+    }
+    function exitWorkshop() {
+        workshopPage = "";
+        (workshopOrigin || page).forceActiveFocus(Qt.OtherFocusReason);
+        workshopOrigin = null;
+    }
     function next() {
         if (reviewing) { if (!review) reviewPlan(); return; }
         if (editingFromSummary) {
@@ -239,11 +251,12 @@ Rectangle {
     Keys.onPressed: event => {
         if (event.modifiers !== Qt.NoModifier) return;
         if (event.key === Qt.Key_Escape) {
-            if (browsing) closeCatalog();
+            if (exploring) exitWorkshop();
+            else if (browsing) closeCatalog();
             else if (reviewing || !home) back();
             else store.finishOnboarding();
             event.accepted = true;
-        } else if (!reviewing && !event.isAutoRepeat) {
+        } else if (!reviewing && !exploring && !event.isAutoRepeat) {
             if (event.key === Qt.Key_Right && !summary && !shortRoute) {
                 next(); event.accepted = true;
             } else if (event.key === Qt.Key_Left) {
@@ -459,7 +472,7 @@ Rectangle {
 
     Item {
         id: header
-        visible: !root.browsing
+        visible: !root.browsing && !root.exploring
         x: root.gutter
         y: Theme.titlebarHeight + (root.compact ? 3 : 13)
         width: root.width - 2 * x
@@ -525,7 +538,7 @@ Rectangle {
 
     Item {
         id: stage
-        visible: !root.browsing
+        visible: !root.browsing && !root.exploring
         x: header.x
         y: header.y + header.height + (root.compact ? 8 : 12)
         width: header.width
@@ -587,7 +600,7 @@ Rectangle {
 
     Item {
         id: footer
-        visible: !root.home && !root.browsing
+        visible: !root.home && !root.browsing && !root.exploring
         x: header.x
         width: header.width
         y: root.height - height - (root.compact ? 18 : 32)
@@ -676,12 +689,23 @@ Rectangle {
                     onClicked: root.start(false)
                 }
             }
-            Route {
-                objectName: "onboardingAgent"
-                compact: true
-                glyph: "sparkle"
-                text: qsTr("Configurar con mi agente")
-                onClicked: root.openPlan()
+            Flow {
+                width: parent.width
+                spacing: 7
+                Route {
+                    objectName: "onboardingExplore"
+                    compact: true
+                    glyph: "play"
+                    text: qsTr("Probar funciones")
+                    onClicked: root.rehearse("links")
+                }
+                Route {
+                    objectName: "onboardingAgent"
+                    compact: true
+                    glyph: "sparkle"
+                    text: qsTr("Configurar con mi agente")
+                    onClicked: root.openPlan()
+                }
             }
         }
     }
@@ -942,6 +966,14 @@ Rectangle {
         Column {
             spacing: root.compact ? 14 : 18
             Title { text: qsTr("Más allá de tus discos.") }
+            Route {
+                objectName: "onboardingConnections"
+                compact: true
+                glyph: "discord"
+                text: qsTr("Probar Discord, Windows y red local")
+                outlined: true
+                onClicked: root.rehearse("links")
+            }
             Copy { text: qsTr("En Fuentes puedes revisar qué necesita cada complemento y desactivarlo después. Prueba con una emisora de radio.") }
             Route {
                 visible: root.hasCatalog
@@ -1240,6 +1272,19 @@ Rectangle {
                 glyph: "check"
                 primary: true
                 onClicked: root.applyPlan()
+            }
+        }
+    }
+    Loader {
+        anchors.fill: parent
+        active: root.exploring
+        sourceComponent: Component {
+            OnboardingWorkshop {
+                compact: root.compact
+                strong: root.strong
+                gutter: root.gutter
+                startPage: root.workshopPage
+                onDismissed: root.exitWorkshop()
             }
         }
     }
