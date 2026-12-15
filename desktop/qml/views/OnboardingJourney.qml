@@ -13,6 +13,8 @@ Rectangle {
     property Component sourceBrowser
     property bool browsing: false
     property string workshopPage: ""
+    // Per-visit, never persisted: only synthetic selections and slider values.
+    readonly property var workshopMemory: ({})
     readonly property bool exploring: workshopPage !== ""
     property var workshopOrigin: null
     readonly property bool hasCatalog: (browser.item?.lastStep || 0) > 5
@@ -21,6 +23,7 @@ Rectangle {
 
     property int step: 0
     property bool shortRoute: false
+    property bool guidedReview: false
     property bool editingFromSummary: false
     property bool strong: Qt.HighContrast !== undefined
         && Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast
@@ -52,7 +55,7 @@ Rectangle {
         ["dark", qsTr("Oscuro")], ["light", qsTr("Claro")], ["system", qsTr("Sistema")]
     ]
     readonly property var styles: [
-        ["bokeh", qsTr("Bokeh")], ["lava", qsTr("Lava")], ["rorschach", qsTr("Rorschach")]
+        ["bokeh", qsTr("Sinestesia")], ["lava", qsTr("Lava")], ["rorschach", qsTr("Rorschach")]
     ]
     readonly property var intensities: [
         ["subtle", qsTr("Sutil")], ["intense", qsTr("Intensa")], ["off", qsTr("Apagada")]
@@ -71,13 +74,14 @@ Rectangle {
     ]
     readonly property string planName: settings.localSyncPlan || "lite"
     readonly property var summaryRows: [
-        { key: "appearance", step: 1, icon: "palette", value: label(themes, settings.theme) + "  ·  "
-          + (settings.liteMode || settings.reducedMotion || settings.bloomIntensity === "off"
-             ? qsTr("Sin movimiento de fondo") : label(styles, settings.bloomStyle) + " " + label(intensities, settings.bloomIntensity).toLowerCase()) },
         { key: "library", step: 2, icon: "folder", value: store.scanning ? qsTr("Buscando música…")
             : folders.length ? store.librarySummary : qsTr("Aún sin carpetas") },
         { key: "audio", step: 3, icon: "eq", value: (settings.gaplessPlayback ? qsTr("Sin pausas") : qsTr("Pistas separadas"))
-            + (settings.crossfadeSeconds ? qsTr("  ·  Fundido de %1 s").arg(settings.crossfadeSeconds) : qsTr("  ·  Sin fundido")) },
+            + (settings.crossfadeSeconds ? qsTr("  ·  Fundido de %1 s").arg(settings.crossfadeSeconds) : qsTr("  ·  Sin fundido"))
+            + (settings.replayGainMode === "track" ? qsTr("  ·  Por pista") : settings.replayGainMode === "album" ? qsTr("  ·  Por álbum") : "") },
+        { key: "appearance", step: 1, icon: "palette", value: label(themes, settings.theme) + "  ·  "
+          + (settings.liteMode || settings.reducedMotion || settings.bloomIntensity === "off"
+             ? qsTr("Sin movimiento de fondo") : label(styles, settings.bloomStyle) + " " + label(intensities, settings.bloomIntensity).toLowerCase()) },
         { key: "lyrics", step: 4, icon: "lyrics", value: (settings.downloadLyricsOnline ? qsTr("Búsqueda en línea") : qsTr("Sin búsqueda en línea"))
             + (settings.saveLyricsToLrc ? qsTr("  ·  Guarda .lrc") : "") },
         { key: "alignment", step: 5, icon: "sparkle", value: align.supported ? label(engines, planName)
@@ -114,6 +118,7 @@ Rectangle {
         if (motion) reveal.restart();
     }
     function start(shortcut) {
+        guidedReview = false;
         shortRoute = shortcut;
         goStep(shortcut ? 2 : 1);
     }
@@ -135,7 +140,28 @@ Rectangle {
         workshopOrigin = Window.window?.activeFocusItem || page;
         workshopPage = key;
     }
+    function reviewJourney() {
+        exitWorkshop();
+        guidedReview = true;
+        editingFromSummary = false;
+        shortRoute = false;
+        goStep(lastStep);
+    }
+    // Only the explicit "Usar" buttons cross this boundary. No demo panel
+    // receives Store, a path, current song, credentials or a device list.
+    function pickPreference(key, value) {
+        if (key === "theme" && themes.some(t => t[0] === value)
+            || key === "bloomStyle" && styles.some(s => s[0] === value)
+            || key === "bloomIntensity" && intensities.some(level => level[0] === value)
+            || key === "replayGainMode" && ["off", "track", "album"].includes(value)
+            || key === "gaplessPlayback" && typeof value === "boolean") return save(key, value);
+        if (key !== "crossfadeSeconds" || !Number.isInteger(value) || value < 0 || value > 10) return false;
+        const ok = store.setCrossfade(value);
+        warning = ok ? "" : qsTr("No se guardó el fundido. Vuelve a intentarlo.");
+        return ok;
+    }
     function exitWorkshop() {
+        if (workshop.item) workshop.item.remember();
         workshopPage = "";
         (workshopOrigin || page).forceActiveFocus(Qt.OtherFocusReason);
         workshopOrigin = null;
@@ -160,7 +186,8 @@ Rectangle {
         } else if (shortRoute) {
             shortRoute = false;
             goStep(0);
-        } else if (step > 0) goStep(step - 1);
+        } else if (summary && guidedReview) rehearse("resume");
+        else if (step > 0) goStep(step - 1);
     }
     function openPlan() {
         returnStep = step;
@@ -500,7 +527,7 @@ Rectangle {
             visible: !root.home
             spacing: 12
             Row {
-                visible: !root.reviewing && !root.shortRoute
+                visible: !root.reviewing && !root.shortRoute && !root.guidedReview
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 5
                 Repeater {
@@ -517,6 +544,7 @@ Rectangle {
             }
             Text {
                 text: root.reviewing ? qsTr("Plan de un agente") : root.shortRoute ? qsTr("Inicio rápido")
+                    : root.guidedReview ? root.chapters[root.step]
                     : qsTr("%1 de %2  ·  %3").arg(root.step).arg(root.lastStep).arg(root.chapters[root.step])
                 color: root.quiet
                 font.family: Theme.font
@@ -683,22 +711,22 @@ Rectangle {
                     onClicked: root.start(true)
                 }
                 Route {
-                    objectName: "onboardingNext"
+                    objectName: "onboardingExplore"
                     outlined: true
-                    glyph: "chevron-right"
+                    glyph: "play"
                     text: qsTr("Guíame")
-                    onClicked: root.start(false)
+                    onClicked: root.rehearse("library")
                 }
             }
             Flow {
                 width: parent.width
                 spacing: 7
                 Route {
-                    objectName: "onboardingExplore"
+                    objectName: "onboardingNext"
                     compact: true
-                    glyph: "play"
-                    text: qsTr("Probar funciones")
-                    onClicked: root.rehearse("links")
+                    glyph: "eq"
+                    text: qsTr("Ajustar a mano")
+                    onClicked: root.start(false)
                 }
                 Route {
                     objectName: "onboardingAgent"
@@ -716,6 +744,14 @@ Rectangle {
         Column {
             spacing: root.compact ? 9 : 12
             Title { text: qsTr("Dale forma al sonido.") }
+            Route {
+                objectName: "onboardingLooks"
+                compact: true
+                glyph: "palette"
+                text: qsTr("Comparar temas y fondos")
+                outlined: true
+                onClicked: root.rehearse("looks")
+            }
             Copy {
                 text: root.settings.reducedMotion || root.settings.liteMode
                     ? qsTr("Tu fondo está en reposo. Puedes explorar la letra dando un toque por palabra.")
@@ -876,6 +912,14 @@ Rectangle {
         Column {
             spacing: root.compact ? 13 : 18
             Title { text: qsTr("Entre dos canciones.") }
+            Route {
+                objectName: "onboardingAudio"
+                compact: true
+                glyph: "eq"
+                text: qsTr("Probar la ruta de audio")
+                outlined: true
+                onClicked: root.rehearse("audio")
+            }
             Copy { text: qsTr("Para un disco en vivo, deja que una pista siga a la otra sin pausa. Para una lista, prueba a superponer los finales y los comienzos.") }
             Column {
                 width: parent.width
@@ -1056,11 +1100,12 @@ Rectangle {
         id: finished
         Column {
             spacing: root.compact ? 14 : 20
-            Title { text: root.applied ? qsTr("Plan aplicado.") : qsTr("Todo listo para sonar.") }
+            Title { text: root.applied ? qsTr("Plan aplicado.") : root.guidedReview ? qsTr("Ahora, tu música.") : qsTr("Todo listo para sonar.") }
             Copy {
                 text: root.store.scanning ? qsTr("Ciacco sigue leyendo tus carpetas. Puedes entrar sin esperar a que termine.")
                     : root.store.trackCount > 0
                     ? qsTr("Elige una canción y abre su carátula. Allí encontrarás la letra, la cola y el perfil del artista.")
+                    : root.guidedReview ? qsTr("La canción de ejemplo no se guardó. Elige tu carpeta o pulsa una fila para ajustar lo que acabas de probar.")
                     : qsTr("Aún no hay canciones. Entra para elegir una carpeta o repasa tus preferencias aquí.")
             }
             Hint {
@@ -1068,7 +1113,8 @@ Rectangle {
                 text: qsTr("Solo se guardaron las preferencias visuales que aprobaste. El plan no concede al agente acceso a Ciacco.")
             }
             Route {
-                visible: root.applied && !root.store.trackCount
+                objectName: "onboardingPickAfterReview"
+                visible: (root.applied || root.guidedReview) && !root.store.trackCount && !root.store.scanning
                 text: qsTr("Elegir mi música")
                 glyph: "folder"
                 primary: true
@@ -1293,6 +1339,7 @@ Rectangle {
         }
     }
     Loader {
+        id: workshop
         anchors.fill: parent
         active: root.exploring
         sourceComponent: Component {
@@ -1301,6 +1348,22 @@ Rectangle {
                 strong: root.strong
                 gutter: root.gutter
                 startPage: root.workshopPage
+                memory: root.workshopMemory
+                fieldHost: wholeSurface
+                preferences: ({
+                    theme: root.settings.theme || "system",
+                    bloomStyle: root.settings.bloomStyle || "bokeh",
+                    bloomIntensity: root.settings.bloomIntensity || "subtle",
+                    reducedMotion: !!root.settings.reducedMotion,
+                    liteMode: !!root.settings.liteMode,
+                    replayGainMode: root.settings.replayGainMode || "off",
+                    gaplessPlayback: !!root.settings.gaplessPlayback,
+                    crossfadeSeconds: root.settings.crossfadeSeconds || 0
+                })
+                folders: root.folders.length
+                scanning: root.store.scanning
+                stationState: root.stations ? (root.stations.enabled ? "enabled" : "disabled")
+                    : root.radioBundled ? "bundled" : "absent"
                 modelKey: root.planName
                 phrase: firstScore.sample.lines[2]
                 canAlign: root.align.supported === true
@@ -1310,6 +1373,9 @@ Rectangle {
                         && (key !== "medium" || root.align.mediumSupported)) root.save("localSyncPlan", key);
                 }
                 saveWarning: root.warning
+                onFolderRequested: root.store.requestMusicFolder()
+                onPreferencePicked: (key, value) => root.pickPreference(key, value)
+                onReviewRequested: root.reviewJourney()
                 onDismissed: root.exitWorkshop()
             }
         }

@@ -215,30 +215,7 @@ Item {
                 anchors.fill: parent
                 active: recordStage.activeField
                 sourceComponent: Component {
-                    EffectCanvas {
-                        intensity: 0.8
-                        opacity: (Theme.light ? .21 : .32) * Math.min(1, scene.part * 9, (1 - scene.part) * 7)
-                        // Use the production renderer but a synthetic meter, never core.
-                        store: QtObject {
-                            readonly property bool nowPlayingOpen: true
-                            readonly property bool studioOpen: false
-                            readonly property bool onboardingOpen: false
-                            readonly property bool effectsVisible: true
-                            readonly property bool playing: true
-                            readonly property int currentId: 0
-                            readonly property int currentQueueIndex: 0
-                            readonly property string playbackInteractionKey: "demo"
-                            readonly property var settings: scene.settings
-                            readonly property var currentTrack: null
-                            readonly property var meters: ({
-                                low: .23 * scene.beat, mid: .1 + .1 * (1 - scene.beat),
-                                high: .2 * scene.part, level: .1, kick: .5 * scene.beat,
-                                pan: Math.sin(scene.part * 6), centroid: .6
-                            })
-                            function sampleVisualMeters(id) { return meters; }
-                        }
-                        meterSource: store
-                    }
+                    OnboardingDemoField { part: scene.part; preferences: scene.settings }
                 }
             }
 

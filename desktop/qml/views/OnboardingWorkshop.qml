@@ -11,53 +11,94 @@ Item {
     required property bool strong
     required property real gutter
     required property string startPage
+    required property var memory
+    required property Item fieldHost
+    required property var preferences
+    required property int folders
+    required property bool scanning
+    required property string stationState
     required property string modelKey
     required property var phrase
     required property bool canAlign
     required property bool canUseStudio
     required property string saveWarning
-    readonly property bool motion: Theme.motion && !strong && visible && !!Window.window?.active
+    readonly property bool motion: Theme.motion && !strong && !preferences.reducedMotion
+        && !preferences.liteMode && visible && !!Window.window?.active && Window.window.visibility !== Window.Minimized
     readonly property color ink: Theme.text
     readonly property color quiet: strong ? ink : Theme.textSecondary
     readonly property color accent: strong ? ink : Theme.light ? "#633ca5" : "#d6bcff"
     objectName: "onboardingWorkshop"
     signal dismissed()
+    signal reviewRequested()
+    signal folderRequested()
+    signal preferencePicked(string key, var value)
     signal modelPicked(string key)
 
+    readonly property string track: "La luz aprende a cantar"
+    readonly property string artist: "Lía Nácar"
+    readonly property string album: "El cielo al revés"
+    readonly property bool guided: startPage === "library" || startPage === "resume"
     readonly property var pages: [
-        { key: "links", title: qsTr("Integraciones"), view: integrations },
-        { key: "words", title: qsTr("Letras e IA"), view: words }
+        { key: "library", title: qsTr("Biblioteca"), view: library },
+        { key: "audio", title: qsTr("Audio"), view: audio },
+        { key: "looks", title: qsTr("Apariencia"), view: looks },
+        { key: "words", title: qsTr("Letras e IA"), view: words },
+        { key: "sources", title: qsTr("Plugins"), view: sources },
+        { key: "links", title: qsTr("Integraciones"), view: integrations, optional: true }
     ]
-    property int section: Math.max(0, pages.findIndex(p => p.key === (startPage === "models" ? "words" : startPage)))
+    readonly property string firstPage: startPage === "models" ? "words"
+        : startPage === "resume" ? memory.last || "sources" : startPage
+    property int section: Math.max(0, pages.findIndex(p => p.key === firstPage))
+    readonly property string chapter: pages[section].key
     readonly property var panel: demo.item
     readonly property var entry: panel?.entries[panel.topic]
-    readonly property bool end: section === pages.length - 1 && panel?.topic === panel?.entries.length - 1
+    readonly property bool end: !guided || !pages[section + 1] || pages[section + 1].optional === true
     readonly property real roomWidth: width - 2 * gutter
 
+    // A single panel is mounted at a time. Retain its small, inert selections
+    // when going back, never a pointer to a player, account or file.
+    function remember() {
+        if (!guided || !panel) return;
+        const saved = memory[chapter] || {};
+        saved.topic = panel.topic;
+        saved[panel.topic] = { choice: panel.choice, extra: panel.snapshot ? panel.snapshot() : null };
+        memory[chapter] = saved;
+        memory.last = chapter;
+    }
+    function recall(topic) {
+        if (!panel) return;
+        const saved = guided ? memory[chapter] : null;
+        const index = topic >= 0 ? topic : saved?.topic || 0;
+        const previous = saved?.[index];
+        panel.choice = 0;
+        panel.topic = index;
+        if (previous) {
+            panel.choice = previous.choice;
+            if (previous.extra && panel.restore) panel.restore(previous.extra);
+        }
+    }
     function change(page, topic) {
+        if (page < 0 || page >= pages.length) return;
+        const switching = page !== section;
+        remember();
         explanation.forceActiveFocus(Qt.OtherFocusReason);
         explanation.cancelFlick();
         explanation.contentY = 0;
         section = page;
-        if (!panel) return;
-        panel.topic = topic;
-        panel.choice = 0;
+        recall(switching ? -1 : topic);
         if (motion) arrive.restart();
     }
     function advance() {
-        if (end) { dismissed(); return; }
-        if (panel.topic + 1 === panel.entries.length) change(section + 1, 0);
-        else change(section, panel.topic + 1);
+        if (!guided) dismissed();
+        else if (end) reviewRequested();
+        else change(section + 1, 0);
     }
     function retreat() {
-        if (panel.topic > 0) change(section, panel.topic - 1);
-        else if (section > 0) {
-            change(section - 1, 0);
-            panel.topic = panel.entries.length - 1;
-        } else dismissed();
+        if (guided && section > 0) change(section - 1, 0);
+        else dismissed();
     }
     Component.onCompleted: {
-        if (startPage === "models" && panel) panel.topic = 2;
+        recall(startPage === "models" ? 2 : -1);
         explanation.forceActiveFocus(Qt.OtherFocusReason);
     }
     Keys.onPressed: event => {
@@ -112,6 +153,9 @@ Item {
                 required property int index
                 objectName: "workshopSection-" + modelData.key
                 text: modelData.title
+                glyph: modelData.optional ? "plus" : ""
+                Accessible.description: modelData.optional ? qsTr("Parada opcional")
+                    : qsTr("Paso %1 de %2").arg(index + 1).arg(lab.pages.length - 1)
                 active: lab.section === index
                 tab: true
                 quiet: true
@@ -127,7 +171,7 @@ Item {
         glyph: "close"
         quiet: true
         motion: lab.motion
-        text: qsTr("Salir de la prueba")
+        text: lab.guided ? qsTr("Salir de la guía") : qsTr("Volver a ajustes")
         onClicked: lab.dismissed()
     }
 
@@ -157,6 +201,7 @@ Item {
                 spacing: lab.compact ? 15 : 22
                 Flow {
                     width: parent.width
+                    visible: (lab.panel?.entries.length || 0) > 1
                     spacing: 4
                     Repeater {
                         model: lab.panel?.entries || []
@@ -208,6 +253,7 @@ Item {
                 }
                 Copy {
                     text: lab.panel?.hint || ""
+                    visible: text.length > 0
                     font.pixelSize: lab.compact ? 13 : 14
                 }
             }
@@ -236,21 +282,40 @@ Item {
             id: previous
             objectName: "workshopBack"
             anchors.verticalCenter: parent.verticalCenter
+            visible: lab.guided
             motion: lab.motion
             glyph: "arrow-left"
             quiet: true
-            text: lab.section || lab.panel?.topic ? qsTr("Anterior") : qsTr("Volver")
+            text: lab.section ? lab.pages[lab.section - 1].title : qsTr("Volver")
             onClicked: lab.retreat()
         }
-        Copy {
-            anchors.left: previous.right
-            anchors.right: next.left
-            anchors.margins: 15
-            anchors.verticalCenter: parent.verticalCenter
-            horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 13
-            text: lab.saveWarning || qsTr("Muestra local  ·  No se publica nada")
-            color: lab.saveWarning ? Theme.danger : lab.quiet
+        Row {
+            anchors.centerIn: parent
+            spacing: 12
+            OnboardingDemoArt {
+                width: 36
+                height: width
+                motion: lab.motion
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Column {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                width: Math.min(lab.roomWidth * .43, Math.max(now.implicitWidth, note.implicitWidth))
+                Copy {
+                    id: now
+                    font.pixelSize: 13
+                    font.weight: 570
+                    color: lab.ink
+                    text: lab.track + "  ·  " + lab.artist
+                }
+                Copy {
+                    id: note
+                    font.pixelSize: 12
+                    color: lab.saveWarning ? Theme.danger : lab.quiet
+                    text: lab.saveWarning || qsTr("Pista de ejemplo  ·  Sin sonido")
+                }
+            }
         }
         OnboardingWorkshopButton {
             id: next
@@ -261,10 +326,15 @@ Item {
             active: true
             compact: false
             glyph: lab.end ? "check" : "chevron-right"
-            text: lab.end ? qsTr("Terminar pruebas") : qsTr("Siguiente prueba")
+            text: !lab.guided ? qsTr("Listo") : lab.end ? qsTr("Revisar mis ajustes")
+                : lab.pages[lab.section + 1].title
             onClicked: lab.advance()
         }
     }
     Component { id: integrations; OnboardingWorkshopLinks { ui: lab } }
     Component { id: words; OnboardingWorkshopWords { ui: lab } }
+    Component { id: library; OnboardingWorkshopCollection { ui: lab; radio: false } }
+    Component { id: sources; OnboardingWorkshopCollection { ui: lab; radio: true } }
+    Component { id: audio; OnboardingWorkshopSound { ui: lab } }
+    Component { id: looks; OnboardingWorkshopLooks { ui: lab } }
 }

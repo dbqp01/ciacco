@@ -15,6 +15,14 @@ Item {
     property bool buttons: false
     property int song: 0
     property int quality: 0
+    function snapshot() { return { cover, technical, buttons, song, quality }; }
+    function restore(saved) {
+        cover = saved.cover;
+        technical = saved.technical;
+        buttons = saved.buttons;
+        song = saved.song;
+        quality = saved.quality;
+    }
     readonly property var entries: [
         { key: "discord", name: "Discord", title: qsTr("¿Qué verían tus amigos?"),
           body: qsTr("Prueba una pista ficticia en tu perfil. Cambia de estado y decide qué te gustaría mostrar."),
@@ -47,7 +55,7 @@ Item {
     }
 
     readonly property var songs: [
-        ["La luz aprende a cantar", "Lía Nácar", "El cielo al revés", 211],
+        [ui.track, ui.artist, ui.album, 211],
         ["Un río en la ventana", "Norte de Tinta", "Horas de agua", 192],
         ["Ecos de papel", "Rojo Mineral", "Cuarto impar", 183]
     ]

@@ -12,7 +12,7 @@ Item {
     property int choice: 0
     readonly property var entries: [
         { key: "timed", name: qsTr("Con tiempos"), title: qsTr("La letra ya trae el ritmo."),
-          body: qsTr("Si el archivo o la fuente trae marcas, no hace falta un modelo. Mueve el cursor y compara cómo se ilumina la misma frase."),
+          body: qsTr("Ciacco lee letras de archivos .lrc y .ttml. Si faltan y tienes la búsqueda en línea activa, puede consultar LRCLIB. Compara las marcas sin usar IA."),
           choices: [qsTr("Por línea"), qsTr("Por palabra"), qsTr("Estimado")] },
         { key: "align", name: qsTr("Solo texto"), title: qsTr("¿Dónde entra la voz?"),
           body: qsTr("Lite parte de una letra escrita. Compara el texto con la voz y coloca las palabras en el tiempo, sin inventar versos."),
@@ -50,6 +50,12 @@ Item {
     readonly property bool motion: ui.motion && visible
     property real elapsed: 820
     property int offset: 300
+    function snapshot() { return { offset, elapsed }; }
+    function restore(saved) {
+        run.stop();
+        offset = saved.offset;
+        elapsed = saved.elapsed;
+    }
     function start(index) {
         return estimated ? lengthMs * index / marks.length : marks[index].timeMs - ui.phrase.timeMs;
     }
