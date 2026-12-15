@@ -61,7 +61,7 @@ FolderCase {
         clickButton("pluginExploreRefresh")
         tryCompare(app, "pluginHomeStatus", "unavailable", 10000)
         verify(!!entry("record"))
-        clickButton("pluginStale-action")
+        clickButton("pluginDiscoveryRetry")
         tryCompare(app, "pluginHomeStatus", "ready", 10000)
         tryVerify(() => !!entry("record"))
         waitForPolish(win)
@@ -157,14 +157,16 @@ FolderCase {
         verify(app.installPluginPath(fixture.createHomePluginFixture(false)))
         tryCompare(app, "pluginInstalling", false, 10000)
         verify(app.setPluginEnabled("fixture-home", true))
-        clickButton("homeSelect-fixture-home")
-        tryCompare(app, "pluginHomeSourceId", "fixture-home")
-        tryVerify(() => app.pluginHomeFeed.pluginId === "fixture-home"
-            && itemNamed("pluginHomeItem0-0")?.item.remoteId === "who", 10000)
-        clickButton("homeSelect-" + sourceId)
-        tryCompare(app, "pluginHomeSourceId", sourceId)
-        tryVerify(() => app.pluginHomeFeed.pluginId === sourceId
-            && itemNamed("pluginHomeItem0-0")?.item.remoteId === "record", 10000)
+        function firstCard(id) {
+            const feed = itemNamed("homePluginFeed-" + id)
+            return feed && visibleItem(it => it.objectName === "pluginHomeItem0-0", feed)
+        }
+        tryVerify(() => app.pluginHomeFor("fixture-home").feed.pluginId === "fixture-home"
+            && firstCard("fixture-home")?.item.remoteId === "who"
+            && firstCard("fixture-home")?.pluginId === "fixture-home", 10000)
+        tryVerify(() => app.pluginHomeFor(sourceId).feed.pluginId === sourceId
+            && firstCard(sourceId)?.item.remoteId === "record"
+            && firstCard(sourceId)?.pluginId === sourceId, 10000)
         compare(app.trackCount, 0)
         compare(queueIds(), recoveredQueue)
         verify(!app.playing)
