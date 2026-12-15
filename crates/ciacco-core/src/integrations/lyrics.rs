@@ -30,6 +30,10 @@ struct LrclibResponse {
     #[serde(default)]
     artist_name: Option<String>,
     #[serde(default)]
+    album_name: Option<String>,
+    #[serde(default)]
+    instrumental: bool,
+    #[serde(default)]
     synced_lyrics: Option<String>,
     #[serde(default)]
     plain_lyrics: Option<String>,
@@ -860,21 +864,13 @@ pub async fn get_lyrics(
         return Ok(local_synced.unwrap_or_default());
     }
 
-    if title.is_empty() && artist.is_empty() {
-        return Ok(LyricsResult::default());
-    }
-
-    let lrclib_hit = match fetch_lrclib_get(
-        http,
-        &title,
-        &artist,
-        &track.album_title,
-        track.duration_ms,
-    )
-    .await
-    {
-        Some(hit) => Some(hit),
-        None => fetch_lrclib_search(http, &title, &artist, track.duration_ms).await,
+    let Some(identity) = LyricsIdentity::for_track(track, &title, &artist) else {
+        return Ok(local_synced.unwrap_or_default());
+    };
+    let lrclib_hit = match fetch_lrclib_get(http, &title, &artist, &identity).await {
+        ExactLookup::Hit(hit) => Some(hit),
+        ExactLookup::Miss => fetch_lrclib_search(http, &title, &artist, &identity).await,
+        ExactLookup::Unavailable => None,
     };
 
     let Some(hit) = lrclib_hit else {
@@ -884,71 +880,57 @@ pub async fn get_lyrics(
         return Ok(local_synced.unwrap_or_default());
     };
 
-    if let Some(synced) = hit
-        .synced_lyrics
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let lines = parse_lrc(synced);
-        if !lines.is_empty() {
-            let mut saved_path: Option<String> = None;
-            if save_lrc || force {
-                let mut kept_existing_sidecar = false;
-                if let Some(path) = lrc_path {
-                    let sidecar_existed = path.exists();
-                    let source_title = hit
-                        .track_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&title);
-                    let source_artist = hit
-                        .artist_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&artist);
-                    let contents = sidecar_contents(source_title, source_artist, synced);
-                    let title_for_save = title.clone();
-                    let artist_for_save = artist.clone();
-                    saved_path = tokio::task::spawn_blocking(move || {
-                        write_lrc_sidecar(
-                            &path,
-                            &contents,
-                            force,
-                            &title_for_save,
-                            &artist_for_save,
-                        )
+    if let Some((synced, lines)) = hit.valid_lrc(identity.duration_ms) {
+        let mut saved_path: Option<String> = None;
+        if save_lrc || force {
+            let mut kept_existing_sidecar = false;
+            if let Some(path) = lrc_path {
+                let sidecar_existed = path.exists();
+                let source_title = hit
+                    .track_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&title);
+                let source_artist = hit
+                    .artist_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&artist);
+                let contents = sidecar_contents(source_title, source_artist, synced);
+                let title_for_save = title.clone();
+                let artist_for_save = artist.clone();
+                saved_path = tokio::task::spawn_blocking(move || {
+                    write_lrc_sidecar(&path, &contents, force, &title_for_save, &artist_for_save)
                         .then(|| path.to_string_lossy().into_owned())
-                    })
-                    .await
-                    .unwrap_or(None);
-                    kept_existing_sidecar = saved_path.is_none() && sidecar_existed;
-                }
-                if saved_path.is_none() && !kept_existing_sidecar {
-                    store_app_lyrics(db, track, synced, "lrclib");
-                }
+                })
+                .await
+                .unwrap_or(None);
+                kept_existing_sidecar = saved_path.is_none() && sidecar_existed;
             }
-
-            let text = lines
-                .iter()
-                .map(|l| l.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-
-            return Ok(LyricsResult {
-                source: LyricsSource::Lrclib,
-                text,
-                is_synced: true,
-                lines,
-                saved_lrc_path: saved_path,
-                has_word_timing: lrc_has_word_timings(synced),
-                alignment_quality: None,
-                created_lyrics: false,
-                used_plan: None,
-            });
+            if saved_path.is_none() && !kept_existing_sidecar {
+                store_app_lyrics(db, track, synced, "lrclib");
+            }
         }
+
+        let text = lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        return Ok(LyricsResult {
+            source: LyricsSource::Lrclib,
+            text,
+            is_synced: true,
+            lines,
+            saved_lrc_path: saved_path,
+            has_word_timing: lrc_has_word_timings(synced),
+            alignment_quality: None,
+            created_lyrics: false,
+            used_plan: None,
+        });
     }
 
     if let Some(plain) = hit
@@ -987,31 +969,186 @@ pub async fn get_lyrics(
     Ok(local_synced.unwrap_or_default())
 }
 
+enum ExactLookup {
+    Hit(LrclibResponse),
+    Miss,
+    Unavailable,
+}
+
+/// Match a recording before comparing timing richness. A title prefix, an
+/// album disagreement, or a version suffix is not an identity match.
+struct LyricsIdentity<'a> {
+    title: String,
+    credits: String,
+    album: &'a str,
+    album_key: String,
+    duration_ms: Option<u64>,
+}
+
+fn recording_key(value: &str) -> String {
+    let mut key = String::with_capacity(value.len());
+    let mut space = false;
+    for c in value.chars().flat_map(char::to_lowercase).map(fold_ascii) {
+        if c.is_alphanumeric() || matches!(c, '+' | '&' | '#') {
+            if space && !key.is_empty() {
+                key.push(' ');
+            }
+            key.push(c);
+            space = false;
+        } else if !matches!(c, '\u{0300}'..='\u{036f}') {
+            space = true;
+        }
+    }
+    key
+}
+
+fn credit_key(value: &str) -> String {
+    recording_key(value)
+        .split_whitespace()
+        .filter(|word| !matches!(*word, "feat" | "ft" | "featuring"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl<'a> LyricsIdentity<'a> {
+    fn for_track(track: &'a Track, title: &str, artist: &str) -> Option<Self> {
+        let title = recording_key(title);
+        // The HTTP query uses the primary artist. A returned record with
+        // different explicitly credited collaborators is not interchangeable.
+        let credits = if track
+            .artists
+            .iter()
+            .filter(|s| !s.trim().is_empty())
+            .count()
+            > 1
+        {
+            credit_key(&track.artists.join(", "))
+        } else {
+            credit_key(artist)
+        };
+        if title.is_empty() || credits.is_empty() {
+            return None;
+        }
+        Some(Self {
+            title,
+            credits,
+            album: track.album_title.trim(),
+            album_key: recording_key(&track.album_title),
+            duration_ms: (track.duration_ms >= 1000).then_some(track.duration_ms),
+        })
+    }
+
+    fn evidence(&self, item: &LrclibResponse) -> Option<(bool, u64)> {
+        if item.instrumental
+            || recording_key(item.track_name.as_deref()?) != self.title
+            || credit_key(item.artist_name.as_deref()?) != self.credits
+        {
+            return None;
+        }
+        let album = recording_key(item.album_name.as_deref().unwrap_or_default());
+        if !album.is_empty() && !self.album_key.is_empty() && album != self.album_key {
+            return None;
+        }
+        let album_matches = !album.is_empty() && album == self.album_key;
+        let duration_ms = item
+            .duration
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .map(|duration| (duration * 1000.0).round() as u64);
+        let distance = match self.duration_ms {
+            Some(expected) => {
+                let delta = expected.abs_diff(duration_ms?);
+                if delta > 2_000 {
+                    return None;
+                }
+                delta
+            }
+            None => 0,
+        };
+        Some((album_matches, distance))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum LyricsTiming {
+    Plain,
+    Line,
+    Word,
+}
+
+impl LrclibResponse {
+    fn valid_lrc(&self, duration_ms: Option<u64>) -> Option<(&str, Vec<LyricsLine>)> {
+        let duration_ms = duration_ms?;
+        let synced = self.synced_lyrics.as_deref()?.trim();
+        let mut lines = parse_lrc(synced);
+        // Trailing empty LRC markers are not lyrics. A nonempty line or
+        // explicit word starting outside the recording is a broken result.
+        lines.retain(|line| !line.text.trim().is_empty() || line.time_ms <= duration_ms);
+        if !lines.iter().any(|line| !line.text.trim().is_empty())
+            || lines.iter().any(|line| {
+                line.time_ms > duration_ms
+                    || line
+                        .words
+                        .iter()
+                        .any(|word| !word.synthetic && word.time_ms > duration_ms)
+            })
+        {
+            return None;
+        }
+        Some((synced, lines))
+    }
+
+    fn timing(&self, duration_ms: Option<u64>) -> Option<LyricsTiming> {
+        if let Some((synced, _)) = self.valid_lrc(duration_ms) {
+            return Some(if lrc_has_word_timings(synced) {
+                LyricsTiming::Word
+            } else {
+                LyricsTiming::Line
+            });
+        }
+        self.plain_lyrics
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .map(|_| LyricsTiming::Plain)
+    }
+}
+
+fn select_lrclib_hit(
+    items: impl IntoIterator<Item = LrclibResponse>,
+    identity: &LyricsIdentity<'_>,
+) -> Option<LrclibResponse> {
+    use std::cmp::Reverse;
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let (album_matches, duration_delta) = identity.evidence(&item)?;
+            let timing = item.timing(identity.duration_ms)?;
+            // An explicitly matching album beats an unlabelled one. Only within
+            // this identity tier prefer supplied word timestamps over line times.
+            Some(((album_matches, timing, Reverse(duration_delta)), item))
+        })
+        .max_by(|(rank, _), (other, _)| rank.cmp(other))
+        .map(|(_, item)| item)
+}
+
 async fn fetch_lrclib_get(
     http: &reqwest::Client,
     title: &str,
     artist: &str,
-    album: &str,
-    duration_ms: u64,
-) -> Option<LrclibResponse> {
-    if title.is_empty() || artist.is_empty() {
-        return None;
-    }
-
+    identity: &LyricsIdentity<'_>,
+) -> ExactLookup {
     let url = format!("{LRCLIB_BASE_URL}/get");
     let mut params: Vec<(&str, String)> = vec![
         ("track_name", title.to_string()),
         ("artist_name", artist.to_string()),
     ];
-    let album_trimmed = album.trim();
-    if !album_trimmed.is_empty() {
-        params.push(("album_name", album_trimmed.to_string()));
+    if !identity.album.is_empty() {
+        params.push(("album_name", identity.album.to_string()));
     }
-    if duration_ms >= 1000 {
+    if let Some(duration_ms) = identity.duration_ms {
         params.push(("duration", (duration_ms / 1000).to_string()));
     }
 
-    let resp = http
+    let Ok(resp) = http
         .get(&url)
         .header("Lrclib-Client", LRCLIB_CLIENT_HEADER)
         .header("User-Agent", LRCLIB_CLIENT_HEADER)
@@ -1019,25 +1156,25 @@ async fn fetch_lrclib_get(
         .query(&params)
         .send()
         .await
-        .ok()?;
+    else {
+        return ExactLookup::Unavailable;
+    };
 
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return ExactLookup::Miss;
+    }
+    // Do not try another endpoint for the same request after a 429, a
+    // service failure, or malformed data.
     if !resp.status().is_success() {
-        return None;
+        return ExactLookup::Unavailable;
     }
 
-    let data: LrclibResponse = json_body(resp).await?;
-    let has_synced = data
-        .synced_lyrics
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    let has_plain = data
-        .plain_lyrics
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-
-    (has_synced || has_plain).then_some(data)
+    match json_body::<LrclibResponse>(resp).await {
+        Some(data) => {
+            select_lrclib_hit([data], identity).map_or(ExactLookup::Miss, ExactLookup::Hit)
+        }
+        None => ExactLookup::Unavailable,
+    }
 }
 
 /// Folds common Latin accents so tags and LRCLIB metadata still compare equal.
@@ -1088,20 +1225,10 @@ async fn fetch_lrclib_search(
     http: &reqwest::Client,
     title: &str,
     artist: &str,
-    duration_ms: u64,
+    identity: &LyricsIdentity<'_>,
 ) -> Option<LrclibResponse> {
     let url = format!("{LRCLIB_BASE_URL}/search");
-    let mut params: Vec<(&str, String)> = Vec::new();
-    if !title.is_empty() && !artist.is_empty() {
-        params.push(("track_name", title.to_string()));
-        params.push(("artist_name", artist.to_string()));
-    } else {
-        let q = format!("{artist} {title}").trim().to_string();
-        if q.is_empty() {
-            return None;
-        }
-        params.push(("q", q));
-    }
+    let params = [("track_name", title), ("artist_name", artist)];
 
     let resp = http
         .get(&url)
@@ -1118,59 +1245,11 @@ async fn fetch_lrclib_search(
     }
 
     let items: Vec<LrclibResponse> = json_body(resp).await?;
-    let target_secs = (duration_ms >= 1000).then_some(duration_ms as f64 / 1000.0);
-
-    items
-        .into_iter()
-        .filter(|item| {
-            let has_lyrics = item
-                .synced_lyrics
-                .as_deref()
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false)
-                || item
-                    .plain_lyrics
-                    .as_deref()
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false);
-            if !has_lyrics {
-                return false;
-            }
-            let title_ok = item
-                .track_name
-                .as_deref()
-                .is_some_and(|candidate| text_matches(title, candidate));
-            let artist_ok = artist.is_empty()
-                || item
-                    .artist_name
-                    .as_deref()
-                    .is_some_and(|candidate| text_matches(artist, candidate));
-            title_ok && artist_ok
-        })
-        .min_by(|a, b| {
-            let a_synced = a
-                .synced_lyrics
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty());
-            let b_synced = b
-                .synced_lyrics
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty());
-
-            match (a_synced, b_synced) {
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
-                _ => {
-                    if let Some(target) = target_secs {
-                        let da = a.duration.map(|d| (d - target).abs()).unwrap_or(f64::MAX);
-                        let db = b.duration.map(|d| (d - target).abs()).unwrap_or(f64::MAX);
-                        da.total_cmp(&db)
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                }
-            }
-        })
+    // The documented v1 endpoint returns at most 20 candidates.
+    if items.len() > 20 {
+        return None;
+    }
+    select_lrclib_hit(items, identity)
 }
 
 #[cfg(test)]
@@ -1619,6 +1698,101 @@ mod tests {
         let lines = parse_lrc(&content);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "Hola");
+    }
+
+    fn fixture_record(
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+        duration: f64,
+        word: bool,
+    ) -> LrclibResponse {
+        LrclibResponse {
+            track_name: Some(title.into()),
+            artist_name: Some(artist.into()),
+            album_name: album.map(str::to_string),
+            instrumental: false,
+            duration: Some(duration),
+            plain_lyrics: Some("Luz del sur".into()),
+            synced_lyrics: Some(if word {
+                "[00:03.100]<00:03.100>Luz <00:03.500>del <00:03.900>sur".into()
+            } else {
+                "[00:03.10]Luz del sur".into()
+            }),
+        }
+    }
+
+    #[test]
+    fn remote_word_timing_only_wins_inside_a_verified_recording() {
+        let track = Track {
+            title: "Café de Medianoche".into(),
+            artists: vec!["Dúo Calle".into(), "Lucía Paz".into()],
+            album_title: "Edición del Sur".into(),
+            duration_ms: 192_000,
+            ..Track::default()
+        };
+        let identity = LyricsIdentity::for_track(&track, &track.title, &track.artists[0]).unwrap();
+        let candidate = |title: &str, artist: &str, album: &str, secs: f64| {
+            fixture_record(title, artist, Some(album), secs, true)
+        };
+        let artist = "Duo Calle feat. Lucia Paz";
+        let album = "Edicion del Sur";
+        let title = "Cafe de Medianoche";
+        for bad in [
+            candidate("Café de Medianoche II", artist, album, 192.0),
+            candidate("Cafe de Medianoche (En vivo)", artist, album, 192.0),
+            candidate("Cafe de Medianoche - Radio Edit", artist, album, 192.0),
+            candidate(title, "Duo Calle feat. Lucia Pazos", album, 192.0),
+            candidate(title, "Duo Calle feat. Otro", album, 192.0),
+            candidate(title, artist, "Edición del Sur (En vivo)", 192.0),
+            candidate(title, artist, album, 194.001),
+            candidate(title, artist, album, f64::NAN),
+            candidate(title, artist, album, f64::INFINITY),
+        ] {
+            assert!(select_lrclib_hit([bad], &identity).is_none());
+        }
+        let no_album = fixture_record(title, artist, None, 192.0, true);
+        let exact = fixture_record(title, artist, Some(album), 192.0, false);
+        let matched = select_lrclib_hit([no_album, exact], &identity).unwrap();
+        assert_eq!(
+            matched.timing(identity.duration_ms),
+            Some(LyricsTiming::Line)
+        );
+        let matched = select_lrclib_hit(
+            [
+                fixture_record(title, artist, Some(album), 192.1, true),
+                fixture_record(title, artist, Some(album), 192.0, false),
+            ],
+            &identity,
+        )
+        .unwrap();
+        assert_eq!(
+            matched.timing(identity.duration_ms),
+            Some(LyricsTiming::Word)
+        );
+    }
+
+    #[test]
+    fn recording_identity_keeps_non_latin_letters_and_bounds_timing() {
+        let track = Track {
+            title: "月の光".into(),
+            artists: vec!["空の音".into()],
+            duration_ms: 16_500,
+            ..Track::default()
+        };
+        let identity = LyricsIdentity::for_track(&track, &track.title, &track.artists[0]).unwrap();
+        let mut out_of_range = fixture_record("月の光", "空の音", None, 16.5, true);
+        out_of_range.synced_lyrics = Some("[00:03.10]<00:30.00>Luz".into());
+        let matched = select_lrclib_hit([out_of_range], &identity).unwrap();
+        assert_eq!(
+            matched.timing(identity.duration_ms),
+            Some(LyricsTiming::Plain)
+        );
+        assert!(select_lrclib_hit(
+            [fixture_record("月の風", "空の音", None, 16.5, true)],
+            &identity
+        )
+        .is_none());
     }
 
     #[test]
