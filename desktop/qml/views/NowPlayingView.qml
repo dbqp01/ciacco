@@ -97,18 +97,14 @@ Item {
     }
 
     readonly property var track: store.currentTrack
-    readonly property string artistName: track && track.artists && track.artists.length > 0
-                                         ? track.artists[0] : ""
     // The host projects this bit on queue entries even if the source was
     // uninstalled. Do not send this credit to a biography or image provider.
     readonly property bool temporarySource: track?.sessionOnly === true
-    readonly property var artistInfo: !temporarySource && artistName.length > 0
-                                      ? store.artistInfoFor(artistName) : null
+    readonly property var artistInfo: artistTab.artistInfo
+
     function openArtistTab() {
         tab = 2;
-        if (!temporarySource && artistName.length > 0) {
-            store.loadArtistInfo(artistName, false);
-        }
+        artistTab.enter();
     }
 
     Rectangle {
@@ -1282,8 +1278,7 @@ Item {
                 onDismissed: root.leaveQueue()
             }
 
-            // Artist
-            Flickable {
+            NowArtistPanel {
                 id: artistTab
                 visible: root.tab === 2
                 anchors.left: parent.left
@@ -1291,102 +1286,9 @@ Item {
                 anchors.top: tabs.bottom
                 anchors.bottom: parent.bottom
                 anchors.topMargin: 12
-                contentWidth: width
-                contentHeight: artistColumn.height
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                Column {
-                    id: artistColumn
-                    width: parent.width - 12
-                    spacing: 12
-
-                    Row {
-                        spacing: 14
-
-                        CoverArt {
-                            width: 76
-                            height: 76
-                            radius: Theme.radiusMd
-                            title: root.artistName
-                            source: root.artistInfo
-                                    ? (root.artistInfo.imagePath
-                                       ? root.store.fileUrl(root.artistInfo.imagePath)
-                                       : (root.artistInfo.imageUrl || ""))
-                                    : ""
-                        }
-
-                        Column {
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 4
-
-                            Text {
-                                text: root.artistName.length > 0 ? root.artistName : qsTr("Artista")
-                                textFormat: Text.PlainText
-                                color: Theme.text
-                                font.family: Theme.display
-                                font.pixelSize: 22
-                                font.weight: 700
-                            }
-
-                            Text {
-                                visible: !root.temporarySource
-                                text: root.store.artistInfoLoading === root.artistName
-                                      ? qsTr("Cargando biografía…")
-                                      : (root.artistInfo ? qsTr("Biografía local") : qsTr("Sin biografía descargada"))
-                                color: Theme.muted
-                                font.family: Theme.font
-                                font.pixelSize: 11
-                            }
-
-                            ActionButton {
-                                text: qsTr("Actualizar")
-                                icon: "refresh"
-                                small: true
-                                visible: !root.temporarySource
-                                enabled: !root.temporarySource && root.artistName.length > 0
-                                onClicked: root.store.loadArtistInfo(root.artistName, true)
-                            }
-                        }
-                    }
-
-                    Text {
-                        width: parent.width
-                        objectName: "nowArtistBiography"
-                        text: root.temporarySource
-                              ? qsTr("Para esta fuente, Ciacco no consulta biografías en otros servicios.")
-                              : root.artistInfo && root.artistInfo.biography
-                              ? root.artistInfo.biography
-                              : qsTr("Descarga la información del artista desde Ajustes o con el botón Actualizar.")
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        lineHeight: 1.45
-                        wrapMode: Text.WordWrap
-                        textFormat: Text.PlainText
-                    }
-
-                    Column {
-                        width: parent.width
-                        spacing: 4
-                        visible: root.artistInfo && root.artistInfo.similarArtists
-                                 && root.artistInfo.similarArtists.length > 0
-
-                        SectionLabel { caption: qsTr("Artistas similares") }
-
-                        Repeater {
-                            model: root.artistInfo && root.artistInfo.similarArtists
-                                   ? root.artistInfo.similarArtists : []
-
-                            ActionButton {
-                                text: modelData.name
-                                small: true
-                                onClicked: root.store.openArtist(modelData.name)
-                            }
-                        }
-                    }
-                }
+                store: root.store
+                track: root.track
+                temporarySource: root.temporarySource
             }
         }
     }
