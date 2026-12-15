@@ -67,7 +67,7 @@ Rectangle {
         ["lite", qsTr("Lite"), qsTr("Ya tienes la letra. Lite sigue la voz para colocar los tiempos.")],
         ["basic", qsTr("Turbo"), qsTr("Whisper transcribe el audio y alinea la letra. Revisa el resultado al terminar.")],
         ["medium", qsTr("Studio"), qsTr("Usa el modelo grande de Whisper. Necesita más memoria de vídeo.")],
-        ["auto", qsTr("Smart"), qsTr("Usa Lite si ya hay texto y Whisper cuando la letra falta.")]
+        ["auto", qsTr("Smart"), qsTr("Elige entre los motores preparados para alinear. Sin texto, intenta transcribir con Studio o Turbo.")]
     ]
     readonly property string planName: settings.localSyncPlan || "lite"
     readonly property var summaryRows: [
@@ -579,6 +579,7 @@ Rectangle {
             anchors.right: parent.right
             height: parent.height
             OnboardingScene {
+                id: firstScore
                 anchors.fill: parent
                 fieldHost: wholeSurface
                 visible: !root.summary && !root.reviewing
@@ -910,6 +911,14 @@ Rectangle {
         Column {
             spacing: root.compact ? 13 : 18
             Title { text: qsTr("Sigue la voz.") }
+            Route {
+                objectName: "onboardingWords"
+                compact: true
+                glyph: "lyrics"
+                text: qsTr("Comparar línea, palabra y estimación")
+                outlined: true
+                onClicked: root.rehearse("words")
+            }
             Copy { text: qsTr("Abre la carátula que está sonando y ve a Letra. Prueba aquí: pulsa un verso o mueve el indicador para volver a esa palabra.") }
             Column {
                 width: parent.width
@@ -938,6 +947,14 @@ Rectangle {
         Column {
             spacing: root.compact ? 13 : 18
             Title { text: qsTr("Si la voz se adelanta…") }
+            Route {
+                objectName: "onboardingModels"
+                compact: true
+                glyph: "sparkle"
+                text: qsTr("Comparar motores y probar Studio")
+                outlined: true
+                onClicked: root.rehearse("models")
+            }
             Copy { text: qsTr("En el Asistente de letras, abre Studio para elegir una palabra, mover su marca y guardar la corrección. Si prefieres, prueba un motor local.") }
             Options { key: "localSyncPlan"; items: root.engines }
             Copy {
@@ -1284,6 +1301,15 @@ Rectangle {
                 strong: root.strong
                 gutter: root.gutter
                 startPage: root.workshopPage
+                modelKey: root.planName
+                phrase: firstScore.sample.lines[2]
+                canAlign: root.align.supported === true
+                canUseStudio: root.align.mediumSupported === true
+                onModelPicked: key => {
+                    if (root.align.supported && root.engines.some(engine => engine[0] === key)
+                        && (key !== "medium" || root.align.mediumSupported)) root.save("localSyncPlan", key);
+                }
+                saveWarning: root.warning
                 onDismissed: root.exitWorkshop()
             }
         }

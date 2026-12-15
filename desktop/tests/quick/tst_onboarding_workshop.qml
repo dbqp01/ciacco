@@ -95,6 +95,50 @@ FolderCase {
         compare(tour.step, 0)
         compare(app.settings, before)
     }
+    function test_marks_models_and_manual_correction() {
+        tour.goStep(5)
+        openFrom("onboardingModels")
+        const p = room.panel
+        compare(p.topic, 2)
+        verify(p.writing)
+        press("workshopOption-1")
+        compare(p.key, "medium")
+        compare(p.eligible, room.canAlign && room.canUseStudio)
+        press("workshopOption-2")
+        compare(p.key, "auto")
+        press("workshopTopic-timed")
+        verify(p.whole)
+        press("workshopOption-1")
+        const mark = p.start(1)
+        press("workshopOption-2")
+        verify(p.estimated)
+        verify(mark !== p.start(1))
+        press("workshopTopic-edit")
+        compare(p.offset, 300)
+        press("workshopOption-1")
+        compare(p.offset, 0)
+        p.offset = -30
+        verify(!p.optionMatches)
+        press("workshopOption-1")
+        compare(p.offset, 0)
+        press("workshopTopic-align")
+        verify(p.raw)
+        press("workshopOption-1")
+        verify(!p.raw)
+        compare(app.settings, before)
+        const expected = app.clone(before)
+        if (room.canAlign) {
+            if (room.modelKey === "lite") press("workshopTopic-write")
+            expected.localSyncPlan = p.key
+            press("workshopChooseModel")
+            tryCompare(room, "modelKey", expected.localSyncPlan)
+        } else verify(!itemNamed("workshopChooseModel").enabled)
+        press("workshopClose")
+        tryCompare(tour, "exploring", false)
+        compare(tour.step, 5)
+        compare(app.settings, expected)
+        verify(!app.localAlignPreparing)
+    }
     function test_returns_to_caller_without_reset_or_motion() {
         tour.strong = true
         tour.goStep(6)

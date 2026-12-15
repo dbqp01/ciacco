@@ -11,17 +11,24 @@ Item {
     required property bool strong
     required property real gutter
     required property string startPage
+    required property string modelKey
+    required property var phrase
+    required property bool canAlign
+    required property bool canUseStudio
+    required property string saveWarning
     readonly property bool motion: Theme.motion && !strong && visible && !!Window.window?.active
     readonly property color ink: Theme.text
     readonly property color quiet: strong ? ink : Theme.textSecondary
     readonly property color accent: strong ? ink : Theme.light ? "#633ca5" : "#d6bcff"
     objectName: "onboardingWorkshop"
     signal dismissed()
+    signal modelPicked(string key)
 
     readonly property var pages: [
-        { key: "links", title: qsTr("Integraciones"), view: integrations }
+        { key: "links", title: qsTr("Integraciones"), view: integrations },
+        { key: "words", title: qsTr("Letras e IA"), view: words }
     ]
-    property int section: Math.max(0, pages.findIndex(p => p.key === startPage))
+    property int section: Math.max(0, pages.findIndex(p => p.key === (startPage === "models" ? "words" : startPage)))
     readonly property var panel: demo.item
     readonly property var entry: panel?.entries[panel.topic]
     readonly property bool end: section === pages.length - 1 && panel?.topic === panel?.entries.length - 1
@@ -49,7 +56,10 @@ Item {
             panel.topic = panel.entries.length - 1;
         } else dismissed();
     }
-    Component.onCompleted: explanation.forceActiveFocus(Qt.OtherFocusReason)
+    Component.onCompleted: {
+        if (startPage === "models" && panel) panel.topic = 2;
+        explanation.forceActiveFocus(Qt.OtherFocusReason);
+    }
     Keys.onPressed: event => {
         if (event.isAutoRepeat || event.modifiers !== Qt.NoModifier) return;
         if (event.key === Qt.Key_Left) { retreat(); event.accepted = true; }
@@ -182,8 +192,12 @@ Item {
                             required property int index
                             objectName: "workshopOption-" + index
                             text: modelData
-                            active: lab.panel?.choice === index
-                            onClicked: lab.panel.choice = index
+                            active: lab.panel?.choice === index && lab.panel?.optionMatches !== false
+                            onClicked: {
+                                if (lab.panel.choice === index && lab.panel.repeatChoice)
+                                    lab.panel.repeatChoice();
+                                else lab.panel.choice = index;
+                            }
                         }
                     }
                 }
@@ -235,7 +249,8 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignHCenter
             font.pixelSize: 13
-            text: qsTr("Muestra local  ·  No se publica nada")
+            text: lab.saveWarning || qsTr("Muestra local  ·  No se publica nada")
+            color: lab.saveWarning ? Theme.danger : lab.quiet
         }
         OnboardingWorkshopButton {
             id: next
@@ -251,4 +266,5 @@ Item {
         }
     }
     Component { id: integrations; OnboardingWorkshopLinks { ui: lab } }
+    Component { id: words; OnboardingWorkshopWords { ui: lab } }
 }

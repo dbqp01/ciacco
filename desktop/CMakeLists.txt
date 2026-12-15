@@ -103,6 +103,7 @@ set(CIACCO_QML_FILES
         qml/views/OnboardingWorkshopButton.qml
         qml/views/OnboardingWorkshopLinks.qml
         qml/views/OnboardingDemoArt.qml
+        qml/views/OnboardingWorkshopWords.qml
         qml/views/OnboardingPlan.js
         qml/windows/FloatingPlayer.qml
 )
