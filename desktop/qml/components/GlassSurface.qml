@@ -68,15 +68,39 @@ Item {
         }
     }
 
+    // Only a live stage advertises backdropMoving. Settings cards take a
+    // fresh snapshot on a real change, not 30 snapshots per second at rest.
+    readonly property bool animatedBackdrop: useBlur && Theme.motion
+                                              && "backdropMoving" in backdropSource
+                                              && backdropSource.backdropMoving === true
+                                              && !!root.Window.window && root.Window.window.active
+                                              && root.Window.window.visible
+                                              && root.Window.window.visibility !== Window.Minimized
     Timer {
+        objectName: "glassRefresh"
         interval: 33
         repeat: true
-        running: root.useBlur && !!Window.window && Window.window.active && Window.window.visible
+        running: root.animatedBackdrop
         onTriggered: backdropCapture.scheduleUpdate()
     }
 
-    onUseBlurChanged: if (useBlur) backdropCapture.scheduleUpdate()
-    Component.onCompleted: if (root.useBlur) backdropCapture.scheduleUpdate()
+    function refresh() {
+        if (useBlur && backdropCapture) backdropCapture.scheduleUpdate();
+    }
+    onUseBlurChanged: refresh()
+    onAnimatedBackdropChanged: refresh()
+    onBackdropSourceChanged: refresh()
+    onBackdropXChanged: refresh()
+    onBackdropYChanged: refresh()
+    onWidthChanged: refresh()
+    onHeightChanged: refresh()
+    Connections {
+        target: Theme
+        function onAccentChanged() { root.refresh(); }
+        function onAmbientColorChanged() { root.refresh(); }
+        function onBgChanged() { root.refresh(); }
+    }
+    Component.onCompleted: refresh()
 
     Rectangle {
         anchors.fill: parent

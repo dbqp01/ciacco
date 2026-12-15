@@ -472,11 +472,13 @@ Window {
     // ----- Scene host (backdrop + views) captured by floating PlaybackBar glass -----
     Item {
         id: glassScene
+        readonly property bool backdropMoving: stageBackdrop.backdropMoving
         anchors.fill: parent
 
     // ----- Background ambience (captured by Sidebar & drawer GlassSurface) -----
     Item {
         id: stageBackdrop
+        readonly property bool backdropMoving: app.playing && backdropEffects.canRun
         anchors.fill: parent
 
         Rectangle {
@@ -506,6 +508,7 @@ Window {
         }
 
         EffectCanvas {
+            id: backdropEffects
             anchors.fill: parent
             store: app
             intensity: 0.35
