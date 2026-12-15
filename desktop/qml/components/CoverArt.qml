@@ -8,7 +8,7 @@ Item {
 
     property url source: ""
     property url originalSource: ""
-    property int originalPixels: 0
+    property int originalSizeHint: 0
     readonly property size decodedOriginal: original.status === Image.Ready ? original.nativeSize : Qt.size(0, 0)
     readonly property bool showingOriginal: original.status === Image.Ready
     property string title: ""
@@ -117,12 +117,12 @@ Item {
         // The original loader stays inactive for every library thumbnail: no
         // request or decode at all unless the focal listening stage opts in.
         Loader {
-            active: String(root.originalSource).length > 0 && root.originalPixels > 0
+            active: String(root.originalSource).length > 0 && root.originalSizeHint > 0
             anchors.fill: parent
             sourceComponent: Image {
                 id: high
                 source: root.originalSource
-                sourceSize: Qt.size(root.originalPixels, root.originalPixels)
+                sourceSize: Qt.size(root.originalSizeHint, root.originalSizeHint)
                 asynchronous: true
                 cache: false
                 retainWhileLoading: false

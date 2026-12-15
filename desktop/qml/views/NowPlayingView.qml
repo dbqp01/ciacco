@@ -365,9 +365,9 @@ Item {
                                             && root.track.id > 0 && !root.temporarySource
                                             ? "image://listening-cover/" + root.track.id : ""
                             // Quantize the decode against maximum resting size,
-                            // not a per-frame scale. Only the cover requests it.
-                            originalPixels: Math.min(1536, 128 * Math.ceil(
-                                hero.restSize * Math.max(1, root.Screen.devicePixelRatio) * 1.04 / 128))
+                            // not a per-frame scale. Qt converts this logical hint
+                            // to a device-pixel request before calling the provider.
+                            originalSizeHint: 128 * Math.ceil(hero.restSize * 1.04 / 128)
                             animateReveal: true
                             radius: 14
                             masked: true
