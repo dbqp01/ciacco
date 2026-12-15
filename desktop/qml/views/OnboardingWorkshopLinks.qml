@@ -40,8 +40,8 @@ Item {
           body: qsTr("Ciacco puede comprobar las publicaciones de GitHub al abrirse. Consulta y descarga son decisiones distintas."),
           choices: [qsTr("Al día"), qsTr("Disponible"), qsTr("Sin red")], view: update },
         { key: "overview", name: qsTr("Vista general"), title: qsTr("El sonido, más allá de la ventana."),
-          body: qsTr("Controla Ciacco desde Windows, conecta otro dispositivo en tu red o añade una fuente. Abre un ejemplo para ver qué cambia."),
-          choices: [], view: overview }
+          body: qsTr("La misma canción puede salir de la ventana sin salir de Ciacco."),
+          choices: [qsTr("Controlar"), qsTr("Llevar al móvil"), qsTr("Mostrar en Discord")], view: overview }
     ]
     readonly property var tools: topic === 0 && choice !== 2 ? visibilityOptions : topic === 2 ? transferOptions : null
     readonly property string hint: {
@@ -290,22 +290,48 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: links.ui.track
                 }
-                Rectangle {
+                Item {
                     width: parent.width
-                    height: 1
-                    color: links.rule
+                    height: 30
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: parent.width * .66
+                        height: 1
+                        color: links.rule
+                    }
+                    Rectangle {
+                        width: 10; height: width; radius: width / 2
+                        x: parent.width * (1 + 2 * links.choice) / 6 - width / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: links.accent
+                        Behavior on x {
+                            NumberAnimation { duration: links.animate ? 285 : 0; easing.type: Easing.OutCubic }
+                        }
+                    }
                 }
                 Row {
                     width: parent.width
                     Repeater {
-                        model: [qsTr("Windows"), qsTr("Red local"), qsTr("Plugins")]
+                        model: [qsTr("Windows"), qsTr("Red local"), "Discord"]
                         Fine {
+                            required property int index
                             required property string modelData
                             width: parent.width / 3
                             horizontalAlignment: Text.AlignHCenter
+                            color: index === links.choice ? links.accent : links.quiet
                             text: modelData
                         }
                     }
+                }
+                Fine {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: [
+                        qsTr("▶   La luz aprende a cantar"),
+                        qsTr("Archivo original   →   Otro dispositivo"),
+                        qsTr("Escuchando Ciacco   ·   Lía Nácar")
+                    ][links.choice]
+                    color: links.accent
                 }
             }
         }

@@ -16,7 +16,6 @@ Rectangle {
     property string workshopPage: ""
     property int firstMarker: 1
     readonly property bool guided: workshopPage === "guide"
-    readonly property bool mapped: !browsing && (guided || !exploring && (home || summary && guidedReview))
     readonly property int marker: guided ? Math.max(0, workshop.item?.marker || firstMarker) : summary ? map.last : 0
     readonly property real hue: [.682, .72, .645, .685, .754, .624, .592, .682][1 + (map.score[marker]?.page ?? -1)]
     readonly property color chapterInk: strong ? Theme.text : Qt.hsla(hue, .78, Theme.light ? .34 : .83, 1)
@@ -193,6 +192,7 @@ Rectangle {
         workshopOrigin = null;
     }
     function next() {
+        if (home && !shortRoute) { openMarker(map.route[0]); return; }
         if (reviewing) { if (!review) reviewPlan(); return; }
         if (editingFromSummary) {
             editingFromSummary = false;
@@ -212,7 +212,7 @@ Rectangle {
         } else if (shortRoute) {
             shortRoute = false;
             goStep(0);
-        } else if (summary && guidedReview) openMarker(workshopMemory.marker || map.last - 1);
+        } else if (summary && guidedReview) openMarker(workshopMemory.marker || map.route[map.route.length - 1]);
         else if (step > 0) goStep(step - 1);
     }
     function openPlan() {
@@ -304,16 +304,12 @@ Rectangle {
     Keys.onPressed: event => {
         if (event.modifiers !== Qt.NoModifier) return;
         if (event.key === Qt.Key_Escape) {
-            if (exploring) exitWorkshop();
-            else if (browsing) closeCatalog();
+            if (browsing) closeCatalog();
+            else if (guided) workshop.item?.retreat();
+            else if (exploring) exitWorkshop();
             else if (reviewing || !home) back();
             else store.finishOnboarding();
             event.accepted = true;
-        } else if (mapped && !event.isAutoRepeat && inside(Window.window?.activeFocusItem, map)) {
-            if (event.key === Qt.Key_Right || event.key === Qt.Key_Left) {
-                openMarker(marker + (event.key === Qt.Key_Right ? 1 : -1));
-                event.accepted = true;
-            }
         } else if (!reviewing && !exploring && !event.isAutoRepeat) {
             if (event.key === Qt.Key_Right && !summary && !shortRoute) {
                 next(); event.accepted = true;
@@ -629,17 +625,9 @@ Rectangle {
         x: header.x
         y: header.y + header.height + 5
         width: header.width
-        compact: root.compact
         motion: root.motion
-        strong: root.strong
         current: root.marker
         accent: root.chapterInk
-        onChapterSelected: index => workshop.item?.goChapter(index)
-        onDragComplete: direction => {
-            const visit = workshop.item;
-            if (!visit) return;
-            visit.goChapter(Math.max(0, Math.min(4, visit.activeChapter + direction)));
-        }
     }
     Item {
         id: stage
@@ -777,41 +765,12 @@ Rectangle {
                 font.pixelSize: root.compact ? 16 : 18
                 lineHeight: 1.32
             }
-            Flow {
-                width: parent.width
-                spacing: 10
-                Route {
-                    objectName: "onboardingExplore"
-                    primary: true
-                    glyph: "chevron-right"
-                    text: qsTr("Comenzar")
-                    onClicked: root.openMarker(1)
-                }
-                Route {
-                    objectName: "onboardingQuick"
-                    outlined: true
-                    glyph: "folder"
-                    text: qsTr("Añadir mi música")
-                    onClicked: root.start(true)
-                }
-            }
-            Flow {
-                width: parent.width
-                spacing: 7
-                Route {
-                    objectName: "onboardingNext"
-                    compact: true
-                    glyph: "eq"
-                    text: qsTr("Ajustar a mano")
-                    onClicked: root.start(false)
-                }
-                Route {
-                    objectName: "onboardingAgent"
-                    compact: true
-                    glyph: "sparkle"
-                    text: qsTr("Configurar con mi agente")
-                    onClicked: root.openPlan()
-                }
+            Route {
+                objectName: "onboardingExplore"
+                primary: true
+                glyph: "chevron-right"
+                text: qsTr("Comenzar")
+                onClicked: root.openMarker(map.route[0])
             }
         }
     }
@@ -1430,7 +1389,7 @@ Rectangle {
                 score: map.score
                 firstMarker: root.firstMarker
                 topInset: map.y + map.height + 4
-                liveShift: map.preview
+                route: map.route
                 chapterInk: root.chapterInk
                 memory: root.workshopMemory
                 fieldHost: wholeSurface

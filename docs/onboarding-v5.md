@@ -4,12 +4,10 @@ La primera escucha empieza con **«¿A qué suena el violeta?»**. El disco gira
 
 Pulsa el disco para pausar o reanudar. La muestra termina sola y se detiene si la ventana pierde el foco. Con movimiento reducido, modo Lite o contraste alto no arranca la animación: cada toque avanza una palabra.
 
-## Entrar por donde quieras
+## Primera escucha
 
-- **Comenzar** sigue una misma canción desde la carpeta hasta el resumen. La barra horizontal aparece después de empezar y muestra cinco capítulos: Biblioteca, Audio, Apariencia, Letras y Conexiones. Los ejemplos de cada capítulo quedan a la vista como controles de su escena. Conexiones abre en una vista general; Discord queda visible junto a los demás ejemplos. Pulsa un capítulo, usa Atrás/Siguiente, o arrastra la franja de progreso sin tocar el scroll ni los controles de la escena. Con movimiento reducido, el cambio es inmediato. Ciacco no avanza de pantalla por su cuenta.
-- **Añadir mi música** abre directamente Biblioteca. Es la ruta corta. Aquí puedes revisar las consultas en línea y la escritura de `.lrc` antes de elegir una carpeta.
-- **Ajustar a mano** lleva a los controles reales de las seis secciones. Los cambios manuales se guardan al elegirlos.
-- **Configurar con mi agente** permite revisar una propuesta visual de un asistente externo. No requiere vincular cuentas ni arrancar el servicio de agente de Ciacco. También está disponible en el resumen.
+- **Comenzar** sigue una misma canción desde la carpeta hasta el resumen. Usa Atrás o Siguiente; no hay barra de navegación ni pestañas en la visita. Cada escena propone una prueba breve y puedes saltar la guía en cualquier momento. La línea de progreso no es interactiva. El catálogo de complementos sólo abre al pulsar su botón.
+- **Revisar un plan de agente** (en el resumen) permite revisar una propuesta visual de un asistente externo. No requiere vincular cuentas ni arrancar el servicio de agente de Ciacco.
 - **Entrar sin configurar** o **Saltar guía** cierra el recorrido. Para repetirlo: **Ajustes → Conexiones y Sistema → Acerca de → Ver el recorrido de bienvenida**. Vuelves a la portada con tus preferencias actuales.
 
 ## La canción de principio a fin
@@ -17,11 +15,11 @@ Pulsa el disco para pausar o reanudar. La muestra termina sola y se detiene si l
 | Paradas | Qué se puede probar | Qué cambia de verdad |
 | --- | --- | --- |
 | Biblioteca | Una portada sale de su carpeta, se indexa y vuelve a quedar sin vincular. | Solo si eliges una carpeta real, Ciacco empieza a indexar su contenido. No mueve ni copia la música y la guía no lanza el análisis de audio. |
-| Salida, Ecualizador, Volumen, Fundido, Audio avanzado | Prueba una salida ficticia, mueve 1 kHz, compara el volumen entre pistas y álbumes, acerca dos ondas y explora AutoEQ, paramétrico y compresión. | El dispositivo y tu ecualizador no cambian. Hay botones separados para guardar ReplayGain, la duración del fundido o la opción Sin pausas. |
-| Temas, Sinestesia, Intensidad | Compara Oscuro, Claro y Sistema en una miniatura. Repite un pulso de 3,4 s en Sinestesia, Lava o Rorschach. | Cada botón de uso aplica solo esa preferencia. Estilo e intensidad se guardan por separado. La muestra usa el visualizador de Ciacco con una señal sintética, sin analizar una canción. |
+| Fundido | Acerca dos ondas y compara el corte, la continuidad y el fundido. | Hay una acción separada para guardar la duración o aplicar «Sin pausas». Salida, EQ, ReplayGain y controles avanzados se prueban aparte, no son pasos de la visita. |
+| Temas, Sinestesia | Compara Oscuro, Claro y Sistema en una miniatura. Repite un pulso de 3,4 s en Sinestesia, Lava o Rorschach. | Cada botón de uso aplica solo esa preferencia. La intensidad se ajusta aparte, no es un paso de la visita. La muestra usa el visualizador de Ciacco con una señal sintética, sin analizar una canción. |
 | Letras, Alinear, Transcribir, Corregir | Compara marcas de línea, de palabra y estimadas. Prueba cómo se ajustaría la palabra «luz» a la voz. | Elegir motor guarda la preferencia, no lo descarga ni lo ejecuta. La corrección de ejemplo no escribe un archivo. |
-| Plugins | Compara los permisos de Internet Radio, la señal activa y el caso sin red. Tu pista local sigue disponible. | No instala ni activa nada. La gestión real se abre desde Fuentes en el resumen. |
-| Discord, Windows, Red local, Artistas, Versiones | Prueba los estados que verían tus amigos, cambia de pista desde los controles de Windows, ensaya el envío al móvil y compara una identidad o versión confirmada con otra incierta. | La demostración no publica actividad, controla dispositivos, abre servidores, empareja, consulta cuentas ni descarga archivos. |
+| Plugins | Compara los permisos de Internet Radio, la señal activa y el caso sin red. Tu pista local sigue disponible. | No instala ni activa nada. Abre el gestor real de forma explícita, aquí o desde Fuentes en el resumen. |
+| Conexiones | La misma pista pasa por los controles de Windows, un dispositivo en la red o una vista ficticia de Discord. | No publica actividad, controla dispositivos, abre servidores, empareja, consulta cuentas ni descarga archivos. |
 
 **Resumen** muestra los ajustes guardados, no todas las pruebas que tocaste. Pulsa una fila para editarla y volver. Retroceder durante esta visita conserva tus elecciones de ejemplo. Al cerrar la bienvenida se descartan las pruebas, no los cambios que guardaste. Puedes entrar al reproductor mientras se escanea tu carpeta.
 

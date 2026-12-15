@@ -13,7 +13,7 @@ FolderCase {
     function initTestCase() {
         verify(app.isReady, app.bootError)
         if (app.onboardingOpen) {
-            tryVerify(() => itemNamed("onboardingQuick") !== null)
+            tryVerify(() => itemNamed("onboardingExplore") !== null)
             verify(!app.playing) // The first-run score is visual, never audio.
         }
         app.finishOnboarding()
@@ -59,7 +59,7 @@ FolderCase {
         const tour = openTour()
         compare(tour.summaryRows.length, 6)
 
-        mouseClick(itemNamed("onboardingNext"))
+        tour.start(false)
         tryCompare(tour, "step", 1)
         verify(withText("Dale forma al sonido.") !== null)
 
@@ -123,6 +123,7 @@ FolderCase {
 
     function test_agent_rejects_untrusted_fields_without_partial_changes() {
         const tour = openTour()
+        tour.reviewJourney()
         press("Agent")
         tryCompare(tour, "step", -1)
         const editor = itemNamed("onboardingPlanInput")
@@ -152,13 +153,14 @@ FolderCase {
         verify(tour.review !== null)
         press("Back")
         compare(tour.proposal, "")
-        compare(tour.step, 0)
+        compare(tour.step, tour.lastStep)
         compare(app.settings, before)
     }
 
     function test_agent_requires_current_diff_and_separate_confirmation() {
         verify(app.setSetting("theme", "dark"))
         const tour = openTour()
+        tour.reviewJourney()
         press("Agent")
         const editor = itemNamed("onboardingPlanInput")
         editor.text = '{"version":1,"theme":"dark"}'
@@ -204,6 +206,10 @@ FolderCase {
             verify(tour.inside(win.activeFocusItem, tour))
         }
         keyClick(Qt.Key_Right)
+        tryVerify(() => !!itemNamed("onboardingWorkshop"))
+        keyClick(Qt.Key_Escape)
+        tryCompare(tour, "exploring", false)
+        tour.start(false)
         tryCompare(tour, "step", 1)
         press("Choice-bloomStyle-lava")
         compare(app.settings.bloomStyle, "lava")
@@ -240,7 +246,7 @@ FolderCase {
         if (!scene.playing) press("Pulse")
         tryVerify(() => scene.playing && scene.time > 0)
         verify(!app.playing)
-        press("Quick")
+        tour.start(true)
         compare(scene.playing, false)
         compare(scene.time, 0)
         press("Back")
@@ -278,14 +284,14 @@ FolderCase {
         win.width = 960
         win.height = 620
         const tour = openTour()
-        press("Quick")
+        tour.start(true)
         tryCompare(tour, "step", 2)
         waitForPolish(tour)
         cancelPicker(openPicker(itemNamed("onboardingFolder")))
         compare(tour.step, 2)
         press("Back")
         compare(tour.step, 0)
-        press("Quick")
+        tour.start(true)
         waitForPolish(tour)
         for (const key of ["downloadArtistInformation", "downloadLyricsOnline", "saveLyricsToLrc"]) {
             if (app.settings[key]) press("Setting-" + key)

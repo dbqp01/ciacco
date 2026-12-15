@@ -13,6 +13,7 @@ Item {
     required property real gutter
     required property string startPage
     required property var score
+    required property var route
     required property int firstMarker
     required property real topInset
     required property color chapterInk
@@ -41,7 +42,6 @@ Item {
     signal modelPicked(string key)
     signal catalogRequested()
     property bool hasCatalog: false
-    property real liveShift: 0
     property real entryShift: 0
     property int direction: 1
 
@@ -62,8 +62,21 @@ Item {
     readonly property string chapter: pages[section].key
     readonly property var panel: demo.item
     readonly property var entry: panel?.entries[panel.topic]
+    readonly property var guidedCopy: ({
+        shelf: qsTr("Elige una carpeta. Ciacco lee tu música sin mover tus archivos."),
+        join: qsTr("Ve cómo se superponen dos pistas."),
+        themes: qsTr("Cambia la luz, no la canción."),
+        style: qsTr("La misma señal dibuja tres formas distintas."),
+        timed: qsTr("Compara una línea entera con una letra marcada palabra por palabra."),
+        align: qsTr("Si ya tienes la letra, Ciacco puede añadir los tiempos."),
+        write: qsTr("Si no hay letra, un modelo puede escribir un borrador a partir de la voz."),
+        edit: qsTr("Mueve una marca y mira cómo cambia el momento en que entra la palabra."),
+        overview: qsTr("La misma canción puede salir de la ventana sin salir de Ciacco."),
+        radio: qsTr("Los complementos añaden fuentes sin cambiar tu biblioteca.")
+    })
     readonly property int marker: panel ? score.findIndex(p => p.page === section && p.topic === panel.topic) : firstMarker
-    readonly property bool end: !guided || activeChapter === 4
+    readonly property int position: Math.max(0, route.indexOf(marker))
+    readonly property bool end: !guided || position === route.length - 1
     readonly property real roomWidth: width - 2 * gutter
 
     // A single panel is mounted at a time. Retain its small, inert selections
@@ -89,14 +102,14 @@ Item {
             if (previous.extra && panel.restore) panel.restore(previous.extra);
         }
     }
-    function change(page, topic, direct) {
+    function change(page, topic, direct, travel) {
         if (page < 0 || page >= pages.length) return;
         const switching = page !== section;
         const from = Math.min(section, 4);
         const to = Math.min(page, 4);
-        direction = from !== to ? (to > from ? 1 : -1)
+        direction = travel || (from !== to ? (to > from ? 1 : -1)
             : page !== section ? (page > section ? 1 : -1)
-            : topic >= (panel?.topic || 0) ? 1 : -1;
+            : topic >= (panel?.topic || 0) ? 1 : -1);
         remember();
         explanation.forceActiveFocus(Qt.OtherFocusReason);
         explanation.cancelFlick();
@@ -105,25 +118,20 @@ Item {
         recall(switching && !direct ? -1 : topic);
         if (motion) arrive.restart();
     }
-    function jump(index) {
+    function jump(index, travel) {
         const point = score[index];
         if (!point || index <= 0 || index >= score.length - 1) return;
-        change(point.page, point.topic, true);
+        change(point.page, point.topic, true, travel);
     }
     readonly property int activeChapter: Math.min(section, 4)
-    function goChapter(index) {
-        if (index === activeChapter && panel) return;
-        const page = index === 4 ? (memory.connectionPage || 5) : index;
-        change(page, index === 4 && !memory.connectionPage ? 5 : -1, index === 4 && !memory.connectionPage);
-    }
     function advance() {
         if (!guided) dismissed();
-        else if (activeChapter === 4) reviewRequested();
-        else goChapter(activeChapter + 1);
+        else if (end) reviewRequested();
+        else jump(route[position + 1], 1);
     }
     function retreat() {
         if (!guided) dismissed();
-        else if (activeChapter > 0) goChapter(activeChapter - 1);
+        else if (position > 0) jump(route[position - 1], -1);
         else coverRequested();
     }
     Component.onCompleted: {
@@ -214,7 +222,7 @@ Item {
         y: lab.guided ? lab.topInset : bar.y + bar.height + 10
         width: lab.roomWidth
         height: actions.y - y - 12
-        transform: Translate { x: lab.entryShift + (lab.motion ? .62 * lab.liveShift : 0) }
+        transform: Translate { x: lab.entryShift }
         readonly property real gap: lab.compact ? 34 : 58
         Flickable {
             id: explanation
@@ -235,12 +243,10 @@ Item {
                 spacing: lab.compact && lab.guided ? 11 : lab.compact ? 15 : 22
                 Flow {
                     width: parent.width
-                    visible: (lab.panel?.entries.length || 0) > 1 || lab.guided && lab.section >= 4
+                    visible: !lab.guided && (lab.panel?.entries.length || 0) > 1
                     spacing: 4
                     Repeater {
-                        model: !lab.guided || lab.section < 4
-                            ? (lab.panel?.entries || []).map((e, i) => ({key:e.key, name:e.name, topic:i, page:lab.section}))
-                            : [20, 16, 17, 14, 15, 18, 19].map(i => lab.score[i])
+                        model: lab.guided ? [] : (lab.panel?.entries || []).map((e, i) => ({key:e.key, name:e.name, topic:i, page:lab.section}))
                         Pick {
                             required property var modelData
                             objectName: "workshopTopic-" + (modelData.key || modelData.id)
@@ -258,8 +264,8 @@ Item {
                     font.weight: 610
                     font.letterSpacing: .7
                     color: lab.accent
-                    text: String(lab.activeChapter + 1).padStart(2, "0") + "   /   "
-                        + (lab.activeChapter === 4 ? qsTr("Conexiones") : lab.pages[lab.section].title).toUpperCase() + (lab.panel?.entries.length > 1 ? "    ·    " + (lab.entry?.name || "") : "")
+                    text: String(lab.position + 1).padStart(2, "0") + "   /   "
+                        + (lab.activeChapter === 4 ? qsTr("Conexiones") : lab.pages[lab.section].title).toUpperCase()
                 }
                 Copy {
                     color: lab.ink
@@ -270,10 +276,10 @@ Item {
                     lineHeight: 1.02
                     text: lab.entry?.title || ""
                 }
-                Copy { text: lab.entry?.body || "" }
+                Copy { text: (lab.guided ? lab.guidedCopy[lab.entry?.key] : "") || lab.entry?.body || "" }
                 Pick {
                     objectName: "workshopOpenCatalog"
-                    visible: lab.hasCatalog && (lab.entry?.key === "overview" || lab.entry?.key === "radio")
+                    visible: lab.hasCatalog && lab.entry?.key === "radio"
                     text: qsTr("Gestionar plugins y repositorios")
                     glyph: "plus"
                     onClicked: lab.catalogRequested()
@@ -344,15 +350,6 @@ Item {
             anchors.centerIn: parent
             spacing: 14
             visible: lab.guided
-            OnboardingThread {
-                width: lab.compact ? 180 : 214
-                height: 44
-                chapter: lab.section
-                marker: Math.max(1, lab.marker)
-                count: lab.score.length - 2
-                ink: lab.accent
-                motion: lab.motion
-            }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 font.family: Theme.font

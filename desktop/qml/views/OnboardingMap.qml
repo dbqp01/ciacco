@@ -1,24 +1,16 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import Ciacco.Desktop
 
-// The score is internal; the index exposes only the five chapters.
+// Internal score; the visible surface is progress, not navigation.
 Item {
     id: map
-    required property bool compact
     required property bool motion
-    required property bool strong
     required property int current
     required property color accent
-    readonly property int tabHeight: compact ? 32 : 37
-    height: tabHeight + 30
-    property real dragAmount: 0
-    readonly property real preview: motion ? dragAmount : 0
-    readonly property real fractionalIndex: Math.max(0, Math.min(4, activeChapter - dragAmount / 145))
-    signal dragComplete(int direction)
-    objectName: "onboardingMap"
-    signal selected(int marker)
+    height: 2
+    objectName: "onboardingProgress"
+    Accessible.ignored: true
     readonly property var score: [
         { id: "start", name: qsTr("Inicio"), page: -1, topic: 0 },
         { id: "library", name: qsTr("Biblioteca"), page: 0, topic: 0 },
@@ -44,96 +36,22 @@ Item {
         { id: "review", name: qsTr("Resumen"), page: 6, topic: 0 }
     ]
     readonly property int last: score.length - 1
-    readonly property var stops: [1, 2, 7, 10, 15]
-    readonly property var names: [qsTr("Biblioteca"), qsTr("Audio"), qsTr("Apariencia"), qsTr("Letras"), qsTr("Conexiones")]
-    readonly property int activeChapter: current >= 14 ? 4 : Math.max(0, score[current]?.page || 0)
-    signal chapterSelected(int chapter)
-    Repeater {
-        model: map.stops
-        delegate: GestureButton {
-            id: tab
-            readonly property bool selected: map.activeChapter === index
-            required property int index
-            objectName: "onboardingChapter-" + index
-            x: index * map.width / 5
-            width: map.width / 5
-            height: map.tabHeight
-            text: map.names[index]
-            textCue: false
-            Accessible.role: Accessible.PageTab
-            Accessible.selected: tab.selected
-            onClicked: map.chapterSelected(index)
-            Keys.onPressed: event => {
-                if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
-                    map.chapterSelected(Math.max(0, Math.min(4, index + (event.key === Qt.Key_Right ? 1 : -1))));
-                    event.accepted = true;
-                }
-            }
-            contentItem: Text {
-                color: tab.selected ? map.accent : Theme.textSecondary
-                text: parent.text
-                verticalAlignment: Text.AlignVCenter
-                horizontalAlignment: Text.AlignHCenter
-                font.family: Theme.font
-                font.pixelSize: map.compact ? 12 : 14
-                font.weight: tab.selected ? 700 : 500
-            }
-            background: Rectangle {
-                radius: 6
-                color: parent.hovered ? Theme.hover : "transparent"
-                border.width: parent.visualFocus ? 1 : 0
-                border.color: Theme.focusRing
-            }
-        }
-    }
+    // One editorial sequence. The remaining examples are available from the
+    // relevant manual settings, but are not required to start listening.
+    readonly property var route: [1, 5, 7, 8, 10, 11, 12, 13, 20, 14]
+    readonly property int position: Math.max(0, route.indexOf(current))
     Rectangle {
-        y: map.tabHeight
-        width: parent.width
-        height: 1
+        anchors.fill: parent
+        radius: 1
         color: Theme.glassBorderStrong
         Rectangle {
-            width: parent.width / 5
-            x: width * map.fractionalIndex
-            height: 2
+            width: parent.width * (map.position + 1) / map.route.length
+            height: parent.height
             radius: 1
             color: map.accent
-            Behavior on x {
-                enabled: map.motion && !swipe.active
-                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
-            }
-        }
-    }
-    Item {
-        objectName: "onboardingChapterDrag"
-        y: map.tabHeight + 2
-        width: parent.width
-        height: 28
-        Text {
-            anchors.centerIn: parent
-            text: qsTr("%1 de 5    ·    Arrastra para avanzar o volver").arg(map.activeChapter + 1)
-            color: Theme.textSecondary
-            font.family: Theme.font
-            font.pixelSize: 11
-        }
-        HoverHandler { cursorShape: swipe.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor }
-        DragHandler {
-            id: swipe
-            target: null
-            xAxis.enabled: true
-            yAxis.enabled: false
-            onActiveTranslationChanged: {
-                if (!active) return;
-                const dx = activeTranslation.x;
-                const bounded = (map.activeChapter === 0 && dx > 0) || (map.activeChapter === 4 && dx < 0);
-                map.dragAmount = Math.max(-145, Math.min(145, dx * (bounded ? .18 : 1)));
-            }
-            onActiveChanged: {
-                if (active) map.dragAmount = 0;
-                else {
-                    const move = Math.abs(map.dragAmount) >= 52 ? (map.dragAmount < 0 ? 1 : -1) : 0;
-                    map.dragAmount = 0;
-                    if (move) map.dragComplete(move);
-                }
+            Behavior on width {
+                enabled: map.motion
+                NumberAnimation { duration: 280; easing.type: Easing.OutCubic }
             }
         }
     }
