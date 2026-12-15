@@ -7,18 +7,21 @@ FolderCase {
 
     function openEditor() {
         tryVerify(() => itemNamed("lyricsStudio") === null)
-        tryVerify(() => itemNamed("lyricsMenuTrigger") !== null)
-        mouseClick(itemNamed("lyricsMenuTrigger"))
-        const edit = findChild(win, "openCurrentLyricsStudio")
-        verify(edit !== null && edit.enabled)
-        tryCompare(findChild(win, "lyricsMenu"), "opened", true)
-        tryCompare(edit, "visible", true)
-        const repair = findChild(win, "repairCurrentLyrics")
-        verify(repair && repair.y >= edit.y + edit.height, "Repair must not overlap Edit on open")
-        // Exercise this action without making a misdirected click capable
-        // of starting alignment. Mouse/keyboard targets use a separate stub.
-        edit.triggered()
-        findChild(win, "lyricsMenu").close()
+        tryVerify(() => itemNamed("lyricsAssistantTrigger") !== null)
+        mouseClick(itemNamed("lyricsAssistantTrigger"))
+        const assistant = findChild(win, "nowLyricsAssistant")
+        const menu = findChild(assistant, "lyricsAssistantPanel")
+        tryCompare(menu, "opened", true)
+        const edit = findChild(menu.contentItem, "lyricsAssistantAction-studio")
+        const repair = findChild(menu.contentItem, "lyricsAssistantAction-repair")
+        verify(edit && edit.enabled && repair && repair.y >= edit.y + edit.height,
+               "Repair must not overlap Studio on open")
+        // Target Studio with a real key after its focus is confirmed, so this
+        // fixture cannot accidentally invoke the real aligner.
+        edit.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(edit, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        tryCompare(menu, "opened", false)
         tryVerify(() => itemNamed("lyricsStudio") !== null)
         const panel = itemNamed("lyricsStudio")
         tryCompare(panel, "activeFocus", true)

@@ -164,34 +164,48 @@ Item {
             mock.lyricsAlignmentState = "running"
             tryCompare(trigger, "text", trigger.width <= 164 ? "En curso" : "Procesando letra…")
             compare(clock.running, false)
-            if (!example.motion) compare(Theme.controlFade, 0)
+            const pulse = findChild(player, "lyricsOrbPulse")
+            const orb = findChild(player, "lyricsPhaseOrb")
+            verify(orb.visible)
+            if (!example.motion) {
+                compare(Theme.controlFade, 0)
+                compare(pulse.running, false)
+            }
             mouseMove(trigger, trigger.width / 2, trigger.height / 2)
             tryCompare(trigger, "hovered", true)
             stable()
-            openPopup(true)
+            activate(trigger)
+            keyClick(Qt.Key_Return)
+            tryCompare(assistant, "detailsExpanded", true)
+            compare(menu.opened, false)
             tryCompare(clock, "running", true)
-            const details = findChild(menu.contentItem, "lyricsAssistantDetails")
-            verify(details.text.includes("Tiempo observado"))
+            const details = findChild(player, "lyricsAssistantDetails")
+            const elapsed = findChild(player, "lyricsAssistantElapsed")
+            const rail = findChild(player, "lyricsAssistantRail")
+            verify(elapsed.text.includes("Tiempo observado"))
             verify(!details.text.includes("%"))
-            verify(!row("manage"))
+            verify(rail.mapToItem(player, 0, rail.height).y <= lyrics.mapToItem(player, 0, 0).y)
+            verify(!findChild(player, "lyricsAssistantRailAction").visible)
 
             assistant.phaseObservedAt = Date.now() - 17500
-            tryVerify(() => details.text.includes("no se ha recibido un avance nuevo."))
+            tryVerify(() => elapsed.text.includes("Sin avance nuevo reportado"))
             mock.localAlignStatus = {state: "downloading", downloadedBytes: 42, totalBytes: 100}
-            tryVerify(() => findChild(menu.contentItem, "lyricsAssistantModelInstallation").text.includes("42 %"))
+            tryVerify(() => elapsed.text.includes("Instalación general") && elapsed.text.includes("42 %"))
             verify(!details.text.includes("%"))
             mock.localAlignStatus = {state: "extracting", downloadedBytes: 100, totalBytes: 100}
-            tryVerify(() => findChild(menu.contentItem, "lyricsAssistantModelInstallation").text.includes("Extrayendo"))
-            verify(!findChild(menu.contentItem, "lyricsAssistantModelInstallation").text.includes("%"))
+            tryVerify(() => elapsed.text.includes("Extrayendo"))
+            verify(!elapsed.text.includes("%"))
+            mock.localAlignStatus = ({})
             mock.currentLyricsAlignment = {requestId: 1, phase: "whisperLoadingAndTranscribing"}
             tryVerify(() => details.text.includes("Cargando Whisper y transcribiendo"))
-            verify(details.text.includes("En esta fase"))
+            verify(elapsed.text.includes("En esta fase"))
             mock.currentLyricsAlignment = {requestId: 1, phase: "future"}
             tryVerify(() => details.text.includes("Procesando letra"))
             keyClick(Qt.Key_Escape)
-            tryCompare(menu, "opened", false)
+            tryCompare(assistant, "detailsExpanded", false)
             tryCompare(clock, "running", false)
             tryCompare(trigger, "activeFocus", true)
+            tryCompare(pulse, "running", false, 1000)
             stable()
 
             mock.lyricsAligning = false
@@ -204,11 +218,14 @@ Item {
             mock.lyricsAlignmentState = "failed"
             mock.lyricsAlignmentError = "El modelo no está listo. Prepara el modelo en Letras IA y reintenta."
             tryCompare(trigger, "text", "Revisar letra")
-            openPopup(true)
+            activate(trigger)
+            keyClick(Qt.Key_Return)
+            tryCompare(assistant, "detailsExpanded", true)
+            compare(menu.opened, false)
             tryCompare(details, "text", mock.lyricsAlignmentError)
             compare(assistant.successVisible, false)
             keyClick(Qt.Key_Escape)
-            tryCompare(menu, "opened", false)
+            tryCompare(assistant, "detailsExpanded", false)
             stable()
         }
 
@@ -222,7 +239,10 @@ Item {
             compare(mock.command, "align")
             mock.lyricsAlignmentState = "failed"
             mock.lyricsAlignmentError = "Instala el modelo."
-            openPopup(false)
+            mouseClick(trigger)
+            tryCompare(assistant, "detailsExpanded", true)
+            mouseClick(findChild(player, "lyricsAssistantRailAction"))
+            tryCompare(menu, "opened", true)
             verify(row("sync").text.startsWith("Reintentar: "))
             mock.playbackInteractionKey = "2"
             tryCompare(menu, "opened", false)

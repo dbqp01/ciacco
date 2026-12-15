@@ -23,6 +23,9 @@ Item {
             if (root.sceneOpen && root.tab === 1) inlineQueue.entryFocus.forceActiveFocus(Qt.ShortcutFocusReason);
         });
     }
+    function dismissLyricsAssistant() {
+        return tab === 0 && lyricsAssistant.dismiss();
+    }
     function leaveQueue() {
         if (tab !== 1) return false;
         if (inlineQueue.editingQueue) {
@@ -1052,6 +1055,19 @@ Item {
                 sceneOpen: root.sceneOpen && root.tab === 0
                 store: root.store
                 hasReference: !!String(root.store.lyricsData?.text || "").trim()
+            }
+
+            Text {
+                objectName: "nowLyricsUnavailable"
+                anchors.right: pane.right
+                anchors.rightMargin: 24
+                anchors.verticalCenter: tabs.verticalCenter
+                visible: root.tab === 0 && root.sceneOpen && root.store.remoteLyricsUnavailable === true
+                text: qsTr("Esta fuente no ofrece letras")
+                font.family: Theme.font
+                font.pixelSize: 12
+                color: Theme.textSecondary
+                Accessible.role: Accessible.StaticText
             }
 
             // Keep the focal band anchored to the same vertical coordinate.

@@ -4,19 +4,6 @@ import Ciacco.Desktop
 FolderCase {
     name: "LyricsAlignmentJourney"
 
-    function clickAlignment() {
-        tryVerify(() => itemNamed("lyricsMenuTrigger") !== null, 1500)
-        const trigger = itemNamed("lyricsMenuTrigger")
-        verify(trigger.visible && trigger.enabled)
-        mouseClick(trigger)
-        const action = findChild(win, "alignCurrentLyrics")
-        verify(action !== null)
-        tryCompare(action, "visible", true)
-        verify(action.enabled)
-        capture("lyrics-menu")
-        mouseClick(action)
-    }
-
     function test_no_reference_and_word_timed_reference() {
         const store = win.store
         verify(store.isReady, store.bootError)
@@ -32,12 +19,23 @@ FolderCase {
         tryCompare(store, "lyricsLoading", false)
         compare(store.lyricLines.length, 0)
 
-        // A true click races no network or model: Lite rejects an empty reference.
-        clickAlignment()
+        // The assistant does not advertise an impossible action, but the
+        // actual backend contract still rejects an unsupported empty request.
+        const assistant = itemNamed("nowLyricsAssistant")
+        verify(assistant)
+        mouseClick(itemNamed("lyricsAssistantTrigger"))
+        const panel = findChild(assistant, "lyricsAssistantPanel")
+        tryCompare(panel, "opened", true)
+        compare(assistant.offeredActions.map(action => action.id), ["search"])
+        panel.close()
+        store.requestAlignment(false, false)
         tryCompare(store, "lyricsAlignmentState", "failed")
         verify(store.lyricsAlignmentError.includes("Lite necesita"))
+        tryCompare(itemNamed("lyricsAssistantTrigger"), "text", "Revisar letra")
+        mouseClick(itemNamed("lyricsAssistantTrigger"))
+        tryCompare(assistant, "detailsExpanded", true)
+        tryCompare(findChild(assistant, "lyricsAssistantDetails"), "text", store.lyricsAlignmentStatus)
         capture("lyrics-needs-reference")
-        tryVerify(() => withText(store.lyricsAlignmentStatus) !== null, 1500)
 
         // A response without a matching job must not replace the visible error
         // or install bogus lyric data after the real request has completed.
@@ -59,6 +57,6 @@ FolderCase {
         tryCompare(store, "lyricsAlignmentState", "succeeded")
         compare(store.lyricLines[0].words[1].timeMs, 700)
         capture("lyrics-word-timed")
-        tryVerify(() => withText(store.lyricsAlignmentStatus) !== null, 1500)
+        tryCompare(itemNamed("lyricsAssistantTrigger"), "text", "Letra sincronizada")
     }
 }

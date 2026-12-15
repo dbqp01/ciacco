@@ -13,7 +13,17 @@ Item {
 
     width: Math.min(172, Math.max(0, availableWidth))
     height: 34
-    readonly property bool panelOpen: assistantPanel.visible
+    readonly property bool panelOpen: assistantPanel.visible || detailsExpanded
+    property bool detailsExpanded: false
+    readonly property bool windowActive: root.Window.window?.active === true
+    readonly property bool orbMayPulse: visible && available && !!phase && windowActive && Theme.controlMotion
+    readonly property color orbColor: Theme.dark ? "#ead8ff" : "#633e8b"
+    readonly property color menuSurface: {
+        const tone = Theme.ambientColor;
+        return Theme.dark
+            ? Qt.rgba(0.135 + 0.15 * tone.r, 0.14 + 0.15 * tone.g, 0.16 + 0.15 * tone.b, 1)
+            : Qt.rgba(0.91 + 0.07 * tone.r, 0.91 + 0.07 * tone.g, 0.92 + 0.07 * tone.b, 1);
+    }
     readonly property string trackKey: String(store.playbackInteractionKey || "")
     readonly property string alignState: store.lyricsAlignmentState || "idle"
     readonly property bool processing: store.lyricsAligning === true
@@ -100,12 +110,32 @@ Item {
     Component.onCompleted: followAlignment()
     onTrackKeyChanged: {
         if (assistantPanel.visible) assistantPanel.close();
+        detailsExpanded = false;
         lastAction = null;
     }
-    onAvailableChanged: if (!available && assistantPanel.visible) assistantPanel.close()
+    onAvailableChanged: if (!available) {
+        if (assistantPanel.visible) assistantPanel.close();
+        detailsExpanded = false;
+    }
+    onOrbMayPulseChanged: {
+        if (orbMayPulse) orbPulse.restart();
+        else orbPulse.stop();
+    }
     onPhaseTokenChanged: {
         phaseObservedAt = phaseToken ? Date.now() : 0;
         elapsed = 0;
+        if (orbMayPulse) orbPulse.restart();
+    }
+
+    function dismiss() {
+        if (assistantPanel.visible) {
+            assistantPanel.close();
+            return true;
+        }
+        if (!detailsExpanded) return false;
+        detailsExpanded = false;
+        trigger.forceActiveFocus(Qt.PopupFocusReason);
+        return true;
     }
 
     function updateElapsed() {
@@ -120,7 +150,7 @@ Item {
     Timer {
         objectName: "lyricsElapsedClock"
         interval: 1000
-        running: root.available && assistantPanel.opened && !!root.phaseToken
+        running: root.visible && root.available && root.windowActive && root.detailsExpanded && !!root.phaseToken
         repeat: true
         triggeredOnStart: true
         onTriggered: root.updateElapsed()
@@ -129,7 +159,10 @@ Item {
         id: successNotice
         objectName: "lyricsSuccessNotice"
         interval: 3600
-        onTriggered: root.recentSuccess = ""
+        onTriggered: {
+            root.recentSuccess = "";
+            if (!root.phase && !root.errorText) root.detailsExpanded = false;
+        }
     }
 
     readonly property var actions: {
@@ -197,25 +230,33 @@ Item {
               : root.stateLabel || (width > 164 ? qsTr("Asistente de letras") : qsTr("Asistente"))
         Accessible.name: qsTr("Asistente de letras")
         Accessible.description: root.phaseLabel || root.stateLabel || qsTr("Buscar, generar o ajustar la letra de esta pista")
-        ToolTip.visible: hovered && (width <= 164 || !!root.stateLabel)
+        ToolTip.visible: hovered && width <= 164 && !root.stateLabel
         ToolTip.text: root.stateLabel ? qsTr("Asistente de letras · %1").arg(root.stateLabel) : qsTr("Asistente de letras")
         ToolTip.delay: 500
         Keys.onReturnPressed: clicked()
         Keys.onEnterPressed: clicked()
+        Keys.onEscapePressed: event => {
+            event.accepted = root.detailsExpanded;
+            if (root.detailsExpanded) root.detailsExpanded = false;
+        }
         onClicked: {
+            if (root.phase || root.errorText) {
+                if (assistantPanel.visible) assistantPanel.close();
+                root.detailsExpanded = !root.detailsExpanded;
+                if (root.detailsExpanded) root.updateElapsed();
+                return;
+            }
+            root.detailsExpanded = false;
             if (assistantPanel.visible) assistantPanel.close();
             else assistantPanel.open();
         }
         background: Rectangle {
             radius: 7
-            color: trigger.down || assistantPanel.visible ? Theme.glassCard
-                   : trigger.hovered || trigger.visualFocus ? Theme.hover : "transparent"
-            border.color: trigger.visualFocus ? Theme.focusRing
-                          : assistantPanel.visible ? Theme.borderStrong : "transparent"
-            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
+            color: "transparent"
+            border.color: trigger.visualFocus ? Theme.focusRing : "transparent"
         }
         contentItem: Item {
-            AppIcon {
+            Item {
                 id: symbol
                 width: 14
                 height: 14
@@ -224,8 +265,51 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.verticalCenterOffset: trigger.hovered && Theme.controlMotion ? -1 : 0
                 Behavior on anchors.verticalCenterOffset { NumberAnimation { duration: Theme.controlFade; easing.type: Easing.OutCubic } }
-                name: root.stateIcon
-                color: root.errorText && !root.phase ? Theme.warning : root.successVisible ? Theme.success : Theme.textSecondary
+                AppIcon {
+                    anchors.fill: parent
+                    visible: !root.phase
+                    name: root.stateIcon
+                    color: root.errorText ? Theme.warning : root.successVisible ? Theme.success : Theme.textSecondary
+                }
+                Item {
+                    id: phaseOrb
+                    objectName: "lyricsPhaseOrb"
+                    anchors.fill: parent
+                    visible: !!root.phase
+                    Rectangle {
+                        id: orbEcho
+                        anchors.centerIn: parent
+                        width: 8
+                        height: width
+                        radius: width / 2
+                        color: "transparent"
+                        border.color: root.orbColor
+                        opacity: root.orbMayPulse ? 0.24 : 0
+                    }
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 6
+                        height: width
+                        radius: width / 2
+                        color: root.orbColor
+                    }
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 11
+                        height: width
+                        radius: width / 2
+                        color: "transparent"
+                        border.color: root.orbColor
+                        opacity: 0.36
+                    }
+                    ParallelAnimation {
+                        id: orbPulse
+                        objectName: "lyricsOrbPulse"
+                        NumberAnimation { target: orbEcho; property: "scale"; from: 0.85; to: 1.86; duration: 580; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: orbEcho; property: "opacity"; from: 0.52; to: 0; duration: 580; easing.type: Easing.OutCubic }
+                        onStopped: { orbEcho.opacity = 0; orbEcho.scale = 1; }
+                    }
+                }
             }
             Text {
                 anchors.left: symbol.right
@@ -249,8 +333,111 @@ Item {
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
                 name: "chevron-down"
+                rotation: root.detailsExpanded || assistantPanel.visible ? 180 : 0
+                Behavior on rotation { NumberAnimation { duration: Theme.controlFade } }
                 opacity: 0.64
                 color: Theme.textSecondary
+            }
+        }
+    }
+
+    // Optional detail fits in the existing header space. It is never
+    // part of the verse layout and never uses a card or a backdrop.
+    Item {
+        id: detailsRail
+        objectName: "lyricsAssistantRail"
+        visible: root.available && root.detailsExpanded && (!!root.phase || !!root.errorText)
+        anchors.right: parent.right
+        y: root.height + 5
+        width: Math.min(350, Math.max(0, root.parent.width - 40))
+        height: 36
+        z: 2
+
+        Text {
+            id: detailText
+            objectName: "lyricsAssistantDetails"
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: railAction.visible ? railAction.left : parent.right
+            anchors.rightMargin: railAction.visible ? 5 : 0
+            color: root.errorText && !root.phase ? Theme.warning : Theme.text
+            font.family: Theme.font
+            font.pixelSize: 12
+            font.weight: 550
+            horizontalAlignment: Text.AlignRight
+            textFormat: Text.PlainText
+            wrapMode: root.errorText && !root.phase ? Text.Wrap : Text.NoWrap
+            maximumLineCount: root.errorText && !root.phase ? 2 : 1
+            elide: Text.ElideRight
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+            text: root.phase ? (root.phaseLabel || root.stateLabel) : root.errorText
+            HoverHandler { id: detailHover }
+            ToolTip.visible: detailHover.hovered && truncated
+            ToolTip.text: detailText.text
+        }
+
+        Text {
+            objectName: "lyricsAssistantElapsed"
+            visible: !!root.phase
+            anchors.top: detailText.bottom
+            anchors.topMargin: 2
+            anchors.left: parent.left
+            anchors.right: railAction.visible ? railAction.left : parent.right
+            anchors.rightMargin: railAction.visible ? 5 : 0
+            horizontalAlignment: Text.AlignRight
+            font.family: Theme.font
+            font.pixelSize: 11
+            color: Theme.textSecondary
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            text: {
+                if (!root.phase) return "";
+                const age = root.padClock(root.elapsed);
+                if (root.installing) return qsTr("Instalación general · %1").arg(root.installLabel);
+                return root.elapsed >= 15
+                    ? qsTr("%1 · Sin avance nuevo reportado").arg(age)
+                    : (root.phaseLabel ? qsTr("En esta fase: %1") : qsTr("Tiempo observado: %1")).arg(age);
+            }
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+
+        Button {
+            id: railAction
+            objectName: "lyricsAssistantRailAction"
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            height: 25
+            visible: root.phase ? root.modelManagement.length > 0 : !!root.errorText
+            padding: 4
+            text: root.phase ? qsTr("Modelo") : qsTr("Opciones")
+            hoverEnabled: true
+            focusPolicy: Qt.StrongFocus
+            Accessible.name: root.phase ? qsTr("Gestionar instalación del modelo") : qsTr("Opciones y reintentar")
+            Keys.onReturnPressed: clicked()
+            Keys.onEnterPressed: clicked()
+            Keys.onEscapePressed: event => {
+                event.accepted = true;
+                root.detailsExpanded = false;
+                trigger.forceActiveFocus(Qt.PopupFocusReason);
+            }
+            onClicked: {
+                if (root.phase) root.runAction("manage");
+                else assistantPanel.open();
+            }
+            background: Rectangle {
+                radius: 5
+                color: railAction.hovered ? Theme.hover : "transparent"
+                border.color: railAction.visualFocus ? Theme.focusRing : "transparent"
+            }
+            contentItem: Text {
+                text: railAction.text
+                verticalAlignment: Text.AlignVCenter
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 11
+                font.underline: railAction.hovered || railAction.visualFocus
             }
         }
     }
@@ -260,9 +447,9 @@ Item {
         objectName: "lyricsAssistantPanel"
         popupType: Popup.Item
         x: root.width - width
-        y: root.height + 6
-        width: 294
-        height: Math.min(implicitHeight, Math.max(115, root.clearanceBelow))
+        y: root.height + (root.detailsExpanded ? 44 : 6)
+        width: 270
+        height: Math.min(implicitHeight, Math.max(111, root.clearanceBelow - (root.detailsExpanded ? 38 : 0)))
         implicitHeight: body.implicitHeight + topPadding + bottomPadding
         margins: 12
         padding: 7
@@ -280,7 +467,7 @@ Item {
         }
         onClosed: if (root.available && !root.store.studioOpen) trigger.forceActiveFocus(Qt.PopupFocusReason)
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.controlFade } }
-        background: Rectangle { radius: 10; color: Theme.elevated; border.color: Theme.borderStrong }
+        background: Rectangle { radius: 8; color: root.menuSurface; border.color: Theme.borderStrong }
 
         function focusAction(direction) {
             const count = rows.count;
@@ -307,49 +494,6 @@ Item {
                 id: body
                 width: panelScroll.width
                 spacing: 2
-
-                Text {
-                    objectName: "lyricsAssistantDetails"
-                    visible: !!root.phase || !!root.errorText || root.successVisible
-                    width: Math.max(0, parent.width - 20)
-                    x: 10
-                    topPadding: visible ? 6 : 0
-                    bottomPadding: visible ? 8 : 0
-                    wrapMode: Text.Wrap
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    textFormat: Text.PlainText
-                    color: root.errorText && !root.phase ? Theme.warning : Theme.text
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
-                    text: {
-                        if (root.phase) {
-                            const detail = root.elapsed >= 15
-                               ? "\n" + qsTr("Sigue en curso; no se ha recibido un avance nuevo.")
-                               : "";
-                            return (root.phaseLabel || root.stateLabel) + "\n"
-                                + (root.phaseLabel ? qsTr("En esta fase: %1") : qsTr("Tiempo observado: %1"))
-                                  .arg(root.padClock(root.elapsed)) + detail;
-                        }
-                        if (root.errorText) return root.errorText;
-                        return root.successVisible ? root.stateLabel : "";
-                    }
-                }
-
-                Text {
-                    objectName: "lyricsAssistantModelInstallation"
-                    visible: root.installing
-                    width: Math.max(0, parent.width - 20)
-                    x: 10
-                    topPadding: visible ? 4 : 0
-                    bottomPadding: visible ? 8 : 0
-                    wrapMode: Text.Wrap
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    textFormat: Text.PlainText
-                    color: Theme.textSecondary
-                    text: qsTr("Instalación general") + "\n" + root.installLabel
-                }
 
                 Repeater {
                     id: rows

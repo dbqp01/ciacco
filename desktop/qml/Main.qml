@@ -1301,7 +1301,8 @@ Window {
             if (app.similarOpen) app.similarOpen = false;
             else if (app.eqOpen || app.queueOpen) app.closeOverlays();
             else if (app.nowPlayingOpen) {
-                if (!nowPlayingLoader.item?.leaveQueue()) win.leavePlayer();
+                const scene = nowPlayingLoader.item;
+                if (!scene?.dismissLyricsAssistant() && !scene?.leaveQueue()) win.leavePlayer();
             }
             else if (app.searchOpen) win.closeSearchAndRestoreFocus();
             else if (app.section === "settings") app.toggleSettings();
