@@ -151,6 +151,29 @@ Item {
                       "seek anchor: " + row.viewportY + " vs " + v.focusBand + " @" + list.contentY);
         }
 
+        function test_full_wrapped_focus_does_not_change_word_ink() {
+            const ctx = layerAndInteraction();
+            const v = ctx.view;
+            const previous = ctx.neighbor;
+            const wrapped = ctx.wrapped;
+            const height = wrapped.height;
+            v.positionMs = 2500;
+            tryCompare(v, "activeLineIndex", 2);
+            wait(320);
+            v.positionMs = 3610;
+            compare(v.activeLineIndex, 3);
+            compare(wrapped.blurAmount, 0);
+            compare(wrapped.emphasis, 1);
+            verify(previous.emphasis < 0.93, "only the active verse has full emphasis");
+            compare(wrapped.height, height);
+            const started = findChild(wrapped, "lyricWord-3-0");
+            const next = findChild(wrapped, "lyricWord-3-1");
+            verify(started && next && started.current);
+            verify(next.dim && !next.current, "future karaoke words still have their original dim state");
+            if (v.depthEnabled)
+                verify(previous.blurAmount > 0.14);
+        }
+
         function test_follow_changes_focus_and_does_not_move_hitboxes() {
             const ctx = layerAndInteraction();
             const v = ctx.view;
@@ -163,8 +186,8 @@ Item {
             tryVerify(() => v.versePhase > 0.05 && v.versePhase < 0.90, 350,
                       "adjacent automatic hand-off has finite row motion");
             if (v.depthEnabled) {
-                verify(ctx.neighbor.blurAmount > 0 && ctx.neighbor.blurAmount < 1);
-                verify(ctx.row.blurAmount > 0, "departing verse takes on depth");
+                compare(ctx.neighbor.blurAmount, 0, "a new active verse is fully sharp from the cue");
+                verify(ctx.row.blurAmount > 0, "departing verse takes on depth immediately");
             }
             verify(Math.abs(ctx.neighbor.verseDrift) > 0.03 && Math.abs(ctx.neighbor.verseDrift) < 18);
             compare(ctx.neighbor.y, staticY, "transform never moves the row hitbox");

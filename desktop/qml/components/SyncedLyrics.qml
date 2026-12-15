@@ -433,8 +433,14 @@ Item {
                     enabled: root.stageMotion
                     NumberAnimation { duration: 298; easing.type: Easing.InOutSine }
                 }
-                readonly property real blurAmount: root.depthEnabled && inViewport && !reading
-                    ? lensDistance * (1 - focusWeight) : 0
+                readonly property real blurAmount: {
+                    if (!root.depthEnabled || !inViewport || reading || active) return 0;
+                    // A sung row needs no intermediate blur texture. The
+                    // departing row can still ease out, but is never sharp.
+                    const depth = Math.max(0, Math.min(1, (lensDistance - 0.18) / 0.82));
+                    const radius = 0.30 + 0.70 * Math.pow(depth, 0.78);
+                    return radius * (1 - 0.44 * focusWeight);
+                }
                 property real driftCarry: 0
                 readonly property real verseDrift: {
                     if (!root.applyingFollow || !root.stageMotion || reading || layoutY > list.height + 18
@@ -450,11 +456,14 @@ Item {
                 }
                 readonly property real emphasis: {
                     if (root.listeningLayout) {
-                        if (reading) return active || activeFocus || pointer.containsMouse ? 1 : 0.82;
+                        if (active) return 1;
+                        if (reading) return activeFocus || pointer.containsMouse ? 1 : 0.82;
                         const depth = 1 - lensDistance;
                         const quiet = root.highContrast ? 0.85
-                            : root.depthEnabled ? 0.38 + 0.25 * depth : 0.43 + 0.28 * depth;
-                        return root.stageMotion ? quiet + (1 - quiet) * focusWeight : (active ? 1 : quiet);
+                            : root.depthEnabled ? 0.37 + 0.23 * depth : 0.43 + 0.28 * depth;
+                        // The entire active verse takes focus at the cue. Word
+                        // timing/ink below still distinguishes what is sung.
+                        return root.stageMotion ? quiet + (1 - quiet) * 0.30 * focusWeight : quiet;
                     }
                     if (active) return 1;
                     if (pointer.containsMouse || activeFocus) return 0.78;
@@ -506,23 +515,26 @@ Item {
                     }
                     Behavior on scale { NumberAnimation { duration: root.motion ? 380 : 0; easing.type: Easing.OutQuart } }
 
-                    // Only the text is sampled, with 12 px of transparent
-                    // padding on each edge so descenders and long rows do not
-                    // clip. Fixed shader shape: only the radius varies.
+                    // One effect only, on the visible inactive text. The
+                    // fixed spread extends its soft edges without increasing
+                    // the shader's blurMax. Padding does not move the ink.
                     Item {
+                        id: lensTexture
+                        readonly property int padding: 18
                         anchors.fill: parent
-                        anchors.margins: -12
+                        anchors.margins: -padding
                         layer.enabled: line.blurAmount > 0.012
                         layer.smooth: true
                         layer.effect: MultiEffect {
                             blurEnabled: true
                             blurMax: 12
+                            blurMultiplier: 0.85
                             blur: line.blurAmount
                             autoPaddingEnabled: false
                         }
                         Item {
                             anchors.fill: parent
-                            anchors.margins: 12
+                            anchors.margins: lensTexture.padding
 
                             Text {
                                 id: unbroken
