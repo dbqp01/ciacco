@@ -35,14 +35,14 @@ Control {
         id: score
         anchors.fill: parent
         z: 1
-        hovered: pointer.containsMouse
+        hovered: buttonHover.hovered
         held: pointer.pressed
         panelOpen: root.panelOpen
         cue: !root.icon
         ink: root.contentInk
     }
 
-    readonly property color primarySurface: pointer.containsMouse ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
+    readonly property color primarySurface: buttonHover.hovered ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
     readonly property color contentInk: primary ? Theme.readableInk(primarySurface) : (destructive ? Theme.danger : Theme.text)
 
     Rectangle {
@@ -53,9 +53,9 @@ Control {
                 return root.primarySurface;
             }
             if (root.destructive) {
-                return pointer.containsMouse ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.18) : Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.08);
+                return buttonHover.hovered ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.18) : Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.08);
             }
-            return pointer.containsMouse ? Theme.glassCardHover : Theme.glassCard;
+            return buttonHover.hovered ? Theme.glassCardHover : Theme.glassCard;
         }
         border.width: 1
         border.color: root.primary ? Theme.glassHighlightSoft
@@ -100,11 +100,19 @@ Control {
         }
     }
 
+    // A MouseArea's containsMouse also flips for a synthesized touch.
+    // Keep the invitation exclusive to a real hovering pointer.
+    HoverHandler {
+        id: buttonHover
+        enabled: root.enabled
+        cursorShape: Qt.PointingHandCursor
+    }
+
     MouseArea {
         id: pointer
         anchors.fill: parent
         enabled: root.enabled
-        hoverEnabled: true
+        hoverEnabled: false
         cursorShape: Qt.PointingHandCursor
         onClicked: {
             root.forceActiveFocus(Qt.MouseFocusReason);

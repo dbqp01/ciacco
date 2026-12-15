@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
     module.mkdir(parents=True)
     shutil.copy(qml / 'Theme.qml', module)
     shutil.copy(qml / 'components/GlyphScore.js', module)
+    shutil.copy(qml / 'components/CiaccoGlyphs.js', module)
     qmldir = ['module Ciacco.Desktop', 'singleton Theme 5.0 Theme.qml']
     for name in components:
         shutil.copy(qml / 'components' / f'{name}.qml', module)

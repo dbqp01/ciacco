@@ -221,6 +221,7 @@ Control {
         AppIcon {
             anchors.fill: parent
             name: root.icon
+            surface: root.active ? Theme.bg : "transparent"
             gesture: score
             filled: root.motion !== "heart" && root.filledIcon
             strokeWidth: root.iconStrokeWidth

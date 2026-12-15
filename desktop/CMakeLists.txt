@@ -40,6 +40,7 @@ set(CIACCO_QML_FILES
         qml/QueuePanel.qml
         qml/components/AppIcon.qml
         qml/components/GlyphScore.js
+        qml/components/CiaccoGlyphs.js
         qml/components/ButtonGesture.qml
         qml/components/GestureButton.qml
         qml/components/GestureMenuItem.qml

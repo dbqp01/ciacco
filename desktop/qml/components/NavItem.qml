@@ -70,6 +70,7 @@ GestureButton {
             x: root.compact ? (parent.width - width) / 2 : 12
             anchors.verticalCenter: parent.verticalCenter
             name: root.glyph
+            surface: root.active ? Qt.tint(Theme.side, Theme.navActive) : Theme.side
             strokeWidth: root.active ? 2.2 : 1.8
             color: root.active ? Theme.ink : root.hovered ? Theme.text : Theme.textSecondary
             scale: root.pose[3]

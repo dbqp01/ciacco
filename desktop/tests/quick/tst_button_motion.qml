@@ -53,12 +53,16 @@ Item {
         when: windowShown
         property bool prior: true
         SignalSpy { id: activated; target: action; signalName: "clicked" }
+        SignalSpy { id: actionStarts; target: action.gesture; signalName: "started" }
+        SignalSpy { id: textStarts; target: textButton.gesture; signalName: "started" }
         SignalSpy { id: gestureStarts; target: icon.gesture; signalName: "started" }
 
         function init() {
             prior = Theme.motion;
             Theme.motion = true;
             mouseMove(stage, 1, 1);
+            textStarts.clear();
+            actionStarts.clear();
             gestureStarts.clear();
             activated.clear();
         }
@@ -131,6 +135,7 @@ Item {
             tryCompare(activated, "count", 1);
             panel.visible = false;
             tryCompare(action.gesture, "action", "close");
+            compare(actionStarts.signalArguments.map(args => args[0]).join(","), "press,close");
             action.visible = false;
             compare(action.gesture.running, false);
             action.visible = true;
@@ -172,6 +177,87 @@ Item {
             }
             atlas.gesture.settle();
             compare(atlas.pathData, rest);
+        }
+
+        function test_registry_matches_rendered_glyphs() {
+            const names = atlas.iconNames();
+            compare(atlas.iconVersion(), "1.0.0");
+            compare(names.slice().sort().join("|"),
+                    test_semantic_atlas_data().map(row => row.icon).sort().join("|"));
+            const paths = names.map(name => atlas.iconPath(name));
+            compare(new Set(paths).size, names.length);
+            const families = names.map(name => atlas.iconFamily(name));
+            verify(families.every(family => family.length > 0));
+            compare(new Set(families).size, 7);
+            for (const unknown of ["", "unknown", "toString", "__proto__", "constructor"]) {
+                compare(atlas.iconFamily(unknown), "");
+                compare(atlas.iconPath(unknown), atlas.iconPath("unknown"));
+                atlas.name = unknown;
+                atlas.gesture.play("press");
+                compare(atlas.pathData, atlas.iconPath("unknown"));
+                atlas.gesture.settle();
+            }
+        }
+
+        function test_album_contrast_data() {
+            return [
+                {tag:"dark-violet", ink:"#421a7f", base:"#140e1c", adjust:true},
+                {tag:"pale-lemon", ink:"#f7ebaf", base:"#fffdea", adjust:true},
+                {tag:"grey-album", ink:"#878787", base:"#828282", adjust:true},
+                {tag:"legible-accent", ink:"#f7c682", base:"#111113", adjust:false},
+                {tag:"white-disc", ink:"#101010", base:"#fffefe", adjust:false},
+                {tag:"unspecified", ink:"#3d2764", base:"transparent", adjust:false}
+            ];
+        }
+
+        function test_album_contrast(row) {
+            atlas.color = row.ink;
+            atlas.surface = row.base;
+            compare(!Qt.colorEqual(atlas.ink, atlas.color), row.adjust);
+            if (atlas.surface.a > .99) {
+                const a = Theme.luminance(atlas.ink), b = Theme.luminance(atlas.surface);
+                verify((Math.max(a,b) + .05) / (Math.min(a,b) + .05) >= 3);
+            }
+            atlas.surface = "transparent";
+            atlas.color = Theme.text;
+        }
+
+        function test_touch_text_button_has_no_preflight() {
+            const finger = touchEvent(textButton);
+            finger.press(0, textButton, 12, 12).commit();
+            tryCompare(textButton.gesture, "action", "press");
+            finger.release(0, textButton, 12, 12).commit();
+            tryCompare(panel, "visible", true);
+            panel.visible = false;
+            compare(textStarts.signalArguments.map(args => args[0]).join(","), "press,close");
+        }
+
+        function test_touch_has_no_preflight() {
+            const finger = touchEvent(icon);
+            finger.press(0, icon, 21, 21).commit();
+            tryCompare(icon.gesture, "action", "press");
+            finger.release(0, icon, 21, 21).commit();
+            tryCompare(drawer, "opened", true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(drawer, "opened", false);
+            compare(gestureStarts.signalArguments.map(args => args[0]).join(","), "press,close");
+        }
+
+        function test_popup_returns_have_their_own_pose() {
+            const menus = ["queue", "eq", "timer", "more", "chevron-down", "volume", "volume-low",
+                           "volume-mute", "floating", "search", "close", "palette", "lyrics", "sparkle",
+                           "info", "settings", "list", "plus", "folder", "edit", "upload", "trash",
+                           "sliders-horizontal"];
+            for (const name of menus) {
+                atlas.name = name;
+                const rest = atlas.pathData + "/" + atlas.turnAngle;
+                const hover = pose(atlas.gesture, "hover");
+                const press = pose(atlas.gesture, "press");
+                const close = pose(atlas.gesture, "close");
+                verify(close !== rest && close !== hover && close !== press, name + " dismissal");
+                atlas.gesture.settle();
+                compare(atlas.pathData + "/" + atlas.turnAngle, rest);
+            }
         }
 
         function test_semantic_atlas_data() {
