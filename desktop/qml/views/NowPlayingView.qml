@@ -112,7 +112,10 @@ Item {
         previousIndex = nextIndex;
         previousSong = songKey;
     }
-    onSongKeyChanged: Qt.callLater(cueSong)
+    onSongKeyChanged: {
+        selectedCredit = "";
+        Qt.callLater(cueSong);
+    }
     StageMotion {
         id: trackMotion
         objectName: "trackCue"
@@ -120,8 +123,23 @@ Item {
         enterMs: root.changedArt ? 325 : 220
         readonly property real sleeveOffset: root.changedArt ? remaining : 0
     }
-    readonly property string artistName: track && track.artists && track.artists.length > 0
-                                         ? track.artists[0] : ""
+    // A queue description is free text, not a list of identities. Only the
+    // indexed track has structured credits; never split a name on punctuation.
+    readonly property var artistCredits: {
+        if (tab !== 2 || temporarySource || !(track?.id > 0) || !(track.artists?.length > 1)) return [];
+        const indexed = store.tracks?.find(row => row.id === track.id);
+        if (!indexed || indexed.sessionOnly || indexed.artists?.[0] !== track.artists[0]) return [];
+        const names = [];
+        for (const name of indexed.artists) {
+            if (typeof name !== "string" || !name.trim()
+                || names.some(other => other.toLowerCase() === name.toLowerCase())) continue;
+            names.push(name);
+        }
+        return names;
+    }
+    property string selectedCredit: ""
+    readonly property string artistName: selectedCredit && artistCredits.includes(selectedCredit)
+                                         ? selectedCredit : track?.artists?.[0] || ""
     // The host projects this bit on queue entries even if the source was
     // uninstalled. Do not send this credit to a biography or image provider.
     readonly property bool temporarySource: track?.sessionOnly === true
@@ -1306,6 +1324,13 @@ Item {
                         store: root.store
                         nowPlaying: true
                         artist: root.artistName
+                        credits: root.artistCredits
+                        onInspectCredit: name => {
+                            if (root.temporarySource || !root.artistCredits.includes(name)
+                                || root.artistName === name) return;
+                            root.selectedCredit = name;
+                            root.store.loadArtistInfo(name, false);
+                        }
                         restricted: root.temporarySource
                         info: root.artistInfo
                         onChoose: name => root.store.openArtist(name)

@@ -14,6 +14,21 @@ Item {
         return key ? store.artists.find(a => a.name.toLowerCase() === key)?.name || "" : "";
     }
     readonly property var info: artist ? store.artistInfoFor(artist) : null
+    // Artist.artworkId can be either an old photo or an album. Resolve a real
+    // sleeve once per library snapshot, not once per gallery delegate.
+    readonly property var libraryCovers: {
+        const covers = new Map();
+        if (!visible) return covers;
+        for (const album of store.albums) {
+            if (typeof album.artworkId !== "string" || !album.artworkId) continue;
+            const names = album.albumArtists?.length ? album.albumArtists : (album.artists || []);
+            for (const name of names) {
+                const key = name.toLowerCase();
+                if (!covers.has(key)) covers.set(key, album.artworkId);
+            }
+        }
+        return covers;
+    }
     readonly property bool loading: !!artist && (store.artistInfoLoading || "").toLowerCase() === artist.toLowerCase()
     readonly property color accent: Theme.light && Theme.accent === Theme.defaultAccent ? "#2563eb" : Theme.accent
     readonly property color ink: (Theme.luminance(accent) > 0.2) === Theme.dark ? accent : Theme.text
@@ -233,6 +248,7 @@ Item {
                 }
                 LabelText {
                     id: caption
+                    visible: !!control.text
                     text: control.text; font.pixelSize: 15; font.weight: Font.Bold
                     color: control.main ? Theme.readableInk(root.accent) : Theme.text
                 }
@@ -355,7 +371,7 @@ Item {
                     }
                 }
                 Repeater {
-                    model: 2
+                    model: portrait.hasSleeve ? 0 : 2
                     Rectangle {
                         required property int index
                         readonly property bool lifted: Theme.motion && heroHover.hovered
@@ -403,6 +419,8 @@ Item {
                     }
                     objectName: "artistHeroPortrait"
                     hero: true
+                    libraryArtwork: root.libraryCovers.get(root.artist.toLowerCase()) || ""
+                    lift: portraitArrival.crest
                     store: root.store; artist: root.artist; accent: root.accent
                     x: hero.inset
                     y: details.stacked ? hero.topInset : hero.height - hero.base - width
@@ -455,7 +473,7 @@ Item {
                         text: root.summary.toUpperCase()
                         font.pixelSize: 11; font.letterSpacing: 0.95; font.weight: Font.Bold
                         wrapMode: Text.WordWrap
-                        color: directory.muted
+                        color: Theme.accentWash(Theme.text, Theme.bg, .16, 1)
                     }
                     Item {
                         opacity: actionsRise.progress
@@ -474,6 +492,24 @@ Item {
                                 objectName: "artistShuffle"
                                 text: qsTr("Aleatorio"); glyph: "shuffle"
                                 onClicked: root.store.shuffleTracksList(root.primary)
+                            }
+                            HeroAction {
+                                id: notes
+                                objectName: "artistNotes"
+                                text: compact ? "" : qsTr("Ver ficha"); glyph: "info"
+                                readonly property bool compact: actions.width < 430
+                                width: compact ? height : 132
+                                Accessible.name: qsTr("Ver ficha del artista")
+                                ToolTip.visible: compact && hovered
+                                ToolTip.text: Accessible.name
+                                onClicked: {
+                                    // Reach the liner notes even after hundreds of virtual rows.
+                                    details.positionViewAtEnd();
+                                    details.forceLayout();
+                                    const y = details.footerItem.y;
+                                    details.contentY = Math.max(details.originY, Math.min(details.contentY, y));
+                                    if (visualFocus) details.footerItem.focusNotes();
+                                }
                             }
                         }
                     }
@@ -563,6 +599,9 @@ Item {
                                 width: Math.min(parent.width, 168); height: width
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 store: root.store; artist: tile.text; accent: root.accent
+                                libraryArtwork: root.libraryCovers.get(tile.text.toLowerCase()) || ""
+                                lift: tile.gesture.approach - .6 * tile.gesture.press
+                                scale: 1 + .025 * lift
                             }
                             LabelText {
                                 y: photo.height + 8
@@ -656,8 +695,10 @@ Item {
             width: details.width
             height: root.artist ? profile.height + 18 : 0
             visible: !!root.artist
+            function focusNotes() { profile.focusSource(); }
             ArtistProfile {
                 id: profile
+                objectName: "artistNotesBody"
                 x: details.stacked ? 20 : 32
                 y: 18
                 width: Math.max(1, parent.width - 2 * x)

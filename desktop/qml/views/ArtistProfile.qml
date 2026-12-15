@@ -13,6 +13,8 @@ Column {
     required property var info
     property bool nowPlaying: false
     property bool restricted: false
+    property var credits: []
+    signal inspectCredit(string name)
     signal choose(string name)
 
     // Optional host-owned action, never a plugin Component, URL or callback.
@@ -34,39 +36,126 @@ Column {
 
     readonly property bool compact: width < 520
     readonly property bool tall: width < 338
-    readonly property int face: compact ? 96 : Math.min(148, Math.round(width * .19))
-    readonly property color quiet: Theme.accentWash(Theme.text, Theme.bg, .19, 1)
-    readonly property color accent: Theme.foregroundOn(Theme.accent, [Theme.elevated, Theme.elevated], 3, Theme.text)
+    readonly property int face: compact ? 98 : Math.min(156, Math.round(width * .225))
+    // Treat the album wash as a range, not as a black surface. A dark
+    // purple accent may be a fine backdrop but would disappear as type.
+    readonly property color wash: nowPlaying && Theme.hasAmbientColor
+        ? Theme.compositeOn(Theme.npScrimMid, Theme.ambientColor) : Theme.elevated
+    readonly property var surfaces: Theme.uniteSurfaces([Theme.elevated, Theme.elevated], [wash, wash])
+    readonly property color quiet: Theme.foregroundOn(Theme.accentWash(Theme.text, Theme.bg,
+        nowPlaying ? .11 : .19, 1), surfaces, 4.5, Theme.text)
+    readonly property color accent: Theme.foregroundOn(Theme.accent, surfaces, 3, Theme.text)
     readonly property bool allowed: !restricted && !!artist && !!store
     readonly property bool loading: allowed && store.artistInfoLoading?.toLowerCase() === artist.toLowerCase()
     property bool manualRefresh: false
     onLoadingChanged: if (!loading) manualRefresh = false
     onArtistChanged: manualRefresh = false
-    readonly property var record: allowed && visible ? info : null
-    readonly property var local: allowed && visible && nowPlaying
-        ? store.artists.find(a => a.name.toLowerCase() === artist.toLowerCase()) : null
-    readonly property string counts: local
+    readonly property var record: allowed && visible
+        && (!info?.name || info.name.toLowerCase() === artist.toLowerCase()) ? info : null
+    readonly property var local: allowed && visible
+        ? store.artists?.find(a => a.name.toLowerCase() === artist.toLowerCase()) : null
+    readonly property string counts: nowPlaying && local
         ? (local.albumCount === 1 ? qsTr("1 álbum") : qsTr("%1 álbumes").arg(local.albumCount))
             + "   " + (local.trackCount === 1 ? qsTr("1 canción en tu biblioteca")
                                               : qsTr("%1 canciones en tu biblioteca").arg(local.trackCount)) : ""
-    readonly property string profile: profileUrl(record?.url)
+    readonly property string profile: {
+        const url = profileUrl(record?.url);
+        return !record?.musicbrainzId || url === "https://musicbrainz.org/artist/" + record.musicbrainzId
+            ? url : "";
+    }
     readonly property string article: !!profile && profile === "https://musicbrainz.org/artist/" + record?.musicbrainzId
         && /^https:\/\/(es|en)\.wikipedia\.org\/wiki\/[^\s\\]+$/.test(record.biographySource)
         ? record.biographySource : ""
     readonly property string biography: article ? (record.biography || "").trim() : ""
-    readonly property string origin: [({Person: qsTr("Artista"), Group: qsTr("Grupo"),
-        Orchestra: qsTr("Orquesta"), Choir: qsTr("Coro")})[record?.artistType], record?.origin]
-        .filter(Boolean).join("  ·  ")
-    readonly property var sleeves: local && !biography ? store.albumsForArtist(artist).slice(0, 3) : []
+    readonly property string origin: profile ? [({Person: qsTr("Artista"), Group: qsTr("Grupo"),
+        Orchestra: qsTr("Orquesta"), Choir: qsTr("Coro")})[record?.artistType], place(record?.origin)]
+        .filter(Boolean).join("  ·  ") : ""
+    readonly property var discography: local ? store.albumsForArtist(artist) : []
+    readonly property var coverAlbum: nowPlaying ? discography.find(a =>
+        !!a.albumKey && typeof a.artworkId === "string" && !!a.artworkId) : null
+    readonly property var sleeves: {
+        if (!nowPlaying || !discography.length) return [];
+        // Newest first, keeping guest appearances separate from own albums.
+        const own = [], guest = [];
+        const key = artist.toLowerCase();
+        for (const album of discography) {
+            if (!album.albumKey) continue;
+            const featured = album.albumArtists?.length
+                && !album.albumArtists.some(name => name.toLowerCase() === key);
+            (featured ? guest : own).push(album);
+        }
+        const byYear = (a, b) => (b.year || 0) - (a.year || 0);
+        return own.sort(byYear).concat(guest.sort(byYear));
+    }
+    readonly property var otherReleases: {
+        if (!profile || !record?.releases?.length) return [];
+        const seen = new Set(discography.map(a => (a.title || "").trim().toLowerCase()));
+        return record.releases.filter(name => {
+            const key = name.trim().toLowerCase();
+            if (!key || seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+    }
+    // A shared track credit is evidence of an appearance, not a recommendation.
+    // Never infer collaborators from the title, the album or a queue description.
+    readonly property var shared: {
+        if (!local) return [];
+        const key = artist.toLowerCase();
+        const counts = new Map();
+        for (const track of store.tracks || []) {
+            if (track.sessionOnly || !(track.artists?.length > 1)
+                || !track.artists.some(name => name.toLowerCase() === key)) continue;
+            const unique = new Set(track.artists.map(name => name.toLowerCase()));
+            for (const other of unique) {
+                if (other && other !== key) counts.set(other, (counts.get(other) || 0) + 1);
+            }
+        }
+        if (!counts.size) return [];
+        const results = [];
+        for (const entry of store.artists) {
+            const count = counts.get(entry.name.toLowerCase());
+            if (count) results.push({ name: entry.name, count });
+        }
+        return results.sort((a, b) => b.count - a.count).slice(0, 6);
+    }
 
     topPadding: nowPlaying ? (compact ? 8 : 18) : 0
     bottomPadding: 18
-    spacing: compact ? 20 : 32
+    spacing: compact ? 15 : 24
+
+    function place(value) {
+        // MusicBrainz begin-area may be a town rather than a country. Only
+        // translate complete labels; don't rewrite names like New Mexico.
+        switch (value) {
+        case "Spain": return qsTr("España");
+        case "Peru": return qsTr("Perú");
+        case "Mexico": return qsTr("México");
+        case "Brazil": return qsTr("Brasil");
+        case "Dominican Republic": return qsTr("República Dominicana");
+        case "United States": return qsTr("Estados Unidos");
+        case "United Kingdom": return qsTr("Reino Unido");
+        case "Germany": return qsTr("Alemania");
+        case "France": return qsTr("Francia");
+        case "Italy": return qsTr("Italia");
+        case "Canada": return qsTr("Canadá");
+        case "Netherlands": return qsTr("Países Bajos");
+        case "Ireland": return qsTr("Irlanda");
+        case "Sweden": return qsTr("Suecia");
+        case "Japan": return qsTr("Japón");
+        case "South Korea": return qsTr("Corea del Sur");
+        default: return value || "";
+        }
+    }
 
     function profileUrl(value) {
         const url = String(value || "");
         return /^https:\/\/musicbrainz\.org\/artist\/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\/?$/i.test(url)
             ? url : "";
+    }
+
+    function focusSource() {
+        (visit.visible ? visit : refresh).forceActiveFocus(Qt.TabFocusReason);
     }
 
     function reveal(item) {
@@ -111,6 +200,63 @@ Column {
         }
     }
 
+    Flow {
+        id: switcher
+        objectName: "profileCredits"
+        width: root.width
+        visible: root.nowPlaying && root.allowed && root.credits.length > 1
+        spacing: 12
+        Copy {
+            text: qsTr("En esta canción")
+            color: root.quiet
+            font.pixelSize: root.compact ? 13 : 15
+            height: 32; verticalAlignment: Text.AlignVCenter
+        }
+        Repeater {
+            model: switcher.visible ? root.credits : []
+            Touch {
+                id: choice
+                required property string modelData
+                required property int index
+                readonly property bool current: text === root.artist
+                objectName: "profileCredit-" + index
+                text: modelData
+                width: Math.min(root.width, Math.max(42, creditName.implicitWidth + 18))
+                height: 32
+                Accessible.selected: current
+                Accessible.name: qsTr("Ver ficha de %1").arg(text)
+                onClicked: if (!current) root.inspectCredit(text)
+                ToolTip.visible: hovered && creditName.truncated
+                ToolTip.text: text
+                contentItem: Item {
+                    Copy {
+                        id: creditName
+                        anchors.centerIn: parent
+                        width: Math.max(1, parent.width - 6)
+                        wrapMode: Text.NoWrap
+                        font.pixelSize: root.compact ? 14 : 16
+                        font.weight: Font.DemiBold
+                        color: choice.current || choice.hovered ? Theme.text : root.quiet
+                        horizontalAlignment: Text.AlignHCenter
+                        maximumLineCount: 1; elide: Text.ElideRight
+                        text: choice.text
+                        scale: 1 + .05 * choice.gesture.approach - .06 * choice.gesture.press
+                    }
+                    Rectangle {
+                        width: parent.width - 12; height: 2; radius: 1
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        color: root.accent
+                        opacity: choice.current ? 1 : choice.hovered ? .65 : 0
+                        scale: choice.current ? 1 : choice.hovered ? .62 : .2
+                        Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+                        Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+                    }
+                }
+            }
+        }
+    }
+
     Item {
         id: heading
         width: root.width
@@ -124,7 +270,20 @@ Column {
             width: root.face; height: width
             hero: true; sleeve: true
             localPhoto: root.allowed && visible
+            libraryArtwork: root.coverAlbum?.artworkId || ""
+            lift: coverLink.gesture.approach - .5 * coverLink.gesture.press
             store: root.store; artist: root.artist; accent: root.accent
+        }
+        Touch {
+            id: coverLink
+            objectName: "profileCoverLink"
+            anchors.fill: photo
+            visible: photo.visible && photo.hasSleeve && !!root.coverAlbum
+            enabled: visible
+            text: qsTr("Abrir álbum: %1").arg(root.coverAlbum?.title || "")
+            ToolTip.visible: hovered; ToolTip.text: text
+            contentItem: Item {}
+            onClicked: if (root.coverAlbum) root.store.openAlbum(root.coverAlbum.albumKey)
         }
         Column {
             id: identity
@@ -134,20 +293,30 @@ Column {
             spacing: root.compact ? 5 : 9
 
             Copy {
+                objectName: "profileOrigin"
+                width: identity.width
+                visible: !!text
+                text: root.origin
+                color: root.quiet
+                font.pixelSize: root.compact ? 12 : 14
+                font.weight: Font.DemiBold
+                font.letterSpacing: .7
+            }
+            Copy {
                 objectName: "profileName"
                 width: identity.width
                 visible: root.nowPlaying
                 text: root.artist || qsTr("Artista desconocido")
                 font.family: Theme.display
                 font.weight: Font.Bold
-                font.pixelSize: root.compact ? 23 : 32
+                font.pixelSize: root.compact ? 25 : 35
                 font.letterSpacing: -.8
             }
             Copy {
                 width: identity.width
                 visible: !!text
                 color: root.quiet
-                text: root.counts || root.origin
+                text: root.counts
             }
             Flow {
                 width: identity.width
@@ -155,10 +324,10 @@ Column {
                 Touch {
                     id: visit
                     objectName: "profileLink"
-                    readonly property bool external: !!root.profile
+                    readonly property bool external: !!root.profile && !(root.local && root.nowPlaying)
                     readonly property color surface: hovered ? Qt.lighter(root.accent, 1.08) : root.accent
-                    text: external ? qsTr("Perfil del artista") : qsTr("Ver en biblioteca")
-                    visible: external || !!root.local
+                    text: external ? qsTr("MusicBrainz") : qsTr("Ver en biblioteca")
+                    visible: external || (!!root.local && root.nowPlaying)
                     enabled: visible
                     width: Math.min(identity.width, label.implicitWidth + glyph.width + (root.compact ? 31 : 42))
                     height: refresh.height
@@ -278,17 +447,27 @@ Column {
     component Credit: Touch {
         id: source
         required property string address
-        width: Math.min(root.width, label.implicitWidth)
+        width: Math.min(root.width, label.implicitWidth + 19)
         height: Math.max(25, label.implicitHeight)
         visible: !!address && !!text
         onClicked: if (address) shell.openExternal(address)
-        contentItem: Copy {
-            id: label
-            text: source.text
-            font.pixelSize: 13
-            font.underline: source.hovered
-            verticalAlignment: Text.AlignVCenter
-            color: source.hovered ? Theme.text : root.quiet
+        contentItem: Item {
+            Copy {
+                id: label
+                text: source.text
+                font.pixelSize: 13
+                font.underline: source.hovered
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(1, parent.width - 19)
+                color: source.hovered ? Theme.text : root.quiet
+            }
+            AppIcon {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: 12; height: width
+                name: "external"; gesture: source.gesture
+                color: label.color
+            }
         }
     }
 
@@ -296,22 +475,36 @@ Column {
         width: Math.min(root.width, 660)
         spacing: root.compact ? 6 : 10
         Heading { text: qsTr("Biografía"); visible: !!root.biography }
-        Copy {
-            objectName: root.nowPlaying ? "nowArtistBiography" : "artistBiography"
+        Flow {
             width: parent.width
-            lineHeight: 1.43
-            color: root.biography ? Theme.text : root.quiet
-            text: root.restricted ? qsTr("Para esta fuente, Ciacco no consulta biografías en otros servicios.")
-                  : root.biography || (root.loading ? qsTr("Buscando información del artista…")
-                    : !root.artist ? qsTr("Esta pista no tiene un artista acreditado.")
-                    : root.record ? qsTr("Aún no hay una biografía verificada.")
-                    : qsTr("Pulsa Actualizar para buscar una biografía y un retrato."))
+            spacing: root.compact ? 8 : 14
+            Copy {
+                objectName: root.nowPlaying ? "nowArtistBiography" : "artistBiography"
+                width: root.biography ? parent.width : Math.min(parent.width, implicitWidth)
+                font.pixelSize: root.biography ? (root.compact ? 14 : 17) : 13
+                lineHeight: root.biography ? 1.43 : 1.15
+                height: Math.max(25, implicitHeight)
+                verticalAlignment: Text.AlignVCenter
+                color: root.biography ? Theme.text : root.quiet
+                text: root.restricted ? qsTr("Para esta fuente, Ciacco no consulta biografías en otros servicios.")
+                      : root.biography || (root.loading ? qsTr("Buscando información del artista…")
+                        : !root.artist ? qsTr("Esta pista no tiene un artista acreditado.")
+                        : root.record ? qsTr("Sin biografía verificada")
+                        : root.local ? qsTr("Ficha local · Sin biografía verificada")
+                        : qsTr("Pulsa Actualizar para buscar una biografía y un retrato."))
+            }
+            Credit {
+                objectName: "profileAuthority"
+                text: qsTr("Abrir MusicBrainz")
+                address: !root.biography && !visit.external ? root.profile : ""
+            }
         }
         Flow {
             visible: !!root.biography
             width: parent.width; spacing: 12
             Credit { objectName: "artistWiki"; text: "Wikipedia"; address: root.article }
             Credit { text: "CC BY-SA 4.0"; address: "https://creativecommons.org/licenses/by-sa/4.0/" }
+            Credit { text: "MusicBrainz"; address: !visit.external ? root.profile : "" }
         }
     }
 
@@ -320,29 +513,86 @@ Column {
         required property string title
         required property var entries
         property bool albums: false
-        readonly property int capacity: Math.max(1, Math.min(albums ? 3 : 6, Math.floor((width + 8) / (albums ? 108 : 98))))
-        readonly property int columns: entries.length === 6 && capacity < 6 ? Math.min(3, capacity) : capacity
+        property bool localCredits: false
+        property int page: 0
+        readonly property int capacity: Math.max(1, Math.min(albums ? 4 : 6, Math.floor((width + 8) / (albums ? 126 : 98))))
+        readonly property int columns: !albums && entries.length === 6 && capacity < 6 ? Math.min(3, capacity) : capacity
         readonly property int cell: Math.max(1, Math.floor((width + 8) / columns) - 8)
-        readonly property int diameter: albums ? Math.min(140, Math.round(cell * .81))
+        readonly property int diameter: albums ? Math.min(165, Math.round(cell * .91))
             : Math.min(root.compact ? 100 : 108, Math.round(cell * .9))
+        readonly property int pages: albums ? Math.ceil(entries.length / columns) : 1
+        onColumnsChanged: page = 0
+        onEntriesChanged: if (page >= pages) page = 0
+        Connections {
+            target: root
+            function onArtistChanged() { gallery.page = 0; }
+        }
         visible: entries.length > 0
-        width: Math.min(root.width, albums ? 500 : 800)
-        spacing: root.compact ? 12 : 18
-        Heading { text: gallery.title }
+        width: Math.min(root.width, 800)
+        spacing: root.compact ? 10 : 13
+        Item {
+            width: parent.width
+            height: Math.max(titleLabel.implicitHeight, arrows.visible ? 32 : 0)
+            Heading {
+                id: titleLabel
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - (arrows.visible ? arrows.width + 10 : 0)
+                text: gallery.title
+            }
+            Row {
+                id: arrows
+                visible: gallery.pages > 1
+                anchors.right: parent.right
+                spacing: 4
+                IconButton {
+                    objectName: gallery.objectName + "Previous"
+                    tooltip: qsTr("Álbumes anteriores")
+                    icon: "chevron-left"; buttonSize: 32; iconSize: 15
+                    baseColor: root.quiet
+                    enabled: gallery.page > 0
+                    onClicked: if (enabled) gallery.page--
+                    onVisualFocusChanged: root.reveal(this)
+                }
+                Copy {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: (gallery.page + 1) + " / " + gallery.pages
+                    font.pixelSize: 13; color: root.quiet
+                }
+                IconButton {
+                    objectName: gallery.objectName + "Next"
+                    tooltip: qsTr("Álbumes siguientes")
+                    icon: "chevron-right"; buttonSize: 32; iconSize: 15
+                    baseColor: root.quiet
+                    enabled: gallery.page + 1 < gallery.pages
+                    onClicked: if (enabled) gallery.page++
+                    onVisualFocusChanged: root.reveal(this)
+                }
+            }
+        }
         Grid {
             columns: gallery.columns
             columnSpacing: 8; rowSpacing: 12
             Repeater {
-                model: gallery.entries
+                model: gallery.albums ? gallery.entries.slice(gallery.page * gallery.columns,
+                        (gallery.page + 1) * gallery.columns) : gallery.entries
                 Touch {
                     id: card
                     required property var modelData
                     required property int index
                     readonly property bool deezer: /^https:\/\/www\.deezer\.com\/artist\/[1-9]\d*$/.test(modelData.url)
                     readonly property string url: deezer ? modelData.url : root.profileUrl(modelData.url)
-                    readonly property bool local: !gallery.albums && root.store.hasArtist(text)
+                    // Never join an external ID to a portrait by name alone.
+                    readonly property bool confirmed: !!url && !deezer
+                        && url === root.profileUrl(root.store.artistInfoFor(text)?.url)
+                    readonly property bool local: !gallery.albums && (!modelData.url || confirmed)
+                        && root.store.hasArtist(text)
+                    readonly property string detail: gallery.albums
+                        ? (modelData.year > 0 ? String(modelData.year) : "")
+                        : !gallery.localCredits ? "" : modelData.count === 1 ? qsTr("1 canción")
+                            : qsTr("%1 canciones").arg(modelData.count)
                     objectName: gallery.objectName + "-" + index
-                    width: gallery.cell; height: gallery.diameter + 45
+                    width: gallery.cell
+                    height: gallery.diameter + (detail ? 65 : 48) - (gallery.albums && root.compact ? 12 : 0)
                     text: gallery.albums ? modelData.title || qsTr("Álbum") : modelData.name || ""
                     enabled: gallery.albums || local || !!url
                     onClicked: {
@@ -375,7 +625,7 @@ Column {
                                 visible: !gallery.albums
                                 anchors.fill: parent
                                 store: root.store; artist: card.text
-                                localPhoto: visible
+                                localPhoto: visible && (card.local || card.confirmed)
                                 // A distinct tint for uncached guests, without starting a network request.
                                 accent: {
                                     let hue = 0;
@@ -388,10 +638,7 @@ Column {
                                 active: gallery.albums
                                 sourceComponent: CoverArt {
                                     title: card.text
-                                    source: {
-                                        const url = String(root.store.fileUrl(card.modelData.artworkId));
-                                        return /^file:\/\/\/(?!\/)/i.test(url) ? url : "";
-                                    }
+                                    source: photo.fileSource(card.modelData.artworkId)
                                     radius: 8; masked: true
                                 }
                             }
@@ -404,7 +651,17 @@ Column {
                             font.weight: Font.DemiBold
                             font.pixelSize: root.compact ? 13 : 14
                             horizontalAlignment: Text.AlignHCenter
-                            maximumLineCount: 2; elide: Text.ElideRight
+                            maximumLineCount: gallery.albums && root.compact ? 1 : 2
+                            elide: Text.ElideRight
+                        }
+                        Copy {
+                            width: parent.width
+                            visible: !!text
+                            y: nameLabel.y + nameLabel.height + 2
+                            text: card.detail
+                            color: root.quiet
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignHCenter
                         }
                     }
                 }
@@ -413,15 +670,21 @@ Column {
     }
 
     Gallery {
+        objectName: "profileSimilar"
+        title: qsTr("Artistas similares")
+        entries: root.record?.similarArtists || []
+    }
+    Gallery {
         objectName: "profileAlbums"
         title: qsTr("En tu biblioteca")
         albums: true
         entries: root.sleeves
     }
     Gallery {
-        objectName: "profileSimilar"
-        title: qsTr("Artistas similares")
-        entries: root.record?.similarArtists || []
+        objectName: "profileShared"
+        title: qsTr("Canciones compartidas")
+        localCredits: true
+        entries: root.shared
     }
     Gallery {
         objectName: "profileCollaborators"
@@ -432,24 +695,28 @@ Column {
     Column {
         width: Math.min(root.width, 660)
         spacing: 7
-        visible: !!(origin.text || aliases.text || releases.text || credits.available)
-        Copy {
-            id: origin
-            width: parent.width; visible: !!text; color: root.quiet
-            text: root.counts ? root.origin : ""
+        visible: !!(aliases.text || root.otherReleases.length || attribution.available)
+        Heading {
+            visible: root.otherReleases.length > 0
+            text: qsTr("Otros álbumes en MusicBrainz")
+            width: parent.width
+        }
+        Repeater {
+            model: root.otherReleases
+            Copy {
+                required property string modelData
+                width: parent.width
+                text: modelData
+                font.pixelSize: root.compact ? 14 : 16
+            }
         }
         Copy {
             id: aliases
             width: parent.width; visible: !!text; color: root.quiet
-            text: root.record?.aliases?.length ? qsTr("Otros nombres: %1").arg(root.record.aliases.join(", ")) : ""
-        }
-        Copy {
-            id: releases
-            width: parent.width; visible: !!text; color: root.quiet
-            text: root.record?.releases?.length ? qsTr("Lanzamientos: %1").arg(root.record.releases.join(", ")) : ""
+            text: root.profile && root.record?.aliases?.length ? qsTr("Otros nombres: %1").arg(root.record.aliases.join(", ")) : ""
         }
         Flow {
-            id: credits
+            id: attribution
             width: parent.width; spacing: 12
             readonly property bool available: /^https:\/\/commons\.wikimedia\.org\/wiki\/[^\s\\]+$/.test(root.record?.imageSource)
             visible: available

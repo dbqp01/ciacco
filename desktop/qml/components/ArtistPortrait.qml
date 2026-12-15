@@ -12,33 +12,33 @@ Item {
     property bool hero: false
     property bool sleeve: false
     property bool localPhoto: true
+    // The sleeve is a separate illustration, never a substitute imagePath.
+    // Omit it on small index rows and for artists outside the library.
+    property string libraryArtwork: ""
+    property real lift: 0
     readonly property real corner: Math.round(width * .12)
     readonly property string initial: (artist.trim().charAt(0) || "#").toUpperCase()
     // Artist.artworkId can be a track's album cover. A portrait comes only
     // from the artist cache; opening the index never starts a network lookup.
-    readonly property string photo: {
-        const path = localPhoto && artist && store ? store.artistInfoFor(artist)?.imagePath : "";
+    function fileSource(path) {
         if (!path) return "";
         const url = String(store.fileUrl(path));
         if (!/^file:\/\/\/(?!\/)/i.test(url)) return "";
         // Native cache paths can contain a literal # or % in the profile name.
         return String(path).startsWith("file:") ? url : encodeURI(url).replace(/#/g, "%23").replace(/\?/g, "%3F");
     }
+    readonly property string photo: {
+        const data = localPhoto && artist && store ? store.artistInfoFor(artist) : null;
+        if (data?.name && data.name.toLowerCase() !== artist.toLowerCase()) return "";
+        return fileSource(data?.imagePath);
+    }
     readonly property bool hasPhoto: picture.item?.ready === true
+    readonly property bool hasSleeve: record.item?.loaded === true
     implicitWidth: 42
     implicitHeight: width
 
-    Rectangle {
-        anchors.fill: parent
-        visible: portrait.sleeve && !portrait.hasPhoto
-        radius: portrait.corner
-        gradient: Gradient {
-            GradientStop { position: 0; color: Theme.accentWash(Theme.elevated, portrait.accent, .31, 1) }
-            GradientStop { position: 1; color: Theme.elevated }
-        }
-    }
     Shape {
-        visible: !portrait.sleeve && !portrait.hasPhoto
+        visible: !record.active && !portrait.hasPhoto
         id: disk
         anchors.fill: parent
         preferredRendererType: Shape.CurveRenderer
@@ -63,7 +63,7 @@ Item {
     }
     Text {
         anchors.centerIn: parent
-        visible: portrait.artist.length > 0 && !portrait.hasPhoto
+        visible: portrait.artist.length > 0 && !portrait.hasPhoto && !record.active
         text: portrait.initial
         textFormat: Text.PlainText
         font.family: "Segoe UI"
@@ -78,12 +78,100 @@ Item {
         name: "artists"; strokeWidth: 1.3
     }
 
+    // Give an unphotographed artist a record of their own. Even a single
+    // sleeve stays recognisable as an album, including on the software backend.
+    Loader {
+        id: record
+        anchors.fill: parent
+        active: portrait.visible && !!portrait.artist && !portrait.hasPhoto
+                && (portrait.hero || !!portrait.libraryArtwork)
+        sourceComponent: Item {
+            id: art
+            readonly property bool loaded: jacket.status === Image.Ready
+            readonly property color pigment: Theme.accentWash(portrait.accent, Theme.text, .25, 1)
+            readonly property int key: {
+                let value = 0;
+                for (const ch of portrait.artist) value = (value * 31 + ch.charCodeAt(0)) % 359;
+                return value;
+            }
+            Rectangle {
+                id: vinyl
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: art.loaded ? parent.width * .74 : parent.width
+                height: width; radius: width / 2
+                color: "#101014"
+                border.color: Theme.accentWash(color, art.pigment, .54, 1)
+                rotation: art.key + portrait.lift * 22
+                Repeater {
+                    model: 5
+                    Rectangle {
+                        required property int index
+                        anchors.centerIn: parent
+                        width: vinyl.width * (.9 - index * .105)
+                        height: width; radius: width / 2
+                        color: "transparent"; border.color: art.pigment
+                        opacity: index % 2 ? .14 : .32
+                    }
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: parent.width * .35; height: width; radius: width / 2
+                    color: art.pigment
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: parent.width * .22; height: width; radius: width / 2
+                        color: vinyl.color
+                    }
+                }
+                // Off-axis reflections make the disc turn during a single gesture.
+                Repeater {
+                    model: 2
+                    Rectangle {
+                        required property int index
+                        x: (parent.width - width) / 2
+                        y: parent.width * (index ? .71 : .06)
+                        width: Math.max(2, parent.width * .025)
+                        height: parent.width * .23; radius: width / 2
+                        color: "#44ffffff"
+                    }
+                }
+            }
+            Image {
+                id: jacket
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width * .78; height: width
+                asynchronous: true
+                fillMode: Image.PreserveAspectCrop
+                sourceSize: Qt.size(360, 360)
+                source: portrait.localPhoto ? portrait.fileSource(portrait.libraryArtwork) : ""
+                visible: art.loaded
+                rotation: -4 - 4 * portrait.lift
+                transform: Translate { x: -3 * portrait.lift }
+                Rectangle {
+                    anchors.bottom: parent.bottom; width: parent.width
+                    height: caption.height + 5
+                    color: "#db0c0c10"
+                    Text {
+                        id: caption
+                        anchors.centerIn: parent
+                        text: qsTr("Portada").toUpperCase()
+                        color: "white"; font.family: Theme.font
+                        font.pixelSize: jacket.width < 90 ? 9 : 10
+                        font.weight: Font.DemiBold; font.letterSpacing: .9
+                    }
+                }
+            }
+        }
+    }
+
     // Only allocate a surface for actual photos. Draw once on load/resize,
     // including on the software renderer where a shader mask is unavailable.
     Loader {
         id: picture
         anchors.fill: parent
         active: !!portrait.photo
+        opacity: portrait.hasPhoto ? 1 : 0
         sourceComponent: Canvas {
             id: canvas
             readonly property string path: portrait.photo
@@ -121,7 +209,7 @@ Item {
                     ctx.arc(width / 2, height / 2, width / 2, 0, 2 * Math.PI);
                 ctx.clip();
                 ctx.drawImage(path, (w - edge) / 2, (h - edge) / 2, edge, edge, 0, 0, width, height);
-                if (paintedUrl !== path && Theme.motion && visible) reveal.restart();
+                if (paintedUrl !== path && Theme.motion && portrait.visible) reveal.restart();
                 paintedUrl = path;
             }
             NumberAnimation on opacity {

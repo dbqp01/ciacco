@@ -42,6 +42,7 @@ FolderCase {
                 property var requests: []
                 property var plays: []
                 property var commands: []
+                function requestLyrics(trackId, force) { return trackId }
                 function playTracks(ids, index) { plays = plays.concat([{ids, index}]) }
                 function command(action) { commands = commands.concat([action]) }
                 function requestArtistInfo(name, days) {
@@ -51,6 +52,13 @@ FolderCase {
 
                 signal lyricsResponse(var requestId, var trackId, var kind, var lyrics, var error)
                 signal lyricsSaved(var trackId, var savedPath)
+                signal localAlignPrepareFinished(var error)
+                signal localAlignRemoveFinished(var error)
+                signal pluginHomeReady(var pluginId, var result)
+                signal pluginHomeFailed(var pluginId, var error)
+                signal pluginDetailReady(var pluginId, var kind, var remoteId, var result)
+                signal pluginDetailFailed(var pluginId, var kind, var remoteId, var error)
+                signal playbackWarning(var message)
                 signal artistInfoReady(var artist, var info)
                 signal artistInfoFailed(var artist, var error)
                 signal autoEqSearchReady(var models)
@@ -388,6 +396,119 @@ FolderCase {
         wait(0)
     }
 
+    Component {
+        id: playbackPane
+        NowPlayingView { z: 520; anchors.fill: parent }
+    }
+
+    function test_switch_structured_credits_and_return_to_lead() {
+        const app = createTemporaryObject(offline, null)
+        const api = app.core
+        const first = "Mar, Sol y Sur"  // One credited name, even with commas.
+        const guests = [first, "Duna", "duna", "Mar"]
+        const song = (id, artists) => ({id, artists, path: id + ".wav", title: "Pista " + id,
+                                       durationMs: 60000, albumArtists: ["Sello"]})
+        api.settings = Object.assign({}, api.settings, {liteMode: true, downloadLyricsOnline: false})
+        api.library = {artists: [first, "Duna", "Mar"].map(name => ({name, albumCount: 0, trackCount: 2})),
+            tracks: [song(1, guests), song(2, [first, "Duna"]), song(3, [first])]}
+        api.player = {trackId: 1}
+        app.nowPlayingOpen = true
+        const now = createTemporaryObject(playbackPane, win.contentItem, {store: app})
+        now.openArtistTab()
+        compare(now.artistCredits.join("|"), first + "|Duna|Mar")
+        const pane = part(now, "nowArtistPane")
+        const profile = part(now, "profileName")
+        compare(profile.text, first)
+        const guest = part(now, "profileCredit-1")
+        waitForPolish(win)
+        verify(guest.width > 45)
+        mouseClick(guest)
+        compare(profile.text, "Duna")
+        compare(api.requests.length, 0)
+        compare(app.currentId, 1)
+        verify(app.nowPlayingOpen)
+        api.artistInfoReady(first, {name: first, biography: "Only for the lead"})
+        compare(now.artistInfo, null)
+        api.player = {trackId: 2}
+        compare(profile.text, first)
+        compare(now.selectedCredit, "")
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
+        const other = part(now, "profileCredit-1")
+        other.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(profile.text, "Duna")
+        compare(api.requests.length, 1)
+        compare(api.requests[0].name, "Duna")
+        compare(api.requests[0].days, -1)
+        mouseClick(other)
+        compare(api.requests.length, 1)
+        api.artistInfoReady("Duna", {name: "Duna"})
+        api.player = {trackId: 3}
+        compare(profile.text, first)
+        compare(pane.contentY, pane.originY)
+        verify(!findChild(now, "profileCredits").visible)
+        api.player = {trackId: 1}
+        compare(profile.text, first)
+        api.queue = [{trackId: 0, path: "plugin://source/session", title: "Sesión",
+            artist: first + ", Duna", sessionOnly: true}]
+        api.player = {trackId: 0, queueIndex: 0}
+        now.openArtistTab()
+        compare(now.artistCredits.length, 0)
+        verify(!findChild(now, "profileCredits").visible)
+        verify(!findChild(now, "profileShared").visible)
+        compare(now.artistInfo, null)
+        compare(api.requests.length, 1)
+        now.destroy()
+        wait(0)
+    }
+
+    function test_missing_bio_shows_all_local_records_not_album_associations() {
+        const app = createTemporaryObject(offline, null)
+        const api = app.core
+        const name = "Rupatrupa"
+        const id = "a4452210-ef49-42ad-adeb-ace32d164400"
+        const albums = Array.from({length: 8}, (_, i) => ({albumKey: "m" + i, title: "Mar " + i,
+            year: 2010 + i, albumArtists: [name], artists: [name, "Sello"]}))
+        api.library = {artists: [name, "Luz", "Sello", "Nube"].map(name => ({name, albumCount: 8, trackCount: 12})),
+            albums, tracks: [
+                {id: 1, artists: [name, "Luz", "luz"], albumArtists: ["Sello"]},
+                {id: 2, artists: ["Luz", name]},
+                {id: 3, artists: ["Sello"], albumArtists: [name]},
+                {id: 4, artists: [name, "Nube"], sessionOnly: true}]}
+        api.artistInfoReady(name, {name, musicbrainzId: id, url: "https://musicbrainz.org/artist/" + id,
+            artistType: "Group", origin: "Spain", releases: ["Mar 1", " MAR 7 ", "Otro"]})
+        const pane = createTemporaryObject(profilePanel, win.contentItem, {app})
+        const page = part(pane, "testProfile")
+        waitForPolish(win)
+        compare(page.origin, "Grupo  ·  España")
+        compare(page.otherReleases.join(","), "Otro")
+        compare(page.sleeves.length, 8)
+        compare(page.shared.length, 1)
+        compare(page.shared[0].name, "Luz")
+        compare(page.shared[0].count, 2)
+        compare(part(pane, "profileShared-0").detail, "2 canciones")
+        verify(!findChild(page, "profileSimilar").visible)
+        compare(part(pane, "profileAlbums-0").text, "Mar 7")
+        const next = part(pane, "profileAlbumsNext")
+        next.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(part(pane, "profileAlbums-0").text, "Mar 3")
+        compare(part(pane, "profileAlbums-3").text, "Mar 0")
+        pane.width = 345
+        waitForPolish(win)
+        const shelf = part(pane, "profileAlbums")
+        compare(shelf.pages, 4)
+        compare(shelf.page, 0)
+        verify(next.mapToItem(pane, next.width, 0).x <= pane.width)
+        compare(api.requests.length, 0)
+        const card = part(pane, "profileAlbums-1")
+        card.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(app.selectedAlbumKey, "m6")
+        pane.destroy()
+        wait(0)
+    }
+
     function test_membership_requires_confirmed_host_snapshot() {
         const app = createTemporaryObject(offline, null)
         app.core.library = {artists: [{name: "Rupatrupa", albumCount: 1, trackCount: 2}]}
@@ -517,6 +638,16 @@ FolderCase {
         compare(portrait.photo, "")
         compare(portrait.initial, "L")
         compare(page.store.core.requests.length, 0)
+        const api = page.store.core
+        api.library = Object.assign({}, api.library, {albums: [{albumKey: "l", title: "Lago",
+            albumArtists: ["Luna"], artworkId: url + "Retrato%20%231%20100%25.png"}]})
+        tryCompare(portrait, "hasSleeve", true)
+        compare(portrait.photo, "")
+        api.artistInfoReady("Luna", {name: "Sol", imagePath: path})
+        compare(portrait.photo, "")
+        api.artistInfoReady("Luna", {name: "Luna", imagePath: "https://invalid.example/test"})
+        compare(portrait.photo, "")
+        compare(api.requests.length, 0)
     }
 
 
@@ -618,6 +749,15 @@ FolderCase {
         page.store.openArtist("Sol")
         waitForPolish(win)
         compare(details.count, 421)
+        const notes = part(page, "artistNotes")
+        notes.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        const footer = part(page, "artistNotesBody")
+        tryVerify(() => footer.mapToItem(details, 0, 0).y < details.height)
+        verify(part(footer, "artistRefresh").activeFocus)
+        compare(api.requests.length, 0)
+        details.positionViewAtBeginning()
+        waitForPolish(win)
         compare(part(page, "artistAlbumShelf-39").album.albumKey, "s39")
         verify(!visibleItem(i => i.objectName === "artistAlbumShelf-40", page))
         const more = part(page, "artistAlbumShelf-more")
