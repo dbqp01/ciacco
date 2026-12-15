@@ -36,6 +36,9 @@ FolderCase {
         tryCompare(assistant, "detailsExpanded", true)
         tryCompare(findChild(assistant, "lyricsAssistantDetails"), "text", store.lyricsAlignmentStatus)
         capture("lyrics-needs-reference")
+        keyClick(Qt.Key_Escape)
+        tryCompare(assistant, "detailsExpanded", false)
+        verify(store.nowPlayingOpen)
 
         // A response without a matching job must not replace the visible error
         // or install bogus lyric data after the real request has completed.
