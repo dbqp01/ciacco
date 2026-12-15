@@ -109,32 +109,56 @@ TestCase {
         }
     }
 
-    function test_ink_four_poses_and_local_attack() {
-        const base = {low:.12, midLevel:.10, kick:0}
-        const wide = {midLevel:.08, sideLevel:.13, kick:0}
-        const mid = {mid:.15, midLevel:.14, kick:0}
-        const bright = {high:.16, midLevel:.07, kick:0}
-        const scenes = [base, wide, mid, bright].map(packet => {
-            const s = scene("rorschach")
-            play(s, packet, 0, 300)
-            compare(s.frame.score.pulse, 0)
-            return s
-        })
-        const a = scenes.map(s => s.frame.lenses.map(l => l.slice()))
-        verify(a[1][5][0] - a[0][5][0] > .17)
-        verify(a[2][0][3] - a[0][0][3] > .02)
-        verify(a[3][4][1] < a[0][4][1] - .04)
-        verify(a[0][2][3] > a[1][2][3] + .025)
-        for (let i = 0; i < 4; ++i)
-            for (let j = 0; j < i; ++j)
-                verify(a[i].some((l, k) => l.some((v, n) => Math.abs(v - a[j][k][n]) > .035)))
+    function test_ink_ten_poses_without_repeat_or_clock() {
+        const cycle = Syn.createInkCycle()
+        compare(Syn.inkFamilyCount(), 10)
+        for (let i = 0; i < 18000; ++i)
+            cycle.step(.017, {energy:0, formX:1, formY:1, pulse:1})
+        compare(cycle.cue.to, 0)
+        const reached = [0]
+        let last = 0
+        let complete = 1
+        for (let i = 0; i < 7600 && reached.length < 11; ++i) {
+            const t = i * .017
+            const cue = cycle.cue
+            cycle.step(.017, {energy:.72+.22*Math.sin(t*.35), formX:.5+.48*Math.sin(t*.21),
+                              formY:.5+.48*Math.cos(t*.17), pulse:i % 157 === 0 ? .9 : 0})
+            if (cue.to !== last) {
+                compare(cue.progress, 0)
+                verify(complete >= 1)
+                if (reached.length === 10) verify(cue.to !== last)
+                else verify(!reached.includes(cue.to))
+                reached.push(cue.to)
+                last = cue.to
+            } else {
+                verify(cue.progress - complete <= .021)
+            }
+            complete = cue.progress
+        }
+        compare(reached.length, 11)
+    }
 
-        const s = scenes[2]
-        play(s, {mid:.15, midLevel:.14, low:.14, kick:.90}, 300, 301)
-        verify(s.frame.lenses[3][2] - a[2][3][2] > .04)
+    function test_ink_local_attack() {
+        const s = scene("rorschach")
+        play(s, centre, 0, 28)
+        const a = s.frame.lenses.map(l => l.slice())
+        play(s, {mid:.08, midLevel:.08, low:.14, kick:.90}, 28, 29)
+        verify(s.frame.lenses[3][2] - a[3][2] > .04)
         for (const i of [0,1,2,4,5])
             for (let j = 0; j < 4; ++j)
-                verify(Math.abs(s.frame.lenses[i][j] - a[2][i][j]) < .012)
+                verify(Math.abs(s.frame.lenses[i][j] - a[i][j]) < .012)
+    }
+
+    function test_ink_retains_stage_at_rest() {
+        const s = scene("rorschach")
+        for (let i=0; i<480; ++i)
+            s.advance(i*17, i%91===0 ? hit : stereo, tuning)
+        const snapshot = JSON.stringify(s.frame.inkCue)
+        verify(s.frame.inkCue.to !== 0)
+        s.begin(9000,{immersive:true,playing:false,rorschach:true,light:false,subtle:false,reduced:true})
+        s.still(tuning)
+        play(s,hit,540,720)
+        compare(JSON.stringify(s.frame.inkCue),snapshot)
     }
 
     function test_lava_roundtrip() {

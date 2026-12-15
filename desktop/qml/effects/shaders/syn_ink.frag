@@ -23,6 +23,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 uLens3;
     vec4 uLens4;
     vec4 uLens5;
+    vec4 uSlit;
 };
 
 float lens(vec2 uv, vec4 l) {
@@ -64,6 +65,10 @@ void main() {
                   + uHigh.rgb * (second + 0.5 * flare)
                   + uPearl.rgb * (air + 0.5 * flare)) / max(0.001, density);
 
+    if (ink) {
+        vec4 slit = uSlit;
+        density *= 1.0 - 0.83 * smoothstep(0.31, 0.95, lens(uv, slit));
+    }
     float cut = ink ? 0.76 : 0.86;
     float edge = density - cut;
     float pool = smoothstep(-0.155, 0.13, edge);
@@ -87,7 +92,7 @@ void main() {
     hue *= uGain * (ink ? (0.49 + uSpace.w * 0.37)
                         : (0.43 + uSpace.w * 0.37 + uBody.y * 0.15));
     float glare = sqrt(dot(hue * hue, vec3(0.2126, 0.7152, 0.0722)));
-    hue *= min(1.0, 0.40 / max(0.001, glare));
+    hue *= min(1.0, (ink ? 0.265 : 0.40) / max(0.001, glare));
     if (ink) {
         // The shape stays perfectly folded. Only the light leans across it.
         float side = 2.0 * smoothstep(0.41, 0.59, qt_TexCoord0.x) - 1.0;

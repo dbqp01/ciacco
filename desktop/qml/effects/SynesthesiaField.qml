@@ -112,6 +112,7 @@ Item {
             fluid.uLens3 = vector(f.lenses[3]);
             fluid.uLens4 = vector(f.lenses[4]);
             fluid.uLens5 = vector(f.lenses[5]);
+            if (f.rorschach) fluid.uSlit = vector(f.inkSlit);
             return;
         }
         const dynBokeh = (f.optBlur || 1.9) * (1.0 + (f.bassDuck || 0) * 0.14);
@@ -330,6 +331,7 @@ Item {
         property vector4d uLens3
         property vector4d uLens4
         property vector4d uLens5
+        property vector4d uSlit
         fragmentShader: "shaders/syn_ink.frag.qsb"
     }
     ShaderEffectSource {

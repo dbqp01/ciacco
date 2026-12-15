@@ -266,26 +266,86 @@ function buildAuroraColors(pal, isLight) {
 // Six analytic lenses, in normalised viewport coordinates. The QSB dissolves
 // their edges into a single fluid. Software paints the same landmarks directly.
 // In Rorschach x is the distance to the fold; each lens is stamped twice.
-// Folded lens poses: Totem, Manta, Mask and Crown. Every row keeps the same
-// anatomical role so intermediate poses remain coherent (and never pop).
+// Original analytic reinterpretations I–X, not artwork copies. Reference:
+// Smithsonian NMAH 694556; Commons File:Rorschach inkblots.jpg (1921).
+// Six roles persist between poses: bridge, mid body, lower body, roots,
+// crest, and side islands. Pose data can be rendered without the shader.
 const inkPoses = [
-    [[.012,.49,.066,.27],[.071,.37,.074,.16],[.126,.59,.085,.11],[.044,.79,.067,.13],[.100,.20,.043,.12],[.175,.47,.037,.08]],
-    [[.016,.52,.084,.20],[.163,.37,.145,.098],[.300,.57,.101,.11],[.078,.75,.058,.085],[.302,.25,.058,.09],[.391,.44,.077,.075]],
-    [[.016,.53,.085,.19],[.125,.40,.106,.113],[.202,.61,.104,.142],[.099,.74,.115,.087],[.185,.28,.051,.090],[.279,.52,.058,.116]],
-    [[.018,.53,.085,.17],[.102,.44,.094,.14],[.227,.52,.108,.114],[.084,.69,.090,.078],[.193,.214,.061,.15],[.320,.333,.059,.109]]
+    [[0.019,0.49,0.06,0.22],[0.16,0.42,0.11,0.16],[0.115,0.57,0.1,0.13],[0.032,0.71,0.043,0.08],[0.25,0.32,0.07,0.08],[0.16,0.62,0.053,0.07]],
+    [[0.09,0.64,0.055,0.1],[0.208,0.47,0.108,0.17],[0.16,0.66,0.077,0.08],[0.065,0.76,0.06,0.066],[0.204,0.296,0.063,0.085],[0.26,0.37,0.052,0.065]],
+    [[0.02,0.57,0.053,0.057],[0.117,0.51,0.056,0.125],[0.19,0.6,0.084,0.067],[0.129,0.72,0.059,0.069],[0.191,0.302,0.047,0.07],[0.238,0.408,0.065,0.078]],
+    [[0.018,0.515,0.103,0.24],[0.12,0.374,0.108,0.115],[0.144,0.608,0.097,0.168],[0.223,0.786,0.103,0.072],[0.048,0.238,0.051,0.082],[0.17,0.406,0.067,0.115]],
+    [[0.012,0.51,0.062,0.178],[0.168,0.513,0.14,0.097],[0.318,0.513,0.104,0.063],[0.091,0.682,0.046,0.056],[0.049,0.335,0.045,0.104],[0.384,0.468,0.05,0.051]],
+    [[0.011,0.55,0.115,0.276],[0.093,0.522,0.085,0.173],[0.145,0.715,0.096,0.133],[0.05,0.799,0.062,0.066],[0.017,0.229,0.025,0.121],[0.137,0.373,0.038,0.076]],
+    [[0.023,0.735,0.082,0.066],[0.116,0.569,0.093,0.073],[0.185,0.449,0.101,0.067],[0.12,0.697,0.074,0.055],[0.15,0.327,0.082,0.064],[0.232,0.382,0.04,0.049]],
+    [[0.026,0.448,0.053,0.192],[0.108,0.475,0.067,0.088],[0.284,0.503,0.09,0.089],[0.071,0.696,0.089,0.062],[0.065,0.297,0.051,0.076],[0.214,0.555,0.077,0.056]],
+    [[0.02,0.648,0.082,0.16],[0.105,0.448,0.092,0.118],[0.105,0.58,0.074,0.103],[0.079,0.754,0.102,0.074],[0.154,0.269,0.069,0.076],[0.211,0.372,0.072,0.068]],
+    [[0.023,0.401,0.043,0.112],[0.149,0.254,0.055,0.081],[0.264,0.516,0.062,0.101],[0.06,0.733,0.045,0.064],[0.077,0.266,0.032,0.06],[0.148,0.625,0.054,0.056]]
 ];
+const inkSlits = [
+    [.099,.404,.035,.046], [.018,.495,.038,.127], [.031,.383,.037,.095],
+    [.091,.464,.020,.043], [.053,.483,.009,.028], [.069,.35,.016,.033],
+    [.035,.48,.043,.139], [.114,.591,.021,.050], [.049,.308,.030,.056], [.020,.625,.025,.064]
+];
+const inkAffinities = [[.28,.36],[.46,.32],[.61,.58],[.15,.71],[.92,.24],
+                       [.06,.21],[.43,.78],[.69,.65],[.36,.90],[.91,.95]];
+
+function createInkCycle() {
+    const cue = { from: 0, to: 0, progress: 1 };
+    let used, exposure, flux, previous;
+    function reset() {
+        cue.from = cue.to = 0;
+        cue.progress = 1;
+        used = 1;
+        exposure = flux = previous = 0;
+    }
+    function step(dt, score) {
+        if (score.energy < .018) return;
+        if (cue.progress < 1) {
+            cue.progress = unit(cue.progress + dt * (.65 + .24 * score.energy));
+            return;
+        }
+        // How long ink holds is measured in musical energy, not wall time.
+        // At a phrase shift it can move sooner; legato slowly fills the budget.
+        const shape = score.formX * .51 + score.formY * .49;
+        flux += Math.abs(shape - previous);
+        previous = shape;
+        exposure += dt * (.15 + .85 * score.energy);
+        if (exposure < 2.05 || (exposure < 4.55 && flux < .23 && score.pulse < .50)) return;
+        if (used === 1023) used = 1 << cue.to;
+        let best = -1, rank = -Infinity;
+        for (let i = 0; i < inkPoses.length; ++i) {
+            if (used & (1 << i)) continue;
+            const [x,y] = inkAffinities[i];
+            const before = inkAffinities[cue.to];
+            const jump = Math.abs(x-before[0]) + Math.abs(y-before[1]);
+            const fit = .36 * jump - Math.abs(x-score.formX) - Math.abs(y-score.formY);
+            if (fit > rank) { rank = fit; best = i; }
+        }
+        cue.from = cue.to;
+        cue.to = best;
+        cue.progress = 0;
+        used |= 1 << best;
+        exposure = flux = 0;
+    }
+    reset();
+    return { cue, step, reset };
+}
+function inkFamilyCount() { return inkPoses.length; }
+
 function arrangeLenses(f) {
     const a = f.lenses, s = f.score, t = s.phase;
     if (f.rorschach) {
-        const x = s.formX * s.formX * (3 - 2 * s.formX);
-        const y = s.formY * s.formY * (3 - 2 * s.formY);
+        const cue = f.inkCue;
+        const p = cue.progress;
+        const easing = p * p * (3 - 2 * p);
+        const from = inkPoses[cue.from], to = inkPoses[cue.to];
+        const aHole = inkSlits[cue.from], bHole = inkSlits[cue.to];
+        f.inkSlit = aHole.map((x,k) => x + (bHole[k]-x) * easing);
         for (let i = 0; i < 6; ++i) {
             const lens = a[i] = new Array(4);
-            for (let k = 0; k < 4; ++k) {
-                const lo = inkPoses[0][i][k] * (1-x) + inkPoses[1][i][k] * x;
-                const hi = inkPoses[2][i][k] * (1-x) + inkPoses[3][i][k] * x;
-                lens[k] = lo + (hi - lo) * y;
-            }
+            for (let k = 0; k < 4; ++k)
+                lens[k] = from[i][k] + (to[i][k] - from[i][k]) * easing;
         }
         // Spine and brows (mid envelope), jaw and roots (heat and kick),
         // crown (treble), outer filaments (stereo width). Pan only lights a side.
@@ -321,7 +381,8 @@ function createScene(palette, randomSource) {
     const orbs = [];
     const conductor = createConductor();
     const score = conductor.score;
-    const frame = { orbs, score, lenses: [], settled: true };
+    const inkCycle = createInkCycle();
+    const frame = { orbs, score, lenses: [], settled: true, inkCue: inkCycle.cue };
     let phraseOrb = null;
     let auroraCur = buildAuroraColors(palette, false);
     let auroraTarget = auroraCur;
@@ -464,7 +525,7 @@ function createScene(palette, randomSource) {
         isPlaying = mode.playing;
         full = mode.immersive && !userSubtle;
         const nextStyle = mode.rorschach ? "rorschach" : mode.lava ? "aurora" : "bokeh";
-        if (style !== nextStyle) resetEntry();
+        if (style !== nextStyle) { resetEntry(); inkCycle.reset(); }
         style = nextStyle;
         auroraTarget = buildAuroraColors(palette, isLight);
         // A settled scene has no next tick to consume an updated palette.
@@ -1069,6 +1130,7 @@ function createScene(palette, randomSource) {
         const rawKick = unit(packet.kick);
         updateBands(dt, packet, rawKick);
         const onset = conductor.step(dt, packet, liveNorm, tuning.flowSpeed);
+        if (style === "rorschach" && isPlaying) inkCycle.step(dt, score);
         const pan = score.pan;
         // A bed remains in the collection and at rest, even after the clock stops.
         const targetAmbient = !isPlaying ? (full ? 0.82 : 0.78) : full ? 0.0 : 0.68;
@@ -1166,7 +1228,7 @@ function paintOrb(ctx, cx, cy, radius, color, alpha, focus) {
 function paintInk(ctx, width, height, frame) {
     const s = frame.score;
     const fold = frame.rorschach;
-    const gain = frame.auroraOpacity * (.43 + .43 * s.energy + .10 * s.pulse + .08 * s.phrase);
+    const gain = frame.auroraOpacity * (fold ? (.34 + .37 * s.energy) : (.43 + .43 * s.energy + .10 * s.pulse + .08 * s.phrase));
     const stops = [0, 1, 2, 0, 3, 2];
     for (let n = 0; n < frame.lenses.length; n++) {
         const [x, y, rx, ry] = frame.lenses[n];
@@ -1192,6 +1254,24 @@ function paintInk(ctx, width, height, frame) {
             ctx.fill();
             ctx.restore();
         }
+    }
+    if (fold) {
+        const [x,y,rx,ry] = frame.inkSlit;
+        ctx.save();
+        ctx.globalCompositeOperation = "destination-out";
+        const cut = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+        cut.addColorStop(0, "black");
+        cut.addColorStop(.57, "black");
+        cut.addColorStop(1, "transparent");
+        ctx.fillStyle = cut;
+        for (let side = -1; side <= 1; side += 2) {
+            ctx.save();
+            ctx.translate((.5 + side*x) * width,y * height);
+            ctx.scale(rx * width,ry * height);
+            ctx.fillRect(-1,-1,2,2);
+            ctx.restore();
+        }
+        ctx.restore();
     }
 }
 
