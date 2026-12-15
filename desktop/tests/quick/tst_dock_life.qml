@@ -48,10 +48,15 @@ FolderCase {
         const events=[]
         let n=0
         let fired=0
-        while (Date.now() - start < elapse) {
-            while (fired < input.length && Date.now()-start >= input[fired][0]) {
+        let slip=0
+        while (Date.now() - start < elapse + slip) {
+            while (fired < input.length && Date.now()-start >= input[fired][0] + slip) {
                 input[fired][1]()
-                events.push(Date.now()-start)
+                const actual = Date.now() - start
+                events.push(actual)
+                // If a screenshot is late, keep the next independent input
+                // separated; never synthesize frames or slow QML animations.
+                slip = actual - input[fired][0]
                 fired++
             }
             const ms = Date.now()-start
