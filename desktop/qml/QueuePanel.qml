@@ -8,6 +8,30 @@ FocusScope {
     objectName: "queueDrawer"
     required property var store
     property bool savingPlaylist: false
+    // Reveal one existing occurrence on pointer open. No selection, move,
+    // scrolling or hidden buttons, even after a mid-gesture model refresh.
+    property string peekEntry: ""
+    property real peekStrength: 0
+    readonly property string nextEntry: store.queue[store.currentQueueIndex + 1]?.entryId || ""
+    readonly property bool canPeek: Theme.controlMotion && visible && store.queueOpen
+    onCanPeekChanged: if (!canPeek) stopPeek()
+    onNextEntryChanged: if (peekEntry !== nextEntry) stopPeek()
+    function stopPeek() { peekFade.stop(); peekStrength = 0; peekEntry = ""; }
+    function peekNext() {
+        if (!canPeek || !nextEntry) return;
+        peekEntry = nextEntry;
+        peekFade.stop();
+        // Visible on the first frame, vanishes without a second bounce.
+        peekStrength = 1;
+        peekFade.start();
+    }
+    NumberAnimation {
+        id: peekFade
+        objectName: "nextTrackCue"
+        target: root; property: "peekStrength"; to: 0; duration: 272
+        easing.type: Easing.InOutSine
+        onFinished: root.peekEntry = ""
+    }
     readonly property Item entryFocus: saveForm.visible ? playlistName : closeAction
     readonly property bool daylight: Theme.light && Theme.accent === Theme.defaultAccent
     readonly property color tint: daylight ? "#2563eb" : Theme.accent
@@ -244,6 +268,8 @@ FocusScope {
             objectName: "queueTrack-" + index
             required property var modelData
             required property int index
+            readonly property real peek: root.canPeek && root.peekEntry && modelData.entryId === root.peekEntry
+                ? root.peekStrength : 0
             readonly property bool current: root.store.currentQueueIndex === index
             readonly property bool focused: activeFocus || up.activeFocus || down.activeFocus || remove.activeFocus
             readonly property string song: modelData.title || String(modelData.path || "").split(/[\\/]/).pop()
@@ -265,6 +291,22 @@ FocusScope {
             border.width: activeFocus ? 2 : 0
             border.color: Theme.focusRing
 
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 1
+                radius: queueRow.radius
+                color: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.15)
+                border.color: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.48)
+                border.width: 1
+                opacity: queueRow.peek
+                visible: opacity > 0.005
+                Rectangle {
+                    width: 2; height: parent.height * 0.45; radius: 1
+                    anchors.left: parent.left; anchors.leftMargin: 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.text
+                }
+            }
             HoverHandler { id: hover }
             MouseArea {
                 anchors.left: parent.left
@@ -317,6 +359,7 @@ FocusScope {
             }
             Column {
                 objectName: "queueMeta-" + queueRow.index
+                transform: Translate { x: 12 * queueRow.peek }
                 anchors.left: cover.right; anchors.leftMargin: 10
                 anchors.right: duration.left; anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
@@ -343,6 +386,7 @@ FocusScope {
             Text {
                 id: duration
                 objectName: "queueDuration-" + queueRow.index
+                transform: Translate { x: 7 * queueRow.peek }
                 anchors.right: queueActions.left; anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.store.formatTime(queueRow.modelData.durationMs)

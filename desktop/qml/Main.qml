@@ -748,6 +748,7 @@ Window {
 
     // ----- Footer -----
     PlaybackBar {
+        onQueuePeekRequested: queuePanel.peekNext()
         id: footer
         anchors.left: parent.left
         anchors.right: parent.right
@@ -784,22 +785,22 @@ Window {
         id: queuePanel
         property Item previousFocus: null
         property string originSection: ""
-        property real slide: app.queueOpen || !Theme.motion ? 0 : 36
+        property real slide: app.queueOpen || !Theme.controlMotion ? 0 : 36
         x: win.width - width + slide
         y: Theme.titlebarHeight
         width: implicitWidth
         height: win.height - y - (app.nowPlayingOpen ? 0 : Theme.footerHeight)
         opacity: app.queueOpen ? 1 : 0
-        visible: app.queueOpen || opacity > 0.001
+        visible: app.queueOpen
         enabled: app.queueOpen
         store: app
         z: app.nowPlayingOpen ? 52 : 40
 
+        // Open opaque at the button; a short lateral ease can settle it in
+        // place without making the current and upcoming tracks transparent.
         Behavior on slide {
-            NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutCubic }
-        }
-        Behavior on opacity {
-            NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutCubic }
+            enabled: app.queueOpen && Theme.controlMotion
+            NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
         }
     }
 

@@ -7,6 +7,7 @@ Item {
     id: root
 
     required property var store
+    signal queuePeekRequested()
     property Item backdropSource: null
     height: Theme.footerHeight
 
@@ -681,6 +682,9 @@ Item {
 
         IconButton {
             id: sleepButton
+            objectName: "dockSleep"
+            microGesture: "sleep"
+            surfaceOpen: sleepMenu.visible
             icon: "timer"
             motion: "timer"
             visible: root.store.hasControl("sleep")
@@ -695,10 +699,14 @@ Item {
             iconSize: 17
             iconStrokeWidth: 1.95
             baseColor: Theme.dark ? Qt.rgba(1, 1, 1, 0.72) : Theme.textSecondary
-            onClicked: sleepMenu.popup(sleepButton, 0, -sleepMenu.height - 6)
+            onClicked: {
+                sleepMenu.popup(sleepButton, 0, -sleepMenu.height - 6);
+                sleepButton.confirmSurfaceOpened();
+            }
 
             Menu {
                 id: sleepMenu
+                objectName: "dockSleepMenu"
                 width: 200
 
                 MenuItem {
@@ -755,6 +763,7 @@ Item {
         IconButton {
             id: queueButton
             objectName: "dockQueue"
+            microGesture: "queue"
             icon: "queue"
             motion: "queue"
             visible: root.store.hasControl("queue")
@@ -769,6 +778,7 @@ Item {
             onClicked: {
                 root.store.eqOpen = false;
                 root.store.queueOpen = !root.store.queueOpen;
+                if (pointerActivation && root.store.queueOpen) root.queuePeekRequested();
             }
         }
 
