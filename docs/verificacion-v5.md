@@ -152,6 +152,24 @@ texto aparece como cuadrados, revisa `QT_QPA_FONTDIR`. Revisa los PNG de escrito
 compacto por superposición con la barra, recortes y orden visual, y revisa los logs
 por errores QML.
 
+### Escena de escucha (Ahora suena)
+
+Comprobar con letras locales sincronizadas: en pausa y sin puntero sobre los
+mandos, el transporte se retira una vez y la portada crece en el mismo plano.
+La posición de la letra no depende de esa transición. Mover el puntero o usar
+Tab despierta la escena; una pulsación directa en el área de mandos dormida
+no busca ni reproduce. El foco, el menú del temporizador o un arrastre
+mantienen visibles los mandos; Lite y movimiento reducido los dejan fijos.
+
+Dentro de Ahora suena, Cola comparte el panel con Letra. «Editar cola» ofrece
+las acciones de siempre en el mismo sitio. Escape sale primero de edición,
+luego devuelve al panel anterior y por último a la biblioteca. El cajón
+se conserva fuera del reproductor. Verificar ocurrencias repetidas y una
+lista larga, que volver no cambie pista ni posición y que el visualizador
+no se vuelva a montar al cambiar de panel. Cubrir 960×620 y 1400×926
+a escalas lógicas de 100 y 125%, con ambos temas. La prueba
+`tst_listening_stage.qml` usa únicamente audio y letras sintéticos.
+
 ### Verificación manual que el smoke no sustituye
 
 Con perfil nuevo, en una consola sin las variables offscreen/software, abrir el
