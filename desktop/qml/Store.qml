@@ -265,11 +265,160 @@ Item {
         && (p.manifest.capabilities || []).includes("import_likes")).map(p => p.manifest)
     readonly property var activeSource: searchSources.find(p => p.id === pluginSearchPluginId) || null
     property var pluginSearchResults: []
-    onTrimmedQueryChanged: clearSourceResults()
-    onSearchOpenChanged: if (!searchOpen) clearSourceResults()
+    onTrimmedQueryChanged: { clearSourceResults(); clearCatalogSearch(); }
+    onSearchOpenChanged: if (!searchOpen) { clearSourceResults(); clearCatalogSearch(); catalogBrowseKind = ""; }
     onSearchSourcesChanged: {
         if (pluginSearchPluginId && !searchSources.some(p => p.id === pluginSearchPluginId))
             clearSourceResults();
+        const copy = {};
+        for (const source of searchSources) {
+            const key = "@" + source.id;
+            if (catalogSearchRecords[key]) copy[key] = catalogSearchRecords[key];
+        }
+        catalogSearchRecords = copy;
+    }
+
+
+    // These results are a transient extension of search, not library rows.
+    // The provider id and remote id remain separate throughout.
+    property string catalogQuery: ""
+    property string catalogKind: "track"
+    property string catalogBrowseKind: ""
+    property var catalogSearchRecords: ({})
+    property var catalogSearchRequests: ({})
+
+    function clearCatalogSearch() {
+        catalogQuery = "";
+        catalogSearchRecords = ({});
+    }
+
+    function catalogRecord(pluginId) {
+        return catalogSearchRecords["@" + pluginId] || null;
+    }
+
+    function setCatalogRecord(pluginId, record) {
+        const copy = Object.assign({}, catalogSearchRecords);
+        copy["@" + pluginId] = record;
+        catalogSearchRecords = copy;
+    }
+
+    function beginCatalogSearch(raw, kind) {
+        const query = String(raw || "").trim();
+        const type = ["track", "album", "artist", "playlist"].includes(kind) ? kind : "track";
+        // Only the explicit search gesture calls this function. Input updates,
+        // local field filters and app commands never pass through it.
+        if (!query || /^(>|(?:artist|album|genre):)/i.test(query)
+                || encodeURIComponent(query).replace(/%[0-9A-F]{2}/gi, "x").length > 512
+                || typeof core.searchPluginCatalog !== "function") return false;
+        if (catalogQuery === query && catalogKind === type && Object.keys(catalogSearchRecords).length) return false;
+        catalogQuery = query;
+        catalogKind = type;
+        const records = {};
+        for (const source of searchSources) {
+            // Search-only adapters need not implement collection kinds.
+            if (type !== "track" && !(source.capabilities || []).includes("home")) continue;
+            records["@" + source.id] = { phase: "queued", page: 0, items: [], error: "", next: null };
+        }
+        catalogSearchRecords = records;
+        drainCatalogRequests();
+        return Object.keys(records).length > 0;
+    }
+
+    function drainCatalogRequests() {
+        if (!catalogQuery || !searchOpen) return;
+        let pending = Object.assign({}, catalogSearchRequests);
+        let budget = 4 - Object.keys(pending).length;
+        for (const source of searchSources) {
+            if (budget <= 0) break;
+            const key = "@" + source.id;
+            const record = catalogSearchRecords[key];
+            if (!record || record.phase !== "queued" || pending[key]) continue;
+            const request = core.searchPluginCatalog(source.id, catalogQuery, catalogKind, record.page);
+            if (request > 0) {
+                pending[key] = { request: request };
+                setCatalogRecord(source.id, Object.assign({}, record, { phase: "loading", request: request }));
+                budget--;
+            } else {
+                setCatalogRecord(source.id, Object.assign({}, record, { phase: "error",
+                    error: qsTr("No se pudo iniciar la búsqueda.") }));
+            }
+        }
+        catalogSearchRequests = pending;
+    }
+
+    function acceptCatalogReply(request, pluginId, result, error) {
+        const key = "@" + pluginId;
+        if (catalogSearchRequests[key]?.request !== request) return;
+        const pending = Object.assign({}, catalogSearchRequests);
+        delete pending[key];
+        catalogSearchRequests = pending;
+        const record = catalogRecord(pluginId);
+        if (record?.request === request && searchSources.some(p => p.id === pluginId) && searchOpen) {
+            const message = error ? pluginConnectionMessage(pluginId, error) : "";
+            const nextPage = Number.isInteger(result?.nextPage) && result.nextPage > record.page ? result.nextPage : null;
+            const items = error ? record.items : appendCatalogItems(record.items, result?.items);
+            setCatalogRecord(pluginId, Object.assign({}, record, {
+                phase: error ? "error" : "ready", items: items,
+                next: !error ? nextPage : record.next, error: message
+            }));
+        }
+        drainCatalogRequests();
+    }
+
+    function appendCatalogItems(previous, incoming) {
+        const seen = new Set();
+        const items = [];
+        const input = previous.concat(Array.from(incoming || []));
+        for (const row of input) {
+            if (!row?.remoteId || !["track", "artist", "album", "playlist"].includes(row.kind)) continue;
+            const key = row.kind + "\x1f" + row.remoteId;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            items.push(row);
+            if (items.length >= 120) break;
+        }
+        return items;
+    }
+
+    function continueCatalogSearch(pluginId) {
+        const record = catalogRecord(pluginId);
+        if (!record || catalogQuery !== trimmedQuery || record.phase === "queued"
+                || record.phase === "loading" || !searchSources.some(p => p.id === pluginId)) return false;
+        if (record.phase === "ready" && record.items.length > (record.limit || 8)) {
+            setCatalogRecord(pluginId, Object.assign({}, record, { limit: (record.limit || 8) + 8 }));
+            return true;
+        }
+        const page = record.phase === "error" ? record.page : record.next;
+        if (!Number.isInteger(page)) return false;
+        setCatalogRecord(pluginId, Object.assign({}, record, { phase: "queued", page: page, error: "" }));
+        drainCatalogRequests();
+        return true;
+    }
+
+    function browseCatalogue(kind) {
+        if (!["track", "album", "artist", "playlist"].includes(kind) || !streamingSources.length) return false;
+        searchQuery = "";
+        clearSourceResults();
+        clearCatalogSearch();
+        catalogBrowseKind = kind;
+        openSearch();
+        return true;
+    }
+
+    function pluginConnectionMessage(pluginId, rawError) {
+        const info = pluginById(pluginId);
+        const endpoint = info?.config?.baseUrl || info?.manifest?.endpoint || "";
+        const local = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:\/|$)/i.test(endpoint);
+        const error = String(rawError || "");
+        if (local && /refused|rechaz|(?:os error |^)(?:10061|111)\b/i.test(error))
+            return qsTr("El servicio local no está iniciado.");
+        if (local && /sending request|connect|timeout|time out/i.test(error))
+            return qsTr("El servicio local no responde. Comprueba que esté iniciado.");
+        if (/\bHTTP (?:401|403)\b/i.test(error))
+            return qsTr("La fuente no concedió acceso. Revisa sus permisos en Fuentes.");
+        if (/\bHTTP 429\b/i.test(error))
+            return qsTr("La fuente limitó las consultas. Inténtalo más tarde.");
+        return qsTr("La fuente no respondió. Puedes reintentarlo.");
     }
 
     function clearSourceResults() {
@@ -307,13 +456,58 @@ Item {
             return preferredPluginHomeSourceId;
         return homeSources.length > 0 ? homeSources[0].id : "";
     }
-    onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
+onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
+    onHomeSourcesChanged: Qt.callLater(reconcilePluginHomeSource)
+    property var pluginHomeCatalog: ({})
+
     function reconcilePluginHomeSource() {
         if (preferredPluginHomeSourceId && !homeSources.some(p => p.id === preferredPluginHomeSourceId))
             preferredPluginHomeSourceId = "";
-        if (pluginHomeBookmark && pluginHomeBookmark.pluginId !== pluginHomeSourceId)
+        if (pluginHomeBookmark && !homeSources.some(p => p.id === pluginHomeBookmark.pluginId))
             pluginHomeBookmark = null;
-        refreshPluginHome();
+        const copy = {};
+        for (const source of homeSources) {
+            const key = "@" + source.id;
+            if (pluginHomeCatalog[key]) copy[key] = pluginHomeCatalog[key];
+        }
+        pluginHomeCatalog = copy;
+        syncPreferredPluginHome();
+        refreshAllPluginHomes();
+    }
+
+    function pluginHomeFor(pluginId) {
+        // Preserve the focused source bindings used by existing now-playing,
+        // single-source detail and test surfaces while keeping every shelf.
+        if (pluginId && pluginId === pluginHomePluginId) {
+            return { feed: pluginHomeFeed, checked: pluginHomeChecked, loading: pluginHomeLoading,
+                     error: pluginHomeError, health: pluginHomeHealth };
+        }
+        return pluginHomeCatalog["@" + pluginId] || {
+            feed: { shelves: [], pluginId: pluginId }, checked: false, loading: false, error: "", health: "unsupported"
+        };
+    }
+
+    function syncPreferredPluginHome() {
+        const id = pluginHomeSourceId;
+        const record = pluginHomeCatalog["@" + id];
+        pluginHomePluginId = id;
+        pluginHomeFeed = record?.feed || { shelves: [], pluginId: id };
+        pluginHomeLoading = !!record?.loading;
+        pluginHomeChecked = !!record?.checked;
+        pluginHomeError = record?.error || "";
+        pluginHomeHealth = record?.health || "unsupported";
+    }
+
+    function setPluginHomeRecord(pluginId, patch) {
+        const copy = Object.assign({}, pluginHomeCatalog);
+        const key = "@" + pluginId;
+        copy[key] = Object.assign({}, copy[key] || pluginHomeFor(pluginId), patch);
+        pluginHomeCatalog = copy;
+        if (pluginId === pluginHomeSourceId) syncPreferredPluginHome();
+    }
+
+    function refreshAllPluginHomes() {
+        for (const source of homeSources) refreshPluginHome(false, false, source.id);
     }
     property var pluginHomeFeed: ({ shelves: [], pluginId: "" })
     property var pluginHomeBookmark: null
@@ -751,24 +945,21 @@ Item {
         function onPluginSearchFailed(pluginId, error) {
             if (!store.pluginSearching || pluginId !== store.pluginSearchPluginId) return;
             store.pluginSearching = false;
-            store.pluginSearchError = error || qsTr("No se pudo consultar la fuente.");
+            store.pluginSearchError = store.pluginConnectionMessage(pluginId, error);
         }
 
         function onPluginHomeReady(pluginId, result) {
-            if (!store.pluginHomeLoading || pluginId !== store.pluginHomePluginId
-                    || pluginId !== store.pluginHomeSourceId) return;
-            store.pluginHomeLoading = false;
-            store.pluginHomeError = "";
-            store.pluginHomeChecked = true;
-            store.pluginHomeFeed = store.normalizePluginHome(result, pluginId);
+            if (!store.homeSources.some(p => p.id === pluginId) || !store.pluginHomeFor(pluginId).loading) return;
+            store.setPluginHomeRecord(pluginId, {
+                loading: false, checked: true, error: "", feed: store.normalizePluginHome(result, pluginId)
+            });
         }
 
         function onPluginHomeFailed(pluginId, error) {
-            if (!store.pluginHomeLoading || pluginId !== store.pluginHomePluginId
-                    || pluginId !== store.pluginHomeSourceId) return;
-            store.pluginHomeLoading = false;
-            store.pluginHomeChecked = true;
-            store.pluginHomeError = error || qsTr("El catálogo no respondió.");
+            if (!store.homeSources.some(p => p.id === pluginId) || !store.pluginHomeFor(pluginId).loading) return;
+            store.setPluginHomeRecord(pluginId, {
+                loading: false, checked: true, error: store.pluginConnectionMessage(pluginId, error)
+            });
         }
 
         function onPluginDetailReady(pluginId, kind, remoteId, result) {
@@ -785,13 +976,12 @@ Item {
                     || store.pluginDetail?.requestKind !== kind
                     || store.pluginDetail?.remoteId !== remoteId) return;
             store.pluginDetailLoading = false;
-            store.pluginDetailError = error;
+            store.pluginDetailError = store.pluginConnectionMessage(pluginId, error);
             if (store.pluginDetail) {
                 const next = Object.assign({}, store.pluginDetail);
                 next.loading = false;
                 store.pluginDetail = next;
             }
-            store.showToast(error);
         }
 
         function onPluginDownloadFinished(result) {
@@ -827,12 +1017,20 @@ Item {
     }
 
     Connections {
+        target: typeof core.searchPluginCatalog === "function" ? core : null
+
+        function onPluginCatalogSearchFinished(request, pluginId, result, error) {
+            store.acceptCatalogReply(request, pluginId, result, error);
+        }
+    }
+
+    Connections {
         target: typeof core.checkPluginHealth === "function" ? core : null
 
         function onPluginHealthReady(pluginId, status) {
-            if (pluginId !== store.pluginHomeSourceId || pluginId !== store.pluginHomePluginId
-                    || store.pluginHomeHealth !== "checking") return;
-            store.pluginHomeHealth = status === "ok" || status === "degraded" ? status : "unavailable";
+            if (!store.homeSources.some(p => p.id === pluginId)
+                    || store.pluginHomeFor(pluginId).health !== "checking") return;
+            store.setPluginHomeRecord(pluginId, { health: status === "ok" || status === "degraded" ? status : "unavailable" });
         }
     }
 
@@ -911,12 +1109,12 @@ Item {
         }
         refreshLocalAlignStatus();
         loadBundledCatalog();
-        Qt.callLater(function () { refreshPluginHome(); });
+        Qt.callLater(reconcilePluginHomeSource);
     }
 
     onIsReadyChanged: if (isReady) {
         loadBundledCatalog();
-        Qt.callLater(refreshPluginHome);
+        Qt.callLater(reconcilePluginHomeSource);
     }
 
     onCurrentTrackChanged: {
@@ -1770,9 +1968,9 @@ Item {
             showToast("Configuración del plugin guardada.");
             if (!enabled || (config && Object.keys(config).length > 0))
                 invalidatePluginLyrics(pluginId);
-            if (enabled && pluginId === pluginHomeSourceId && config && Object.keys(config).length > 0) {
-                pluginHomeFeed = ({ shelves: [], pluginId: pluginId });
-                refreshPluginHome(true, true);
+            if (enabled && homeSources.some(p => p.id === pluginId) && config && Object.keys(config).length > 0) {
+                setPluginHomeRecord(pluginId, { feed: { shelves: [], pluginId: pluginId }, checked: false });
+                refreshPluginHome(true, true, pluginId);
             }
             return true;
         }
@@ -2094,38 +2292,23 @@ Item {
     function selectPluginHomeSource(pluginId) {
         if (!homeSources.some(p => p.id === pluginId)) return false;
         preferredPluginHomeSourceId = pluginId;
-        refreshPluginHome();
+        syncPreferredPluginHome();
+        refreshPluginHome(false, false, pluginId);
         return true;
     }
 
-    function refreshPluginHome(force, replaceInFlight) {
-        const id = pluginHomeSourceId;
-        if (!id) {
-            pluginHomeLoading = false;
-            pluginHomeChecked = false;
-            pluginHomeError = "";
-            pluginHomeHealth = "unsupported";
-            pluginHomePluginId = "";
-            if (pluginHomeFeed?.pluginId) pluginHomeFeed = ({ shelves: [], pluginId: "" });
-            return false;
-        }
-        if (!isReady || (pluginHomePluginId === id && replaceInFlight !== true
-                && (pluginHomeLoading || (!force && pluginHomeChecked))))
-            return false;
-        if (pluginHomeFeed?.pluginId !== id)
-            pluginHomeFeed = ({ shelves: [], pluginId: id });
-        pluginHomePluginId = id;
-        pluginHomeLoading = true;
-        pluginHomeError = "";
+    function refreshPluginHome(force, replaceInFlight, sourceId) {
+        const id = sourceId || pluginHomeSourceId;
         const manifest = homeSources.find(p => p.id === id);
-        const health = manifest?.capabilities?.includes("health")
-            && typeof core.checkPluginHealth === "function";
-        pluginHomeHealth = health ? "checking" : "unsupported";
-        if (health && core.checkPluginHealth(id) < 0) pluginHomeHealth = "unavailable";
+        if (!isReady || !manifest) return false;
+        const prior = pluginHomeFor(id);
+        if (replaceInFlight !== true && (prior.loading || (!force && prior.checked))) return false;
+        const health = manifest.capabilities?.includes("health") && typeof core.checkPluginHealth === "function";
+        setPluginHomeRecord(id, { loading: true, error: "", health: health ? "checking" : "unsupported" });
+        if (health && core.checkPluginHealth(id) < 0) setPluginHomeRecord(id, { health: "unavailable" });
         if (typeof core.fetchPluginHome !== "function" || core.fetchPluginHome(id) < 0) {
-            pluginHomeLoading = false;
-            pluginHomeChecked = true;
-            pluginHomeError = qsTr("No se pudo iniciar la carga de la fuente.");
+            setPluginHomeRecord(id, { loading: false, checked: true,
+                error: qsTr("No se pudo iniciar la carga de la fuente.") });
             return false;
         }
         return true;
@@ -2178,11 +2361,12 @@ Item {
     }
 
     function openPluginHomeDetail(pluginId, item) {
-        if (!item || pluginId !== pluginHomeSourceId || !item.remoteId
+        const catalogueWasOpen = searchOpen;
+        if (!item || !homeSources.some(p => p.id === pluginId) || !item.remoteId
                 || !["artist", "album", "playlist"].includes(item.kind)
                 || !preparePluginSource(pluginId)) return;
         searchQuery = "";
-        pluginDetailFromHome = true;
+        pluginDetailFromHome = previousSection !== "search" && section === "search" && !catalogueWasOpen;
         if (item.kind === "artist")
             openPluginArtist(pluginId, item.remoteId, item.name || "");
         else if (item.kind === "album")

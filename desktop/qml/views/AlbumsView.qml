@@ -170,6 +170,19 @@ Item {
             }
         }
 
+        ActionButton {
+            objectName: "catalogueFrom-albums"
+            visible: (root.store.streamingSources || []).length > 0 && collection.width > sort.width + 190
+            text: qsTr("Explorar")
+            Accessible.name: qsTr("Explorar álbumes de tus fuentes")
+            icon: "search"
+            small: true
+            anchors.right: sort.left
+            anchors.rightMargin: 8
+            anchors.verticalCenter: sort.verticalCenter
+            onClicked: root.store.browseCatalogue("album")
+        }
+
         ComboBox {
             id: sort
             objectName: "albumSort"

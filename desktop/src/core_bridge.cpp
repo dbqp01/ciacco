@@ -452,6 +452,10 @@ void CoreBridge::handleResponse(qint64 requestId,
             emit pluginInstalled(data.toObject().toVariantMap());
         }
     } else if (kind == QStringLiteral("plugin_search")) {
+        if (pending.kind == QStringLiteral("plugin_catalog_search")) {
+            emit pluginCatalogSearchFinished(int(requestId), pending.subject, data.toObject().toVariantMap(), error);
+            return;
+        }
         if (requestId != m_pluginSearchRequestId || pending.kind != kind)
             return;
         m_pluginSearchRequestId = 0;
@@ -461,9 +465,9 @@ void CoreBridge::handleResponse(qint64 requestId,
             emit pluginSearchReady(pending.subject, data.toObject().toVariantMap());
         }
     } else if (kind == QStringLiteral("plugin_health")) {
-        if (requestId != m_pluginHealthRequestId || pending.kind != kind)
+        if (pending.kind != kind || m_pluginHealthRequests.value(pending.subject) != requestId)
             return;
-        m_pluginHealthRequestId = 0;
+        m_pluginHealthRequests.remove(pending.subject);
         if (!error.isEmpty()) {
             emit pluginHealthReady(pending.subject, QStringLiteral("unavailable"));
         } else {
@@ -471,9 +475,9 @@ void CoreBridge::handleResponse(qint64 requestId,
                                    data.toObject().value(QStringLiteral("status")).toString());
         }
     } else if (kind == QStringLiteral("plugin_home")) {
-        if (requestId != m_pluginHomeRequestId || pending.kind != kind)
+        if (pending.kind != kind || m_pluginHomeRequests.value(pending.subject) != requestId)
             return;
-        m_pluginHomeRequestId = 0;
+        m_pluginHomeRequests.remove(pending.subject);
         if (!error.isEmpty()) {
             emit pluginHomeFailed(pending.subject, error);
         } else {
@@ -1734,6 +1738,16 @@ bool CoreBridge::setPluginConfig(const QString &pluginId, bool enabled, const QV
 
 int CoreBridge::searchPlugin(const QString &pluginId, const QString &query, const QString &kind, int page)
 {
+    return requestPluginSearch(pluginId, query, kind, page, false);
+}
+
+int CoreBridge::searchPluginCatalog(const QString &pluginId, const QString &query, const QString &kind, int page)
+{
+    return requestPluginSearch(pluginId, query, kind, page, true);
+}
+
+int CoreBridge::requestPluginSearch(const QString &pluginId, const QString &query, const QString &kind, int page, bool catalogue)
+{
     if (!m_ready) {
         return -1;
     }
@@ -1746,8 +1760,10 @@ int CoreBridge::searchPlugin(const QString &pluginId, const QString &query, cons
         rustStr(queryUtf8),
         rustStr(kindUtf8),
         quint32(qMax(0, page))));
-    const int request = trackAsyncRequest(raw, QStringLiteral("plugin_search"), pluginId);
-    m_pluginSearchRequestId = request > 0 ? request : 0;
+    const int request = trackAsyncRequest(raw, catalogue ? QStringLiteral("plugin_catalog_search")
+                                                         : QStringLiteral("plugin_search"), pluginId);
+    if (!catalogue)
+        m_pluginSearchRequestId = request > 0 ? request : 0;
     return request;
 }
 
@@ -1758,7 +1774,8 @@ int CoreBridge::checkPluginHealth(const QString &pluginId)
     const QByteArray idUtf8 = pluginId.toUtf8();
     const QString raw = rustString(plugin_health_request(**m_core->core, rustStr(idUtf8)));
     const int request = trackAsyncRequest(raw, QStringLiteral("plugin_health"), pluginId);
-    m_pluginHealthRequestId = request > 0 ? request : 0;
+    if (request > 0)
+        m_pluginHealthRequests.insert(pluginId, request);
     return request;
 }
 
@@ -1770,7 +1787,8 @@ int CoreBridge::fetchPluginHome(const QString &pluginId)
     const QByteArray idUtf8 = pluginId.toUtf8();
     const QString raw = rustString(plugin_home_request(**m_core->core, rustStr(idUtf8)));
     const int request = trackAsyncRequest(raw, QStringLiteral("plugin_home"), pluginId);
-    m_pluginHomeRequestId = request;
+    if (request > 0)
+        m_pluginHomeRequests.insert(pluginId, request);
     return request;
 }
 

@@ -502,34 +502,6 @@ Item {
                 onClicked: root.store.go("sources")
             }
 
-            Heading {
-                visible: root.store.streamingSources.length > 0 || root.store.likesImportSources.length > 0
-                text: qsTr("Streaming")
-            }
-            Repeater {
-                model: root.store.streamingSources
-                Destination {
-                    required property var modelData
-                    route: "stream-" + modelData.id
-                    text: modelData.name || modelData.id
-                    glyph: "radio"
-                    showDot: true
-                    active: root.store.searchOpen && root.store.pluginSearchPluginId === modelData.id
-                    onClicked: root.store.openPluginSource(modelData.id)
-                }
-            }
-
-            Repeater {
-                model: root.store.likesImportSources
-                Destination {
-                    required property var modelData
-                    route: "import-" + modelData.id
-                    text: qsTr("Importar de %1").arg(modelData.name || modelData.id)
-                    glyph: "download"
-                    onClicked: root.store.importPluginLikes(modelData.id)
-                }
-            }
-
             // In compact mode the Listas destination still exposes the full collection.
             Heading {
                 text: qsTr("Mis listas")

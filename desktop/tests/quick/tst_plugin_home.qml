@@ -214,7 +214,7 @@ Item {
             tryVerify(() => !findChild(view, "pluginHomeItem0-0"));
             fixture.pluginHomeSourceId = "";
             tryVerify(() => findChild(view, "homeEmpty").visible);
-            verify(!findChild(view, "homePluginFeed").visible);
+            verify(!findChild(view, "homePluginFeed")?.visible);
         }
 
         function test_loading_error_and_retry_states() {

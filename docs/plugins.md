@@ -97,14 +97,15 @@ Operaciones del proveedor (todas opcionales según permisos):
 Un ítem de búsqueda `kind: "artist"` es `{ remoteId, name, artworkUrl?, subscriberCount? }`.
 Si el proveedor no puede leer todas las páginas de una playlist, devuelve las pistas
 que sí obtuvo con `incomplete: true` y el detalle de la lista lo indica.
-La búsqueda de escritorio permite alternar `Pistas`, `Álbumes`, `Artistas` y
-`Playlists`. Los detalles de las colecciones, la radio del artista y el contenido
-relacionado usan `search`. Volver desde el primer detalle abierto en Inicio
-regresa a Inicio. La búsqueda remota sólo se envía al pulsar Buscar y no se
-envían consultas vacías al entrar en un catálogo con Inicio. Las fuentes que
-sólo ofrecen búsqueda, como Radio, conservan el listado inicial por consulta
-vacía. Si el proveedor devuelve
-`nextPage`, sólo se carga otra página al pedirla.
+En Buscar, los archivos locales aparecen al escribir. En «Todo», Enter o
+«Buscar en fuentes» consultan también los catálogos activos; los filtros locales
+`artist:`, `album:`, `genre:` y los comandos no salen de Ciacco. Cada resultado
+en línea conserva su proveedor y no añade archivos a la biblioteca. Se puede
+filtrar por origen y tipo, y la paginación `nextPage` sólo se usa a petición.
+Los detalles de colecciones, la radio de un artista y el contenido relacionado
+usan `search`. Volver desde un detalle abierto en Inicio recupera su estante.
+Explorar un catálogo con Inicio no envía consultas vacías; las fuentes que sólo
+ofrecen búsqueda, como Radio, conservan ese listado al abrirlas explícitamente.
 
 Las pistas remotas usan URI `plugin://<plugin_id>/<remote_id>`. El audio resuelto
 entra por `HttpRangeSource` y el mismo motor Symphonia/DSP que un archivo local;
@@ -163,14 +164,14 @@ cuando el medio y el servidor autorizan acceso por rangos.
     configuración, buscar, importar Me gustos y desinstalar con confirmación armada.
   - **Avanzado** dentro de Fuentes: instalar `.zip` local, URL + SHA-256 y registros
     comunitarios con catálogo cacheado.
-  - Ajustes → Integraciones apunta a Fuentes; Buscar sugiere Fuentes si no hay
-    fuente activa; la barra lateral conserva Streaming para lo instalado.
-  - **Home:** si hay una fuente activa con capacidad `home`, Ciacco pide su inicio
-    (`refreshPluginHome`) y renderiza los estantes con tarjetas y portadas
-    (`desktop/qml/components/PluginHomeFeed.qml`). Las pistas se reproducen con la
-    cola y el motor nativos; álbumes, playlists y artistas abren el detalle de
-    plugin existente. Funciona también con la biblioteca local vacía; sin fuente
-    activa, Home conserva la vista local de siempre.
+  - Ajustes → Integraciones apunta a Fuentes, donde se gestionan los proveedores.
+    La barra lateral no separa un destino de streaming para cada origen.
+  - **Inicio:** combina la biblioteca local con los estantes de las fuentes
+    activas que declaran `home`. Cada proveedor responde por separado: si uno
+    falla puedes reintentarlo sin perder tus archivos ni los demás estantes.
+    Las pistas usan la cola nativa y los álbumes, artistas y listas abren su
+    ficha en Ciacco. Las vistas de biblioteca también permiten explorar los
+    estantes disponibles por tipo, sin enumerar catálogos completos.
   - **Onboarding:** «Comenzar → Conexiones → Gestionar plugins y repositorios»
     o «Ajustar a mano → Fuentes → Plugins y repositorios» abren el catálogo.
     Muestra tarjetas dinámicas de los plugins incluidos y los registros configurados

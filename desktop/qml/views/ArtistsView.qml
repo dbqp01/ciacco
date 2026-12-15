@@ -515,6 +515,16 @@ Item {
                     }
                 }
             }
+            ActionButton {
+                objectName: "catalogueFrom-artists"
+                x: details.stacked ? 20 : 32
+                visible: !root.artist && (root.store.streamingSources || []).length > 0
+                text: qsTr("Explorar")
+                Accessible.name: qsTr("Explorar artistas de tus fuentes")
+                icon: "search"
+                small: true
+                onClicked: root.store.browseCatalogue("artist")
+            }
             Item { width: 1; height: 8; visible: !root.artist }
             ArtistShelf {
                 width: parent.width

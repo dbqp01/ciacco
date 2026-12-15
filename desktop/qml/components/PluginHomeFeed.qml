@@ -13,22 +13,35 @@ Column {
     objectName: "pluginHomeFeed"
 
     readonly property var sourceList: (root.store && root.store.homeSources) || []
-    readonly property string sourceId: (root.store && root.store.pluginHomeSourceId) || ""
+    property string catalogueId: ""
+    property string onlyKind: ""
+    property bool compactLoading: true
+    property bool showExplore: true
+    readonly property string sourceId: catalogueId || (root.store && root.store.pluginHomeSourceId) || ""
+    readonly property var state: typeof root.store?.pluginHomeFor === "function" ? root.store.pluginHomeFor(sourceId) : ({
+        feed: root.store.pluginHomeFeed, loading: root.store.pluginHomeLoading,
+        error: root.store.pluginHomeError, checked: root.store.pluginHomeChecked, health: root.store.pluginHomeHealth
+    })
     readonly property var source: sourceList.find(p => p && p.id === sourceId) || null
     readonly property string sourceName: source ? (source.name || source.id) : sourceId
     readonly property var shelves: {
-        const feed = root.store && root.store.pluginHomeFeed;
-        return feed && feed.pluginId === sourceId && feed.shelves ? feed.shelves : [];
+        const feed = state.feed;
+        const list = feed && feed.pluginId === sourceId && feed.shelves ? feed.shelves : [];
+        if (!onlyKind) return list;
+        return list.map(shelf => Object.assign({}, shelf, { items: shelf.items.filter(item => item.kind === onlyKind) }))
+                   .filter(shelf => shelf.items.length > 0);
     }
-    readonly property bool loading: !!(root.store && root.store.pluginHomeLoading)
-    readonly property string error: (root.store && root.store.pluginHomeError) || ""
+    readonly property bool loading: !!state.loading
+    readonly property string error: state.error || ""
     readonly property bool active: sourceId.length > 0
     readonly property bool hasShelves: shelves.length > 0
     readonly property bool busy: !!store.pendingPluginPlayback || store.pluginNextPending === true
     readonly property bool preparingNext: active && store.pluginNextPending === true && store.pluginNextSourceId === sourceId
     readonly property bool retryable: active && !busy && store.pluginPlaybackRetry?.pluginId === sourceId
     readonly property bool preparing: active && store.pendingPluginPlayback?.pluginId === sourceId
-    readonly property bool canExplore: !!source && (source.capabilities || []).includes("search")
+    readonly property bool healthy: !error && !["degraded", "unavailable"].includes(state.health)
+        && (state.health === "ok" || state.checked === true)
+    readonly property bool canExplore: showExplore && !!source && (source.capabilities || []).includes("search")
         && typeof store.openPluginSource === "function"
     signal leaving(var location)
     readonly property color rule: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, Theme.dark ? 0.065 : 0.09)
@@ -38,7 +51,7 @@ Column {
 
     function refresh() {
         if (root.store && typeof root.store.refreshPluginHome === "function")
-            root.store.refreshPluginHome(true);
+            root.store.refreshPluginHome(true, false, root.sourceId);
     }
 
     function restore(location) {
@@ -402,10 +415,11 @@ Column {
             width: Math.max(1, parent.width - commands.width - parent.spacing)
             height: 30
             Text {
-                visible: root.sourceList.length < 2
+                visible: !!root.catalogueId || root.sourceList.length < 2
                 width: parent.width
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.sourceName
+                text: root.sourceName + (root.healthy ? "   ·   " + qsTr("Conectada")
+                    : root.state.health === "degraded" ? "   ·   " + qsTr("Conexión limitada") : "")
                 textFormat: Text.PlainText
                 color: Theme.textSecondary
                 font.family: Theme.font
@@ -415,7 +429,7 @@ Column {
             }
             ListView {
                 anchors.fill: parent
-                visible: root.sourceList.length > 1
+                visible: !root.catalogueId && root.sourceList.length > 1
                 orientation: ListView.Horizontal
                 model: visible ? root.sourceList : []
                 clip: true
@@ -538,9 +552,10 @@ Column {
             font.pixelSize: 14
         }
         Row {
+            visible: !root.compactLoading
             spacing: 18
             Repeater {
-                model: Math.max(1, Math.floor((root.width + 18) / 186))
+                model: parent.visible ? Math.max(1, Math.floor((root.width + 18) / 186)) : 0
                 Rectangle {
                     required property int index
                     width: 168
@@ -598,7 +613,7 @@ Column {
                 }
                 Text {
                     width: parent.width
-                    text: root.hasShelves ? qsTr("La fuente no pudo actualizarse.") : root.error
+                    text: root.error
                     textFormat: Text.PlainText
                     color: Theme.textSecondary
                     font.family: Theme.font

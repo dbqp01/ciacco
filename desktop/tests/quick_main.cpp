@@ -9,6 +9,9 @@
 #include <QFile>
 #include <QQmlContext>
 #include <QQmlEngine>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QQuickStyle>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -117,6 +120,48 @@ public:
             || file.write(body) != body.size() || !file.flush())
             return {};
         return dir.path();
+    }
+
+    // Two distinct manifests, both confined to ephemeral loopback test servers.
+    Q_INVOKABLE QString createUnifiedLibraryFixture(bool peer) const
+    {
+        bool ok = false;
+        const int port = qEnvironmentVariableIntValue(peer ? "CIACCO_TEST_UNIFIED_PEER_PORT"
+                                                         : "CIACCO_TEST_NATIVE_SOURCE_PORT", &ok);
+        if (!m_profiles.isValid() || m_run < 1 || !ok || port < 1 || port > 65535)
+            return {};
+        const QDir dir(m_profiles.filePath(QString::number(m_run)
+                         + (peer ? QStringLiteral("/unified-peer") : QStringLiteral("/unified-source"))));
+        if (!dir.mkpath(QStringLiteral(".")))
+            return {};
+        const QJsonObject spec {
+            {QStringLiteral("id"), peer ? QStringLiteral("fixture-rio") : QStringLiteral("fixture-nube")},
+            {QStringLiteral("name"), peer ? QStringLiteral("Catálogo Río") : QStringLiteral("Catálogo Nube")},
+            {QStringLiteral("version"), QStringLiteral("1")},
+            {QStringLiteral("apiVersion"), 1},
+            {QStringLiteral("runtime"), QStringLiteral("http")},
+            {QStringLiteral("defaultEnabled"), false},
+            {QStringLiteral("allowLocalhost"), true},
+            {QStringLiteral("endpoint"), QStringLiteral("http://127.0.0.1:%1").arg(port)},
+            {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("home"), QStringLiteral("search"), QStringLiteral("stream")}},
+            {QStringLiteral("configSchema"), QJsonArray{QJsonObject{
+                {QStringLiteral("key"), QStringLiteral("baseUrl")},
+                {QStringLiteral("label"), QStringLiteral("Local test service")},
+                {QStringLiteral("type"), QStringLiteral("url")}}}},
+        };
+        const QByteArray bytes = QJsonDocument(spec).toJson(QJsonDocument::Compact);
+        QFile file(dir.filePath(QStringLiteral("manifest.json")));
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+            || file.write(bytes) != bytes.size() || !file.flush())
+            return {};
+        return dir.path();
+    }
+
+    Q_INVOKABLE int isolatedRefusedPort() const
+    {
+        bool ok = false;
+        const int port = qEnvironmentVariableIntValue("CIACCO_TEST_UNIFIED_REFUSED_PORT", &ok);
+        return ok && port >= 1 && port <= 65535 ? port : 0;
     }
 
     // Engine-local text files only. No file name, content or directory comes

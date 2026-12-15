@@ -143,16 +143,16 @@ FolderCase {
         verify(!itemNamed("pluginBrowser"))
     }
 
-    function test_global_search_keeps_source_but_filters_stay_local() {
+    function test_global_search_includes_all_sources_but_filters_stay_local() {
         enableSource()
         win.focusSearch()
-        tryVerify(() => !!entry("record"))
+        tryVerify(() => !!itemNamed("pluginHomeItem0-1"))
         const field = itemNamed("railSearchField")
         tryVerify(() => field.activeFocus)
         keyClick(Qt.Key_B)
         tryCompare(app, "trimmedQuery", "b")
-        verify(itemNamed("pluginSelect-" + sourceId).selected)
-        verify(!app.pluginSearching && !app.pluginSearchQuery)
+        verify(itemNamed("catalogAllSources").selected)
+        verify(!app.pluginSearching && !app.pluginSearchQuery && !app.catalogQuery)
         for (const local of ["artist:Test", "ALBUM:Test", "genre:Test", ">Test"]) {
             app.searchQuery = local
             verify(!itemNamed("pluginBrowser"))
@@ -160,17 +160,23 @@ FolderCase {
             verify(!app.pluginSearching && !app.pluginSearchQuery)
         }
         app.searchQuery = ""
-        tryVerify(() => !!entry("record"))
+        tryVerify(() => !!itemNamed("pluginHomeItem0-1"))
     }
 
     function test_retained_feed_and_retry_then_disable() {
         enableSource()
-        app.pluginHomeError = "Sin red"
+        app.setPluginHomeRecord(sourceId, { error: "Sin red" })
         tryVerify(() => !!itemNamed("pluginHomeRetry"))
         verify(itemNamed("pluginHomeItem0-0") !== null)
         openBrowse()
-        tryVerify(() => !!itemNamed("pluginStale-action"))
-        mouseClick(itemNamed("pluginStale-action"))
+        tryVerify(() => !!itemNamed("pluginStale") && !!itemNamed("pluginDiscoveryRetry"))
+        const retry = itemNamed("pluginDiscoveryRetry")
+        verify(waitForRendering(retry))
+        const position = retry.mapToItem(win.contentItem, 0, 0)
+        verify(position.x >= 0 && position.x + retry.width <= win.width
+               && position.y >= 0 && position.y + retry.height <= win.height,
+               "Retry must be inside the visible window, " + JSON.stringify(position))
+        mouseClick(retry)
         tryVerify(() => !app.pluginHomeError && !app.pluginHomeLoading, 8000)
         tryVerify(() => !!entry("record"))
         verify(app.setPluginEnabled(sourceId, false))
@@ -186,9 +192,9 @@ FolderCase {
         openBrowse()
         const many = Array.from({ length: 8 }, (_, i) =>
             ({ kind: "album", remoteId: "album-" + i, title: "Disco " + i }))
-        app.pluginHomeFeed = app.normalizePluginHome({ shelves: [
+        app.setPluginHomeRecord(sourceId, { feed: app.normalizePluginHome({ shelves: [
             { id: "more", title: "Más", items: many }
-        ] }, sourceId)
+        ] }, sourceId) })
         tryVerify(() => !!entry("album-3") && itemNamed("pluginBrowser").columns === 4)
         entry("album-3").action.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Return)
@@ -206,9 +212,9 @@ FolderCase {
         const original = app.pluginHomeFeed.shelves[0]
         const many = Array.from({ length: 16 }, (_, i) => Object.assign({}, original.items[1],
             { remoteId: "album-" + i, title: "Disco " + i }))
-        app.pluginHomeFeed = app.normalizePluginHome({ shelves: [
+        app.setPluginHomeRecord(sourceId, { feed: app.normalizePluginHome({ shelves: [
             original, { id: "more", title: "Más", items: many }, original
-        ] }, sourceId)
+        ] }, sourceId) })
         tryVerify(() => !!itemNamed("pluginHomeRail1"))
         const scroll = itemNamed("homeScroll")
         const rail = itemNamed("pluginHomeRail1")

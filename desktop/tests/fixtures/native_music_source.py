@@ -11,6 +11,7 @@ import io
 import json
 from pathlib import Path
 import re
+import socket
 import time
 import wave
 from urllib.parse import parse_qs, urlsplit
@@ -62,11 +63,16 @@ class NativeFixture(BaseHTTPRequestHandler):
             self.result({"status": "degraded" if self.home_checks == 1 else "ok"})
         elif path == "/v1/home":
             type(self).home_checks += 1
-            if self.home_checks == 2:
+            if self.server.delay_catalog_ms:
+                time.sleep(self.server.delay_catalog_ms / 1000)
+            if self.home_checks == 2 and (not self.server.unified or self.server.fail_home_second):
                 self.result({}, 503)
                 return
             self.result({"shelves": [{"id":"real-shelf", "title":"Fixture shelf", "items":[
-                {"kind":"album", "remoteId":"record", "title":"Fixture album"}
+                {"kind":"album", "remoteId":"record", "title":("Primer álbum" if self.server.unified else "Fixture album")},
+                *([{"kind":"artist", "remoteId":"who", "name":"Primer artista"},
+                   {"kind":"playlist", "remoteId":"list", "title":"Primera lista"},
+                   {"kind":"track", **self.tracks()[0]}] if self.server.unified else [])
             ]}]})
         elif path == "/v1/albums/record":
             self.result({"album":{"remoteId":"record", "title":"Fixture album"}, "tracks":self.tracks()})
@@ -76,8 +82,17 @@ class NativeFixture(BaseHTTPRequestHandler):
                 type(self).empty_searches += 1
                 self.result({}, 400)
                 return
-            self.result({"items":[{"kind":"track", **track} for track in self.tracks()
-                                  if query.lower() in track["title"].lower()]})
+            if self.server.delay_catalog_ms:
+                time.sleep(self.server.delay_catalog_ms / 1000)
+            kind = parse_qs(urlsplit(self.path).query).get("kind", ["track"])[0]
+            if self.server.unified and kind in ("album", "artist", "playlist"):
+                row = {"album": {"remoteId": "record", "title": "Primer álbum"},
+                       "artist": {"remoteId": "who", "name": "Primer artista"},
+                       "playlist": {"remoteId": "list", "title": "Primera lista"}}[kind]
+                self.result({"items": [{"kind": kind, **row}]})
+            else:
+                self.result({"items":[{"kind":"track", **track} for track in self.tracks()
+                                      if query.lower() in track["title"].lower()]})
         elif path == "/v1/lyrics/first":
             self.result({"remoteId":"first", "lrc":"[00:00.20]La luz cae\n[00:02.10]<00:02.10>Luz <00:02.40>azul",
                          "footer":"Original de prueba"})
@@ -130,10 +145,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ready-file", type=Path, required=True)
     parser.add_argument("--delay-last-ms", default=0, type=int)
+    parser.add_argument("--unified", action="store_true")
+    parser.add_argument("--delay-catalog-ms", default=0, type=int)
+    parser.add_argument("--fail-home-second", action="store_true")
+    parser.add_argument("--refused-port-file", type=Path)
     args = parser.parse_args()
-    if not 0 <= args.delay_last_ms <= 2000:
-        parser.error("--delay-last-ms must be between 0 and 2000")
-    with ThreadingHTTPServer(("127.0.0.1", 0), NativeFixture) as fixture:
+    if not (0 <= args.delay_last_ms <= 2000 and 0 <= args.delay_catalog_ms <= 2000):
+        parser.error("delays must be between 0 and 2000 ms")
+    with socket.socket() as refused, ThreadingHTTPServer(("127.0.0.1", 0), NativeFixture) as fixture:
+        if args.refused_port_file:
+            # Reserve the address, but deliberately never listen on it.
+            refused.bind(("127.0.0.1", 0))
+            args.refused_port_file.write_text(str(refused.getsockname()[1]), encoding="ascii")
         fixture.delay_last_ms = args.delay_last_ms
+        fixture.delay_catalog_ms = args.delay_catalog_ms
+        fixture.unified = args.unified
+        fixture.fail_home_second = args.fail_home_second
         args.ready_file.write_text(str(fixture.server_port), encoding="ascii")
         fixture.serve_forever()

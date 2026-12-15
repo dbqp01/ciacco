@@ -19,17 +19,19 @@ ListView {
     readonly property string sourceId: source?.id || ""
     readonly property var detail: store.pluginDetail || null
     readonly property var playingRef: store.pluginLyricRef || null
-    readonly property bool homeSource: !!sourceId && sourceId === store.pluginHomeSourceId
-        && capabilities.includes("home")
+    readonly property bool homeSource: !!sourceId && capabilities.includes("home")
+    readonly property var homeState: typeof store.pluginHomeFor === "function" ? store.pluginHomeFor(sourceId) : ({
+        feed: store.pluginHomeFeed, loading: store.pluginHomeLoading, error: store.pluginHomeError
+    })
     readonly property bool discovery: homeSource && !detail && !store.trimmedQuery
     readonly property bool submitted: !!sourceId && store.activeSource?.id === sourceId
     readonly property bool typing: !detail && !submitted && !!store.trimmedQuery
-    readonly property var shelves: homeSource && store.pluginHomeFeed?.pluginId === sourceId
-        ? store.pluginHomeFeed.shelves || [] : []
+    readonly property var shelves: homeSource && homeState.feed?.pluginId === sourceId
+        ? homeState.feed.shelves || [] : []
     readonly property bool loading: detail ? !!store.pluginDetailLoading : discovery
-        ? !!store.pluginHomeLoading : !!store.pluginSearching
+        ? !!homeState.loading : !!store.pluginSearching
     readonly property string problem: detail ? store.pluginDetailError || ""
-        : discovery ? store.pluginHomeError || "" : submitted ? store.pluginSearchError || "" : ""
+        : discovery ? homeState.error || "" : submitted ? store.pluginSearchError || "" : ""
     readonly property bool album: detail?.kind === "album"
     readonly property var tracks: detail?.tracks || []
     readonly property int playingIndex: {
@@ -175,7 +177,7 @@ ListView {
 
     function retry() {
         if (detail) store.retryPluginDetail();
-        else if (discovery) store.refreshPluginHome(true);
+        else if (discovery) store.refreshPluginHome(true, false, sourceId);
         else store.searchPlugin(sourceId, store.pluginSearchQuery || store.trimmedQuery,
                                 store.pluginSearchKind, store.pluginSearchPage || 0);
     }
@@ -209,16 +211,19 @@ ListView {
     }
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-    component Notice: Row {
+    component Notice: Item {
         id: notice
         required property string label
         required property string action
         signal tap()
         width: browser.width - 8
-        spacing: 12
+        height: Math.max(message.implicitHeight, action ? again.height : 0)
         Text {
+            id: message
+            anchors.left: parent.left
+            anchors.right: notice.action ? again.left : parent.right
+            anchors.rightMargin: notice.action ? 12 : 0
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.max(1, parent.width - (again.visible ? again.width + parent.spacing : 0))
             text: notice.label
             color: Theme.textSecondary
             textFormat: Text.PlainText
@@ -230,6 +235,8 @@ ListView {
         }
         ActionButton {
             id: again
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
             objectName: notice.objectName + "-action"
             visible: !!notice.action
             small: true
@@ -246,9 +253,8 @@ ListView {
         Notice {
             objectName: "pluginStale"
             visible: browser.discovery && browser.shelves.length > 0 && !!browser.problem
-            label: qsTr("No se pudo actualizar. Estás viendo la última selección.")
-            action: browser.loading ? "" : qsTr("Reintentar")
-            onTap: browser.retry()
+            label: browser.problem + " " + qsTr("Estás viendo la última selección.")
+            action: ""
         }
 
         Column {
@@ -516,7 +522,7 @@ ListView {
                 if (!browser.store.trimmedQuery) return qsTr("Escribe un título o un artista para buscar aquí.");
                 return browser.typing ? qsTr("Pulsa Intro para consultar la fuente.") : qsTr("No hay coincidencias en esta fuente.");
             }
-            action: browser.loading ? "" : browser.problem ? qsTr("Reintentar")
+            action: browser.loading || browser.discovery ? "" : browser.problem ? qsTr("Reintentar")
                 : browser.discovery ? qsTr("Actualizar") : ""
             onTap: browser.retry()
         }

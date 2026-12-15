@@ -32,6 +32,7 @@ FolderCase {
                 property var searchCommandResults: []
                 property var searchSources: []
                 property var activeSource: null
+                readonly property string pluginSearchPluginId: activeSource?.id || ""
                 property var pluginSearchResults: []
                 property string pluginSearchError: ""
                 property bool pluginSearching: false

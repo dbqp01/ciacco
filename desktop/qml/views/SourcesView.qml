@@ -161,6 +161,8 @@ Item {
         readonly property var domains: manifest.allowedDomains || []
         readonly property var configSchema: manifest.configSchema || []
         readonly property var currentConfig: info ? (info.config || ({})) : ({})
+        readonly property var feedState: installed && isActive && capabilities.includes("home")
+            && typeof root.store.pluginHomeFor === "function" ? root.store.pluginHomeFor(manifest.id) : null
 
         property bool consent: false
         property bool armedUninstall: false
@@ -483,10 +485,41 @@ Item {
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: card.isActive ? qsTr("Activada") : qsTr("Desactivada")
+                    text: !card.isActive ? qsTr("Desactivada")
+                        : card.feedState?.loading ? qsTr("Comprobando")
+                        : card.feedState?.error ? qsTr("Sin respuesta")
+                        : card.feedState?.health === "degraded" ? qsTr("Conexión limitada")
+                        : card.feedState?.checked && card.feedState?.health !== "unavailable" ? qsTr("Conectada")
+                        : qsTr("Activada")
                     color: Theme.textSecondary
                     font.family: Theme.font
                     font.pixelSize: 12
+                }
+            }
+
+            Row {
+                width: parent.width
+                spacing: 8
+                visible: !!card.feedState?.error
+                Text {
+                    objectName: "sourceProblem-" + card.manifest.id
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(1, parent.width - sourceRetry.width - parent.spacing)
+                    text: card.feedState?.error || ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                }
+                ActionButton {
+                    id: sourceRetry
+                    anchors.verticalCenter: parent.verticalCenter
+                    objectName: "sourceRetry-" + card.manifest.id
+                    text: qsTr("Reintentar")
+                    small: true
+                    enabled: !card.feedState?.loading
+                    onClicked: root.store.refreshPluginHome(true, false, card.manifest.id)
                 }
             }
 

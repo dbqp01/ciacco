@@ -148,6 +148,7 @@ public:
     Q_INVOKABLE bool uninstallPlugin(const QString &pluginId);
     Q_INVOKABLE bool setPluginConfig(const QString &pluginId, bool enabled, const QVariantMap &config);
     Q_INVOKABLE int searchPlugin(const QString &pluginId, const QString &query, const QString &kind, int page);
+    Q_INVOKABLE int searchPluginCatalog(const QString &pluginId, const QString &query, const QString &kind, int page);
     Q_INVOKABLE int checkPluginHealth(const QString &pluginId);
     Q_INVOKABLE int fetchPluginHome(const QString &pluginId);
     Q_INVOKABLE int requestPluginLyrics(const QString &pluginId, const QString &remoteId);
@@ -212,6 +213,7 @@ signals:
     void marketplaceCatalogueFinished(const QString &error);
     void pluginInstalled(const QVariantMap &info);
     void pluginInstallFailed(const QString &error);
+    void pluginCatalogSearchFinished(int requestId, const QString &pluginId, const QVariantMap &result, const QString &error);
     void pluginSearchReady(const QString &pluginId, const QVariantMap &result);
     void pluginSearchFailed(const QString &pluginId, const QString &error);
     void pluginHealthReady(const QString &pluginId, const QString &status);
@@ -254,6 +256,7 @@ private:
     void updateTrackInLibrary(const QVariantMap &track);
     bool applyEnvelope(const QString &raw, QJsonValue *data, QString *error, bool reportError);
     bool beginPluginPlay(const QString &raw, const QString &pluginId, bool advancing = false);
+    int requestPluginSearch(const QString &pluginId, const QString &query, const QString &kind, int page, bool catalogue);
     int trackAsyncRequest(const QString &raw, const QString &kind, const QString &subject = QString());
 
     std::unique_ptr<CoreHolder> m_core;
@@ -286,8 +289,8 @@ private:
     qint64 m_marketplaceCachedRequestId = 0;
     qint64 m_pluginPlayRequestId = 0;
     QString m_pluginNextSourceId;
-    qint64 m_pluginHomeRequestId = 0;
-    qint64 m_pluginHealthRequestId = 0;
+    QHash<QString, qint64> m_pluginHomeRequests;
+    QHash<QString, qint64> m_pluginHealthRequests;
     qint64 m_pluginSearchRequestId = 0;
     qint64 m_pluginDetailRequestId = 0;
     int m_tick = 0;

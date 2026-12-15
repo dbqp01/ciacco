@@ -264,6 +264,18 @@ Item {
             }
             Count { text: root.own.length; height: 26 }
         }
+        ActionButton {
+            objectName: "catalogueFrom-playlists"
+            visible: (root.store.streamingSources || []).length > 0
+            text: qsTr("Explorar")
+            Accessible.name: qsTr("Explorar listas de tus fuentes")
+            icon: "search"
+            small: true
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            y: 27
+            onClicked: root.store.browseCatalogue("playlist")
+        }
         Rectangle { x: 10; y: 68; width: pane.width - 20; height: 1; color: Theme.border }
         Field {
             id: input

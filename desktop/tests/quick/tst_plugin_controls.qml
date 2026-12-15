@@ -46,6 +46,8 @@ FolderCase {
                 property var searchCommandResults: []
                 property var searchSources: [{id: "test", name: "Test", capabilities: ["search", "stream"]}]
                 property var activeSource: searchSources[0]
+                readonly property string pluginSearchPluginId: activeSource?.id || ""
+                function clearSourceResults() { activeSource = null }
                 property var pluginSearchResults: [{ kind: "track", remoteId: "x", title: "Nube" }]
                 property int plays: 0
                 function playPluginTrack(id, item) {
@@ -85,7 +87,7 @@ FolderCase {
         tryVerify(() => original.enabled && original.activeFocus)
         mouseClick(original)
         tryVerify(() => cancel.visible && cancel.activeFocus)
-        view.store.activeSource = null
+        mouseClick(findChild(view, "pluginLocalLibrary"))
         tryCompare(view.pluginBridge, "attempts", 2)
         verify(!cancel.visible && !view.preparing)
         view.store.activeSource = view.store.searchSources[0]

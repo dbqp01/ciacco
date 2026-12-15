@@ -226,6 +226,18 @@ Item {
                 GradientStop { position: 1; color: "transparent" }
             }
         }
+        ActionButton {
+            objectName: "catalogueFrom-songs"
+            visible: (root.store.streamingSources || []).length > 0 && !root.folder
+            text: qsTr("Explorar")
+            Accessible.name: qsTr("Explorar canciones de tus fuentes")
+            icon: "search"
+            small: true
+            anchors.right: parent.right
+            anchors.rightMargin: 26
+            y: 26
+            onClicked: root.store.browseCatalogue("track")
+        }
         Row {
             id: kicker
             x: 28; y: 26; spacing: 7

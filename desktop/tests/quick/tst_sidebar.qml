@@ -202,8 +202,7 @@ FolderCase {
                 property var customPlaylists: [{id: "saved", name: "Lista personal"}]
                 property var playlists: [{path: "disk", name: "Lista local"}]
 
-                function openPluginSource(id) { pluginSearchPluginId = id; searchOpen = true }
-                function importPluginLikes(id) { imported = id }
+                function go(route) { section = route; searchOpen = false }
                 function openPlaylist(item) {
                     searchOpen = false
                     libraryTab = "playlists"
@@ -224,10 +223,10 @@ FolderCase {
             rail.reveal(entry)
             mouseClick(entry)
         }
-        click("stream-abc")
-        compare(rail.store.pluginSearchPluginId, "abc")
-        click("import-abc")
-        compare(rail.store.imported, "abc")
+        verify(!findChild(rail, "rail-stream-abc"))
+        verify(!findChild(rail, "rail-import-abc"))
+        click("sources")
+        compare(rail.store.section, "sources")
         for (const key of ["saved", "disk"]) {
             click("playlist-" + key)
             compare(rail.store.selectedPlaylistPath, key)

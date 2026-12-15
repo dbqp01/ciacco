@@ -12,8 +12,8 @@ Item {
     property var pluginBridge: core
     readonly property bool preparing: pluginBridge.pluginPlayPending
     readonly property bool playbackBusy: preparing || store.pluginNextPending === true
-    readonly property bool preparingNext: !!sourceId && store.pluginNextPending === true
-        && store.pluginNextSourceId === sourceId
+    readonly property bool preparingNext: store.pluginNextPending === true
+        && (sourceId ? store.pluginNextSourceId === sourceId : combined)
     readonly property string sourceId: sources.source ? sources.source.id : ""
     property string pendingSource: ""
     property var pendingOrigin: null
@@ -29,35 +29,90 @@ Item {
     readonly property bool localFilter: /^(artist|album|genre):/i.test(store.trimmedQuery || "")
     readonly property bool remote: !!sources.source && !store.commandQuery && !localFilter
     readonly property string serviceName: sources.source?.name || sourceId
-    readonly property bool retryable: !!sourceId && !playbackBusy && store.pluginPlaybackRetry?.pluginId === sourceId
+    readonly property bool retryable: !playbackBusy && !!store.pluginPlaybackRetry
+        && (sourceId ? store.pluginPlaybackRetry.pluginId === sourceId : combined)
     readonly property int inset: width < 550 ? 16 : Theme.pagePadding
     readonly property color accentInk: Theme.foregroundOn(Theme.accent,
         Theme.dark ? [Theme.bg, Theme.ambientColor] : [Theme.ambientColor, Theme.bg], 4.5, Theme.text)
 
-    onExplicitIdChanged: if (explicitId) {
+
+    property bool detailFromCombined: false
+    property real combinedReturnY: -1
+    property string kindFilter: store.catalogBrowseKind || ""
+    readonly property bool combined: !remote && !libraryOnly && !store.commandQuery && !localFilter
+    readonly property var catalogHomes: combined && !store.trimmedQuery ? (store.homeSources || []) : []
+    readonly property bool catalogSubmitted: combined && !!store.trimmedQuery && store.catalogQuery === store.trimmedQuery
+    readonly property var catalogStates: catalogSubmitted && typeof store.catalogRecord === "function"
+        ? services.map(source => ({ source: source, record: store.catalogRecord(source.id) })).filter(row => row.record) : []
+    readonly property var catalogTracks: mediaOf("track")
+    readonly property var catalogAlbums: mediaOf("album")
+    readonly property var catalogArtists: mediaOf("artist")
+    readonly property var catalogLists: mediaOf("playlist")
+    readonly property bool hasCatalogResults: catalogTracks.length + catalogAlbums.length + catalogArtists.length + catalogLists.length > 0
+
+    function kindAllowed(kind) { return !kindFilter || kindFilter === kind; }
+
+    function mediaOf(kind) {
+        const result = [];
+        for (const row of catalogStates) {
+            for (const media of row.record.items.slice(0, row.record.limit || 8))
+                if (media.kind === kind) result.push({ source: row.source, media: media });
+        }
+        return result;
+    }
+
+    function submitCatalogue() {
+        return combined && typeof store.beginCatalogSearch === "function"
+            && store.beginCatalogSearch(store.trimmedQuery, kindFilter || "track");
+    }
+
+    function showKind(kind) {
+        kindFilter = kind;
+        if (store.trimmedQuery && combined) submitCatalogue();
+    }
+
+    function fromCombined(entry, item, kind, origin) {
+        if (kind === "track") {
+            startSource(item, origin, null, 0, entry.source.id);
+            return;
+        }
+        detailFromCombined = true;
+        combinedReturnY = scroller.contentY;
+        if (store.openPluginDetail(entry.source.id, kind, item.remoteId, item.title || item.name || "") === false
+                && !store.pluginDetail) detailFromCombined = false;
+    }
+
+    onPluginDetailChanged: if (!pluginDetail && detailFromCombined) {
+        detailFromCombined = false;
+        if (combinedReturnY >= 0) Qt.callLater(function () {
+            scroller.contentY = Math.min(combinedReturnY, Math.max(0, scroller.contentHeight - scroller.height));
+            combinedReturnY = -1;
+        });
+    }
+
+    onExplicitIdChanged: if (explicitId && !detailFromCombined) {
         selectedId = explicitId;
         libraryOnly = false;
     }
     onServicesChanged: if (selectedId && !services.some(s => s.id === selectedId)) selectedId = ""
-    // Ctrl+K opens the same empty discovery page as the Explore shortcut.
-    // Keep that visible choice when the first character is entered.
-    Component.onCompleted: if (!selectedId && !store.trimmedQuery && sourceId) selectedId = sourceId
+    Component.onCompleted: if (explicitId) selectedId = explicitId
 
-    function choose(target) {
+    function choose(target, local) {
         selectedId = target;
-        libraryOnly = !target;
+        libraryOnly = local === true;
         if (!target) store.clearSourceResults();
         else store.searchPlugin(target, store.trimmedQuery, "track", 0);
     }
 
-    function startSource(item, origin, tracks, index) {
-        if (playbackBusy || !sourceId) return;
+    function startSource(item, origin, tracks, index, providerId) {
+        const id = providerId || sourceId || store.pluginPlaybackRetry?.pluginId || "";
+        if (playbackBusy || !id) return;
         const keyboard = origin && (origin.showGlyphKeyFocus ?? origin.visualFocus);
         const started = !item ? store.retryPluginPlayback()
-            : tracks ? store.playPluginTracks(sourceId, tracks, index)
-            : store.playPluginTrack(sourceId, item);
+            : tracks ? store.playPluginTracks(id, tracks, index)
+            : store.playPluginTrack(id, item);
         if (started && preparing) {
-            pendingSource = sourceId;
+            pendingSource = id;
             pendingOrigin = origin;
             pendingKeyboard = !!keyboard;
             cancelSource.forceActiveFocus(keyboard ? Qt.TabFocusReason : Qt.MouseFocusReason);
@@ -89,10 +144,12 @@ Item {
         }
     }
     onSourceIdChanged: if (sourceId !== pendingSource) abandonSource()
+    onCombinedChanged: if (!combined && pendingSource && pendingSource !== sourceId) abandonSource()
     onVisibleChanged: if (!visible) abandonSource()
     Component.onDestruction: abandonSource()
 
     function focusFirstResult() {
+        if (submitCatalogue()) return;
         if (store.commandQuery && commandResults.count > 0) {
             commandResults.itemAt(0).forceActiveFocus();
         } else if (remote) {
@@ -104,13 +161,15 @@ Item {
             } else {
                 browser.first();
             }
-        } else if (trackResults.count > 0) {
+        } else if (kindAllowed("track") && trackResults.count > 0) {
             trackResults.itemAt(0).focusTrack();
-        } else if (albumResults.count > 0) {
+        } else if (kindAllowed("album") && albumResults.count > 0) {
             albumResults.itemAt(0).forceActiveFocus();
-        } else if (artistResults.count > 0) {
+        } else if (kindAllowed("artist") && artistResults.count > 0) {
             artistResults.itemAt(0).forceActiveFocus();
-        } else if (clearQuery.visible) {
+        } else if (kindAllowed("track") && catalogueTrackResults.count > 0) {
+            catalogueTrackResults.itemAt(0)?.action?.forceActiveFocus(Qt.TabFocusReason);
+        } else if (clearQuery.visible && !combined) {
             clearQuery.forceActiveFocus();
         }
     }
@@ -175,6 +234,25 @@ Item {
         }
     }
 
+
+    // The result surface is shared: a thin source credit is enough to keep
+    // two identical titles from different providers distinct.
+    component CatalogueEntry: PluginEntry {
+        id: result
+        required property var row
+        store: root.store
+        media: row.media
+        kind: row.media.kind
+        capabilities: root.usableCapabilities(row.source)
+        busy: root.playbackBusy
+        number: 0
+        tile: kind !== "track"
+        width: tile ? Math.min(236, results.width) : results.width
+        providerLabel: row.source.name || row.source.id
+        objectName: "catalogResult-" + row.source.id + "-" + kind + "-" + row.media.remoteId
+        onActivated: (item, mediaKind, origin) => root.fromCombined(row, item, mediaKind, origin)
+    }
+
     Column {
         id: header
         x: root.inset
@@ -200,7 +278,7 @@ Item {
                 anchors.right: controls.left
                 anchors.rightMargin: 10
                 text: root.pluginDetail ? root.serviceName
-                    : root.store.trimmedQuery || (root.remote ? qsTr("Explorar") : qsTr("Buscar en tu biblioteca"))
+                    : root.store.trimmedQuery || (root.libraryOnly ? qsTr("Tu biblioteca") : qsTr("Explorar"))
                 textFormat: Text.PlainText
                 color: root.pluginDetail ? Theme.textSecondary : Theme.text
                 font.family: Theme.display
@@ -209,14 +287,33 @@ Item {
                 font.letterSpacing: root.pluginDetail ? 0 : -0.6
                 elide: Text.ElideRight
             }
-            Row {
+            Item {
                 id: controls
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 6
+                width: (catalogSubmit.visible ? catalogSubmit.width + 6 : 0)
+                    + (clearQuery.visible ? clearQuery.width + 6 : 0)
+                    + (discoveryRetry.visible ? discoveryRetry.width : exploreRefresh.visible ? exploreRefresh.width : 0)
+                height: parent.height
 
                 ActionButton {
+                    id: catalogSubmit
+                    objectName: "catalogSubmit"
+                    anchors.right: clearQuery.visible ? clearQuery.left : parent.right
+                    anchors.rightMargin: clearQuery.visible ? 6 : 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.combined && !root.catalogSubmitted && root.services.length > 0 && !!root.store.trimmedQuery
+                    text: qsTr("Buscar en fuentes")
+                    icon: "search"
+                    small: true
+                    onClicked: root.submitCatalogue()
+                }
+                ActionButton {
                     id: clearQuery
+                    anchors.right: discoveryRetry.visible ? discoveryRetry.left
+                        : exploreRefresh.visible ? exploreRefresh.left : parent.right
+                    anchors.rightMargin: discoveryRetry.visible || exploreRefresh.visible ? 6 : 0
+                    anchors.verticalCenter: parent.verticalCenter
                     visible: !root.pluginDetail && !!root.store.searchQuery
                     text: qsTr("Limpiar")
                     icon: "close"
@@ -226,13 +323,26 @@ Item {
                         root.store.clearSourceResults();
                     }
                 }
+                ActionButton {
+                    id: discoveryRetry
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    objectName: "pluginDiscoveryRetry"
+                    visible: browser.visible && browser.discovery && !!browser.problem && !browser.loading
+                    text: qsTr("Reintentar")
+                    small: true
+                    onClicked: browser.retry()
+                }
                 IconButton {
+                    id: exploreRefresh
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
                     objectName: "pluginExploreRefresh"
-                    visible: browser.visible && browser.discovery
+                    visible: browser.visible && browser.discovery && !browser.problem
                     enabled: !browser.loading
                     tooltip: qsTr("Actualizar %1").arg(root.serviceName)
                     icon: "refresh"
-                    onClicked: root.store.refreshPluginHome(true)
+                    onClicked: root.store.refreshPluginHome(true, false, root.sourceId)
                 }
             }
         }
@@ -241,6 +351,7 @@ Item {
             width: parent.width
             visible: !root.remote
             text: root.store.commandQuery ? qsTr("Elige un comando para ejecutarlo")
+                : root.combined && root.services.length > 0 ? qsTr("Tu biblioteca al escribir. Enter busca también en tus fuentes.")
                 : qsTr("Filtra con artist:, album: o genre:   /   Escribe > para ver los comandos")
             color: Theme.textSecondary
             font.family: Theme.font
@@ -255,10 +366,9 @@ Item {
             spacing: 8
             visible: !root.store.commandQuery && !root.localFilter && !root.pluginDetail && root.services.length > 0
             readonly property var source: {
-                if (root.store.activeSource) return root.store.activeSource;
+                if (root.pluginDetail && root.store.activeSource) return root.store.activeSource;
                 if (root.libraryOnly) return null;
-                const id = root.selectedId || (!root.store.trimmedQuery ? root.store.pluginHomeSourceId : "");
-                return root.services.find(s => s.id === id) || null;
+                return root.services.find(s => s.id === root.selectedId) || null;
             }
             readonly property var caps: root.usableCapabilities(source)
 
@@ -266,10 +376,16 @@ Item {
                 width: parent.width
                 spacing: 6
                 Choice {
+                    objectName: "catalogAllSources"
+                    text: qsTr("Todo")
+                    selected: root.combined
+                    onClicked: root.choose("", false)
+                }
+                Choice {
                     objectName: "pluginLocalLibrary"
                     text: qsTr("Tu biblioteca")
-                    selected: !root.remote
-                    onClicked: root.choose("")
+                    selected: root.libraryOnly
+                    onClicked: root.choose("", true)
                 }
                 Repeater {
                     model: root.services
@@ -288,22 +404,26 @@ Item {
             Flow {
                 width: parent.width
                 spacing: 10
-                visible: root.remote && !!root.store.trimmedQuery && browser.submitted && sources.caps.includes("home")
+                visible: (root.combined && (root.catalogHomes.length > 0 || !!root.store.trimmedQuery))
+                    || (root.remote && !!root.store.trimmedQuery && browser.submitted && sources.caps.includes("home"))
                 Repeater {
-                    model: [
+                    model: (root.combined ? [{ kind: "", label: qsTr("Todos los tipos") }] : []).concat([
                         { kind: "track", label: qsTr("Canciones") },
                         { kind: "album", label: qsTr("Álbumes") },
                         { kind: "artist", label: qsTr("Artistas") },
                         { kind: "playlist", label: qsTr("Listas") }
-                    ]
+                    ])
                     Choice {
                         required property var modelData
                         objectName: "pluginKind-" + modelData.kind
                         text: modelData.label
-                        selected: root.store.pluginSearchKind === modelData.kind
+                        selected: root.combined ? root.kindFilter === modelData.kind : root.store.pluginSearchKind === modelData.kind
                         quiet: true
-                        enabled: !root.store.pluginSearching
-                        onClicked: root.store.searchPlugin(root.sourceId, root.store.trimmedQuery, modelData.kind, 0)
+                        enabled: root.combined || !root.store.pluginSearching
+                        onClicked: {
+                            if (root.combined) root.showKind(modelData.kind);
+                            else root.store.searchPlugin(root.sourceId, root.store.trimmedQuery, modelData.kind, 0);
+                        }
                     }
                 }
             }
@@ -315,7 +435,7 @@ Item {
                 width: parent.width
                 onWidthChanged: if (visible) forceLayout()
                 spacing: 6
-                visible: !root.pluginDetail
+                visible: !root.pluginDetail && !root.libraryOnly
                          && (sources.source ? [sources.source] : root.store.searchSources)
                             .some(p => p.id === "audius" && (p.allowedDomains || []).includes("api.audius.co"))
 
@@ -348,7 +468,7 @@ Item {
             }
         }
         Item {
-            visible: root.remote && (!!root.pendingSource || root.preparingNext || root.retryable)
+            visible: (root.remote || root.combined) && (!!root.pendingSource || root.preparingNext || root.retryable)
             width: parent.width
             height: 30
             Text {
@@ -610,7 +730,8 @@ Item {
                 color: Theme.glassPanel
                 border.width: 1
                 border.color: Theme.glassBorder
-                visible: !sources.source && !root.store.commandQuery && root.store.trimmedQuery.length === 0 && root.store.trackCount > 0
+                visible: !sources.source && !root.store.commandQuery && root.store.trimmedQuery.length === 0
+                    && root.store.trackCount > 0 && root.catalogHomes.length === 0
 
                 Column {
                     id: searchPrimer
@@ -642,6 +763,7 @@ Item {
                 width: parent.width
                 height: 230
                 visible: !sources.source && !root.store.commandQuery && root.store.trackCount === 0
+                    && (!root.combined || (!root.services.length && !root.catalogHomes.length))
                 icon: "folder"
                 title: qsTr("Busca en tu música")
                 body: root.store.folderFeedback || qsTr("Añade una carpeta para encontrar canciones, álbumes y artistas.")
@@ -653,7 +775,7 @@ Item {
             Column {
                 width: parent.width
                 spacing: 10
-                visible: !sources.source && !root.store.commandQuery && root.store.trimmedQuery.length === 0
+                visible: !sources.source && !root.store.commandQuery && root.store.trimmedQuery.length === 0 && root.catalogHomes.length === 0
 
                 Text {
                     text: qsTr("Atajos")
@@ -755,7 +877,8 @@ Item {
             Column {
                 width: parent.width
                 spacing: 10
-                visible: !root.store.commandQuery && root.store.searchTrackResults.length > 0
+                visible: !root.store.commandQuery && root.kindAllowed("track")
+                    && (root.store.searchTrackResults.length > 0 || root.catalogTracks.length > 0)
 
                 Item {
                     width: parent.width
@@ -764,9 +887,7 @@ Item {
                     Text {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        text: trackResults.count < root.store.searchTrackResults.length
-                              ? qsTr("Canciones · %1 de %2").arg(trackResults.count).arg(root.store.searchTrackResults.length)
-                              : qsTr("Canciones · %1").arg(trackResults.count)
+                        text: qsTr("Canciones")
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 10
@@ -777,9 +898,12 @@ Item {
                     ActionButton {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.store.searchTrackResults.length === 1
-                              ? qsTr("Reproducir 1 resultado")
-                              : qsTr("Reproducir %1 resultados").arg(root.store.searchTrackResults.length)
+                        visible: root.store.searchTrackResults.length > 0
+                        text: root.catalogTracks.length
+                            ? qsTr("Reproducir locales")
+                            : root.store.searchTrackResults.length === 1
+                                ? qsTr("Reproducir 1 resultado")
+                                : qsTr("Reproducir %1 resultados").arg(root.store.searchTrackResults.length)
                         icon: "play"
                         small: true
                         onClicked: root.store.playTracksList(root.store.searchTrackResults, 0)
@@ -814,6 +938,11 @@ Item {
                             }
                         }
                     }
+                    Repeater {
+                        id: catalogueTrackResults
+                        model: root.kindAllowed("track") ? root.catalogTracks : []
+                        CatalogueEntry { row: modelData; required property var modelData }
+                    }
                 }
             }
 
@@ -821,7 +950,8 @@ Item {
             Column {
                 width: parent.width
                 spacing: 12
-                visible: !root.store.commandQuery && root.store.searchAlbumResults.length > 0
+                visible: !root.store.commandQuery && root.kindAllowed("album")
+                    && (root.store.searchAlbumResults.length > 0 || root.catalogAlbums.length > 0)
 
                 Text {
                     text: qsTr("Álbumes")
@@ -849,6 +979,10 @@ Item {
                             onActivated: root.store.openAlbum(modelData.albumKey)
                         }
                     }
+                    Repeater {
+                        model: root.kindAllowed("album") ? root.catalogAlbums : []
+                        CatalogueEntry { row: modelData; required property var modelData }
+                    }
                 }
             }
 
@@ -856,7 +990,8 @@ Item {
             Column {
                 width: parent.width
                 spacing: 12
-                visible: !root.store.commandQuery && root.store.searchArtistResults.length > 0
+                visible: !root.store.commandQuery && root.kindAllowed("artist")
+                    && (root.store.searchArtistResults.length > 0 || root.catalogArtists.length > 0)
 
                 Text {
                     text: qsTr("Artistas")
@@ -937,13 +1072,100 @@ Item {
                             }
                         }
                     }
+                    Repeater {
+                        model: root.kindAllowed("artist") ? root.catalogArtists : []
+                        CatalogueEntry { row: modelData; required property var modelData }
+                    }
+                }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 12
+                visible: root.kindAllowed("playlist") && root.catalogLists.length > 0
+                Text {
+                    text: qsTr("Listas")
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: 600
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 12
+                    Repeater {
+                        model: root.kindAllowed("playlist") ? root.catalogLists : []
+                        CatalogueEntry { row: modelData; required property var modelData }
+                    }
+                }
+            }
+
+            Repeater {
+                model: root.catalogStates.filter(row => row.record.phase !== "ready"
+                    || row.record.next !== null || row.record.items.length > (row.record.limit || 8))
+                Rectangle {
+                    id: status
+                    required property var modelData
+                    width: results.width
+                    height: Math.max(46, caption.implicitHeight + 18)
+                    objectName: "catalogStatus-" + modelData.source.id
+                    radius: Theme.radiusMd
+                    color: Theme.glassCard
+                    readonly property var info: modelData.record
+                    readonly property bool pending: ["queued","loading"].includes(info.phase)
+                    Text {
+                        id: caption
+                        anchors.left: parent.left
+                        anchors.leftMargin: 14
+                        anchors.right: statusAction.left
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: (status.modelData.source.name || status.modelData.source.id) + "   ·   "
+                            + (status.pending ? qsTr("Buscando…") : status.info.error || qsTr("Hay más resultados"))
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 13
+                    }
+                    ActionButton {
+                        id: statusAction
+                        objectName: "catalogContinue-" + status.modelData.source.id
+                        anchors.right: parent.right
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: !status.pending
+                        small: true
+                        text: status.info.error ? qsTr("Reintentar") : qsTr("Ver más")
+                        onClicked: root.store.continueCatalogSearch(status.modelData.source.id)
+                    }
+                }
+            }
+
+            Repeater {
+                model: root.catalogHomes
+                PluginHomeFeed {
+                    required property var modelData
+                    width: results.width
+                    store: root.store
+                    catalogueId: modelData.id
+                    onlyKind: root.kindFilter
+                    compactLoading: true
+                    showExplore: false
+                    onLeaving: {
+                        root.detailFromCombined = true;
+                        root.combinedReturnY = scroller.contentY;
+                    }
                 }
             }
 
             EmptyState {
                 width: parent.width
                 height: 280
-                visible: !root.store.commandQuery && root.store.trackCount > 0 && root.store.trimmedQuery.length > 0 && !root.hasResults && !sources.source
+                visible: !root.store.commandQuery && root.store.trackCount > 0
+                    && !!root.store.trimmedQuery && !root.hasResults && !root.hasCatalogResults && !sources.source
+                    && (!root.combined || root.services.length === 0 || (root.catalogSubmitted
+                        && root.catalogStates.every(row => row.record.phase === "ready")))
                 icon: "search"
                 title: qsTr("Sin resultados")
                 body: qsTr("Prueba con otro título, artista o género. También puedes escribir > para ver los comandos.")

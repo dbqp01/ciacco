@@ -16,6 +16,7 @@ Item {
     required property int number
     property bool current: false
     property bool albumTrack: false
+    property string providerLabel: ""
     readonly property alias action: primary
     signal activated(var item, string mediaKind, Item origin)
     signal download(var item)
@@ -32,10 +33,11 @@ Item {
     readonly property string title: media.title || media.name || qsTr("Sin título")
     readonly property string caption: {
         const names = (media.artists || []).join(", ");
-        if (artist) return media.subscriberCount ? qsTr("%1 suscriptores").arg(media.subscriberCount) : qsTr("Artista");
-        if (kind === "playlist") return media.trackCount ? qsTr("Lista · %1 pistas").arg(media.trackCount) : qsTr("Lista");
-        if (kind === "album") return [names || qsTr("Álbum"), media.year || ""].filter(Boolean).join(" · ");
-        return [names, numbered ? "" : media.album].filter(Boolean).join(" · ");
+        const label = artist ? (media.subscriberCount ? qsTr("%1 suscriptores").arg(media.subscriberCount) : qsTr("Artista"))
+            : kind === "playlist" ? (media.trackCount ? qsTr("Lista · %1 pistas").arg(media.trackCount) : qsTr("Lista"))
+            : kind === "album" ? [names || qsTr("Álbum"), media.year || ""].filter(Boolean).join(" · ")
+            : [names, numbered ? "" : media.album].filter(Boolean).join(" · ");
+        return [label, providerLabel].filter(Boolean).join(" · ");
     }
     readonly property string duration: track && media.durationMs > 0
         ? store.formatTime(media.durationMs) : ""

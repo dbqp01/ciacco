@@ -202,7 +202,9 @@ Item {
 
     readonly property bool empty: store.trackCount === 0
     readonly property string pluginHomeSourceId: (root.store && root.store.pluginHomeSourceId) || ""
-    readonly property bool showPluginHome: pluginHomeSourceId.length > 0
+    readonly property var homePluginIds: typeof store.pluginHomeFor === "function"
+        ? (store.homeSources || []).map(source => source.id) : pluginHomeSourceId ? [""] : []
+    readonly property bool showPluginHome: homePluginIds.length > 0
     onEmptyChanged: if (scroller) scroller.contentY = 0
 
     // Main loads a fresh page after closing Search. Return to the exact shelf
@@ -210,11 +212,28 @@ Item {
     function resumeSource() {
         if (!visible || !store?.pluginHomeBookmark) return;
         const location = store.pluginHomeBookmark;
+        const index = root.homePluginIds.indexOf(location.pluginId);
+        if (index < 0 && location.pluginId !== pluginHomeSourceId) {
+            store.pluginHomeBookmark = null;
+            return;
+        }
+        const feed = pluginFeeds.itemAt(Math.max(0, index));
+        if (!feed) return; // Repeater will try again when the source view exists.
+        const restoreY = function () {
+            // The Repeater height is not always final at Loader completion.
+            // Lay out inner columns before clamping the saved outer offset.
+            feed.forceLayout();
+            shelves.forceLayout();
+            pageColumn.forceLayout();
+            scroller.contentY = Math.max(0, Math.min(location.y || 0, scroller.contentHeight - scroller.height));
+        };
         store.pluginHomeBookmark = null;
-        if (location.pluginId !== pluginHomeSourceId) return;
-        pageColumn.forceLayout();
-        scroller.contentY = Math.max(0, Math.min(location.y, scroller.contentHeight - scroller.height));
-        pluginFeed.restore(location);
+        scroller.cancelFlick();
+        restoreY();
+        feed.restore(location);
+        Qt.callLater(function () {
+            if (root.visible && !scroller.moving) restoreY();
+        });
     }
     Component.onCompleted: Qt.callLater(resumeSource)
     onVisibleChanged: if (visible) Qt.callLater(resumeSource)
@@ -288,7 +307,7 @@ Item {
 
                 Row {
                     id: metrics
-                    visible: (!root.empty || root.windowWidth <= 1000) && width + 190 <= masthead.width
+                    visible: (!root.empty || root.showPluginHome || root.windowWidth <= 1000) && width + 190 <= masthead.width
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 19
@@ -330,6 +349,15 @@ Item {
                                 onClicked: root.store.openSettings(0)
                             }
                         }
+                    }
+                    ActionButton {
+                        objectName: "homeAddLocalFolder"
+                        visible: root.empty && root.showPluginHome
+                        text: qsTr("Añadir carpeta")
+                        icon: "folder"
+                        small: true
+                        anchors.verticalCenter: parent.verticalCenter
+                        onClicked: root.store.requestMusicFolder()
                     }
                     MetricBlock {
                         visible: !root.empty
@@ -566,18 +594,6 @@ Item {
                     id: shelves
                     width: body.alongside ? body.width - 310 : body.width
                     spacing: 28
-
-                    PluginHomeFeed {
-                        id: pluginFeed
-                        objectName: "homePluginFeed"
-                        width: parent.width
-                        store: root.store
-                        visible: root.showPluginHome
-                        onLeaving: location => {
-                            if (root.store.pluginHomeBookmark !== undefined)
-                                root.store.pluginHomeBookmark = Object.assign({ y: scroller.contentY }, location);
-                        }
-                    }
 
                     // In 4.6.2 the lead is a track, not the first album
                     // alphabetically. Its surface opens the player; the
@@ -956,6 +972,25 @@ Item {
                         leadAlbumKey: root.lead?.albumKey || ""
                         compactTitle: root.compactTitle
                         artistLabel: root.artistLabel
+                    }
+
+                    Repeater {
+                        id: pluginFeeds
+                        model: root.homePluginIds
+                        onItemAdded: Qt.callLater(root.resumeSource)
+                        PluginHomeFeed {
+                            required property string modelData
+                            objectName: root.homePluginIds.length > 1 ? "homePluginFeed-" + modelData : "homePluginFeed"
+                            width: shelves.width
+                            store: root.store
+                            catalogueId: modelData
+                            compactLoading: !root.empty || root.homePluginIds.length > 1
+                            showExplore: root.homePluginIds.length === 1
+                            onLeaving: location => {
+                                if (root.store.pluginHomeBookmark !== undefined)
+                                    root.store.pluginHomeBookmark = Object.assign({ y: scroller.contentY }, location);
+                            }
+                        }
                     }
                 }
 
