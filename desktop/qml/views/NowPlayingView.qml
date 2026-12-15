@@ -145,13 +145,18 @@ Item {
                          Theme.hasAmbientColor ? 0.55 : 0.24)
                : Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b,
                          Theme.hasAmbientColor ? 0.75 : 0.35)
-        tintB: Theme.dark
-               ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.28 : 0.12)
-               : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.22 : 0.10)
-        tintC: Theme.dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(1, 1, 1, 0.7)
+        readonly property color local: Theme.coverLocalLight
+        readonly property color other: Theme.coverOtherLight
+        // Decorative cover lights, not the interactive accent or the effect palette.
+        tintB: local.a > 0 ? Qt.rgba(local.r, local.g, local.b, Theme.dark ? 0.24 : 0.20)
+               : Theme.dark
+                 ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.28 : 0.12)
+                 : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.22 : 0.10)
+        tintC: other.a > 0 ? Qt.rgba(other.r, other.g, other.b, Theme.dark ? 0.14 : 0.17)
+               : Theme.dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(1, 1, 1, 0.7)
         spotA: [0.2, 0.2, 0.75, 0.9]
-        spotB: [0.86, 0.78, 0.64, 0.8]
-        spotC: [0.52, 0.42, 0.5, 0.5]
+        spotB: local.a > 0 ? [0.86, 0.78, 0.44, 0.63] : [0.86, 0.78, 0.64, 0.8]
+        spotC: other.a > 0 ? [0.73, 0.29, 0.33, 0.43] : [0.52, 0.42, 0.5, 0.5]
     }
 
     // Blur a small texture once, rather than a window-sized layer every frame.
