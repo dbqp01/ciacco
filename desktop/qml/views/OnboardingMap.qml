@@ -3,8 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
 
-// Keep every stop discoverable at the minimum window size. One shared score
-// drives the map, keyboard arrows and the main action, not a second menu.
+// The score is internal; the index exposes only the five chapters.
 Item {
     id: map
     required property bool compact
@@ -13,7 +12,7 @@ Item {
     required property int current
     required property color accent
     readonly property real laneHeight: compact ? 30 : 36
-    height: laneHeight * 2
+    height: compact ? 40 : 220
     objectName: "onboardingMap"
     signal selected(int marker)
     readonly property var score: [
@@ -37,95 +36,45 @@ Item {
         { id: "lan", name: qsTr("Red local"), page: 5, topic: 2 },
         { id: "artist", name: qsTr("Artistas"), page: 5, topic: 3 },
         { id: "updates", name: qsTr("Versiones"), page: 5, topic: 4 },
+        { id: "overview", name: qsTr("Vista general"), page: 5, topic: 5 },
         { id: "review", name: qsTr("Resumen"), page: 6, topic: 0 }
     ]
-    readonly property int split: 10
     readonly property int last: score.length - 1
-    readonly property var lanes: [score.slice(0, split), score.slice(split)]
-    FontMetrics {
-        id: metrics
-        font.family: Theme.font
-        font.weight: 610
-        font.pixelSize: map.compact ? 13 : 14
-    }
-    function extents(points) {
-        const sizes = points.map(p => Math.ceil(metrics.advanceWidth(p.name)));
-        const spare = (width - sizes.reduce((sum, w) => sum + w, 0)) / sizes.length;
-        let x = 0;
-        return sizes.map(w => {
-            const r = { x, w: w + spare, text: w };
-            x += r.w;
-            return r;
-        });
-    }
-    readonly property var sizes: [extents(lanes[0]), extents(lanes[1])]
-    readonly property int row: current >= split ? 1 : 0
-    readonly property var place: sizes[row][current - row * split] || sizes[0][0]
+    readonly property var stops: [1, 2, 7, 10, 15]
+    readonly property var names: [qsTr("Biblioteca"), qsTr("Audio"), qsTr("Apariencia"), qsTr("Letras"), qsTr("Conexiones")]
+    readonly property int activeChapter: current >= 14 ? 4 : Math.max(0, score[current]?.page || 0)
+    signal chapterSelected(int chapter)
     Repeater {
-        model: map.score
-        GestureButton {
-            id: stop
+        model: map.stops
+        delegate: GestureButton {
+            id: tab
+            readonly property bool selected: map.activeChapter === index
             required property int index
-            required property var modelData
-            objectName: "onboardingStop-" + modelData.id
-            readonly property int lane: index >= map.split ? 1 : 0
-            readonly property var bounds: map.sizes[lane][index - lane * map.split]
-            readonly property bool current: map.current === index
-            readonly property bool divider: index !== 0 && index !== map.split
-                && modelData.page !== map.score[index - 1].page
-            x: bounds.x; width: bounds.w
-            y: lane * map.laneHeight; height: map.laneHeight
-            text: modelData.name
+            objectName: "onboardingChapter-" + index
+            x: map.compact ? index * map.width / 5 : 0
+            y: map.compact ? 0 : index * 44
+            width: map.compact ? map.width / 5 : map.width
+            height: 40
+            text: map.names[index]
             textCue: false
-            focusPolicy: Qt.StrongFocus
-            padding: 0
-            Accessible.name: text
             Accessible.role: Accessible.PageTab
-            Accessible.selected: current
-            Accessible.description: qsTr("Paso %1 de %2").arg(index + 1).arg(map.score.length)
-            onClicked: if (!current) map.selected(index)
-            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click(); }
-            Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click(); }
-            HoverHandler { cursorShape: Qt.PointingHandCursor }
-            background: Rectangle {
-                radius: 8
-                color: stop.down ? Theme.hover : "transparent"
-                border.width: stop.visualFocus ? 2 : 0
-                border.color: Theme.focusRing
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: stop.divider
-                    width: 1; height: 11
-                    color: Theme.glassBorderStrong
-                }
-            }
+            Accessible.selected: tab.selected
+            onClicked: map.chapterSelected(index)
             contentItem: Text {
-                horizontalAlignment: Text.AlignHCenter
+                color: tab.selected ? map.accent : Theme.textSecondary
+                text: parent.text
                 verticalAlignment: Text.AlignVCenter
+                horizontalAlignment: map.compact ? Text.AlignHCenter : Text.AlignLeft
                 font.family: Theme.font
-                font.weight: stop.current ? 610 : 460
-                font.pixelSize: metrics.font.pixelSize
-                fontSizeMode: Text.HorizontalFit
-                minimumPixelSize: 11
-                textFormat: Text.PlainText
-                text: stop.text
-                color: stop.current || map.strong ? Theme.text : stop.hovered ? map.accent : Theme.textSecondary
-                Behavior on color { ColorAnimation { duration: map.motion ? 130 : 0 } }
-                transform: Translate {
-                    y: stop.hovered && map.motion && !stop.down ? -1.8 : 0
-                    Behavior on y { NumberAnimation { duration: map.motion ? 170 : 0; easing.type: Easing.OutCubic } }
-                }
+                font.pixelSize: map.compact ? 12 : 14
+                font.weight: tab.selected ? 700 : 500
+            }
+            background: Rectangle {
+                radius: 6
+                color: parent.hovered ? Theme.hover : "transparent"
+                border.width: parent.visualFocus ? 1 : 0
+                border.color: Theme.focusRing
             }
         }
-    }
-    Rectangle {
-        x: map.place.x + (map.place.w - width) / 2
-        y: (map.row + 1) * map.laneHeight - height
-        width: map.place.text
-        height: 2; radius: 1
-        color: map.accent
-        Behavior on x { NumberAnimation { duration: map.motion ? 300 : 0; easing.type: Easing.OutCubic } }
-        Behavior on y { NumberAnimation { duration: map.motion ? 200 : 0; easing.type: Easing.OutCubic } }
-        Behavior on width { NumberAnimation { duration: map.motion ? 260 : 0; easing.type: Easing.OutCubic } }
     }
 }

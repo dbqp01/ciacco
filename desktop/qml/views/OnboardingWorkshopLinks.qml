@@ -38,7 +38,10 @@ Item {
           choices: [qsTr("Coincide"), qsTr("Hay dudas")], view: artist },
         { key: "updates", name: qsTr("Versiones"), title: qsTr("Antes de actualizar."),
           body: qsTr("Ciacco puede comprobar las publicaciones de GitHub al abrirse. Consulta y descarga son decisiones distintas."),
-          choices: [qsTr("Al día"), qsTr("Disponible"), qsTr("Sin red")], view: update }
+          choices: [qsTr("Al día"), qsTr("Disponible"), qsTr("Sin red")], view: update },
+        { key: "overview", name: qsTr("Vista general"), title: qsTr("El sonido, más allá de la ventana."),
+          body: qsTr("Controla Ciacco desde Windows, conecta otro dispositivo en tu red o añade una fuente. Abre un ejemplo para ver qué cambia."),
+          choices: [], view: overview }
     ]
     readonly property var tools: topic === 0 && choice !== 2 ? visibilityOptions : topic === 2 ? transferOptions : null
     readonly property string hint: {
@@ -50,6 +53,7 @@ Item {
         case 1: return qsTr("Si Windows no ofrece controles multimedia, puedes seguir usando los del reproductor.")
         case 2: return qsTr("La conexión real requiere iniciar el servidor y emparejar el móvil. Aquí no se abre un puerto ni se genera un código.")
         case 4: return qsTr("Puedes desactivar la comprobación automática en Ajustes → Actualizaciones. La instalación en Windows se hace aparte.")
+        case 5: return qsTr("Esta visita no conecta servicios ni cambia tus permisos.")
         default: return qsTr("Puedes desactivar la consulta de fotos y biografías en Integraciones. Tus canciones siguen en la biblioteca.")
         }
     }
@@ -265,6 +269,44 @@ Item {
                 anchors.top: activity.bottom
                 anchors.topMargin: 17
                 text: qsTr("Vista de ejemplo  ·  Artista ficticia  ·  Sin publicar")
+            }
+        }
+    }
+    Component {
+        id: overview
+        Item {
+            objectName: "workshopConnectionsOverview"
+            Column {
+                anchors.centerIn: parent
+                width: Math.min(parent.width, 400)
+                spacing: 14
+                OnboardingDemoArt {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: Math.min(parent.width * .38, 148)
+                    height: width
+                    motion: links.animate
+                }
+                Fine {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: links.ui.track
+                }
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: links.rule
+                }
+                Row {
+                    width: parent.width
+                    Repeater {
+                        model: [qsTr("Windows"), qsTr("Red local"), qsTr("Plugins")]
+                        Fine {
+                            required property string modelData
+                            width: parent.width / 3
+                            horizontalAlignment: Text.AlignHCenter
+                            text: modelData
+                        }
+                    }
+                }
             }
         }
     }

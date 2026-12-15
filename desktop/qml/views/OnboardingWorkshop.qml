@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "." as Guided
 import QtQuick.Controls
 import Ciacco.Desktop
 
@@ -57,8 +58,9 @@ Item {
     readonly property var panel: demo.item
     readonly property var entry: panel?.entries[panel.topic]
     readonly property int marker: panel ? score.findIndex(p => p.page === section && p.topic === panel.topic) : firstMarker
-    readonly property bool end: !guided || marker === score.length - 2
-    readonly property real roomWidth: width - 2 * gutter
+    readonly property bool end: !guided || activeChapter === 4
+    readonly property int rail: guided && !compact ? 140 : 0
+    readonly property real roomWidth: width - 2 * gutter - rail
 
     // A single panel is mounted at a time. Retain its small, inert selections
     // when going back, never a pointer to a player, account or file.
@@ -69,6 +71,7 @@ Item {
         saved[panel.topic] = { choice: panel.choice, extra: panel.snapshot ? panel.snapshot() : null };
         memory[chapter] = saved;
         memory.marker = marker;
+        if (section >= 4) memory.connectionPage = section;
     }
     function recall(topic) {
         if (!panel) return;
@@ -98,14 +101,20 @@ Item {
         if (!point || index <= 0 || index >= score.length - 1) return;
         change(point.page, point.topic, true);
     }
+    readonly property int activeChapter: Math.min(section, 4)
+    function goChapter(index) {
+        if (index === activeChapter && panel) return;
+        const page = index === 4 ? (memory.connectionPage || 5) : index;
+        change(page, index === 4 && !memory.connectionPage ? 5 : -1, index === 4 && !memory.connectionPage);
+    }
     function advance() {
         if (!guided) dismissed();
-        else if (end) reviewRequested();
-        else jump(marker + 1);
+        else if (activeChapter === 4) reviewRequested();
+        else goChapter(activeChapter + 1);
     }
     function retreat() {
         if (!guided) dismissed();
-        else if (marker > 1) jump(marker - 1);
+        else if (activeChapter > 0) goChapter(activeChapter - 1);
         else coverRequested();
     }
     Component.onCompleted: {
@@ -192,10 +201,10 @@ Item {
 
     Item {
         id: body
-        x: lab.gutter
+        x: lab.gutter + lab.rail
         y: lab.guided ? lab.topInset : bar.y + bar.height + 10
         width: lab.roomWidth
-        height: actions.y - y - 14
+        height: actions.y - y - (lab.guided && lab.compact ? 58 : 14)
         readonly property real gap: lab.compact ? 34 : 58
         Flickable {
             id: explanation
@@ -216,19 +225,20 @@ Item {
                 spacing: lab.compact && lab.guided ? 11 : lab.compact ? 15 : 22
                 Flow {
                     width: parent.width
-                    visible: !lab.guided && (lab.panel?.entries.length || 0) > 1
+                    visible: (lab.panel?.entries.length || 0) > 1 || lab.guided && lab.section >= 4
                     spacing: 4
                     Repeater {
-                        model: lab.guided ? [] : lab.panel?.entries || []
+                        model: !lab.guided || lab.section < 4
+                            ? (lab.panel?.entries || []).map((e, i) => ({key:e.key, name:e.name, topic:i, page:lab.section}))
+                            : [20, 16, 17, 14, 15, 18, 19].map(i => lab.score[i])
                         Pick {
                             required property var modelData
-                            required property int index
-                            objectName: "workshopTopic-" + modelData.key
+                            objectName: "workshopTopic-" + (modelData.key || modelData.id)
                             text: modelData.name
-                            active: lab.panel?.topic === index
+                            active: lab.section === modelData.page && lab.panel?.topic === modelData.topic
                             compact: true
                             quiet: !active
-                            onClicked: if (!active) lab.change(lab.section, index)
+                            onClicked: if (!active) lab.change(modelData.page, modelData.topic, true)
                         }
                     }
                 }
@@ -238,8 +248,8 @@ Item {
                     font.weight: 610
                     font.letterSpacing: .7
                     color: lab.accent
-                    text: String(Math.max(1, lab.marker)).padStart(2, "0") + "   /   "
-                        + lab.pages[lab.section].title.toUpperCase() + (lab.panel?.entries.length > 1 ? "    ·    " + (lab.entry?.name || "") : "")
+                    text: String(lab.activeChapter + 1).padStart(2, "0") + "   /   "
+                        + (lab.activeChapter === 4 ? qsTr("Conexiones") : lab.pages[lab.section].title).toUpperCase() + (lab.panel?.entries.length > 1 ? "    ·    " + (lab.entry?.name || "") : "")
                 }
                 Copy {
                     color: lab.ink
@@ -310,7 +320,7 @@ Item {
             motion: lab.motion
             glyph: "arrow-left"
             quiet: true
-            text: lab.score[lab.marker - 1]?.name || qsTr("Volver")
+            text: qsTr("Atrás")
             onClicked: lab.retreat()
         }
         Row {
@@ -375,11 +385,11 @@ Item {
             compact: false
             glyph: lab.end ? "check" : "chevron-right"
             text: !lab.guided ? qsTr("Listo") : lab.end ? qsTr("Revisar mis ajustes")
-                : lab.score[lab.marker + 1]?.name || qsTr("Continuar")
+                : qsTr("Siguiente")
             onClicked: lab.advance()
         }
     }
-    Component { id: integrations; OnboardingWorkshopLinks { ui: lab } }
+    Component { id: integrations; Guided.OnboardingWorkshopLinks { ui: lab } }
     Component { id: words; OnboardingWorkshopWords { ui: lab } }
     Component { id: library; OnboardingWorkshopCollection { ui: lab; radio: false } }
     Component { id: sources; OnboardingWorkshopCollection { ui: lab; radio: true } }

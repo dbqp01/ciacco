@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "." as Guided
 import QtQuick.Controls
 import Ciacco.Desktop
 import "OnboardingPlan.js" as Plan
@@ -559,7 +560,7 @@ Rectangle {
         }
         Row {
             anchors.centerIn: parent
-            visible: root.mapped && !root.summary || root.guided
+            visible: root.guided
             spacing: 10
             OnboardingDemoArt {
                 id: playingArt
@@ -619,18 +620,19 @@ Rectangle {
         }
     }
 
-    OnboardingMap {
+    Guided.OnboardingMap {
         id: map
-        visible: root.mapped
+        visible: root.guided
+        z: 2
         x: header.x
-        y: header.y + header.height + (root.compact ? 0 : 5)
-        width: header.width
+        y: root.compact ? root.height - 110 : header.y + header.height + 32
+        width: root.compact ? header.width : 116
         compact: root.compact
         motion: root.motion
         strong: root.strong
         current: root.marker
         accent: root.chapterInk
-        onSelected: index => root.openMarker(index)
+        onChapterSelected: index => workshop.item?.goChapter(index)
     }
     Item {
         id: stage
@@ -1411,14 +1413,14 @@ Rectangle {
         anchors.fill: parent
         active: root.exploring
         sourceComponent: Component {
-            OnboardingWorkshop {
+            Guided.OnboardingWorkshop {
                 compact: root.compact
                 strong: root.strong
                 gutter: root.gutter
                 startPage: root.workshopPage
                 score: map.score
                 firstMarker: root.firstMarker
-                topInset: map.y + map.height + (root.compact ? 6 : 12)
+                topInset: header.y + header.height + 12
                 chapterInk: root.chapterInk
                 memory: root.workshopMemory
                 fieldHost: wholeSurface
