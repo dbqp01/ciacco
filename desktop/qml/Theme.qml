@@ -45,6 +45,115 @@ QtObject {
         // Pick the stronger of the two contrast ratios for an opaque surface.
         return 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 ? "#ffffff" : "#000000";
     }
+    // Opt-in contrast for chrome. Inputs to a range are effective sRGB
+    // colors, not raw layers: translucent paint must be composited first.
+    function compositeOn(source, destination) {
+        const opacity = source.a + destination.a * (1 - source.a);
+        if (opacity === 0) return Qt.rgba(0, 0, 0, 0);
+        const back = destination.a * (1 - source.a);
+        return Qt.rgba((source.r * source.a + destination.r * back) / opacity,
+                       (source.g * source.a + destination.g * back) / opacity,
+                       (source.b * source.a + destination.b * back) / opacity, opacity);
+    }
+
+    // Each channel of any opaque surface in the interval lies between
+    // these endpoints. The endpoints need not be literal sampled pixels.
+    function uniteSurfaces(a, b) {
+        return [
+            Qt.rgba(Math.min(a[0].r, b[0].r), Math.min(a[0].g, b[0].g), Math.min(a[0].b, b[0].b), 1),
+            Qt.rgba(Math.max(a[1].r, b[1].r), Math.max(a[1].g, b[1].g), Math.max(a[1].b, b[1].b), 1)
+        ];
+    }
+
+    function surfaceOver(layer, surface) {
+        return [compositeOn(layer, surface[0]), compositeOn(layer, surface[1])];
+    }
+
+    function accentWash(base, hue, pigment, opacity) {
+        return Qt.rgba(base.r + (hue.r - base.r) * pigment,
+                       base.g + (hue.g - base.g) * pigment,
+                       base.b + (hue.b - base.b) * pigment, opacity);
+    }
+
+    function foregroundRatio(ink, surface) {
+        const bottom = luminance(surface[0]);
+        const top = luminance(surface[1]);
+        const f0 = luminance(ink.a === 1 ? ink : compositeOn(ink, surface[0]));
+        const f1 = ink.a === 1 ? f0 : luminance(compositeOn(ink, surface[1]));
+        if (f0 >= top) return (f0 + 0.05) / (top + 0.05);
+        if (f1 <= bottom) return (bottom + 0.05) / (f1 + 0.05);
+        // A dark-to-light background can straddle the foreground. Treat
+        // the overlap conservatively, not as two independent swatches.
+        return 1;
+    }
+
+    function foregroundOn(preferred, surface, minimum, neutral) {
+        if (foregroundRatio(preferred, surface) >= minimum) return preferred;
+        let safe = neutral;
+        if (foregroundRatio(safe, surface) < minimum) {
+            const white = Qt.rgba(1, 1, 1, 1);
+            const black = Qt.rgba(0, 0, 0, 1);
+            safe = foregroundRatio(white, surface) >= foregroundRatio(black, surface) ? white : black;
+            if (foregroundRatio(safe, surface) < minimum) return safe;
+        }
+        // Restore the accent as far as this role permits. Limited pigment
+        // keeps readable controls distinct from the atmospheric color.
+        for (const pigment of [0.65, 0.46, 0.28, 0.12]) {
+            const softened = accentWash(safe, preferred, pigment, 1);
+            if (foregroundRatio(softened, surface) >= minimum) return softened;
+        }
+        return safe;
+    }
+
+    function railColors(strong) {
+        // Unchanged glass in normal mode. A system high-contrast preference
+        // quiets only the rail backdrop; it never changes accent, cover or stage.
+        const pigment = strong ? (dark ? .18 : .20) : .28;
+        const topBias = dark ? .02 : strong ? .78 : .72;
+        const washTop = hasAmbientColor
+            ? Qt.rgba(ambientColor.r * pigment + topBias,
+                      ambientColor.g * pigment + topBias,
+                      ambientColor.b * pigment + topBias,
+                      dark ? (strong ? .97 : .88) : strong ? .96 : .90)
+            : dark ? Qt.rgba(.09, .09, .09, strong ? .96 : .90) : glassRailTop;
+        const washBottom = hasAmbientColor
+            ? Qt.rgba(ambientColor.r * .10 + (dark ? .015 : .86),
+                      ambientColor.g * .10 + (dark ? .015 : .86),
+                      ambientColor.b * .10 + (dark ? .015 : .86),
+                      dark ? .94 : .90)
+            : glassRailBottom;
+        const backing = [Qt.rgba(0, 0, 0, 1), Qt.rgba(1, 1, 1, 1)];
+        const rail = uniteSurfaces(surfaceOver(washTop, backing), surfaceOver(washBottom, backing));
+        const pill = dark ? accentWash(side, accent, strong ? .3 : .46, navPill.a) : navPill;
+        const glow = dark ? accentWash(side, accent, strong ? .29 : .54, strong ? .14 : shadowGlow.a)
+                          : Qt.rgba(.07, .08, .13, strong ? .08 : .12);
+        const shadowFill = dark ? Qt.color("#0b0b0d") : navPill;
+        const shadow = uniteSurfaces(rail, uniteSurfaces(surfaceOver(glow, rail), [shadowFill, shadowFill]));
+        // The selected pill passes beneath other rows. Include every layer
+        // it paints, plus hover, without sampling pixels or reacting to scroll.
+        const traveling = uniteSurfaces(shadow, surfaceOver(pill, shadow));
+        const surface = uniteSurfaces(traveling, surfaceOver(hover, traveling));
+        const badgeFill = accentWash(dark ? side : elevated, accent, strong ? .26 : .52, dark ? .18 : .14);
+        const controls = strong ? 4.65 : 3.16;
+        const smallType = strong ? 7.12 : 4.68;
+        const selected = foregroundOn(accent, traveling, controls, text);
+        return {
+            washTop, washBottom, pill, glow, shadowFill, surface,
+            activeGlyph: selected,
+            marker: selected,
+            glyph: foregroundOn(textSecondary, surface, controls, text),
+            hoveredGlyph: foregroundOn(text, surface, controls, text),
+            title: foregroundOn(text, surface, smallType, text),
+            mutedTitle: foregroundOn(textSecondary, surface, smallType, text),
+            dot: foregroundOn(success, surface, controls, text),
+            badge: foregroundOn(accent, surfaceOver(badgeFill, traveling), smallType, text),
+            mutedBadge: foregroundOn(textSecondary, surfaceOver(hover, surface), smallType, text),
+            badgeFill,
+            focus: foregroundOn(focusRing, surface, controls, text),
+            focusWidth: strong ? 3 : 2
+        };
+    }
+
     readonly property color accentSoft: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.14 : 0.10)
     readonly property color accentGlow: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.24 : 0.18)
     readonly property color accentRing: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.48 : 0.40)

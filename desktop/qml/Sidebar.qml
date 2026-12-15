@@ -56,24 +56,17 @@ Item {
         return list;
     }
     implicitWidth: 216
+    property bool preferHighContrast: Qt.HighContrast !== undefined
+        && Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast
+    readonly property var railInk: Theme.railColors(preferHighContrast)
 
     GlassSurface {
         anchors.fill: parent
         backdropSource: root.backdropSource
         backdropX: root.x
         backdropY: root.y
-        tint: Theme.hasAmbientColor
-              ? Qt.rgba(Theme.ambientColor.r * 0.28 + (Theme.dark ? 0.02 : 0.72),
-                        Theme.ambientColor.g * 0.28 + (Theme.dark ? 0.02 : 0.72),
-                        Theme.ambientColor.b * 0.28 + (Theme.dark ? 0.02 : 0.72),
-                        Theme.dark ? 0.88 : 0.90)
-              : Theme.dark ? Qt.rgba(0.09, 0.09, 0.09, 0.9) : Theme.glassRailTop
-        tintEnd: Theme.hasAmbientColor
-                 ? Qt.rgba(Theme.ambientColor.r * 0.10 + (Theme.dark ? 0.015 : 0.86),
-                           Theme.ambientColor.g * 0.10 + (Theme.dark ? 0.015 : 0.86),
-                           Theme.ambientColor.b * 0.10 + (Theme.dark ? 0.015 : 0.86),
-                           Theme.dark ? 0.94 : 0.90)
-                 : Theme.glassRailBottom
+        tint: root.railInk.washTop
+        tintEnd: root.railInk.washBottom
         borderColor: Theme.glassBorder
         rightBorder: true
         topHighlight: true
@@ -317,6 +310,7 @@ Item {
 
     component Destination: NavItem {
         id: entry
+        railInk: root.railInk
         property string route: ""
         property bool pinned: false
         objectName: "rail-" + route
@@ -350,8 +344,8 @@ Item {
             anchors.fill: parent
             radius: marker.curve
             active: marker.selected
-            color: Theme.dark ? Theme.shadowGlow : Qt.rgba(0.07, 0.08, 0.13, 0.12)
-            fillColor: Theme.dark ? "#0b0b0d" : Theme.navPill
+            color: root.railInk.glow
+            fillColor: root.railInk.shadowFill
             blur: 0.75
             verticalOffset: 3
             blurMax: 16
@@ -359,15 +353,16 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: marker.curve
-            color: Theme.navPill
+            color: root.railInk.pill
             border.color: Theme.navPillBorder
 
             Rectangle {
+                objectName: "railSelectionMark"
                 x: 4
                 y: 9
                 width: 2.5
                 height: parent.height - 18
-                color: Theme.accent
+                color: root.railInk.marker
                 radius: 1.25
             }
         }
