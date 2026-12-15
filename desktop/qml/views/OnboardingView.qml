@@ -2256,6 +2256,22 @@ Rectangle {
                         font.weight: 600
                     }
                 }
+                ActionButton {
+                    objectName: "onboardingPluginExplore-" + cardSurface.card.id
+                    visible: cardSurface.active && (cardSurface.manifest.capabilities || []).includes("home")
+                    enabled: visible && !root.store.pluginInstalling
+                    text: qsTr("Terminar la guía y explorar")
+                    icon: "chevron-right"
+                    small: true
+                    onClicked: {
+                        // Closing the guide unloads this card. Hold only the Store and source id.
+                        const app = root.store;
+                        const sourceId = cardSurface.card.id;
+                        if (app.finishOnboarding() === false) return;
+                        app.go("home");
+                        app.openPluginSource(sourceId);
+                    }
+                }
                 Text {
                     visible: text.length > 0
                     width: parent.width

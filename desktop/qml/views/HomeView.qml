@@ -13,6 +13,8 @@ Item {
     readonly property color hairline: Theme.dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(0, 0, 0, 0.08)
     readonly property var recent: store.recentTracks.length ? store.recentTracks : store.recentlyAdded
     readonly property var lead: store.currentTrack || recent[0] || null
+    readonly property string leadArtwork: typeof store.coverUrlForTrack === "function"
+        ? store.coverUrlForTrack(lead) : lead?.artworkId ? store.fileUrl(lead.artworkId) : ""
     readonly property var leadArtists: lead && lead.artists?.length ? lead.artists : (lead?.albumArtists || [])
 
     // Same compact labels as the WebView shelves, not the full library row.
@@ -202,6 +204,20 @@ Item {
     readonly property string pluginHomeSourceId: (root.store && root.store.pluginHomeSourceId) || ""
     readonly property bool showPluginHome: pluginHomeSourceId.length > 0
     onEmptyChanged: if (scroller) scroller.contentY = 0
+
+    // Main loads a fresh page after closing Search. Return to the exact shelf
+    // once, without persisting coordinates or URLs in the user's settings.
+    function resumeSource() {
+        if (!visible || !store?.pluginHomeBookmark) return;
+        const location = store.pluginHomeBookmark;
+        store.pluginHomeBookmark = null;
+        if (location.pluginId !== pluginHomeSourceId) return;
+        pageColumn.forceLayout();
+        scroller.contentY = Math.max(0, Math.min(location.y, scroller.contentHeight - scroller.height));
+        pluginFeed.restore(location);
+    }
+    Component.onCompleted: Qt.callLater(resumeSource)
+    onVisibleChanged: if (visible) Qt.callLater(resumeSource)
 
     Flickable {
         id: scroller
@@ -557,6 +573,10 @@ Item {
                         width: parent.width
                         store: root.store
                         visible: root.showPluginHome
+                        onLeaving: location => {
+                            if (root.store.pluginHomeBookmark !== undefined)
+                                root.store.pluginHomeBookmark = Object.assign({ y: scroller.contentY }, location);
+                        }
                     }
 
                     // In 4.6.2 the lead is a track, not the first album
@@ -745,7 +765,7 @@ Item {
                                                 required property string modelData
                                                 objectName: "homeLeadArtist" + index
                                                 width: Math.min(implicitWidth, copyBlock.width * (albumName.visible ? 0.65 : 1))
-                                                enabled: root.lead?.sessionOnly !== true
+                                                enabled: !root.store.pluginLyricRef && root.lead?.sessionOnly !== true
                                                 activeFocusOnTab: enabled && x < artistClip.width
                                                 text: modelData + (index + 1 < root.leadArtists.length ? ", " : "")
                                                 onActivated: if (enabled) root.store.openArtist(modelData)
@@ -830,7 +850,7 @@ Item {
                                     }
                                     LeadButton {
                                         objectName: "homeLove"
-                                        visible: !!root.lead
+                                        visible: !!root.lead && !root.store.pluginLyricRef && root.lead.sessionOnly !== true
                                         glyph: "heart"
                                         filled: hero.loved
                                         text: hero.loved ? qsTr("Quitar de Me gusta") : qsTr("Me gusta")
@@ -894,19 +914,19 @@ Item {
                             Rectangle {
                                 objectName: "homeBareSleeve"
                                 anchors.fill: parent
-                                visible: !root.lead?.artworkId
+                                visible: !root.leadArtwork
                                 radius: 14
                                 color: Theme.elevated
                                 BrandMark { anchors.centerIn: parent; size: 48 }
                             }
                             CoverArt {
                                 anchors.fill: parent
-                                visible: !!root.lead?.artworkId
+                                visible: !!root.leadArtwork
                                 radius: 14
                                 masked: true
                                 animateReveal: true
                                 title: root.lead?.albumTitle || root.lead?.title || ""
-                                source: root.lead?.artworkId ? root.store.fileUrl(root.lead.artworkId) : ""
+                                source: root.leadArtwork
                                 scale: !Theme.motion ? 1 : surface.pressed ? 0.99 : hero.lifted ? 1.025 : 1
                                 rotation: hero.lifted ? -0.4 : 0
                                 Behavior on scale { NumberAnimation { duration: Theme.motion ? 600 : 0; easing.type: Easing.OutQuart } }

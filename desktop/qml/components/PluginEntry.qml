@@ -1,0 +1,198 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import Ciacco.Desktop
+
+// One interaction target for an entire row. The explicit control keeps the
+// same keyboard / accessibility semantics as the player's play button.
+Item {
+    id: entry
+
+    required property var store
+    required property var media
+    required property string kind
+    required property var capabilities
+    required property bool busy
+    required property bool tile
+    required property int number
+    property bool current: false
+    property bool albumTrack: false
+    readonly property alias action: primary
+    signal activated(var item, string mediaKind, Item origin)
+    signal download(var item)
+    signal receivedFocus()
+
+    readonly property bool track: kind === "track"
+    readonly property bool artist: kind === "artist"
+    readonly property bool numbered: number > 0
+    readonly property bool canOpen: !!media.remoteId && (track
+        ? capabilities.includes("stream")
+        : ["artist", "album", "playlist"].includes(kind) && capabilities.includes("search"))
+    readonly property bool highlighted: (hover.hovered && (primary.enabled || save.visible))
+        || primary.showGlyphKeyFocus || save.showGlyphKeyFocus
+    readonly property string title: media.title || media.name || qsTr("Sin título")
+    readonly property string caption: {
+        const names = (media.artists || []).join(", ");
+        if (artist) return media.subscriberCount ? qsTr("%1 suscriptores").arg(media.subscriberCount) : qsTr("Artista");
+        if (kind === "playlist") return media.trackCount ? qsTr("Lista · %1 pistas").arg(media.trackCount) : qsTr("Lista");
+        if (kind === "album") return [names || qsTr("Álbum"), media.year || ""].filter(Boolean).join(" · ");
+        return [names, numbered ? "" : media.album].filter(Boolean).join(" · ");
+    }
+    readonly property string duration: track && media.durationMs > 0
+        ? store.formatTime(media.durationMs) : ""
+    readonly property bool showArt: !numbered || !albumTrack && !!media.artworkUrl && width >= 430
+
+    height: tile ? 70 : 58
+    HoverHandler { id: hover }
+    Rectangle {
+        anchors.fill: parent
+        radius: Theme.radiusMd
+        color: entry.current ? Theme.navActive : entry.highlighted ? Theme.active
+            : entry.tile ? Theme.glassPaneTop : "transparent"
+        border.width: entry.tile ? 1 : 0
+        border.color: Theme.glassInsetBorder
+        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        enabled: primary.enabled && primary.visible
+        cursorShape: Qt.PointingHandCursor
+        onClicked: {
+            primary.forceActiveFocus(Qt.MouseFocusReason);
+            primary.triggerAction();
+        }
+    }
+
+    Item {
+        id: art
+        readonly property int inset: entry.tile ? 9 : 5
+        visible: entry.showArt
+        width: visible ? (entry.tile ? 52 : 42) : 0
+        height: width
+        x: entry.numbered ? 44 : inset
+        anchors.verticalCenter: parent.verticalCenter
+        // A small stack, never a second image request. It opens as the
+        // pointer touches the playlist, then closes on release.
+        Rectangle {
+            visible: entry.kind === "playlist"
+            anchors.fill: parent
+            anchors.margins: 2
+            radius: Theme.radiusSm
+            color: Theme.borderStrong
+            rotation: Theme.motion && entry.highlighted ? 10 : 5
+            Behavior on rotation { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
+        }
+        CoverArt {
+            anchors.fill: parent
+            masked: true
+            radius: entry.artist ? height / 2 : Theme.radiusSm
+            title: entry.title
+            source: entry.media.artworkUrl || ""
+            scale: !Theme.motion ? 1 : primary.gesture.press > 0 ? 0.96 : entry.highlighted ? 1.035 : 1
+            rotation: Theme.motion && entry.highlighted && entry.kind === "playlist" ? -3 : 0
+            Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+            Behavior on rotation { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic } }
+        }
+        Rectangle {
+            anchors.fill: parent
+            visible: !entry.numbered && entry.track && primary.enabled
+            opacity: entry.highlighted ? 1 : 0
+            color: Qt.rgba(0, 0, 0, 0.58)
+            radius: Theme.radiusSm
+            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+        }
+    }
+
+    Text {
+        width: 40
+        anchors.verticalCenter: parent.verticalCenter
+        horizontalAlignment: Text.AlignHCenter
+        visible: entry.numbered && !(primary.enabled && entry.highlighted)
+        text: entry.current ? "" : String(entry.number)
+        color: Theme.textSecondary
+        font.family: Theme.mono
+        font.pixelSize: 12
+        AppIcon {
+            visible: entry.current
+            anchors.centerIn: parent
+            width: 16
+            height: 16
+            name: entry.store.playing ? "eq" : "pause"
+            color: Theme.text
+        }
+    }
+
+    Column {
+        x: entry.showArt ? art.x + art.width + 13 : 46
+        width: Math.max(0, endInfo.x - x - 9)
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 2
+        Text {
+            width: parent.width
+            text: entry.title
+            textFormat: Text.PlainText
+            font.family: Theme.font
+            font.pixelSize: entry.tile ? 15 : 14
+            font.weight: entry.current || entry.tile ? 650 : 550
+            color: Theme.text
+            elide: Text.ElideRight
+        }
+        Text {
+            width: parent.width
+            visible: !!entry.caption
+            text: entry.caption
+            textFormat: Text.PlainText
+            font.family: Theme.font
+            font.pixelSize: 12
+            color: Theme.textSecondary
+            elide: Text.ElideRight
+        }
+    }
+
+    Row {
+        id: endInfo
+        anchors.right: parent.right
+        anchors.rightMargin: entry.track ? 10 : primary.visible ? 38 : 12
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 8
+        Text {
+            visible: !!entry.duration && (!entry.tile || entry.width >= 265)
+            anchors.verticalCenter: parent.verticalCenter
+            text: entry.duration
+            color: Theme.textSecondary
+            font.family: Theme.mono
+            font.pixelSize: 12
+        }
+        IconButton {
+            id: save
+            visible: !entry.tile && entry.track && !!entry.media.remoteId && entry.capabilities.includes("download")
+            objectName: entry.objectName + "-download"
+            icon: "download"
+            buttonSize: 30
+            iconSize: 16
+            anchors.verticalCenter: parent.verticalCenter
+            tooltip: qsTr("Descargar %1").arg(entry.title)
+            onShowGlyphKeyFocusChanged: if (showGlyphKeyFocus) entry.receivedFocus()
+            onClicked: entry.download(entry.media)
+        }
+    }
+    IconButton {
+        id: primary
+        objectName: entry.objectName + "-action"
+        visible: entry.canOpen
+        enabled: visible && (!entry.track || !entry.busy)
+        x: entry.numbered ? (40 - width) / 2 : entry.track ? art.x + (art.width - width) / 2 : parent.width - width - 6
+        anchors.verticalCenter: parent.verticalCenter
+        buttonSize: 32
+        circular: true
+        icon: entry.track ? "play" : "chevron-right"
+        filledIcon: entry.track
+        iconSize: entry.track ? 15 : 14
+        baseColor: !entry.numbered && entry.track ? Qt.rgba(1, 1, 1, 1) : Theme.text
+        opacity: !enabled ? 0 : entry.highlighted ? 1 : entry.track ? 0 : 0.44
+        tooltip: entry.track ? qsTr("Reproducir %1").arg(entry.title) : qsTr("Abrir %1").arg(entry.title)
+        onShowGlyphKeyFocusChanged: if (showGlyphKeyFocus) entry.receivedFocus()
+        onClicked: entry.activated(entry.media, entry.kind, primary)
+        Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+    }
+}

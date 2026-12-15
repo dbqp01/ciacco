@@ -1159,6 +1159,8 @@ Window {
     // ----- Toast -----
     Toast {
         id: toast
+        objectName: "appToast"
+        property var failedSelection: null
         anchors.horizontalCenter: parent.horizontalCenter
         y: win.height - (footer.visible ? Theme.footerHeight : 0) - 56
         z: 95
@@ -1167,7 +1169,10 @@ Window {
     Timer {
         id: toastHideTimer
         interval: 2600
-        onTriggered: toast.hide()
+        onTriggered: {
+            toast.failedSelection = null;
+            toast.hide();
+        }
     }
 
     Connections {
@@ -1176,8 +1181,18 @@ Window {
             if (!musicFolderDialog.visible) musicFolderDialog.open();
         }
         function onToastRequested(message) {
+            const failure = app.failedPluginPlayback;
+            toast.failedSelection = failure?.message === message ? failure : null;
             toast.show(message);
             toastHideTimer.restart();
+        }
+        // Retry reuses the exact failed selection. Never dismiss an unrelated
+        // notification that arrived while the source was unavailable.
+        function onPendingPluginPlaybackChanged() {
+            if (!toast.failedSelection || app.pendingPluginPlayback !== toast.failedSelection) return;
+            toast.failedSelection = null;
+            toastHideTimer.stop();
+            toast.hide();
         }
     }
 
@@ -1236,6 +1251,8 @@ Window {
             else if (app.nowPlayingOpen) {
                 if (!nowPlayingLoader.item?.dismissLyricsAssistant()) win.leavePlayer();
             }
+            else if (app.searchOpen && app.pluginDetail && !win.editorFocused)
+                app.closePluginDetail();
             else if (app.searchOpen) win.closeSearchAndRestoreFocus();
             else if (app.section === "settings") app.toggleSettings();
         }

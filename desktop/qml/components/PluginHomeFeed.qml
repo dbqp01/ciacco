@@ -24,7 +24,13 @@ Column {
     readonly property string error: (root.store && root.store.pluginHomeError) || ""
     readonly property bool active: sourceId.length > 0
     readonly property bool hasShelves: shelves.length > 0
-    readonly property color muted: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
+    readonly property bool busy: !!store.pendingPluginPlayback || store.pluginNextPending === true
+    readonly property bool preparingNext: active && store.pluginNextPending === true && store.pluginNextSourceId === sourceId
+    readonly property bool retryable: active && !busy && store.pluginPlaybackRetry?.pluginId === sourceId
+    readonly property bool preparing: active && store.pendingPluginPlayback?.pluginId === sourceId
+    readonly property bool canExplore: !!source && (source.capabilities || []).includes("search")
+        && typeof store.openPluginSource === "function"
+    signal leaving(var location)
     readonly property color rule: Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, Theme.dark ? 0.065 : 0.09)
 
     visible: active
@@ -33,6 +39,12 @@ Column {
     function refresh() {
         if (root.store && typeof root.store.refreshPluginHome === "function")
             root.store.refreshPluginHome(true);
+    }
+
+    function restore(location) {
+        if (!location || location.pluginId !== sourceId) return;
+        const shelf = shelves.findIndex(s => s.id === location.shelfId);
+        if (shelf >= 0) shelfRepeater.itemAt(shelf)?.restore(location);
     }
 
     function subtitleFor(item) {
@@ -90,6 +102,7 @@ Column {
         required property var modelData
         required property int index
         required property string pluginId
+        signal leaving(bool keyboard)
 
         readonly property var item: modelData || ({})
         readonly property string kind: item.kind || "track"
@@ -98,7 +111,8 @@ Column {
         readonly property string cardSubtitle: root.subtitleFor(item)
         readonly property string artwork: item.artworkUrl || ""
         readonly property bool highlighted: enabled && (pointer.containsMouse || activeFocus)
-        enabled: !!root.source && (root.source.capabilities || []).includes(collection ? "search" : "stream")
+        enabled: !!root.source && (collection || !root.busy)
+            && (root.source.capabilities || []).includes(collection ? "search" : "stream")
         readonly property bool held: pointer.pressed
         readonly property bool round: kind === "artist"
         readonly property real artRadius: round ? width / 2 : 10
@@ -109,16 +123,17 @@ Column {
         Accessible.role: enabled ? Accessible.Button : Accessible.StaticText
         Accessible.name: cardTitle + " · " + cardSubtitle
         Accessible.onPressAction: activate()
-        Keys.onReturnPressed: activate()
-        Keys.onEnterPressed: activate()
-        Keys.onSpacePressed: activate()
+        Keys.onReturnPressed: activate(true)
+        Keys.onEnterPressed: activate(true)
+        Keys.onSpacePressed: activate(true)
 
-        function activate() {
+        function activate(keyboard) {
             if (!card.enabled || !card.pluginId || card.pluginId !== root.sourceId) return;
             if (card.kind === "track") {
                 if (typeof root.store.playPluginTrack === "function")
                     root.store.playPluginTrack(card.pluginId, card.item);
             } else if (typeof root.store.openPluginHomeDetail === "function") {
+                card.leaving(keyboard === true);
                 root.store.openPluginHomeDetail(card.pluginId, card.item);
             }
         }
@@ -253,6 +268,18 @@ Column {
 
         HoverHandler { id: shelfHover }
 
+        function restore(location) {
+            const index = items.findIndex(it => it.remoteId === location.remoteId && it.kind === location.kind);
+            if (index < 0) return;
+            rail.forceLayout();
+            rail.contentX = Math.max(0, Math.min(location.x, rail.contentWidth - rail.width));
+            rail.positionViewAtIndex(index, ListView.Contain);
+            if (location.keyboard) Qt.callLater(function () {
+                const card = rail.itemAtIndex(index);
+                if (card && card.visible && card.enabled) card.forceActiveFocus(Qt.TabFocusReason);
+            });
+        }
+
         function pan(direction) {
             const limit = Math.max(0, rail.contentWidth - rail.width);
             const dest = Math.max(0, Math.min(limit, rail.contentX + direction * 2 * (168 + rail.spacing)));
@@ -275,35 +302,16 @@ Column {
                 anchors.right: arrows.left
                 anchors.rightMargin: 12
                 spacing: 3
-                Row {
+                Text {
                     width: parent.width
-                    spacing: 9
-                    Text {
-                        id: shelfTitleLabel
-                        width: Math.max(0, Math.min(implicitWidth, parent.width - shelfSource.width - parent.spacing))
-                        elide: Text.ElideRight
-                        text: shelfRoot.shelfTitle
-                        textFormat: Text.PlainText
-                        color: Theme.text
-                        font.family: Theme.font
-                        font.pixelSize: 19
-                        font.weight: 700
-                        font.letterSpacing: -0.38
-                    }
-                    Text {
-                        id: shelfSource
-                        width: Math.min(implicitWidth, parent.width * 0.34)
-                        elide: Text.ElideRight
-                        anchors.baseline: shelfTitleLabel.baseline
-                        visible: root.sourceName.length > 0
-                        text: root.sourceName.toUpperCase()
-                        textFormat: Text.PlainText
-                        color: root.muted
-                        font.family: Theme.font
-                        font.pixelSize: 10
-                        font.weight: 700
-                        font.letterSpacing: 1.1
-                    }
+                    elide: Text.ElideRight
+                    text: shelfRoot.shelfTitle
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.display
+                    font.pixelSize: 20
+                    font.weight: 670
+                    font.letterSpacing: -0.36
                 }
                 Text {
                     visible: shelfRoot.shelfSubtitle.length > 0
@@ -375,12 +383,141 @@ Column {
                 objectName: "pluginHomeItem" + shelfRoot.shelfIndex + "-" + index
                 pluginId: root.sourceId
                 y: 5
+                onLeaving: keyboard => root.leaving({ pluginId: root.sourceId, shelfId: shelfRoot.shelfData.id,
+                    remoteId: item.remoteId, kind, x: rail.contentX, keyboard })
                 onActiveFocusChanged: {
                     if (!activeFocus) return;
                     travel.stop();
                     rail.positionViewAtIndex(index, ListView.Contain);
                 }
             }
+        }
+    }
+
+    // Credit the source once, above its contents, never on each cover.
+    Row {
+        width: parent.width
+        spacing: 8
+        Item {
+            width: Math.max(1, parent.width - commands.width - parent.spacing)
+            height: 30
+            Text {
+                visible: root.sourceList.length < 2
+                width: parent.width
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.sourceName
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.weight: 600
+                font.pixelSize: 14
+                elide: Text.ElideRight
+            }
+            ListView {
+                anchors.fill: parent
+                visible: root.sourceList.length > 1
+                orientation: ListView.Horizontal
+                model: visible ? root.sourceList : []
+                clip: true
+                spacing: 6
+                boundsBehavior: Flickable.StopAtBounds
+                currentIndex: root.sourceList.findIndex(s => s.id === root.sourceId)
+                delegate: GestureButton {
+                    id: tab
+                    required property var modelData
+                    required property int index
+                    readonly property bool chosen: modelData.id === root.sourceId
+                    objectName: "homeSelect-" + modelData.id
+                    width: Math.min(title.implicitWidth + 22, ListView.view?.width || 0)
+                    height: 30
+                    padding: 0
+                    Accessible.name: modelData.name || modelData.id
+                    Accessible.selected: chosen
+                    Keys.onReturnPressed: clicked()
+                    onClicked: root.store.selectPluginHomeSource(modelData.id)
+                    onActiveFocusChanged: if (activeFocus)
+                        ListView.view.positionViewAtIndex(index, ListView.Contain)
+                    background: Rectangle {
+                        radius: height / 2
+                        color: tab.chosen ? Theme.navActive : tab.hovered ? Theme.hover : "transparent"
+                        border.width: tab.visualFocus ? 1 : 0
+                        border.color: Theme.focusRing
+                    }
+                    contentItem: Text {
+                        id: title
+                        font.family: Theme.font
+                        font.pixelSize: 13
+                        font.weight: tab.chosen ? 650 : 500
+                        text: tab.modelData.name || tab.modelData.id
+                        textFormat: Text.PlainText
+                        color: tab.chosen ? Theme.text : Theme.textSecondary
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
+        Row {
+            id: commands
+            spacing: 6
+            IconButton {
+                objectName: "pluginHomeRefresh"
+                visible: root.hasShelves && !root.error
+                buttonSize: 28
+                iconSize: 15
+                enabled: !root.loading
+                icon: "refresh"
+                tooltip: qsTr("Actualizar %1").arg(root.sourceName)
+                onClicked: root.refresh()
+            }
+            ActionButton {
+                visible: root.canExplore
+                objectName: "pluginHomeExplore"
+                small: true
+                icon: "search"
+                text: qsTr("Explorar")
+                Accessible.name: qsTr("Explorar %1").arg(root.sourceName)
+                onClicked: {
+                    root.leaving({ pluginId: root.sourceId });
+                    root.store.openPluginSource(root.sourceId);
+                }
+            }
+        }
+    }
+
+    Row {
+        width: parent.width
+        spacing: 12
+        visible: root.retryable || root.preparing || root.preparingNext
+        Text {
+            width: Math.max(1, parent.width - Math.max(cancelNext.width, retry.width) - parent.spacing)
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.preparingNext ? qsTr("Preparando la siguiente pista…")
+                : root.preparing ? qsTr("Preparando la reproducción…")
+                : qsTr("No se pudo reproducir «%1».").arg(root.store.pluginPlaybackRetry?.title || "")
+            textFormat: Text.PlainText
+            color: Theme.textSecondary
+            font.family: Theme.font
+            font.pixelSize: 13
+            elide: Text.ElideRight
+        }
+        ActionButton {
+            id: cancelNext
+            objectName: "pluginHomeCancelNext"
+            visible: root.preparingNext
+            small: true
+            text: qsTr("Cancelar salto")
+            Accessible.name: qsTr("Cancelar el salto a la siguiente pista")
+            onClicked: root.store.cancelRemoteNext()
+        }
+        ActionButton {
+            id: retry
+            objectName: "pluginHomePlaybackRetry"
+            visible: root.retryable
+            small: true
+            text: qsTr("Reintentar")
+            onClicked: root.store.retryPluginPlayback()
         }
     }
 
@@ -420,7 +557,7 @@ Column {
 
     Rectangle {
         objectName: "pluginHomeError"
-        visible: !root.loading && root.error.length > 0 && !root.hasShelves
+        visible: !root.loading && root.error.length > 0
         width: parent.width
         height: errorRow.implicitHeight + 36
         radius: Theme.radiusMd
@@ -450,7 +587,8 @@ Column {
                 spacing: 2
                 Text {
                     width: parent.width
-                    text: qsTr("No se pudo cargar el inicio de %1").arg(root.sourceName)
+                    text: root.hasShelves ? qsTr("Última selección de %1").arg(root.sourceName)
+                        : qsTr("No se pudo cargar el inicio de %1").arg(root.sourceName)
                     textFormat: Text.PlainText
                     color: Theme.text
                     font.family: Theme.font
@@ -460,7 +598,7 @@ Column {
                 }
                 Text {
                     width: parent.width
-                    text: root.error
+                    text: root.hasShelves ? qsTr("La fuente no pudo actualizarse.") : root.error
                     textFormat: Text.PlainText
                     color: Theme.textSecondary
                     font.family: Theme.font
@@ -535,6 +673,7 @@ Column {
     }
 
     Repeater {
+        id: shelfRepeater
         model: root.shelves
         Shelf {
             required property int index

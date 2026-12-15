@@ -11,17 +11,56 @@ Item {
     // this view's own request and let the bridge arbitrate late completion.
     property var pluginBridge: core
     readonly property bool preparing: pluginBridge.pluginPlayPending
+    readonly property bool playbackBusy: preparing || store.pluginNextPending === true
+    readonly property bool preparingNext: !!sourceId && store.pluginNextPending === true
+        && store.pluginNextSourceId === sourceId
     readonly property string sourceId: sources.source ? sources.source.id : ""
     property string pendingSource: ""
     property var pendingOrigin: null
+    property bool pendingKeyboard: false
     property bool finishing: false
 
-    function startSource(item, origin) {
-        if (preparing || !sourceId) return;
-        if (store.playPluginTrack(sourceId, item) && preparing) {
+    // Selecting a source is separate from submitting text. Never send a
+    // keystroke, filter or local command to a provider in the background.
+    property string selectedId: ""
+    property bool libraryOnly: false
+    readonly property string explicitId: store.pluginSearchPluginId || ""
+    readonly property var services: store.searchSources || []
+    readonly property bool localFilter: /^(artist|album|genre):/i.test(store.trimmedQuery || "")
+    readonly property bool remote: !!sources.source && !store.commandQuery && !localFilter
+    readonly property string serviceName: sources.source?.name || sourceId
+    readonly property bool retryable: !!sourceId && !playbackBusy && store.pluginPlaybackRetry?.pluginId === sourceId
+    readonly property int inset: width < 550 ? 16 : Theme.pagePadding
+    readonly property color accentInk: Theme.foregroundOn(Theme.accent,
+        Theme.dark ? [Theme.bg, Theme.ambientColor] : [Theme.ambientColor, Theme.bg], 4.5, Theme.text)
+
+    onExplicitIdChanged: if (explicitId) {
+        selectedId = explicitId;
+        libraryOnly = false;
+    }
+    onServicesChanged: if (selectedId && !services.some(s => s.id === selectedId)) selectedId = ""
+    // Ctrl+K opens the same empty discovery page as the Explore shortcut.
+    // Keep that visible choice when the first character is entered.
+    Component.onCompleted: if (!selectedId && !store.trimmedQuery && sourceId) selectedId = sourceId
+
+    function choose(target) {
+        selectedId = target;
+        libraryOnly = !target;
+        if (!target) store.clearSourceResults();
+        else store.searchPlugin(target, store.trimmedQuery, "track", 0);
+    }
+
+    function startSource(item, origin, tracks, index) {
+        if (playbackBusy || !sourceId) return;
+        const keyboard = origin && (origin.showGlyphKeyFocus ?? origin.visualFocus);
+        const started = !item ? store.retryPluginPlayback()
+            : tracks ? store.playPluginTracks(sourceId, tracks, index)
+            : store.playPluginTrack(sourceId, item);
+        if (started && preparing) {
             pendingSource = sourceId;
             pendingOrigin = origin;
-            cancelSource.forceActiveFocus(Qt.TabFocusReason);
+            pendingKeyboard = !!keyboard;
+            cancelSource.forceActiveFocus(keyboard ? Qt.TabFocusReason : Qt.MouseFocusReason);
         }
     }
 
@@ -37,6 +76,7 @@ Item {
     onPreparingChanged: {
         if (!preparing && pendingSource) {
             const restore = cancelSource.activeFocus ? pendingOrigin : null;
+            const keyboard = pendingKeyboard;
             pendingSource = "";
             pendingOrigin = null;
             finishing = false;
@@ -44,7 +84,7 @@ Item {
                 if (root.visible && !root.preparing && restore && restore.visible && restore.enabled
                     && (!root.Window.window?.activeFocusItem || root.Window.window.activeFocusItem === root
                         || root.Window.window.activeFocusItem === cancelSource))
-                    restore.forceActiveFocus(Qt.TabFocusReason);
+                    restore.forceActiveFocus(keyboard ? Qt.TabFocusReason : Qt.MouseFocusReason);
             });
         }
     }
@@ -55,6 +95,15 @@ Item {
     function focusFirstResult() {
         if (store.commandQuery && commandResults.count > 0) {
             commandResults.itemAt(0).forceActiveFocus();
+        } else if (remote) {
+            if (browser.typing) {
+                browser.firstOnReply = true;
+                choose(sourceId);
+            } else if (pluginDetail) {
+                back.forceActiveFocus(Qt.TabFocusReason);
+            } else {
+                browser.first();
+            }
         } else if (trackResults.count > 0) {
             trackResults.itemAt(0).focusTrack();
         } else if (albumResults.count > 0) {
@@ -79,173 +128,297 @@ Item {
              : caps;
     }
 
-    component PluginHeading: Text {
-        color: Theme.textSecondary
-        font.family: Theme.font
-        font.pixelSize: 11
-        font.weight: 600
-    }
-
-    component PluginTrackRow: Item {
-        id: trackRow
-        required property var modelData
-        readonly property var source: root.store.activeSource
-        readonly property var caps: root.usableCapabilities(source)
-        readonly property string pluginId: source ? source.id : ""
-        width: parent ? parent.width : 0
-        height: 52
-
-        IconButton {
-            id: trackPlay
-            enabled: !root.preparing
-            anchors.verticalCenter: parent.verticalCenter
-            visible: trackRow.caps.includes("stream")
-            icon: "play"
-            tooltip: qsTr("Reproducir %1").arg(trackRow.modelData.title || "")
-            onClicked: root.startSource(trackRow.modelData, trackPlay)
-        }
-        Column {
-            anchors.left: parent.left
-            anchors.leftMargin: trackPlay.visible ? trackPlay.width + 12 : 0
-            anchors.right: trackDownload.left
-            anchors.rightMargin: 10
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
-            Text {
-                width: parent.width
-                text: trackRow.modelData.title || trackRow.modelData.remoteId || ""
-                textFormat: Text.PlainText
-                color: Theme.text
-                font.family: Theme.font
-                font.pixelSize: 13
-                font.weight: 600
-                elide: Text.ElideRight
-            }
-            Text {
-                width: parent.width
-                visible: text.length > 0
-                text: [(trackRow.modelData.artists || []).join(", "),
-                       trackRow.modelData.album || ""].filter(Boolean).join("  /  ")
-                textFormat: Text.PlainText
-                color: Theme.textSecondary
-                font.family: Theme.font
-                font.pixelSize: 11
-                elide: Text.ElideRight
-            }
-        }
-        ActionButton {
-            id: trackDownload
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            visible: trackRow.caps.includes("download")
-            text: qsTr("Descargar")
-            small: true
-            onClicked: root.store.downloadPluginTrack(trackRow.pluginId, trackRow.modelData)
-        }
-    }
-
-    Item {
-        id: header
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        height: 90
-
-        Text {
-            x: Theme.pagePadding
-            y: 12
-            width: parent.width - Theme.pagePadding * 2 - 100
-            text: root.store.trimmedQuery || (sources.source ? sources.source.name : qsTr("Buscar en tu biblioteca"))
+    component Choice: GestureButton {
+        id: choice
+        required property bool selected
+        property bool quiet: false
+        property real limit: sources.width
+        padding: 0
+        width: Math.max(0, Math.min(limit, title.implicitWidth + (quiet ? 12 : 28)))
+        height: 32
+        Accessible.name: text
+        Accessible.role: Accessible.PageTab
+        Accessible.selected: selected
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        contentItem: Text {
+            id: title
+            text: choice.text
             textFormat: Text.PlainText
-            color: Theme.text
-            font.family: Theme.display
-            font.pixelSize: 32
-            font.weight: 700
-            font.letterSpacing: -0.6
-            elide: Text.ElideRight
-        }
-
-        Text {
-            x: Theme.pagePadding
-            y: 58
-            visible: !root.pendingSource
-            textFormat: Text.PlainText
-            width: parent.width - Theme.pagePadding * 2
-            text: root.store.commandQuery ? qsTr("Elige un comando para ejecutarlo")
-                : sources.source ? (root.store.trimmedQuery ? qsTr("Biblioteca y %1").arg(sources.source.name)
-                    : qsTr("Escribe en Buscar y elige la fuente que quieras consultar."))
-                : qsTr("Filtra con artist:, album: o genre:   /   Escribe > para ver los comandos")
-            color: Theme.textSecondary
             font.family: Theme.font
             font.pixelSize: 13
+            font.weight: choice.selected ? 650 : 500
+            color: choice.selected || choice.hovered ? Theme.text : Theme.textSecondary
+            verticalAlignment: Text.AlignVCenter
+            horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
+            scale: 1 - 0.035 * choice.gesture.press
         }
+        background: Rectangle {
+            radius: 16
+            color: choice.selected && !choice.quiet ? Theme.navActive
+                : choice.hovered || choice.visualFocus ? Theme.hover : "transparent"
+            border.color: choice.visualFocus ? root.accentInk : Theme.navActiveBorder
+            border.width: choice.visualFocus || choice.selected && !choice.quiet ? 1 : 0
+            Behavior on color { ColorAnimation { duration: Theme.durFast } }
+            Rectangle {
+                visible: choice.quiet
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                height: 2
+                width: Math.min(36, parent.width - 12)
+                radius: 1
+                opacity: choice.selected ? 1 : 0
+                color: root.accentInk
+                Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+            }
+        }
+    }
 
+    Column {
+        id: header
+        x: root.inset
+        width: Math.max(0, parent.width - x * 2)
+        y: 14
+        spacing: 8
         Item {
-            visible: !!root.pendingSource
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.margins: Theme.pagePadding
-            y: 51
-            height: 28
-
+            width: parent.width
+            height: root.pluginDetail ? 38 : 45
+            IconButton {
+                id: back
+                objectName: "pluginDetailBack"
+                visible: !!root.pluginDetail
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "arrow-left"
+                tooltip: qsTr("Volver")
+                onClicked: root.store.closePluginDetail()
+            }
             Text {
                 anchors.left: parent.left
-                anchors.right: cancelSource.left
-                anchors.rightMargin: 10
+                anchors.leftMargin: back.visible ? 42 : 0
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.finishing ? qsTr("Terminando la solicitud…") : qsTr("Preparando la reproducción…")
+                anchors.right: controls.left
+                anchors.rightMargin: 10
+                text: root.pluginDetail ? root.serviceName
+                    : root.store.trimmedQuery || (root.remote ? qsTr("Explorar") : qsTr("Buscar en tu biblioteca"))
                 textFormat: Text.PlainText
-                color: Theme.textSecondary
-                font.family: Theme.font
-                font.pixelSize: 13
+                color: root.pluginDetail ? Theme.textSecondary : Theme.text
+                font.family: Theme.display
+                font.pixelSize: root.pluginDetail ? 14 : root.width < 500 ? 24 : 32
+                font.weight: root.pluginDetail ? 600 : 700
+                font.letterSpacing: root.pluginDetail ? 0 : -0.6
                 elide: Text.ElideRight
             }
-
-            ActionButton {
-                id: cancelSource
-                objectName: "cancel-plugin-play"
+            Row {
+                id: controls
                 anchors.right: parent.right
-                small: true
-                text: qsTr("Cancelar")
-                Accessible.name: qsTr("Cancelar la reproducción pendiente")
-                enabled: !root.finishing
-                onClicked: {
-                    if (!root.pluginBridge.cancelPluginPlay() && root.preparing)
-                        root.finishing = true;
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+
+                ActionButton {
+                    id: clearQuery
+                    visible: !root.pluginDetail && !!root.store.searchQuery
+                    text: qsTr("Limpiar")
+                    icon: "close"
+                    small: true
+                    onClicked: {
+                        root.store.searchQuery = "";
+                        root.store.clearSourceResults();
+                    }
+                }
+                IconButton {
+                    objectName: "pluginExploreRefresh"
+                    visible: browser.visible && browser.discovery
+                    enabled: !browser.loading
+                    tooltip: qsTr("Actualizar %1").arg(root.serviceName)
+                    icon: "refresh"
+                    onClicked: root.store.refreshPluginHome(true)
                 }
             }
         }
 
-        ActionButton {
-            id: clearQuery
-            anchors.right: parent.right
-            anchors.rightMargin: Theme.pagePadding
-            anchors.top: parent.top
-            anchors.topMargin: 30
-            visible: root.store.searchQuery.length > 0
-            text: qsTr("Limpiar")
-            icon: "close"
-            small: true
-            onClicked: {
-                root.store.searchQuery = "";
-                root.store.clearSourceResults();
-            }
+        Text {
+            width: parent.width
+            visible: !root.remote
+            text: root.store.commandQuery ? qsTr("Elige un comando para ejecutarlo")
+                : qsTr("Filtra con artist:, album: o genre:   /   Escribe > para ver los comandos")
+            color: Theme.textSecondary
+            font.family: Theme.font
+            font.pixelSize: 13
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
         }
 
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.leftMargin: 20
-            anchors.rightMargin: 20
-            anchors.bottom: parent.bottom
-            height: 1
-            color: Theme.border
+        Column {
+            id: sources
+            width: parent.width
+            spacing: 8
+            visible: !root.store.commandQuery && !root.localFilter && !root.pluginDetail && root.services.length > 0
+            readonly property var source: {
+                if (root.store.activeSource) return root.store.activeSource;
+                if (root.libraryOnly) return null;
+                const id = root.selectedId || (!root.store.trimmedQuery ? root.store.pluginHomeSourceId : "");
+                return root.services.find(s => s.id === id) || null;
+            }
+            readonly property var caps: root.usableCapabilities(source)
+
+            Flow {
+                width: parent.width
+                spacing: 6
+                Choice {
+                    objectName: "pluginLocalLibrary"
+                    text: qsTr("Tu biblioteca")
+                    selected: !root.remote
+                    onClicked: root.choose("")
+                }
+                Repeater {
+                    model: root.services
+                    Choice {
+                        required property var modelData
+                        objectName: "pluginSelect-" + modelData.id
+                        readonly property string label: modelData.name || modelData.id
+                        selected: root.sourceId === modelData.id
+                        text: root.store.trimmedQuery && (!selected || browser.typing)
+                            ? qsTr("Buscar en %1").arg(label) : label
+                        enabled: !(root.store.pluginSearching && selected)
+                        onClicked: root.choose(modelData.id)
+                    }
+                }
+            }
+            Flow {
+                width: parent.width
+                spacing: 10
+                visible: root.remote && !!root.store.trimmedQuery && browser.submitted && sources.caps.includes("home")
+                Repeater {
+                    model: [
+                        { kind: "track", label: qsTr("Canciones") },
+                        { kind: "album", label: qsTr("Álbumes") },
+                        { kind: "artist", label: qsTr("Artistas") },
+                        { kind: "playlist", label: qsTr("Listas") }
+                    ]
+                    Choice {
+                        required property var modelData
+                        objectName: "pluginKind-" + modelData.kind
+                        text: modelData.label
+                        selected: root.store.pluginSearchKind === modelData.kind
+                        quiet: true
+                        enabled: !root.store.pluginSearching
+                        onClicked: root.store.searchPlugin(root.sourceId, root.store.trimmedQuery, modelData.kind, 0)
+                    }
+                }
+            }
+
+            // Only show notices for the enabled Audius source. External links
+            // are fixed here, never taken from plugin or track input.
+            Flow {
+                objectName: "audius-notices"
+                width: parent.width
+                onWidthChanged: if (visible) forceLayout()
+                spacing: 6
+                visible: !root.pluginDetail
+                         && (sources.source ? [sources.source] : root.store.searchSources)
+                            .some(p => p.id === "audius" && (p.allowedDomains || []).includes("api.audius.co"))
+
+                Text {
+                    width: Math.min(implicitWidth, parent.width)
+                    height: Math.max(28, implicitHeight)
+                    verticalAlignment: Text.AlignVCenter
+                    text: qsTr("Audius recibe tu consulta al buscar en su catálogo.")
+                    textFormat: Text.PlainText
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+                ActionButton {
+                    small: true
+                    text: qsTr("Términos de la API")
+                    onClicked: shell.openExternal("https://audius.co/documents/ApiTerms.pdf")
+                }
+                ActionButton {
+                    small: true
+                    text: qsTr("Privacidad")
+                    onClicked: shell.openExternal("https://audius.co/documents/PrivacyPolicy.pdf")
+                }
+                ActionButton {
+                    small: true
+                    text: qsTr("Licencia OML")
+                    onClicked: shell.openExternal("https://openaudiofoundation.org/open-music-license.pdf")
+                }
+            }
+        }
+        Item {
+            visible: root.remote && (!!root.pendingSource || root.preparingNext || root.retryable)
+            width: parent.width
+            height: 30
+            Text {
+                width: Math.max(0, parent.width - Math.max(cancelSource.width, retry.width) - 12)
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.preparingNext ? qsTr("Preparando la siguiente pista…") : root.pendingSource
+                    ? (root.finishing ? qsTr("Terminando la solicitud…") : qsTr("Preparando la reproducción…"))
+                    : qsTr("No se pudo reproducir «%1».").arg(root.store.pluginPlaybackRetry?.title || "")
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 13
+                elide: Text.ElideRight
+            }
+            ActionButton {
+                id: cancelSource
+                objectName: "cancel-plugin-play"
+                anchors.right: parent.right
+                visible: !!root.pendingSource || root.preparingNext
+                small: true
+                text: root.preparingNext ? qsTr("Cancelar salto") : qsTr("Cancelar carga")
+                Accessible.name: root.preparingNext ? qsTr("Cancelar el salto a la siguiente pista")
+                    : qsTr("Cancelar la reproducción pendiente")
+                enabled: !root.finishing
+                onClicked: {
+                    if (root.preparingNext) {
+                        root.store.cancelRemoteNext();
+                        return;
+                    }
+                    if (!root.pluginBridge.cancelPluginPlay() && root.preparing)
+                        root.finishing = true;
+                }
+            }
+            ActionButton {
+                id: retry
+                objectName: "pluginPlaybackRetry"
+                anchors.right: parent.right
+                visible: !root.pendingSource && root.retryable
+                enabled: !root.playbackBusy
+                small: true
+                text: qsTr("Reintentar")
+                icon: "refresh"
+                onClicked: root.startSource(null, retry, null, 0)
+            }
+        }
+        Rectangle { width: parent.width; height: 1; color: Theme.border }
+    }
+
+    PluginBrowser {
+        id: browser
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: header.bottom
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: root.inset
+        anchors.rightMargin: root.inset - 8
+        visible: root.remote
+        source: sources.source
+        store: root.store
+        capabilities: sources.caps
+        busy: root.playbackBusy
+        onPlayRequested: (item, origin, tracks, index) => root.startSource(item, origin, tracks, index)
+        onDetailEntered: keyboard => {
+            if (keyboard) back.forceActiveFocus(Qt.TabFocusReason);
         }
     }
 
     Flickable {
         id: scroller
+        visible: !root.remote
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.bottom
@@ -311,490 +484,6 @@ Item {
                         text: qsTr("Abrir Fuentes")
                         icon: "radio"
                         onClicked: root.store.go("sources")
-                    }
-                }
-            }
-
-            Column {
-                id: sources
-                width: results.width
-                spacing: 12
-                visible: !root.store.commandQuery && root.store.searchSources.length > 0
-                readonly property var source: root.store.activeSource
-                readonly property var caps: root.usableCapabilities(source)
-
-                Flow {
-                    width: parent.width
-                    spacing: 8
-                    Repeater {
-                        model: root.store.searchSources
-                        ActionButton {
-                            required property var modelData
-                            readonly property string label: modelData.name || modelData.id
-                            text: root.store.trimmedQuery ? qsTr("Buscar en %1").arg(label) : qsTr("Explorar %1").arg(label)
-                            icon: "search"
-                            primary: sources.source !== null && sources.source.id === modelData.id
-                            enabled: !root.store.pluginSearching
-                            onClicked: root.store.searchPlugin(modelData.id, root.store.trimmedQuery, "track", 0)
-                        }
-                    }
-                    ActionButton {
-                        visible: !!sources.source
-                        text: qsTr("Solo biblioteca")
-                        onClicked: root.store.clearSourceResults()
-                    }
-                }
-
-                Column {
-                    objectName: "pluginDetail"
-                    visible: !!root.pluginDetail
-                    width: parent.width
-                    spacing: 12
-
-                    ActionButton {
-                        small: true
-                        objectName: "pluginDetailBack"
-                        icon: "chevron-left"
-                        text: qsTr("Volver")
-                        enabled: !root.store.pluginDetailLoading
-                        onClicked: root.store.closePluginDetail()
-                    }
-
-                    Row {
-                        width: parent.width
-                        spacing: 14
-
-                        CoverArt {
-                            width: 84
-                            height: 84
-                            radius: Theme.radiusMd
-                            title: root.pluginDetail ? (root.pluginDetail.title || "") : ""
-                            source: root.pluginDetail ? (root.pluginDetail.artworkUrl || "") : ""
-                        }
-
-                        Column {
-                            width: parent.width - 84 - 14
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 4
-
-                            Text {
-                                width: parent.width
-                                text: root.pluginDetail ? (root.pluginDetail.title || qsTr("Detalle")) : ""
-                                textFormat: Text.PlainText
-                                color: Theme.text
-                                font.family: Theme.display
-                                font.pixelSize: 22
-                                font.weight: 700
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                width: parent.width
-                                visible: text.length > 0
-                                text: root.pluginDetail ? (root.pluginDetail.subtitle || "") : ""
-                                textFormat: Text.PlainText
-                                color: Theme.textSecondary
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                width: parent.width
-                                visible: root.store.pluginDetailLoading === true
-                                text: qsTr("Cargando…")
-                                color: Theme.textSecondary
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                            }
-                            Text {
-                                width: parent.width
-                                visible: (root.store.pluginDetailError || "").length > 0
-                                text: root.store.pluginDetailError || ""
-                                textFormat: Text.PlainText
-                                color: Theme.danger
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                                wrapMode: Text.Wrap
-                            }
-                        }
-                    }
-
-                    Text {
-                        width: parent.width
-                        visible: !!root.pluginDetail && String(root.pluginDetail.description || "").length > 0
-                        text: root.pluginDetail ? (root.pluginDetail.description || "") : ""
-                        textFormat: Text.PlainText
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        lineHeight: 1.4
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Text {
-                        width: parent.width
-                        visible: !!root.pluginDetail && root.pluginDetail.incomplete === true
-                        text: qsTr("La fuente devolvió solo parte de esta playlist; se muestran las pistas disponibles.")
-                        textFormat: Text.PlainText
-                        color: Theme.warning
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
-                    }
-
-                    Flow {
-                        width: parent.width
-                        spacing: 8
-                        visible: !!root.pluginDetail && root.store.pluginDetailLoading !== true
-
-                        ActionButton {
-                            visible: !!root.pluginDetail && root.pluginDetail.kind === "playlist"
-                                     && sources.caps.includes("import_playlists")
-                            text: qsTr("Importar playlist")
-                            small: true
-                            onClicked: root.store.importPluginPlaylist(sources.source ? sources.source.id : "",
-                                                                       root.pluginDetail.remoteId)
-                        }
-                        ActionButton {
-                            visible: !!root.pluginDetail && root.pluginDetail.kind === "artist"
-                                     && String(root.pluginDetail.radioId || "").length > 0
-                                     && sources.caps.includes("search")
-                            text: qsTr("Radio del artista")
-                            icon: "radio"
-                            small: true
-                            onClicked: root.store.openPluginRadio(sources.source ? sources.source.id : "",
-                                                                  "artist", root.pluginDetail.radioId,
-                                                                  (root.pluginDetail.title || "") + " · Radio")
-                        }
-                        ActionButton {
-                            visible: !!root.pluginDetail && root.pluginDetail.kind === "related"
-                                     && sources.caps.includes("search")
-                            text: qsTr("Radio de esta pista")
-                            icon: "radio"
-                            small: true
-                            onClicked: root.store.openPluginRadio(sources.source ? sources.source.id : "",
-                                                                  "track", root.pluginDetail.remoteId,
-                                                                  root.pluginDetail.title || "")
-                        }
-                    }
-
-                    Column {
-                        width: parent.width
-                        spacing: 2
-                        visible: !!root.pluginDetail && (root.pluginDetail.tracks || []).length > 0
-                        PluginHeading {
-                            text: root.pluginDetail && root.pluginDetail.kind === "artist"
-                                  ? qsTr("Pistas populares")
-                                  : root.pluginDetail && root.pluginDetail.kind === "radio"
-                                  ? qsTr("Pistas de radio") : qsTr("Pistas")
-                        }
-                        Repeater {
-                            model: root.pluginDetail ? root.pluginDetail.tracks : []
-                            PluginTrackRow {}
-                        }
-                    }
-
-                    Column {
-                        width: parent.width
-                        spacing: 2
-                        visible: !!root.pluginDetail && (root.pluginDetail.otherVersions || []).length > 0
-                        PluginHeading { text: qsTr("Otras versiones") }
-                        Repeater {
-                            model: root.pluginDetail ? root.pluginDetail.otherVersions : []
-                            PluginTrackRow {}
-                        }
-                    }
-
-                    Column {
-                        width: parent.width
-                        spacing: 6
-                        visible: !!root.pluginDetail && (root.pluginDetail.albums || []).length > 0
-                        PluginHeading { text: qsTr("Álbumes") }
-                        Flow {
-                            width: parent.width
-                            spacing: 6
-                            Repeater {
-                                model: root.pluginDetail ? root.pluginDetail.albums : []
-                                ActionButton {
-                                    required property var modelData
-                                    text: (modelData.title || modelData.remoteId || "")
-                                          + (modelData.year ? " · " + modelData.year : "")
-                                    small: true
-                                    onClicked: root.store.openPluginAlbum(sources.source ? sources.source.id : "",
-                                                                          modelData.remoteId, modelData.title)
-                                }
-                            }
-                        }
-                    }
-
-                    Column {
-                        width: parent.width
-                        spacing: 6
-                        visible: !!root.pluginDetail && (root.pluginDetail.playlists || []).length > 0
-                        PluginHeading { text: qsTr("Playlists") }
-                        Repeater {
-                            model: root.pluginDetail ? root.pluginDetail.playlists : []
-                            Row {
-                                required property var modelData
-                                width: parent ? parent.width : 0
-                                spacing: 8
-                                ActionButton {
-                                    text: (modelData.title || modelData.remoteId || "")
-                                          + (modelData.trackCount ? " · " + qsTr("%1 pistas").arg(modelData.trackCount) : "")
-                                    small: true
-                                    onClicked: root.store.openPluginPlaylist(sources.source ? sources.source.id : "",
-                                                                             modelData.remoteId, modelData.title)
-                                }
-                                ActionButton {
-                                    visible: sources.caps.includes("import_playlists")
-                                    text: qsTr("Importar")
-                                    small: true
-                                    onClicked: root.store.importPluginPlaylist(sources.source ? sources.source.id : "",
-                                                                              modelData.remoteId)
-                                }
-                            }
-                        }
-                    }
-
-                    Column {
-                        width: parent.width
-                        spacing: 6
-                        visible: !!root.pluginDetail && (root.pluginDetail.similarArtists || []).length > 0
-                        PluginHeading { text: qsTr("Artistas similares") }
-                        Flow {
-                            width: parent.width
-                            spacing: 6
-                            Repeater {
-                                model: root.pluginDetail ? root.pluginDetail.similarArtists : []
-                                ActionButton {
-                                    required property var modelData
-                                    text: modelData.name || modelData.remoteId || ""
-                                    small: true
-                                    onClicked: root.store.openPluginArtist(sources.source ? sources.source.id : "",
-                                                                            modelData.remoteId, modelData.name)
-                                }
-                            }
-                        }
-                    }
-
-                    Column {
-                        width: parent.width
-                        spacing: 6
-                        visible: !!root.pluginDetail && (root.pluginDetail.artists || []).length > 0
-                        PluginHeading { text: qsTr("Artistas") }
-                        Flow {
-                            width: parent.width
-                            spacing: 6
-                            Repeater {
-                                model: root.pluginDetail ? root.pluginDetail.artists : []
-                                ActionButton {
-                                    required property var modelData
-                                    text: modelData.name || modelData.remoteId || ""
-                                    small: true
-                                    onClicked: root.store.openPluginArtist(sources.source ? sources.source.id : "",
-                                                                            modelData.remoteId, modelData.name)
-                                }
-                            }
-                        }
-                    }
-
-                    Text {
-                        width: parent.width
-                        visible: !!root.pluginDetail && root.store.pluginDetailLoading !== true
-                                 && !root.store.pluginDetailError
-                                 && (root.pluginDetail.tracks || []).length === 0
-                                 && (root.pluginDetail.otherVersions || []).length === 0
-                                 && (root.pluginDetail.albums || []).length === 0
-                                 && (root.pluginDetail.playlists || []).length === 0
-                                 && (root.pluginDetail.artists || []).length === 0
-                                 && (root.pluginDetail.similarArtists || []).length === 0
-                        text: qsTr("La fuente no devolvió pistas para este elemento.")
-                        textFormat: Text.PlainText
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                    }
-                }
-
-                Row {
-                    visible: !!sources.source && !root.pluginDetail
-                    spacing: 6
-                    Repeater {
-                        model: [
-                            { kind: "track", label: qsTr("Pistas") },
-                            { kind: "album", label: qsTr("Álbumes") },
-                            { kind: "artist", label: qsTr("Artistas") },
-                            { kind: "playlist", label: qsTr("Playlists") }
-                        ]
-                        ActionButton {
-                            required property var modelData
-                            text: modelData.label
-                            small: true
-                            primary: root.store.pluginSearchKind === modelData.kind
-                            enabled: !root.store.pluginSearching
-                            onClicked: root.store.searchPlugin(sources.source.id,
-                                                               root.store.trimmedQuery,
-                                                               modelData.kind, 0)
-                        }
-                    }
-                }
-
-                // Only show notices for the enabled Audius source. External links
-                // are fixed here, never taken from plugin or track input.
-                Flow {
-                    objectName: "audius-notices"
-                    width: parent.width
-                    spacing: 6
-                    visible: !root.pluginDetail
-                             && (sources.source ? [sources.source] : root.store.searchSources)
-                                .some(p => p.id === "audius" && (p.allowedDomains || []).includes("api.audius.co"))
-
-                    Text {
-                        width: Math.min(implicitWidth, parent.width)
-                        height: Math.max(28, implicitHeight)
-                        verticalAlignment: Text.AlignVCenter
-                        text: qsTr("Audius recibe tu consulta al buscar en su catálogo.")
-                        textFormat: Text.PlainText
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
-                    }
-                    ActionButton {
-                        small: true
-                        text: qsTr("Términos de la API")
-                        onClicked: shell.openExternal("https://audius.co/documents/ApiTerms.pdf")
-                    }
-                    ActionButton {
-                        small: true
-                        text: qsTr("Privacidad")
-                        onClicked: shell.openExternal("https://audius.co/documents/PrivacyPolicy.pdf")
-                    }
-                    ActionButton {
-                        small: true
-                        text: qsTr("Licencia OML")
-                        onClicked: shell.openExternal("https://openaudiofoundation.org/open-music-license.pdf")
-                    }
-                }
-
-                Text {
-                    width: parent.width
-                    visible: !!sources.source && !root.pluginDetail && root.store.pluginSearchResults.length === 0
-                    text: root.store.pluginSearching ? qsTr("Consultando la fuente…")
-                        : root.store.pluginSearchError || (root.store.trimmedQuery.length === 0
-                            ? qsTr("Escribe en Buscar para explorar la fuente.")
-                            : qsTr("No hay coincidencias en esta fuente."))
-                    textFormat: Text.PlainText
-                    color: root.store.pluginSearchError ? Theme.danger : Theme.textSecondary
-                    font.family: Theme.font
-                    font.pixelSize: 13
-                    wrapMode: Text.Wrap
-                }
-
-                ListView {
-                    id: sourceList
-                    width: parent.width
-                    height: Math.min(count, 6) * 56
-                    visible: count > 0 && !root.pluginDetail
-                    clip: true
-                    model: sources.source ? root.store.pluginSearchResults : []
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                    delegate: Item {
-                        id: hit
-                        required property var modelData
-                        readonly property bool track: modelData.kind === "track"
-                        readonly property bool artist: modelData.kind === "artist"
-                        readonly property string detailText: {
-                            if (modelData.kind === "artist") {
-                                return [qsTr("Artista"), modelData.subscriberCount
-                                        ? qsTr("%1 suscriptores").arg(modelData.subscriberCount)
-                                        : ""].filter(Boolean).join("  ·  ");
-                            }
-                            if (modelData.kind === "playlist") {
-                                return [modelData.trackCount
-                                        ? qsTr("%1 pistas").arg(modelData.trackCount) : "",
-                                        sources.source ? (sources.source.name || sources.source.id) : ""]
-                                        .filter(Boolean).join("  /  ");
-                            }
-                            const parts = [(modelData.artists || []).join(", "), modelData.album,
-                                           modelData.year || "",
-                                           sources.source ? (sources.source.name || sources.source.id) : ""];
-                            return parts.filter(Boolean).join("  /  ");
-                        }
-                        width: sourceList.width - 12
-                        height: 56
-                        IconButton {
-                            id: playSource
-                            enabled: !root.preparing
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: hit.track && sources.caps.includes("stream")
-                            icon: "play"
-                            tooltip: qsTr("Reproducir %1").arg(hit.modelData.title)
-                            onClicked: root.startSource(hit.modelData, playSource)
-                        }
-                        Column {
-                            anchors.left: parent.left
-                            anchors.leftMargin: playSource.visible ? playSource.width + 12 : 0
-                            anchors.right: actions.left
-                            anchors.rightMargin: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 3
-                            Text {
-                                width: parent.width
-                                text: hit.modelData.title || hit.modelData.name || hit.modelData.remoteId || ""
-                                textFormat: Text.PlainText
-                                color: Theme.text
-                                font.family: Theme.font
-                                font.pixelSize: 14
-                                font.weight: 600
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                width: parent.width
-                                text: hit.detailText
-                                visible: text.length > 0
-                                textFormat: Text.PlainText
-                                color: Theme.textSecondary
-                                font.family: Theme.font
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
-                            }
-                        }
-                        Row {
-                            id: actions
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 6
-                            ActionButton {
-                                visible: (hit.artist || hit.modelData.kind === "album" || hit.modelData.kind === "playlist")
-                                         && sources.caps.includes("search")
-                                text: qsTr("Abrir")
-                                small: true
-                                onClicked: {
-                                    const id = sources.source.id;
-                                    const item = hit.modelData;
-                                    if (item.kind === "artist")
-                                        root.store.openPluginArtist(id, item.remoteId, item.name);
-                                    else if (item.kind === "album")
-                                        root.store.openPluginAlbum(id, item.remoteId, item.title);
-                                    else
-                                        root.store.openPluginPlaylist(id, item.remoteId, item.title);
-                                }
-                            }
-                            ActionButton {
-                                visible: hit.track && sources.caps.includes("download")
-                                text: qsTr("Descargar")
-                                small: true
-                                onClicked: root.store.downloadPluginTrack(sources.source.id, hit.modelData)
-                            }
-                            ActionButton {
-                                visible: hit.modelData.kind === "playlist" && sources.caps.includes("import_playlists")
-                                text: qsTr("Importar")
-                                small: true
-                                onClicked: root.store.importPluginPlaylist(sources.source.id, hit.modelData.remoteId)
-                            }
-                        }
-                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
                     }
                 }
             }

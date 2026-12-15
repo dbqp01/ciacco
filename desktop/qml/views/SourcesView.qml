@@ -509,12 +509,17 @@ Item {
                 }
 
                 ActionButton {
-                    visible: card.installed && card.capabilities.indexOf("search") >= 0
-                    text: qsTr("Buscar")
+                    objectName: "pluginExplore-" + card.manifest.id
+                    readonly property bool hasHome: card.capabilities.includes("home")
+                    visible: card.installed && (hasHome || card.capabilities.includes("search"))
+                    text: hasHome ? qsTr("Explorar") : qsTr("Buscar")
                     icon: "search"
                     small: true
                     enabled: card.isActive && !root.store.pluginSearching
-                    onClicked: root.openSearchFor(card.manifest.id)
+                    onClicked: {
+                        if (hasHome) root.store.openPluginSource(card.manifest.id);
+                        else root.openSearchFor(card.manifest.id);
+                    }
                 }
 
                 ActionButton {
