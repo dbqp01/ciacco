@@ -408,6 +408,14 @@ Item {
 
     Connections {
         target: core
+        ignoreUnknownSignals: true // Older desktop bridges publish no phase events.
+        function onLyricsAlignmentPhase(requestId, trackId, seq, phase) {
+            store.setLyricsAlignmentPhase(trackId, requestId, seq, phase);
+        }
+    }
+
+    Connections {
+        target: core
 
         function onSettingsChanged() {
             // Switching to cover color must work on the song already playing.
@@ -1636,9 +1644,26 @@ Item {
         if (state === "idle") {
             delete next[trackId];
         } else {
-            next[trackId] = { requestId: requestId, state: state, error: error || "" };
+            next[trackId] = { requestId: requestId, state: state, error: error || "", phase: "", phaseSequence: 0 };
         }
         lyricsAlignments = next;
+    }
+
+    function setLyricsAlignmentPhase(trackId, requestId, sequence, phase) {
+        const job = lyricsAlignments[trackId];
+        if (!job || job.state !== "running" || job.requestId !== requestId
+            || !Number.isInteger(sequence) || sequence <= (job.phaseSequence || 0)) return false;
+        const known = ["checkingReference", "waitingForEngine", "preparingEngine", "preparingAudio",
+                       "separatingVocals", "loadingAlignmentModel", "aligning",
+                       "whisperLoadingAndTranscribing", "finalizing"];
+        // Consume the sequence even for an unknown phase. This lets a rolling
+        // upgrade safely fall back without accepting an earlier event later.
+        const next = Object.assign({}, lyricsAlignments);
+        next[trackId] = Object.assign({}, job, {
+            phase: known.includes(phase) ? phase : "", phaseSequence: sequence
+        });
+        lyricsAlignments = next;
+        return true;
     }
 
     function forgetLyricsFetch(trackId) {
