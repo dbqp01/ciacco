@@ -1205,7 +1205,7 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("Efectos visuales")
-                    detail: qsTr("Bokeh, Lava y Rorschach reaccionan en tiempo real a tu música. El modo Lite y el movimiento reducido los apagan.")
+                    detail: qsTr("Sinestesia, Lava y Rorschach siguen tu música. Pasa el cursor para probarlos sin sonido. El modo Lite y el movimiento reducido desactivan la animación.")
 
                     Flow {
                         width: parent.width
@@ -1234,7 +1234,7 @@ Item {
 
                         Repeater {
                             model: [
-                                { styleId: "bokeh", label: qsTr("Bokeh") },
+                                { styleId: "bokeh", label: qsTr("Sinestesia") },
                                 { styleId: "lava", label: qsTr("Lava") },
                                 { styleId: "rorschach", label: qsTr("Rorschach") }
                             ]
