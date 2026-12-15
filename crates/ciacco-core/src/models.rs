@@ -20,6 +20,18 @@ pub struct AccentPalette {
     pub accent: String,
     pub secondary: Option<String>,
     pub tertiary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atmosphere: Option<CoverAtmosphere>,
+}
+
+/// Spatially representative cover pigment for visual washes. Never the
+/// source of the interactive accent, palette ranks or persisted settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverAtmosphere {
+    pub field: String,
+    #[serde(default)]
+    pub lights: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -8,7 +8,7 @@ use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 
 use crate::integrations::IntegrationsResult;
-use crate::models::AccentPalette;
+use crate::models::{AccentPalette, CoverAtmosphere};
 
 /// At least this hue gap (OKLCH degrees) between logo part colours; closer hues
 /// read as a rendering bug rather than a palette.
@@ -74,6 +74,10 @@ pub fn extract_accent_palette(artwork_path: &str) -> IntegrationsResult<Option<A
 /// `MIN_PART_HUE_GAP` away in hue become `secondary`/`tertiary`.
 pub fn extract_accent_palette_from_image(img: &DynamicImage) -> Option<AccentPalette> {
     let small = img.resize_exact(32, 32, FilterType::Triangle).to_rgba8();
+    // A parallel role, sampled once from the same tiny image. In
+    // particular it can "see" large low-light chromatic fields which
+    // deliberately fail the interactive accent's legibility window.
+    let mut atmosphere = [Pigment::default(); ATMOSPHERE_HUES];
 
     // 5-bit per channel quantization buckets: (r>>3, g>>3, b>>3) -> (count, sum_r, sum_g, sum_b)
     type ColorBuckets = HashMap<(u8, u8, u8), (u32, u64, u64, u64)>;
@@ -88,6 +92,15 @@ pub fn extract_accent_palette_from_image(img: &DynamicImage) -> Option<AccentPal
             continue;
         }
         opaque_pixels += 1;
+        let (perceived_light, chroma, hue) = rgb_to_oklch(r, g, b);
+        if (0.105..=0.925).contains(&perceived_light)
+            && chroma >= 0.044
+            && (perceived_light < 0.78 || chroma >= 0.075)
+        {
+            let count = a as f64 / 255.0;
+            let bin = (hue / 10.0) as usize % ATMOSPHERE_HUES;
+            atmosphere[bin].add_pixel(count, perceived_light, chroma, hue);
+        }
 
         let (_h, _s, l) = rgb_to_hsl(r, g, b);
         // Absolute sRGB chroma: HSL saturation is inflated near white, so pale
@@ -170,6 +183,99 @@ pub fn extract_accent_palette_from_image(img: &DynamicImage) -> Option<AccentPal
         accent: rgb_to_hex(parts[0].0),
         secondary: parts.get(1).map(|(rgb, _)| rgb_to_hex(*rgb)),
         tertiary: parts.get(2).map(|(rgb, _)| rgb_to_hex(*rgb)),
+        atmosphere: pick_atmosphere(&atmosphere, opaque_pixels),
+    })
+}
+
+const ATMOSPHERE_HUES: usize = 36;
+
+#[derive(Clone, Copy, Default)]
+struct Pigment {
+    coverage: f64,
+    score: f64,
+    light: f64,
+    chroma: f64,
+    hue_x: f64,
+    hue_y: f64,
+}
+
+impl Pigment {
+    fn add_pixel(&mut self, coverage: f64, light: f64, chroma: f64, hue: f64) {
+        let weight = coverage * (0.76 + 0.24 * (chroma / 0.16).min(1.0));
+        let angle = hue.to_radians();
+        self.coverage += coverage;
+        self.score += weight;
+        self.light += weight * light;
+        self.chroma += weight * chroma;
+        self.hue_x += weight * angle.cos();
+        self.hue_y += weight * angle.sin();
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.coverage += other.coverage;
+        self.score += other.score;
+        self.light += other.light;
+        self.chroma += other.chroma;
+        self.hue_x += other.hue_x;
+        self.hue_y += other.hue_y;
+    }
+
+    fn hue(&self) -> f64 {
+        self.hue_y.atan2(self.hue_x).to_degrees().rem_euclid(360.0)
+    }
+
+    fn wash(&self, field: bool) -> String {
+        let hue = self.hue();
+        let light = self.light / self.score;
+        let chroma = self.chroma / self.score;
+        if field {
+            // Lift a genuinely colourful shadow enough to read as a wash;
+            // neither a near-black silhouette nor a fluorescent panel.
+            oklch_to_hex(light.clamp(0.33, 0.63), chroma.clamp(0.055, 0.155), hue)
+        } else {
+            oklch_to_hex(light.clamp(0.46, 0.76), chroma.clamp(0.075, 0.165), hue)
+        }
+    }
+}
+
+fn pick_atmosphere(bins: &[Pigment; ATMOSPHERE_HUES], opaque: u64) -> Option<CoverAtmosphere> {
+    let pixels = opaque as f64;
+    let colorful: f64 = bins.iter().map(|p| p.coverage).sum();
+    // A small logo or interpolation fringe isn't a meaningful field/light.
+    if colorful < pixels * 0.06 || colorful < 12.0 {
+        return None;
+    }
+    let mut groups: Vec<Pigment> = (0..ATMOSPHERE_HUES)
+        .map(|i| {
+            // Aggregate neighbouring hue bins so a tinted gradient does not
+            // lose to a single flat fill. This also wraps reds at 0/360.
+            let mut group = bins[i];
+            group.merge(bins[(i + ATMOSPHERE_HUES - 1) % ATMOSPHERE_HUES]);
+            group.merge(bins[(i + 1) % ATMOSPHERE_HUES]);
+            group
+        })
+        .filter(|group| group.coverage >= pixels * 0.035 && group.score > 0.0)
+        .collect();
+    groups.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let field = groups.first()?;
+    let mut hues = vec![field.hue()];
+    let mut lights = Vec::with_capacity(2);
+    for group in groups.iter().skip(1) {
+        let hue = group.hue();
+        if hues
+            .iter()
+            .all(|&h| hue_distance(h, hue) >= MIN_PART_HUE_GAP)
+        {
+            hues.push(hue);
+            lights.push(group.wash(false));
+            if lights.len() == 2 {
+                break;
+            }
+        }
+    }
+    Some(CoverAtmosphere {
+        field: field.wash(true),
+        lights,
     })
 }
 
@@ -570,6 +676,90 @@ mod tests {
         let g = u8::from_str_radix(&hex[3..5], 16).unwrap();
         let b = u8::from_str_radix(&hex[5..7], 16).unwrap();
         assert!(b > g && g > r, "expected blue-dominant color, got {hex}");
+    }
+
+    fn cover_fixture(mut f: impl FnMut(u32, u32) -> [u8; 3]) -> DynamicImage {
+        DynamicImage::ImageRgb8(ImageBuffer::from_fn(32, 32, |x, y| Rgb(f(x, y))))
+    }
+
+    fn hue_of(hex: &str) -> f64 {
+        let (r, g, b) = parse_hex_rgb(hex).unwrap();
+        rgb_to_oklch(r, g, b).2
+    }
+
+    #[test]
+    fn separates_dark_violet_field_from_the_legacy_amber_accent() {
+        let image = cover_fixture(|x, y| match y {
+            // Purple wraps across nearby hues and different RGB buckets.
+            0..=17 => {
+                if x < 16 {
+                    [42, 17, 53]
+                } else {
+                    [35, 16, 54]
+                }
+            }
+            18..=24 => [8, 8, 10],
+            25..=27 => [115, 26, 39],
+            _ => [242, 187, 35],
+        });
+        let palette = extract_accent_palette_from_image(&image).unwrap();
+        assert_eq!(palette.accent, "#f2bb23", "{palette:?}");
+        let atmosphere = palette.atmosphere.unwrap();
+        assert!(
+            (285.0..330.0).contains(&hue_of(&atmosphere.field)),
+            "{atmosphere:?}"
+        );
+        assert_eq!(atmosphere.lights.len(), 2, "{atmosphere:?}");
+        assert!(atmosphere
+            .lights
+            .iter()
+            .any(|c| (65.0..105.0).contains(&hue_of(c))));
+        assert!(atmosphere
+            .lights
+            .iter()
+            .any(|c| (0.0..30.0).contains(&hue_of(c))));
+    }
+
+    #[test]
+    fn black_white_and_tiny_print_remain_neutral() {
+        for neutral in [[8, 8, 8], [247, 247, 247], [238, 228, 222]] {
+            let sparse = cover_fixture(|x, y| {
+                if x < 4 && y < 4 {
+                    [242, 187, 35]
+                } else {
+                    neutral
+                }
+            });
+            assert!(extract_accent_palette_from_image(&sparse).is_none());
+        }
+    }
+
+    #[test]
+    fn red_large_field_keeps_red_and_does_not_invent_lights() {
+        let image = cover_fixture(|_, y| if y < 21 { [187, 32, 46] } else { [11, 11, 11] });
+        let palette = extract_accent_palette_from_image(&image).unwrap();
+        assert_eq!(palette.accent, "#bb202e");
+        let atmosphere = palette.atmosphere.unwrap();
+        assert!(
+            (10.0..35.0).contains(&hue_of(&atmosphere.field)),
+            "{atmosphere:?}"
+        );
+        assert!(atmosphere.lights.is_empty());
+    }
+
+    #[test]
+    fn legacy_palette_json_keeps_its_schema_when_no_atmosphere_is_present() {
+        let raw = r##"{"accent":"#f2bb23","secondary":null,"tertiary":null}"##;
+        let decoded: AccentPalette = serde_json::from_str(raw).unwrap();
+        assert!(decoded.atmosphere.is_none());
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), raw);
+
+        let current = cover_fixture(|_, _| [187, 32, 46]);
+        let full = extract_accent_palette_from_image(&current).unwrap();
+        let encoded = serde_json::to_value(&full).unwrap();
+        assert_eq!(encoded["accent"], "#bb202e");
+        assert!(encoded["atmosphere"]["field"].as_str().is_some());
+        assert_eq!(encoded["atmosphere"]["lights"], serde_json::json!([]));
     }
 
     #[test]
