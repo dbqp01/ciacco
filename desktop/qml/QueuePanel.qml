@@ -49,6 +49,7 @@ FocusScope {
         onFinished: root.peekEntry = ""
     }
     readonly property Item entryFocus: saveForm.visible ? playlistName : inlineMode ? editInline : closeAction
+    readonly property int editorialGap: inlineMode ? 13 : 8
     readonly property bool daylight: Theme.light && Theme.accent === Theme.defaultAccent
     readonly property color tint: daylight ? "#2563eb" : Theme.accent
     readonly property color ink: daylight ? "#1d4ed8"
@@ -116,7 +117,7 @@ FocusScope {
         required property string glyph
         required property string tooltip
         implicitWidth: row.implicitWidth + 10
-        height: 26
+        height: root.inlineMode ? 32 : 26
         padding: 0
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
@@ -139,11 +140,13 @@ FocusScope {
                 Text {
                     text: action.text; color: root.secondary
                     font.family: Theme.font; font.pixelSize: 12
+                    font.weight: root.inlineMode ? Font.DemiBold : Font.Normal
                 }
             }
         }
         background: Rectangle {
-            color: action.hovered ? Theme.hover : "transparent"; radius: 4
+            color: action.hovered || (root.inlineMode && action.down) ? Theme.hover : "transparent"; radius: 4
+            border.width: root.inlineMode && action.visualFocus ? 2 : 1
             border.color: action.visualFocus ? Theme.focusRing : "transparent"
         }
     }
@@ -151,7 +154,16 @@ FocusScope {
     Item {
         id: header
         width: parent.width
-        height: root.inlineMode ? 46 : 71
+        height: root.inlineMode ? 43 : 71
+
+        Rectangle {
+            visible: root.inlineMode
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left; anchors.leftMargin: root.editorialGap
+            anchors.right: parent.right; anchors.rightMargin: root.editorialGap
+            height: 1
+            color: Theme.borderStrong
+        }
 
         Text {
             objectName: "queueHeading"
@@ -165,7 +177,7 @@ FocusScope {
         }
         Text {
             objectName: "queueSubtitle"
-            x: 15; y: root.inlineMode ? 11 : 38
+            x: root.inlineMode ? root.editorialGap + 4 : 15; y: root.inlineMode ? 9 : 38
             width: actions.x - x - 5; height: 21
             text: root.store.queue.length === 1 ? qsTr("1 canción")
                                                : qsTr("%1 canciones").arg(root.store.queue.length)
@@ -176,7 +188,7 @@ FocusScope {
         Row {
             id: actions
             anchors.right: parent.right; anchors.rightMargin: 14
-            y: root.inlineMode ? 8 : 22; spacing: 4
+            y: root.inlineMode ? 3 : 22; spacing: 4
 
             TextAction {
                 id: editInline
@@ -194,7 +206,7 @@ FocusScope {
                 objectName: "queueSaveToggle"
                 anchors.verticalCenter: parent.verticalCenter
                 visible: root.editingQueue && root.store.queue.length > 0
-                text: qsTr("Guardar")
+                text: root.inlineMode && root.width >= 380 ? qsTr("Guardar lista") : qsTr("Guardar")
                 glyph: "list"
                 tooltip: qsTr("Guardar como lista")
                 onClicked: {
@@ -207,7 +219,7 @@ FocusScope {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: root.editingQueue && root.store.queue.length > 1
                 glyph: "trash"
-                text: qsTr("Vaciar")
+                text: root.inlineMode && root.width >= 380 ? qsTr("Vaciar resto") : qsTr("Vaciar")
                 tooltip: qsTr("Vaciar la cola y conservar solo la canción actual")
                 onClicked: if (root.store.queueClearExceptCurrent()) saveToggle.forceActiveFocus()
             }
@@ -294,9 +306,9 @@ FocusScope {
     ListView {
         id: queueList
         objectName: "queueTracks"
-        anchors.left: parent.left; anchors.leftMargin: 9
-        anchors.right: parent.right; anchors.rightMargin: 8
-        anchors.top: saveForm.bottom; anchors.topMargin: 8
+        anchors.left: parent.left; anchors.leftMargin: root.inlineMode ? 4 : 9
+        anchors.right: parent.right; anchors.rightMargin: root.inlineMode ? 7 : 8
+        anchors.top: saveForm.bottom; anchors.topMargin: root.inlineMode ? 5 : 8
         anchors.bottom: parent.bottom; anchors.bottomMargin: 8
         clip: true
         model: !root.inlineMode || root.openedInline ? root.store.queue : []
@@ -311,35 +323,52 @@ FocusScope {
             required property var modelData
             required property int index
             width: queueList.width
-            height: groupTitle.height + queueRow.height
-            Text {
-                id: groupTitle
-                x: 8
-                width: parent.width - 16
-                text: !root.inlineMode ? "" : queueRow.current ? qsTr("Sonando ahora")
-                       : queueEntry.index === root.store.currentQueueIndex + 1 ? qsTr("A continuación")
-                       : queueEntry.index === 0 && root.store.currentQueueIndex > 0 ? qsTr("Anteriores") : ""
-                height: text.length ? 28 : 0
+            height: group.height + queueRow.height
+            Item {
+                id: group
+                x: 12
+                width: parent.width - x - 14
+                height: groupTitle.text.length ? 28 : 0
                 visible: height > 0
-                verticalAlignment: Text.AlignVCenter
-                font.family: Theme.font
-                font.pixelSize: 13
-                font.weight: 650
-                color: Theme.textSecondary
+
+                Text {
+                    id: groupTitle
+                    objectName: "queueGroup-" + queueEntry.index
+                    height: parent.height
+                    text: !root.inlineMode ? "" : queueRow.current ? qsTr("AHORA")
+                           : queueEntry.index === root.store.currentQueueIndex + 1 ? qsTr("SIGUIENTE")
+                           : queueEntry.index === root.store.currentQueueIndex + 2 ? qsTr("DESPUÉS")
+                           : queueEntry.index === 0 && root.store.currentQueueIndex > 0 ? qsTr("ANTERIORES") : ""
+                    Accessible.role: Accessible.Heading
+                    verticalAlignment: Text.AlignVCenter
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.letterSpacing: 1.45
+                    font.weight: Font.DemiBold
+                    color: queueRow.current ? Theme.text : Theme.textSecondary
+                }
+
+                Rectangle {
+                    anchors.left: groupTitle.right; anchors.leftMargin: 10
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 1
+                    color: Theme.border
+                }
             }
             Rectangle {
                 id: queueRow
                 objectName: "queueTrack-" + index
                 readonly property var modelData: queueEntry.modelData
                 readonly property int index: queueEntry.index
-                y: groupTitle.height
+                y: group.height
                 readonly property real peek: root.canPeek && root.peekEntry && modelData.entryId === root.peekEntry
                     ? root.peekStrength : 0
                 readonly property bool current: root.store.currentQueueIndex === index
                 readonly property bool focused: activeFocus || up.activeFocus || down.activeFocus || remove.activeFocus
                 readonly property string song: modelData.title || String(modelData.path || "").split(/[\\/]/).pop()
                 width: queueList.width
-                height: 48; radius: 4
+                height: root.inlineMode && current ? 56 : 48; radius: root.inlineMode ? Theme.radiusSm : 4
                 activeFocusOnTab: true
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("Reproducir %1").arg(song)
@@ -352,9 +381,18 @@ FocusScope {
                     }
                 }
                 onFocusedChanged: if (focused) queueList.positionViewAtIndex(index, ListView.Contain)
-                color: current ? root.selected : hover.hovered ? Theme.hover : "transparent"
-                border.width: activeFocus ? 2 : 0
-                border.color: Theme.focusRing
+                color: current ? (root.inlineMode ? Theme.glassCard : root.selected)
+                               : hover.hovered ? Theme.hover : "transparent"
+                border.width: activeFocus ? 2 : root.inlineMode && current ? 1 : 0
+                border.color: activeFocus ? Theme.focusRing : Theme.borderStrong
+
+                Rectangle {
+                    visible: root.inlineMode && queueRow.current
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 2; height: 17; radius: 1
+                    x: 4
+                    color: Theme.textSecondary
+                }
 
                 Rectangle {
                     anchors.fill: parent
@@ -390,7 +428,7 @@ FocusScope {
                 CoverArt {
                     id: cover
                     objectName: "queueCover-" + queueRow.index
-                    x: 8; width: 36; height: 36; radius: 5; masked: true
+                    x: root.inlineMode ? 12 : 8; width: 36; height: 36; radius: 5; masked: true
                     anchors.verticalCenter: parent.verticalCenter
                     title: queueRow.modelData.album || ""
                     source: queueRow.modelData.artworkId ? root.store.fileUrl(queueRow.modelData.artworkId) : ""
@@ -435,7 +473,7 @@ FocusScope {
                         width: parent.width; height: 18
                         text: queueRow.song
                         textFormat: Text.PlainText
-                        color: queueRow.current ? root.ink : Theme.text
+                        color: queueRow.current && !root.inlineMode ? root.ink : Theme.text
                         font.family: Theme.font; font.pixelSize: 13
                         font.weight: queueRow.current ? Font.Bold : Font.DemiBold
                         verticalAlignment: Text.AlignVCenter
@@ -446,7 +484,7 @@ FocusScope {
                         text: queueRow.modelData.artist || qsTr("Artista desconocido")
                         textFormat: Text.PlainText
                         color: root.secondary
-                        font.family: Theme.font; font.pixelSize: 13
+                        font.family: Theme.font; font.pixelSize: root.inlineMode ? 12 : 13
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
                     }
@@ -455,8 +493,10 @@ FocusScope {
                     id: duration
                     objectName: "queueDuration-" + queueRow.index
                     transform: Translate { x: 7 * queueRow.peek }
-                    anchors.right: queueActions.left; anchors.rightMargin: 8
+                    anchors.right: queueActions.left; anchors.rightMargin: root.inlineMode ? 11 : 8
                     anchors.verticalCenter: parent.verticalCenter
+                    width: root.inlineMode ? Math.max(42, implicitWidth) : implicitWidth
+                    horizontalAlignment: Text.AlignRight
                     text: root.store.formatTime(queueRow.modelData.durationMs)
                     color: root.subdued
                     font.family: "Segoe UI"; font.pixelSize: 12; font.features: {"tnum": 1}
@@ -469,7 +509,7 @@ FocusScope {
                     spacing: 1
                     visible: root.editingQueue
                     width: visible ? implicitWidth : 0
-                    opacity: hover.hovered || queueRow.focused ? 1 : 0
+                    opacity: root.inlineMode || hover.hovered || queueRow.focused ? 1 : 0
                     Behavior on opacity {
                         NumberAnimation { duration: Theme.motion ? 140 : 0; easing.type: Easing.OutQuart }
                     }
@@ -478,7 +518,7 @@ FocusScope {
                         objectName: "queueUp-" + queueRow.index
                         icon: "chevron-down"; rotation: 180
                         tooltip: qsTr("Subir canción")
-                        buttonSize: 22; iconSize: 13; baseColor: root.subdued
+                        buttonSize: root.inlineMode ? 26 : 22; iconSize: 13; baseColor: root.subdued
                         enabled: queueRow.index > 0
                         onClicked: root.editRow(queueRow.index, -1)
                     }
@@ -487,7 +527,7 @@ FocusScope {
                         objectName: "queueDown-" + queueRow.index
                         icon: "chevron-down"
                         tooltip: qsTr("Bajar canción")
-                        buttonSize: 22; iconSize: 13; baseColor: root.subdued
+                        buttonSize: root.inlineMode ? 26 : 22; iconSize: 13; baseColor: root.subdued
                         enabled: queueRow.index < root.store.queue.length - 1
                         onClicked: root.editRow(queueRow.index, 1)
                     }
@@ -496,7 +536,7 @@ FocusScope {
                         objectName: "queueRemove-" + queueRow.index
                         icon: "close"
                         tooltip: qsTr("Quitar de la cola")
-                        buttonSize: 22; iconSize: 16
+                        buttonSize: root.inlineMode ? 26 : 22; iconSize: 16
                         baseColor: removeHover.hovered ? Theme.danger : root.subdued
                         HoverHandler { id: removeHover }
                         onClicked: root.editRow(queueRow.index, 0)
@@ -519,7 +559,8 @@ FocusScope {
         Text {
             objectName: "queueEmpty"
             width: parent.width
-            text: qsTr("No hay nada a continuación. Reproduce cualquier canción o álbum para llenarla.")
+            text: root.inlineMode ? qsTr("La cola está vacía. Reproduce una canción o un álbum para empezar.")
+                                  : qsTr("No hay nada a continuación. Reproduce cualquier canción o álbum para llenarla.")
             color: root.subdued
             font.family: Theme.font; font.pixelSize: 13
             lineHeight: 1.15; wrapMode: Text.Wrap
