@@ -171,6 +171,7 @@ Item {
     }
 
     EffectCanvas {
+        objectName: "nowSynesthesia"
         anchors.fill: parent
         store: root.store
         intensity: 0.82
@@ -789,29 +790,20 @@ Item {
             id: pane
             objectName: "nowPane"
             anchors.left: hero.right
-            anchors.leftMargin: body.gap + body.inset + 1
+            anchors.leftMargin: body.gap + body.inset
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
 
-            Rectangle {
-                id: divider
-                objectName: "nowDivider"
-                x: -body.inset - 1
-                height: parent.height
-                width: 1
-                color: Theme.border
-            }
-
             Row {
                 id: tabs
-                width: Math.max(0, Math.min(360, parent.width - 132))
-                height: 44
-                readonly property real middle: Math.max(112, width / 3)
+                width: Math.max(0, Math.min(296, parent.width - 124))
+                height: 40
+                readonly property real middle: width / 3
 
                 Repeater {
                     id: tabRepeater
-                    model: [qsTr("Letra"), qsTr("A continuación"), qsTr("Artista")]
+                    model: [qsTr("Letra"), qsTr("Cola"), qsTr("Artista")]
 
                     delegate: Button {
                         id: panelTab
@@ -831,7 +823,7 @@ Item {
                         }
                         background: Rectangle {
                             radius: 6
-                            color: "transparent"
+                            color: panelTab.hovered ? Theme.hover : "transparent"
                             border.color: panelTab.visualFocus ? Theme.focusRing : "transparent"
                         }
                         contentItem: Text {
@@ -840,8 +832,8 @@ Item {
                             text: panelTab.text
                             color: root.tab === panelTab.index || panelTab.hovered ? Theme.text : root.secondary
                             font.family: "Segoe UI"
-                            font.pixelSize: 15
-                            font.weight: 600
+                            font.pixelSize: 13
+                            font.weight: root.tab === panelTab.index ? 650 : 500
                             elide: Text.ElideRight
                         }
                     }
@@ -860,14 +852,6 @@ Item {
                 width: activeTab ? Math.min(56, activeTab.width * 0.7) : 0
                 visible: activeTab !== null
                 Behavior on x { NumberAnimation { duration: Theme.motion ? 340 : 0; easing.type: Easing.OutBack; easing.overshoot: 0.72 } }
-            }
-
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: tabs.bottom
-                height: 1
-                color: Theme.border
             }
 
             // Keep the native floating player accessible without duplicating
@@ -1124,6 +1108,10 @@ Item {
 
                 SyncedLyrics {
                     id: lyricView
+                    objectName: "nowLyrics"
+                    listeningLayout: true
+                    retainViewport: root.sceneOpen
+                    motion: Theme.controlMotion
                     visible: !root.store.remoteLyricsUnavailable && (!root.store.lyricsAligning || hasText)
                     anchors.left: parent.left
                     anchors.right: parent.right

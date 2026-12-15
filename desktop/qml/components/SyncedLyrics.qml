@@ -14,6 +14,12 @@ Item {
     property bool loading: false
     property bool heuristic: true
     property bool motion: Theme.motion
+    // The listening stage has room for a quiet lead-in; the existing compact
+    // lyrics surfaces keep their original first-row and centering rules.
+    property bool listeningLayout: false
+    property bool retainViewport: false
+    property bool resumeAfterReveal: false
+    readonly property real focusBand: Math.floor(list.height * 0.34)
     property real positionMs: 0
     signal seekRequested(real milliseconds)
     signal refreshRequested()
@@ -134,6 +140,7 @@ Item {
     function resetPresentation() {
         sample(true);
         resumeTimer.stop();
+        resumeAfterReveal = false;
         scroll.stop();
         positioned = false;
         Qt.callLater(positionInstantly);
@@ -155,10 +162,16 @@ Item {
         Qt.callLater(settlePosition);
     }
 
+    function lineOffset(line) {
+        return listeningLayout
+            ? line.y - focusBand + Math.min(line.height * 0.13, focusBand * 0.28)
+            : line.y + (line.height - list.height) / 2;
+    }
+
     function settlePosition() {
         if (!visible || !synced || manualScrollPaused || scroll.running) return;
         const line = list.itemAtIndex(activeLineIndex);
-        if (line) list.contentY = Math.max(list.originY, line.y + (line.height - list.height) / 2);
+        if (line) list.contentY = Math.max(list.originY, lineOffset(line));
     }
 
     function follow() {
@@ -169,10 +182,7 @@ Item {
             positionInstantly();
             return;
         }
-        // No leading half-height spacer. Only the final lines may scroll past
-        // their natural bottom edge, so line one starts at the top.
-        const center = line.y + (line.height - list.height) / 2;
-        scroll.to = Math.max(list.originY, center);
+        scroll.to = Math.max(list.originY, lineOffset(line));
         scroll.start();
     }
 
@@ -204,7 +214,22 @@ Item {
     onActiveLineIndexChanged: Qt.callLater(follow)
     onLyricsChanged: resetPresentation()
     onTrackKeyChanged: resetPresentation()
-    onVisibleChanged: resetPresentation()
+    onVisibleChanged: {
+        if (!retainViewport) resetPresentation();
+        else if (!visible) {
+            resumeAfterReveal = resumeTimer.running;
+            resumeTimer.stop();
+            scroll.stop();
+        } else {
+            sample(true);
+            if (resumeAfterReveal) {
+                resumeAfterReveal = false;
+                resumeTimer.restart();
+            } else {
+                Qt.callLater(follow);
+            }
+        }
+    }
     onWidthChanged: Qt.callLater(positionInstantly)
     onHeightChanged: Qt.callLater(positionInstantly)
     Component.onCompleted: resetPresentation()
@@ -214,9 +239,9 @@ Item {
         // WebView's medium variable face resolves differently in Qt/Windows.
         // Match its measured advance and line height, not just its CSS weight.
         font.family: "Segoe UI"
-        font.pixelSize: 24
-        font.weight: 700
-        font.letterSpacing: -1
+        font.pixelSize: root.listeningLayout ? Math.max(24, Math.min(38, Math.round(list.width / 19))) : 24
+        font.weight: root.listeningLayout ? 650 : 700
+        font.letterSpacing: root.listeningLayout ? -0.55 : -1
     }
 
     // Fade the stage, not every word. Software rendering has no shader masks:
@@ -250,11 +275,11 @@ Item {
             anchors.fill: parent
             visible: root.synced
             clip: true
-            model: visible ? root.lines : []
+            model: (visible || root.retainViewport) && root.synced ? root.lines : []
             spacing: 16
             boundsBehavior: Flickable.StopAtBounds
-            header: Item { width: list.width; height: 24 }
-            footer: Item { width: list.width; height: list.height / 2 }
+            header: Item { width: list.width; height: root.listeningLayout ? root.focusBand : 24 }
+            footer: Item { width: list.width; height: root.listeningLayout ? Math.max(0, list.height - root.focusBand) : list.height / 2 }
             Accessible.name: qsTr("Letra alineada")
             onDraggingChanged: if (dragging) root.pauseFollow()
             onMovementEnded: if (root.manualScrollPaused) resumeTimer.restart()
@@ -280,13 +305,15 @@ Item {
                 readonly property bool rtl: /^[^A-Za-zÀ-ɏ⺀-鿿]*[\u0590-\u08ff]/.test(modelData.text)
                 readonly property real emphasis: {
                     if (active) return 1;
-                    if (pointer.containsMouse || activeFocus) return 0.78;
+                    if (pointer.containsMouse || activeFocus) return root.listeningLayout ? 0.9 : 0.78;
+                    if (root.listeningLayout) return near ? 0.54 : 0.36;
                     if (past) return near ? 0.44 : 0.30;
                     return near ? 0.56 : 0.38;
                 }
                 readonly property real edge: {
                     if (root.canMask) return 1;
                     const center = y + height / 2 - list.contentY;
+                    if (root.listeningLayout && (line.activeFocus || line.active)) return 1;
                     return Math.max(0, Math.min(1, center / 24, (list.height - center) / (list.height * 0.14)));
                 }
                 width: list.width
@@ -332,7 +359,7 @@ Item {
                         text: visible ? (line.modelData.text || "♪") : ""
                         textFormat: Text.PlainText
                         lineHeightMode: Text.FixedHeight
-                        lineHeight: 32
+                        lineHeight: root.listeningLayout ? Math.ceil(metrics.font.pixelSize * 1.3) : 32
                         wrapMode: Text.Wrap
                     }
 
@@ -372,7 +399,7 @@ Item {
                                 // Only the sung word has a moving layer, not every
                                 // glyph of every row kept in the ListView cache.
                                 Loader {
-                                    active: token.current && root.motion
+                                    active: token.current && root.motion && root.visible
                                     x: base.x
                                     width: base.width
                                     height: token.height
