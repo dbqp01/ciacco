@@ -397,21 +397,35 @@ Item {
         }
     }
 
-    // Sonora-style preview card for the synesthesia field style. The canvas
-    // paints a static miniature of the live effect with the current accent.
+    // A single silent phrase, played only on intent. The same renderer and
+    // cue order are used on the welcome tour. No queue, file or device access.
     component BloomCard: Rectangle {
         id: bloomCard
         required property string styleId
         required property string label
         readonly property bool selected: (root.settings.bloomStyle || "bokeh") === styleId
+        readonly property string meaning: styleId === "lava" ? qsTr("Peso del bajo")
+                                                : styleId === "rorschach" ? qsTr("Ancho estéreo") : qsTr("Pulso y frase")
+        readonly property bool highContrast: Qt.HighContrast !== undefined
+                                               && Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast
+        readonly property bool inView: {
+            if (!visible || !Window.window?.visible || Window.window.visibility === Window.Minimized) return false;
+            const top = mapToItem(content, 0, 0).y + root.backdropEpoch * 0;
+            return top < content.height && top + height > 0;
+        }
+        readonly property bool canPlay: inView && Window.window.active && !highContrast && Theme.motion
+                                         && !root.settings.liteMode && !root.settings.reducedMotion
+                                         && root.settings.bloomIntensity !== "off"
+        property real part: 0
         objectName: "bloomStyle-" + styleId
         activeFocusOnTab: true
         Accessible.role: Accessible.RadioButton
         Accessible.name: label
+        Accessible.description: meaning + (canPlay ? qsTr(". Muestra sin sonido al enfocar.") : "")
         Accessible.checkable: true
         Accessible.checked: selected
         Accessible.onPressAction: choose()
-        height: 92
+        height: 118
         radius: 12
         color: "transparent"
         border.width: selected ? 2 : 1
@@ -423,89 +437,95 @@ Item {
             held: tap.pressed
         }
 
+        function rehearse() {
+            if (canPlay) sample.restart();
+        }
+
         function choose() {
             bloomScore.activate();
             root.save("bloomStyle", styleId);
+            rehearse();
+        }
+
+        onCanPlayChanged: if (!canPlay) sample.stop()
+        onActiveFocusChanged: {
+            if (activeFocus) rehearse();
+            else if (!bloomHover.hovered) sample.stop();
+        }
+
+        NumberAnimation {
+            id: sample
+            objectName: "bloomSample-" + bloomCard.styleId
+            target: bloomCard
+            property: "part"
+            from: 0
+            to: 1
+            duration: 3400
         }
 
         Rectangle {
             x: 5
             y: 5
             width: parent.width - 10
-            scale: 1 + .035 * bloomScore.approach - .08 * bloomScore.press
-            height: 54
+            scale: 1 + .025 * bloomScore.approach - .06 * bloomScore.press
+            height: 62
             radius: 8
-            color: "#08080b"
+            color: Theme.bg
             clip: true
+            visible: !bloomCard.highContrast
 
-            Canvas {
-                id: previewCanvas
+            Loader {
                 anchors.fill: parent
-                property string style: bloomCard.styleId
-                property color accent: Theme.accent
-                property color ambient: Theme.ambient2Color
-                property color low: Theme.bloomLowColor
-                antialiasing: true
-                onStyleChanged: requestPaint()
-                onAccentChanged: requestPaint()
-                onAmbientChanged: requestPaint()
-                onLowChanged: requestPaint()
-                onWidthChanged: requestPaint()
-                onHeightChanged: requestPaint()
-                Component.onCompleted: requestPaint()
-
-                function blob(ctx, cx, cy, r, col, alpha) {
-                    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(1, r));
-                    grad.addColorStop(0, Qt.rgba(col.r, col.g, col.b, alpha));
-                    grad.addColorStop(0.5, Qt.rgba(col.r, col.g, col.b, alpha * 0.5));
-                    grad.addColorStop(1, Qt.rgba(col.r, col.g, col.b, 0));
-                    ctx.fillStyle = grad;
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                    ctx.fill();
+                active: bloomCard.inView && !bloomCard.highContrast
+                sourceComponent: SynesthesiaField {
+                    objectName: "bloomField-" + bloomCard.styleId
+                    levels: sample.running ? Synesthesia.demoMeters(bloomCard.part) : ({})
+                    presenting: bloomCard.inView
+                    focused: !!bloomCard.Window.window?.active
+                    playing: sample.running
+                    immersive: true
+                    subtle: root.settings.bloomIntensity === "subtle"
+                    reduced: !bloomCard.canPlay
+                    lite: root.settings.liteMode === true
+                    lava: bloomCard.styleId === "lava"
+                    rorschach: bloomCard.styleId === "rorschach"
+                    entryKey: "sample"
+                    coverPath: ""
                 }
+            }
 
-                onPaint: {
-                    const ctx = getContext("2d");
-                    ctx.reset();
-                    const w = width;
-                    const h = height;
-                    if (w <= 0 || h <= 0) return;
-                    ctx.fillStyle = "#08080b";
-                    ctx.fillRect(0, 0, w, h);
-                    if (style === "lava") {
-                        blob(ctx, w * 0.30, h * 0.78, h * 0.95, Qt.rgba(1, 0.42, 0.16, 0.9), 0.9);
-                        blob(ctx, w * 0.72, h * 0.30, h * 0.90, accent, 0.85);
-                        blob(ctx, w * 0.52, h * 0.82, h * 0.60, Qt.rgba(1, 0.82, 0.32, 0.85), 0.55);
-                    } else if (style === "rorschach") {
-                        const parts = [
-                            [0.24, 0.38, 0.42, accent, 0.8],
-                            [0.40, 0.62, 0.38, ambient, 0.85],
-                            [0.14, 0.70, 0.26, low, 0.6]
-                        ];
-                        for (const p of parts) {
-                            blob(ctx, w * p[0], h * p[1], h * p[2], p[3], p[4]);
-                            blob(ctx, w * (1 - p[0]), h * p[1], h * p[2], p[3], p[4]);
-                        }
-                    } else {
-                        blob(ctx, w * 0.24, h * 0.36, h * 0.60, accent, 0.78);
-                        blob(ctx, w * 0.70, h * 0.62, h * 0.55, ambient, 0.85);
-                        blob(ctx, w * 0.55, h * 0.20, h * 0.34, low, 0.6);
-                        blob(ctx, w * 0.86, h * 0.28, h * 0.26, accent, 0.45);
-                    }
-                }
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width * bloomCard.part
+                height: 1.5
+                visible: sample.running
+                color: Theme.accent
             }
         }
 
-        Text {
-            y: 64
+        Column {
+            y: bloomCard.highContrast ? (parent.height - height) / 2 : 72
             width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            text: bloomCard.label
-            color: bloomCard.selected ? Theme.text : Theme.textSecondary
-            font.family: Theme.font
-            font.pixelSize: 13
-            font.weight: bloomCard.selected ? 600 : 500
+            spacing: 1
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: bloomCard.label
+                color: bloomCard.selected ? Theme.text : Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 13
+                font.weight: bloomCard.selected ? 600 : 500
+                elide: Text.ElideRight
+            }
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: bloomCard.meaning
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
         }
 
         Rectangle {
@@ -517,7 +537,14 @@ Item {
             border.color: Theme.focusRing
         }
 
-        HoverHandler { id: bloomHover; cursorShape: Qt.PointingHandCursor }
+        HoverHandler {
+            id: bloomHover
+            cursorShape: Qt.PointingHandCursor
+            onHoveredChanged: {
+                if (hovered) bloomCard.rehearse();
+                else if (!bloomCard.activeFocus) sample.stop();
+            }
+        }
         TapHandler { id: tap; onTapped: bloomCard.choose() }
         Keys.onReturnPressed: choose()
         Keys.onSpacePressed: choose()

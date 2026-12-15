@@ -107,7 +107,15 @@ void main() {
             }
         }
 
-        vec3 contrib = tint * ((core * 0.84 + halo) * modT * col.a);
+        // A sustained phrase comes into optical focus. Its fine rim follows
+        // the same centroid-driven lens as the softer inner body.
+        float iris = 0.0;
+        if (meta.y < 0.5 && band > 0.5 && band < 2.5) {
+            float offset = rn - 0.86;
+            iris = exp(-offset * offset * 82.0) * smoothstep(0.56, 0.94, focusZ);
+            iris *= 0.36 + 0.24 * smoothstep(-0.6, 0.6, d.y / radius);
+        }
+        vec3 contrib = tint * ((core * 0.80 + halo + iris) * modT * col.a);
         if (meta.y > 0.5) ambAcc += contrib;
         else if (band < 0.5) bassAcc += contrib;
         else if (band < 1.5 || band > 2.5) midAcc += contrib;

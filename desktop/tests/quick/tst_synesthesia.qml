@@ -172,7 +172,7 @@ TestCase {
         tryVerify(() => shellReads > 0)
         session.currentQueueIndex = 2
         compare(view.shellCanvas.visualMeters.pan, undefined)
-        compare(view.shellCanvas.kick, 0)
+        compare(view.shellCanvas.visualMeters.kick, undefined)
         tryVerify(() => view.shellCanvas.visualMeters.low > 0)
         session.currentId = 0
         compare(view.shellCanvas.visualMeters.low, undefined)
@@ -185,8 +185,42 @@ TestCase {
         tryCompare(qa, "sampledId", 7)
         compare(view.shellCanvas.visualMeters.kick, undefined)
         session.settings = { bloomStyle: "rorschach" }
-        compare(view.shellCanvas.visualMeters.kick, 0.3)
+        // Rorschach must not pick up stale values from Store's slow 0.3 packet.
+        compare(view.shellCanvas.visualMeters.kick, undefined)
+        session.currentId = 2
+        tryCompare(qa, "sampledId", 2)
+        compare(view.shellCanvas.visualMeters.kick, .7)
+        session.nowPlayingOpen = true
+        const handoff = shellReads
+        tryVerify(() => playerReads >= 3)
+        compare(shellReads, handoff)
+        session.playing = false
         assertQuiet()
+    }
+
+    function test_no_hidden_readers_in_any_style() {
+        const visual = findChild(view.shellCanvas, "synesthesiaShell")
+        session.playing = true
+        for (const style of ["bokeh", "lava", "rorschach"]) {
+            session.settings = { bloomStyle: style, bloomIntensity: "subtle" }
+            tryVerify(() => visual.animating && visual.scene.frame.rorschach === (style === "rorschach")
+                            && visual.scene.frame.lava === (style === "lava"))
+            view.shellCanvas.highContrast = true
+            tryVerify(() => !visual.animating && !view.shellCanvas.visible)
+            assertQuiet()
+            view.shellCanvas.highContrast = false
+            tryVerify(() => visual.animating)
+            view.showMinimized()
+            tryVerify(() => !visual.animating && !view.shellCanvas.visible)
+            assertQuiet()
+            view.showNormal()
+            view.requestActivate()
+            tryVerify(() => view.active && visual.animating)
+            session.playing = false
+            tryVerify(() => !visual.animating && visual.scene.frame.settled)
+            assertQuiet()
+            session.playing = true
+        }
     }
 
     SignalSpy { id: progressSpy; target: core; signalName: "progressChanged" }

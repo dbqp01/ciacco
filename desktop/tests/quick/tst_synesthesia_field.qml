@@ -138,10 +138,12 @@ TestCase {
             compare(field.localArtwork(path), "")
         }
         verify(field.localArtwork("C:\\Música #20%\\café.png").endsWith("M%C3%BAsica%20%2320%25/caf%C3%A9.png"))
-        tryVerify(() => field.animating)
+        tryVerify(() => !field.animating && field.scene.frame.settled)
         field.coverPath = artwork
         field.refreshCover()
-        verify(!!field.loadingCover || field.coverReady)
+        // In a newly exposed, paused window the image sampler may still be
+        // waiting for a scene graph. The first paint must not require playback.
+        tryVerify(() => !!field.loadingCover || field.coverReady)
         field.coverPath = "plugin://other"
         field.refreshCover()
         wait(60)
@@ -199,7 +201,7 @@ TestCase {
         for (let i = 0; i < 4; ++i) {
             const temporary = createTemporaryObject(sample, null)
             temporary.show()
-            tryVerify(() => temporary.layer.animating)
+            tryVerify(() => temporary.layer.scene && temporary.layer.scene.frame.settled)
             temporary.layer.coverPath = i % 2 ? artwork : plainCover
             temporary.layer.refreshCover()
             const released = windowsReleased
@@ -244,5 +246,31 @@ TestCase {
         compare(findChild(field, "synesthesiaSurface"), surface)
         field.presenting = false
         tryVerify(() => !field.animating)
+    }
+
+    function test_folds_pressure_and_sleep() {
+        field.playing = true
+        field.coverPath = artwork
+        tryVerify(() => field.coverReady)
+        for (const style of ["rorschach", "lava", "bokeh"]) {
+            field.rorschach = style === "rorschach"
+            field.lava = style === "lava"
+            field.levels = { low: .11, mid: .085, high: .05, kick: .8, midLevel: .1, sideLevel: .09 }
+            const f = field.scene.frame
+            tryVerify(() => field.animating && f.score.width > .65 && f.score.lift > .2
+                            && f.lava === field.lava && f.rorschach === field.rorschach)
+            tryVerify(illuminated)
+            capture("syn-live-" + style)
+            field.playing = false
+            tryVerify(() => !field.animating && f.settled && f.score.pulse === 0 && f.score.width === 0)
+            tryVerify(illuminated)
+            field.playing = true
+            tryVerify(() => field.animating && !f.settled)
+            field.levels = {}
+            tryVerify(() => !field.animating && f.settled, 3000)
+            const t = f.time
+            wait(60)
+            compare(f.time, t)
+        }
     }
 }

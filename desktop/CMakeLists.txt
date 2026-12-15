@@ -129,6 +129,7 @@ set(CIACCO_SYN_SHADERS
     qml/effects/shaders/syn_orbs.frag
     qml/effects/shaders/syn_blur.frag
     qml/effects/shaders/syn_comp.frag
+    qml/effects/shaders/syn_ink.frag
 )
 
 qt6_add_shaders(ciacco_desktop "synesthesia_shaders"

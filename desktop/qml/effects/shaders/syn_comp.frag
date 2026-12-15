@@ -50,6 +50,9 @@ void main() {
     float dither = (n1 + n2 - 1.0) / 255.0;
     float activeMask = smoothstep(0.002, 0.014, lum);
     mapped = max(vec3(0.0), mapped + dither * activeMask) * uOpacityScale;
+    // Keep lyric whites readable over saturated yellow/green highlights.
+    float glare = sqrt(dot(mapped * mapped, vec3(0.2126, 0.7152, 0.0722)));
+    mapped *= min(1.0, 0.405 / max(0.001, glare));
 
     float outAlpha = clamp(max(mapped.r, max(mapped.g, mapped.b)) * 1.18, 0.0, 1.0);
     // Premultiplied alpha blends cleanly over AMOLED #000, dark themes, and light themes.
