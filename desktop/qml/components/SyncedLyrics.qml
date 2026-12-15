@@ -354,20 +354,59 @@ Item {
         font.letterSpacing: root.listeningLayout ? -0.55 : -1
     }
 
-    // Fade the stage, not every word. Software rendering has no shader masks:
-    // fade by line position there and reveal the current word with a clip.
     readonly property bool canMask: GraphicsInfo.api !== GraphicsInfo.Software
                                     && GraphicsInfo.api !== GraphicsInfo.Unknown
+    readonly property bool featherTimedStage: listeningLayout && synced
+    readonly property bool useStageMask: canMask && visible && hasText
+                                        && (!featherTimedStage || (motion && !highContrast))
+    // This band belongs to the ink, not to the scene behind it. Finish the
+    // feather before the physical clip, so even the blur tail cannot hit it.
+    readonly property real inkGuard: Math.min(7, list.height * 0.036)
+    readonly property real edgeHitGuard: Math.min(18, list.height * 0.09)
+    readonly property rect focalInk: {
+        const y = list.contentY;
+        const row = useStageMask && featherTimedStage ? list.itemAtIndex(activeLineIndex) : null;
+        return row ? Qt.rect(0, row.y - y + 4, 0, Math.max(0, row.height - 8)) : Qt.rect(0, -1, 0, 0);
+    }
+    readonly property bool focalFits: focalInk.y >= 0 && focalInk.height > 0
+                                     && focalInk.y + focalInk.height <= list.height
+    readonly property real topInkFull: {
+        const width = Math.min(56, list.height * 0.24);
+        return focalFits ? Math.min(width, Math.max(inkGuard + Math.min(4, list.height * 0.04), focalInk.y)) : width;
+    }
+    readonly property real bottomInkFull: {
+        const width = Math.min(68, list.height * 0.27);
+        return focalFits ? Math.min(width, Math.max(inkGuard + Math.min(4, list.height * 0.04),
+                                                   list.height - focalInk.y - focalInk.height)) : width;
+    }
+    function edgeRamp(value) {
+        const t = Math.max(0, Math.min(1, value));
+        return t * t * (3 - 2 * t);
+    }
+
     Rectangle {
         id: stageMask
         anchors.fill: parent
         visible: false
-        layer.enabled: root.canMask && root.visible && root.hasText
+        layer.enabled: root.useStageMask
+        readonly property real h: Math.max(1, height)
         gradient: Gradient {
             GradientStop { position: 0; color: "transparent" }
-            GradientStop { position: Math.min(0.5, (root.synced ? 24 : 20) / Math.max(1, root.height)); color: "black" }
-            GradientStop { position: root.synced ? 0.7 : 0.84; color: "black" }
-            GradientStop { position: 0.86; color: "#e6000000" }
+            GradientStop { position: root.featherTimedStage ? root.inkGuard / stageMask.h : 0; color: "transparent" }
+            GradientStop {
+                position: root.featherTimedStage ? root.topInkFull / stageMask.h
+                          : Math.min(0.5, (root.synced ? 24 : 20) / stageMask.h)
+                color: "black"
+            }
+            GradientStop {
+                position: root.featherTimedStage ? 1 - root.bottomInkFull / stageMask.h
+                                                : (root.synced ? 0.7 : 0.84)
+                color: "black"
+            }
+            GradientStop {
+                position: root.featherTimedStage ? 1 - root.inkGuard / stageMask.h : 0.86
+                color: root.featherTimedStage ? "transparent" : "#e6000000"
+            }
             GradientStop { position: 1; color: "transparent" }
         }
     }
@@ -376,8 +415,15 @@ Item {
         anchors.fill: parent
         clip: true
         visible: root.hasText
-        layer.enabled: visible && root.canMask
-        layer.effect: MultiEffect { maskEnabled: true; maskSource: stageMask }
+        layer.enabled: root.useStageMask
+        layer.effect: MultiEffect {
+            maskEnabled: true
+            maskSource: stageMask
+            // The default zero spread is a threshold, not an alpha fade.
+            // These values map the whole mask alpha range to smooth coverage.
+            maskThresholdMin: root.featherTimedStage ? 0.5 : 0
+            maskSpreadAtMin: root.featherTimedStage ? 1 : 0
+        }
 
         ListView {
             id: list
@@ -417,7 +463,7 @@ Item {
                 readonly property real viewportY: layoutY + verseDrift
                 readonly property bool inViewport: viewportY < list.height && viewportY + height > 0
                 readonly property bool reading: pointer.containsMouse || activeFocus
-                                                || list.moving || root.manualScrollPaused
+                                                || !!list?.moving || root.manualScrollPaused
                 function distanceAt(center) {
                     const delta = center - root.apertureY;
                     const span = delta < 0 ? root.apertureY : list.height - root.apertureY;
@@ -470,22 +516,36 @@ Item {
                     if (past) return near ? 0.44 : 0.30;
                     return near ? 0.56 : 0.38;
                 }
+                readonly property real hitTop: root.featherTimedStage ? Math.max(0, root.edgeHitGuard - layoutY) : 0
+                readonly property real hitBottom: root.featherTimedStage
+                    ? Math.min(height, list.height - root.edgeHitGuard - layoutY) : height
+                readonly property bool hittable: hitBottom > hitTop
+                    && (!root.featherTimedStage || root.useStageMask
+                        || ((active || activeFocus) && layoutY >= 0 && layoutY + height <= list.height)
+                        || (layoutY + 4 > root.inkGuard + 5
+                            && list.height - layoutY - height + 4 > root.inkGuard + 5))
                 readonly property real edge: {
-                    if (root.canMask) return !root.listeningLayout ? 1
-                        : Math.max(0, Math.min(1, (viewportY + height) / 12, (list.height - viewportY) / 12));
-                    const center = y + height / 2 - list.contentY;
-                    if (root.listeningLayout && (line.activeFocus || line.active)) return 1;
-                    return Math.max(0, Math.min(1, center / 24, (list.height - center) / (list.height * 0.14)));
+                    if (root.useStageMask) return 1;
+                    if (!root.featherTimedStage) {
+                        const center = layoutY + height / 2;
+                        return Math.max(0, Math.min(1, center / 24, (list.height - center) / (list.height * 0.14)));
+                    }
+                    if ((active || activeFocus) && viewportY >= 0 && viewportY + height <= list.height)
+                        return 1;
+                    // No shader needed for Lite, reduced motion, or Software.
+                    const top = root.edgeRamp((viewportY + 4 - root.inkGuard) / 22);
+                    const bottom = root.edgeRamp((list.height - viewportY - height + 4 - root.inkGuard) / 28);
+                    return top * bottom;
                 }
                 width: list.width
                 height: Math.max(32, words.length ? flow.implicitHeight : unbroken.implicitHeight) + 8
                 onHeightChanged: if (active) Qt.callLater(root.settlePosition)
-                activeFocusOnTab: true
+                activeFocusOnTab: hittable
                 Accessible.role: Accessible.Button
                 Accessible.name: modelData.text || "♪"
-                Accessible.onPressAction: root.seek(line.modelData.timeMs)
-                Keys.onReturnPressed: root.seek(line.modelData.timeMs)
-                Keys.onSpacePressed: root.seek(line.modelData.timeMs)
+                Accessible.onPressAction: if (line.hittable) root.seek(line.modelData.timeMs)
+                Keys.onReturnPressed: if (line.hittable) root.seek(line.modelData.timeMs)
+                Keys.onSpacePressed: if (line.hittable) root.seek(line.modelData.timeMs)
 
                 Rectangle {
                     anchors.fill: parent
@@ -616,9 +676,13 @@ Item {
 
                 MouseArea {
                     id: pointer
-                    anchors.fill: parent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
                     anchors.leftMargin: 24
                     anchors.rightMargin: 24
+                    y: line.hitTop
+                    height: Math.max(0, line.hitBottom - line.hitTop)
+                    enabled: line.hittable
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onPressed: root.pauseFollow()

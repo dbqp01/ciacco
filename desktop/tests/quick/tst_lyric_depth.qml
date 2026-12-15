@@ -39,6 +39,7 @@ Item {
         }
 
         function layerAndInteraction() {
+            mouseMove(scene, 830, 16);
             const view = createTemporaryObject(lens, scene, {positionMs: 2100});
             verify(view);
             const list = findChild(view, "syncedViewport");
@@ -154,6 +155,75 @@ Item {
         Component {
             id: opticalMatte
             Rectangle { width: 444; height: 670; color: "#442719" }
+        }
+
+        function test_no_ink_or_hit_reaches_the_physical_edge() {
+            const matte = createTemporaryObject(opticalMatte, scene);
+            const lines = Array.from({length: 42}, (_, i) => ({timeMs: i * 1000,
+                text: "IIII  LUZ Y AGUA  IIII"}));
+            const v = createTemporaryObject(lens, matte, {positionMs: 7100, showSourceBadge: false,
+                lyrics: {isSynced: true, lines}});
+            verify(v);
+            tryCompare(v, "activeLineIndex", 7);
+            const list = findChild(v, "syncedViewport");
+            mouseMove(scene, 830, 16);
+            wait(540);
+
+            function partiallyExpose(index, top) {
+                list.positionViewAtIndex(index, ListView.Center);
+                list.forceLayout();
+                const row = list.itemAtIndex(index);
+                verify(row);
+                list.contentY = row.y + row.height / 2 - (top ? 0 : list.height);
+                wait(90);
+                verify(row.inViewport && (top ? row.viewportY < 0 : row.viewportY + row.height > list.height));
+                return row;
+            }
+            function rowSignal(image, y0, y1) {
+                const ox = Math.floor(image.width * 0.05);
+                let strongest = 0;
+                for (let y = y0; y < y1; ++y) {
+                    const r = image.red(image.width - 3, y);
+                    const g = image.green(image.width - 3, y);
+                    for (let x = ox; x < image.width * 0.73; ++x)
+                        strongest = Math.max(strongest, Math.abs(r - image.red(x, y))
+                            + Math.abs(g - image.green(x, y)));
+                }
+                return strongest;
+            }
+            partiallyExpose(9, true);
+            const atTop = grabImage(matte);
+            verify(rowSignal(atTop, 0, 3) <= 4, "ink cannot hit the top clip");
+            verify(rowSignal(atTop, 42, 105) > 8, "the visible body is not hidden to fix a clip");
+            partiallyExpose(16, false);
+            const atBottom = grabImage(matte);
+            verify(rowSignal(atBottom, atBottom.height - 3, atBottom.height) <= 4, "ink cannot hit the bottom clip");
+
+            const seeks = signalSpy.createObject(check, {target: v});
+            mouseClick(list, 42, list.height - 2);
+            compare(seeks.count, 0, "the invisible edge does not receive clicks");
+            const before = list.contentY;
+            mouseDrag(list, 390, Math.floor(list.height * 0.72), 0, -94);
+            tryVerify(() => list.contentY > before + 12, 1200, "flickable still steals the drag from text");
+            compare(seeks.count, 0);
+
+            // A complete active verse close to the clip still keeps its ink.
+            list.positionViewAtIndex(7, ListView.Center);
+            list.forceLayout();
+            const active = list.itemAtIndex(7);
+            verify(active);
+            list.contentY = active.y - 10;
+            wait(400);
+            tryCompare(active, "blurAmount", 0);
+            if (v.useStageMask) {
+                verify(v.focalFits);
+                verify(v.topInkFull <= v.focalInk.y + 0.5);
+            }
+            active.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(seeks, "count", 1);
+            compare(seeks.signalArguments[0][0], 7000);
+            seeks.destroy();
         }
 
         function test_rendered_blur_has_no_needle_at_its_center() {
