@@ -384,6 +384,8 @@ function createScene(palette, randomSource) {
     const inkCycle = createInkCycle();
     const frame = { orbs, score, lenses: [], settled: true, inkCue: inkCycle.cue };
     let phraseOrb = null;
+    let reflectionOrb = null;
+    let lastGlintHigh = 0, glintCooldown = 0;
     let auroraCur = buildAuroraColors(palette, false);
     let auroraTarget = auroraCur;
     let paletteVersion = 0;
@@ -494,7 +496,8 @@ function createScene(palette, randomSource) {
 
     function clearExpression() {
         conductor.reset();
-        phraseOrb = null;
+        phraseOrb = reflectionOrb = null;
+        lastGlintHigh = glintCooldown = 0;
         bassBeds = [];
         echoOrbs = [];
         lowFloor = 0;
@@ -536,6 +539,7 @@ function createScene(palette, randomSource) {
         fastBase.fill(0);
         cooldown.fill(0);
         kickEnv = bassDuckEnv = 0;
+        if (!isPlaying) { reflectionOrb = null; lastGlintHigh = glintCooldown = 0; }
         ambientGain = isPlaying && full ? 0 : 1;
         frameInterval = mode.immersive && isPlaying ? 1000 / 60 - 1.5 : 1000 / 24;
         lastTs = now - frameInterval;
@@ -981,6 +985,44 @@ function createScene(palette, randomSource) {
         }
     }
 
+    function playOpticalGestures(dt, packet) {
+        // A soft off-axis reflection tracks actual L/R balance. Width alone
+        // can't move it (an antiphase stereo signal needn't be panned).
+        const angle = score.pan;
+        const mag = unit((Math.abs(angle)-.12)*1.13) * score.energy;
+        if (reflectionOrb && !orbs.includes(reflectionOrb)) reflectionOrb = null;
+        if (!reflectionOrb && mag > .035) {
+            reflectionOrb = { kind:'reflection', x:.5+angle*.40, y:.38, radius:.18,
+                alpha:0, softness:2.55, band:1, focusZ:.37, seed:.68, age:0, life:1,
+                color:pickSynestheticColor(palette,1,-.23) };
+            pushOrb(reflectionOrb);
+        }
+        if (reflectionOrb) {
+            reflectionOrb.x = follow(reflectionOrb.x, .5+angle*.43, dt, .075, .075);
+            reflectionOrb.y = .41+.08*score.phrase;
+            reflectionOrb.radius = .15 + .045 * score.phrase;
+            reflectionOrb.alpha = follow(reflectionOrb.alpha, .47*mag, dt, .09, .14);
+            if (reflectionOrb.alpha < .004 && mag <= .035) {
+                const idx = orbs.indexOf(reflectionOrb);
+                if (idx >= 0) orbs.splice(idx,1);
+                reflectionOrb = null;
+            }
+        }
+
+        // A little high glass crown; sustained brightness alone isn't an attack.
+        const high = liveNorm[2], low = liveNorm[0];
+        glintCooldown = Math.max(0,glintCooldown-dt);
+        const rise = high-lastGlintHigh;
+        lastGlintHigh = high;
+        if (glintCooldown > 0 || high < .44 || rise < .13 || unit(packet.transient) < .16
+            || score.pulse > .25 || high < low*.82) return;
+        glintCooldown = .24;
+        pushOrb({kind:'glint', x:.57+angle*.26, y:.78, vx:.009*angle, vy:.015,
+                 rStart:.038,rEnd:.14,radius:.038, softness:3.65,
+                 color:pickSynestheticColor(palette,2,.6), peakAlpha:.49,
+                 alpha:0, band:2,age:0,life:.38,seed:.25,focusZ:.86});
+    }
+
     function react(dt, tuning, onset, pan, packet, timeSec) {
         const { kickBoost, flowSpeed, vibrance, separation } = tuning;
         // Detector de microcortes en clímax: caída seca de energía desde clímax apaga la escena en ~25 ms.
@@ -1011,7 +1053,10 @@ function createScene(palette, randomSource) {
                 0.15,
                 Math.min(0.85, 0.48 + (liveNorm[2] - liveNorm[0]) * 0.42),
             );
-            if (full) updatePhrase(dt, tonalBias, pan, flowSpeed, separation, vibrance, packet);
+            if (full) {
+                updatePhrase(dt, tonalBias, pan, flowSpeed, separation, vibrance, packet);
+                playOpticalGestures(dt, packet);
+            }
             updateBassBeds(dt, timeSec);
 
             // Melodic / guitar pluck sparks on real positive jump
@@ -1059,7 +1104,7 @@ function createScene(palette, randomSource) {
         let activeTransients = 0;
         for (let i = orbs.length - 1; i >= 0; i--) {
             const o = orbs[i];
-            if (o.kind === 'sustained' || o.kind === 'bassBed' || o.kind === 'echo') {
+            if (o.kind === 'sustained' || o.kind === 'bassBed' || o.kind === 'echo' || o.kind === 'reflection') {
                 activeTransients++;
                 continue;
             }
@@ -1096,6 +1141,10 @@ function createScene(palette, randomSource) {
                 const decay = Math.pow(1 - t, 1.8);
                 o.radius = o.rStart + (o.rEnd - o.rStart) * explode;
                 o.alpha = o.peakAlpha * attack * decay * cutGate;
+            } else if (o.kind === 'glint') {
+                o.radius = o.rStart + (o.rEnd-o.rStart)*(1-Math.pow(1-t,2.7));
+                const bloom = Math.min(1,t*9) * Math.pow(1-t,1.68);
+                o.alpha = o.peakAlpha * bloom * cutGate;
             } else if (o.kind === 'trail') {
                 o.radius = o.rStart + (o.rEnd - o.rStart) * t;
                 o.alpha = o.peakAlpha * Math.pow(1 - t, 1.8) * cutGate;

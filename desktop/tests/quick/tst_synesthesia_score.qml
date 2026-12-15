@@ -189,6 +189,25 @@ TestCase {
         verify(s.frame.orbs.every(o => o.color[0] === o.color[1] && o.color[1] === o.color[2]))
     }
 
+    function test_optical_reflection_and_high_glass() {
+        const s = scene("bokeh")
+        const packets = x => ({mid:.096,midLevel:.12,pan:x,kick:0})
+        play(s,packets(-.90),0,40)
+        const a = s.frame.orbs.find(o=>o.kind==="reflection")
+        verify(a && a.x<.18 && a.alpha>.075)
+        play(s,packets(.90),40,80)
+        const b = s.frame.orbs.find(o=>o.kind==="reflection")
+        verify(a===b && b.x>.82)
+        play(s,{low:.16,midLevel:.14,kick:0},80,101)
+        verify(!s.frame.orbs.some(o=>o.kind==="glint"))
+        play(s,{high:.20,midLevel:.10,kick:0,transient:.88},101,109)
+        verify(s.frame.orbs.some(o=>o.kind==="glint"&&o.alpha>.07))
+        compare(s.frame.score.pulse,0)
+        play(s,{high:.20,midLevel:.10,kick:0,transient:.88},109,155)
+        verify(!s.frame.orbs.some(o=>o.kind==="glint"))
+        compare(s.frame.score.pulse,0)
+    }
+
     function test_resets_and_bad_packets() {
         for (const style of ["bokeh", "lava", "rorschach"]) {
             const s = scene(style)
