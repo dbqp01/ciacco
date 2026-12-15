@@ -1,6 +1,7 @@
 #include "core_bridge.h"
 #include "shell_controller.h"
 
+#include <QApplication>
 #include <QDataStream>
 #include <QDesktopServices>
 #include <QDir>
@@ -290,6 +291,17 @@ private:
     QString m_silentWav;
 };
 
-QUICK_TEST_MAIN_WITH_SETUP(ciacco_ui, UiSetup)
+// The real QWindows ShellController can create a tray QMenu even on an
+// isolated desktop. The stock Quick Test entry point starts QGuiApplication,
+// which is sufficient offscreen but cannot host QWidget-based shell pieces.
+int main(int argc, char **argv)
+{
+    QTEST_SET_MAIN_SOURCE_PATH
+    QCoreApplication::setAttribute(Qt::AA_DisableShaderDiskCache);
+    QApplication app(argc, argv);
+    QApplication::setQuitOnLastWindowClosed(false);
+    UiSetup setup;
+    return quick_test_main_with_setup(argc, argv, "ciacco_ui", QUICK_TEST_SOURCE_DIR, &setup);
+}
 
 #include "quick_main.moc"
