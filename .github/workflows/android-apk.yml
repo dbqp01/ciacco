@@ -1,11 +1,13 @@
-name: Android APK Build
+name: Legacy v4 Android APK Build
 
 on:
   push:
     branches:
       - master
     tags:
-      - "v*"
+      # Only stable v4 tags publish via the legacy Tauri packager.
+      - "v4.[0-9]+.[0-9]+"
+  # Manual master builds are for artifacts, not publication.
   workflow_dispatch:
 
 permissions:
@@ -13,6 +15,10 @@ permissions:
 
 jobs:
   build-android-apk:
+    # A push to master also builds an APK artifact without publishing it.
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v4.')) ||
+      github.ref == 'refs/heads/master'
     name: Build Android APK (aarch64)
     runs-on: ubuntu-latest
 
@@ -163,7 +169,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach APK to GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v4.')
         uses: softprops/action-gh-release@v2
         with:
           files: dist-android/ciacco-android-arm64.apk
