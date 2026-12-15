@@ -39,7 +39,7 @@ Item {
     readonly property bool mayRest: sceneOpen && Theme.controlMotion
     readonly property bool chromeHeld: coverHover.hovered || controlsHover.hovered || controlsPress.active
                                         || albumHover.hovered || loveHover.hovered || inChromeFocus
-                                        || focusRequest !== 0 || sleepMenu.visible || lyricsMenu.visible
+                                        || focusRequest !== 0 || sleepMenu.visible || lyricsAssistant.panelOpen || lyricsMetadata.visible
                                         || creditsMenu.visible || store.eqOpen || store.similarOpen || store.studioOpen
     readonly property bool inChromeFocus: {
         for (let item = root.Window.window?.activeFocusItem; item; item = item.parent) {
@@ -996,21 +996,67 @@ Item {
                 }
 
                 IconButton {
-                    id: lyricsMenuTrigger
-                    objectName: "lyricsMenuTrigger"
-                    icon: "more"
-                    tooltip: qsTr("Opciones de letra")
+                    id: lyricsInfo
+                    objectName: "lyricsMetadataTrigger"
+                    icon: "info"
+                    tooltip: qsTr("Origen de la letra")
                     buttonSize: 31
-                    iconSize: 17
-                    visible: root.tab === 0 && !root.store.remoteLyricsUnavailable
-                    enabled: !!root.track
-                    active: lyricsMenu.opened
+                    iconSize: 15
+                    visible: root.tab === 0 && lyricView.sourceLabel.length > 0
+                    active: lyricsMetadata.visible
                     Accessible.description: lyricView.sourceLabel
-                    onClicked: lyricsMenu.popup(lyricsMenuTrigger, 0, height + 6)
+                    onClicked: lyricsMetadata.visible ? lyricsMetadata.close() : lyricsMetadata.open()
+                    onVisibleChanged: if (!visible && lyricsMetadata.visible) lyricsMetadata.close()
+
+                    Popup {
+                        id: lyricsMetadata
+                        readonly property string trackKey: root.store.playbackInteractionKey
+                        onTrackKeyChanged: if (visible) close()
+                        objectName: "lyricsMetadataPanel"
+                        x: 0
+                        y: lyricsInfo.height + 6
+                        width: 222
+                        padding: 12
+                        popupType: Popup.Item
+                        focus: true
+                        closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+                        background: Rectangle {
+                            radius: 9
+                            color: Theme.elevated
+                            border.color: Theme.borderStrong
+                        }
+                        contentItem: Text {
+                            objectName: "lyricsMetadataSource"
+                            text: lyricView.sourceLabel
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                    }
                 }
             }
 
-            // Lyrics
+            LyricsAssistant {
+                id: lyricsAssistant
+                objectName: "nowLyricsAssistant"
+                anchors.right: pane.right
+                anchors.rightMargin: 18
+                anchors.verticalCenter: tabs.verticalCenter
+                availableWidth: pane.width - (tools.x + tools.width) - anchors.rightMargin - 8
+                clearanceBelow: lyricsTab.y + lyricView.y + lyricView.focusBand - height - 13
+                visible: root.tab === 0 && available
+                sceneOpen: root.sceneOpen && root.tab === 0
+                store: root.store
+                hasReference: !!String(root.store.lyricsData?.text || "").trim()
+            }
+
+            // Keep the focal band anchored to the same vertical coordinate.
+            // The assistant's status and actions never participate in lyric
+            // layout. The existing manual-follow notice remains independent.
             Item {
                 id: lyricsTab
                 visible: root.tab === 0
@@ -1019,230 +1065,17 @@ Item {
                 anchors.top: tabs.bottom
                 anchors.bottom: parent.bottom
 
-                Menu {
-                    id: lyricsMenu
-                    objectName: "lyricsMenu"
-                    popupType: Popup.Item
-                    width: Math.min(300, pane.width)
-                    title: qsTr("Opciones de letra")
-                    padding: 5
-                    readonly property bool busy: root.store.lyricsAligning || root.store.lyricsLoading
-                    readonly property bool hasWords: root.store.lyricsData.hasWordTiming === true
-                    readonly property bool localOnly: root.store.settings.downloadLyricsOnline === false
-                    readonly property string modelNotice: {
-                        const st = root.store.localAlignStatus;
-                        if (st && st.supported === true && st.ready !== true)
-                            return qsTr("Se descargará el modelo local la primera vez.");
-                        return qsTr("La primera vez puede descargarse el modelo local.");
-                    }
-                    readonly property string modelDownloadNotice: {
-                        if (!root.store.lyricsAligning || root.store.localAlignBusy !== true) return "";
-                        const pct = Math.round((root.store.localAlignProgress || 0) * 100);
-                        return pct > 0
-                                ? qsTr("Preparando el motor de letras… %1 %").arg(pct)
-                                : qsTr("Preparando el motor de letras…");
-                    }
-                    readonly property string trackKey: root.store.playbackInteractionKey
-                    // Basic's ListView defers layout and culls the last added
-                    // row. Resolve all four hit targets before the first click.
-                    onAboutToShow: {
-                        const rows = contentItem as ListView;
-                        if (rows) {
-                            rows.displayMarginEnd = count * 34;
-                            rows.forceLayout();
-                        }
-                    }
-                    onTrackKeyChanged: if (visible) close()
-                    background: Rectangle {
-                        radius: 10
-                        color: Theme.elevated
-                        border.color: Theme.borderStrong
-                    }
-
-                    component LyricsOption: MenuItem {
-                        id: option
-                        property string symbol: "lyrics"
-                        property bool offered: true
-                        property string hint: ""
-                        visible: offered
-                        height: offered ? 34 : 0
-                        Accessible.description: hint
-                        ToolTip.visible: highlighted && hint.length > 0
-                        ToolTip.text: hint
-                        ToolTip.delay: 350
-                        leftPadding: 9
-                        rightPadding: 9
-                        contentItem: Row {
-                            spacing: 9
-                            opacity: option.enabled ? 1 : 0.48
-                            AppIcon {
-                                width: 14
-                                height: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                                name: option.symbol
-                                color: Theme.textSecondary
-                            }
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                font.family: Theme.font
-                                font.pixelSize: 13
-                                text: option.text
-                                color: Theme.text
-                            }
-                        }
-                        background: Rectangle {
-                            radius: 6
-                            color: option.highlighted ? Theme.hover : "transparent"
-                        }
-                    }
-
-                    MenuItem {
-                        objectName: "lyricsMenuSource"
-                        enabled: false
-                        visible: lyricView.sourceLabel.length > 0
-                        height: visible ? 28 : 0
-                        leftPadding: 9
-                        rightPadding: 9
-                        text: lyricView.sourceLabel
-                        contentItem: Text {
-                            text: parent.text
-                            verticalAlignment: Text.AlignVCenter
-                            color: Theme.textSecondary
-                            font.family: Theme.font
-                            font.pixelSize: 12
-                            elide: Text.ElideRight
-                        }
-                    }
-
-                    LyricsOption {
-                        objectName: "refreshCurrentLyrics"
-                        enabled: !lyricsMenu.busy
-                        text: lyricsMenu.localOnly ? qsTr("Actualizar letra local") : qsTr("Buscar letras en LRCLIB")
-                        symbol: "refresh"
-                        hint: !lyricsMenu.localOnly && root.store.settings.localSyncPlan !== "lite"
-                              ? qsTr("Si falta la sincronización, se alineará la letra. ") + lyricsMenu.modelNotice : ""
-                        onTriggered: root.store.requestLyrics(!lyricsMenu.localOnly)
-                    }
-                    LyricsOption {
-                        objectName: "openCurrentLyricsStudio"
-                        text: qsTr("Corregir tiempos")
-                        symbol: "edit"
-                        offered: root.store.hasSyncedLyrics
-                        enabled: offered && !lyricsMenu.busy
-                        onTriggered: root.store.studioOpen = true
-                    }
-                    LyricsOption {
-                        objectName: lyricsMenu.hasWords ? "repairCurrentLyrics" : "alignCurrentLyrics"
-                        enabled: !lyricsMenu.busy
-                        text: root.store.lyricsAligning ? qsTr("Alineando…")
-                              : lyricsMenu.hasWords ? qsTr("Reparar sincronización")
-                              : lyricView.hasText ? qsTr("Alinear a la palabra") : qsTr("Generar letras")
-                        symbol: "sparkle"
-                        hint: !lyricView.hasText && root.store.settings.localSyncPlan === "lite"
-                              ? qsTr("Para crear la letra desde el audio, elige Turbo, Studio o Smart.")
-                              : lyricsMenu.modelNotice
-                        onTriggered: root.store.requestAlignment(lyricsMenu.hasWords, false)
-                    }
-                    LyricsOption {
-                        objectName: "regenerateCurrentLyrics"
-                        text: qsTr("Regenerar letra desde el audio")
-                        symbol: "sparkle"
-                        offered: lyricsMenu.hasWords && root.store.settings.localSyncPlan !== "lite"
-                        enabled: offered && !lyricsMenu.busy
-                        hint: qsTr("Se reescribirá la letra actual. ") + lyricsMenu.modelNotice
-                        onTriggered: root.store.requestAlignment(false, true)
-                    }
-                }
-
-                // This line belongs to the lyric header, never overlays a
-                // verse. Work keeps the existing preview and starts only from
-                // an explicit click on the action for the current state.
-                Item {
-                    id: lyricContext
-                    objectName: "nowLyricContext"
+                Text {
                     anchors.left: parent.left
                     anchors.leftMargin: 24
-                    anchors.right: parent.right
-                    anchors.rightMargin: 10
                     anchors.top: parent.top
-                    anchors.topMargin: 4
-                    height: 36
-                    readonly property bool canAlign: root.store.localAlignSupported !== false
-                    readonly property bool generationPlan: ["basic", "turbo", "medium", "studio", "auto", "smart"]
-                                     .includes(root.store.settings.localSyncPlan || "lite")
-                    readonly property bool hasText: lyricView.hasText
-                    readonly property bool canGenerate: canAlign && generationPlan
-                    readonly property bool busy: root.store.lyricsAligning || root.store.lyricsLoading
-                    readonly property bool hasAction: !root.store.remoteLyricsUnavailable && !busy && !lyricView.synced
-                    readonly property bool preparing: root.store.lyricsAligning && root.store.localAlignBusy === true
-
-                    ActionButton {
-                        id: contextualAlign
-                        objectName: "lyricsPrimaryAction"
-                        visible: lyricContext.hasAction
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        small: true
-                        icon: lyricContext.hasText && lyricContext.canAlign || lyricContext.canGenerate ? "sparkle" : "refresh"
-                        text: lyricContext.hasText
-                              ? (lyricContext.canAlign ? qsTr("Sincronizar") : qsTr("Actualizar letra"))
-                              : (lyricContext.canGenerate ? qsTr("Generar letra") : qsTr("Buscar letra"))
-                        onClicked: {
-                            if ((lyricContext.hasText && lyricContext.canAlign) || lyricContext.canGenerate)
-                                root.store.requestAlignment(false, false);
-                            else
-                                root.store.requestLyrics(root.store.settings.downloadLyricsOnline === true);
-                        }
-                    }
-
-                    BusyIndicator {
-                        id: lyricBusy
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 15
-                        height: width
-                        visible: lyricContext.busy
-                        running: visible && lyricsTab.visible && root.sceneOpen
-                    }
-
-                    Text {
-                        id: lyricsFeedback
-                        objectName: "lyricsFeedback"
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.left: contextualAlign.visible ? contextualAlign.right
-                                      : lyricBusy.visible ? lyricBusy.right : parent.left
-                        anchors.leftMargin: contextualAlign.visible || lyricBusy.visible ? 8 : 0
-                        anchors.right: cancelEngine.visible ? cancelEngine.left : parent.right
-                        anchors.rightMargin: cancelEngine.visible ? 8 : 0
-                        visible: text.length > 0
-                        text: lyricsMenu.modelDownloadNotice.length > 0 ? lyricsMenu.modelDownloadNotice
-                              : root.store.lyricsAligning ? (root.store.lyricsAlignmentStatus || qsTr("Alineando letra…"))
-                              : root.store.lyricsLoading ? qsTr("Buscando letra…")
-                              : (root.store.lyricsAlignmentStatus || root.store.lyricsError
-                                 || (lyricView.manualScrollPaused ? qsTr("Desplazamiento automático en pausa") : ""))
-                        textFormat: Text.PlainText
-                        font.family: Theme.font
-                        font.pixelSize: 13
-                        color: root.store.lyricsAlignmentState === "failed" ? Theme.warning
-                               : root.store.lyricsAlignmentState === "succeeded" ? Theme.success : Theme.text
-                        elide: Text.ElideRight
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: text
-                        HoverHandler { id: feedbackHover }
-                        ToolTip.visible: feedbackHover.hovered && truncated
-                        ToolTip.text: text
-                    }
-
-                    ActionButton {
-                        id: cancelEngine
-                        objectName: "lyricsCancelModel"
-                        visible: lyricContext.preparing && typeof root.store.cancelLocalAlignDownload === "function"
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        small: true
-                        text: qsTr("Cancelar descarga")
-                        onClicked: root.store.cancelLocalAlignDownload()
-                    }
+                    anchors.topMargin: 11
+                    visible: lyricView.manualScrollPaused
+                    text: qsTr("Desplazamiento automático en pausa")
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    Accessible.role: Accessible.StaticText
                 }
 
                 SyncedLyrics {
@@ -1255,8 +1088,8 @@ Item {
                     visible: !root.store.remoteLyricsUnavailable && (!root.store.lyricsAligning || hasText)
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.top: lyricContext.bottom
-                    anchors.topMargin: 6
+                    anchors.top: parent.top
+                    anchors.topMargin: 46
                     anchors.bottom: parent.bottom
                     trackKey: root.track ? root.store.playbackInteractionKey : ""
                     lyrics: root.track ? root.store.lyricsData : null

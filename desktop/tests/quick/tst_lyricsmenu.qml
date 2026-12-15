@@ -17,7 +17,7 @@ Item {
         readonly property int currentQueueIndex: 0
         readonly property bool shuffle: false
         readonly property bool queueOpen: false
-        readonly property bool nowPlayingOpen: true
+        property bool nowPlayingOpen: true
         readonly property bool effectsVisible: false
         readonly property string loopMode: "off"
         readonly property int sleepRemainingSec: 0
@@ -26,19 +26,21 @@ Item {
         readonly property int positionMs: 0
         readonly property int durationMs: 4000
         readonly property real progressFraction: 0
-        readonly property string playbackInteractionKey: "1"
+        property string playbackInteractionKey: "1"
+        property bool remoteLyricsUnavailable: false
         readonly property string artistInfoLoading: ""
-        readonly property string lyricsError: ""
+        property string lyricsError: ""
+        property string lyricsAlignmentError: ""
         property string lyricsAlignmentState: "idle"
         property string lyricsAlignmentStatus: ""
         property bool lyricsAligning: false
-        property bool localAlignBusy: false
+        property var localAlignStatus: ({})
+        property var currentLyricsAlignment: ({requestId: 1, phase: ""})
         property bool localAlignSupported: true
-        property real localAlignProgress: 0
-        function cancelLocalAlignDownload() { command = "cancelDownload" }
+        function go(section) { command = section }
         function openArtist(name) { command = name }
         function artistInfoFor(name) { return null }
-        readonly property bool lyricsLoading: false
+        property bool lyricsLoading: false
         readonly property bool hasSyncedLyrics: lyricsData.isSynced === true
         property var lyricsData: ({})
         property bool studioOpen: false
@@ -47,37 +49,57 @@ Item {
         function requestAlignment(repair, regenerate) {
             command = repair ? "repair" : regenerate ? "regenerate" : "align"
         }
-        function requestLyrics(online) { command = online ? "search" : "local" }
+        function requestLyrics(alsoAlign) { command = alsoAlign ? "implicitAlign" : settings.downloadLyricsOnline ? "search" : "local" }
     }
     NowPlayingView { id: player; store: mock; anchors.fill: parent }
 
     TestCase {
         name: "LyricsMenuTargets"
         when: windowShown
-        readonly property var menu: findChild(player, "lyricsMenu")
-        readonly property var trigger: findChild(player, "lyricsMenuTrigger")
+        readonly property var menu: findChild(player, "lyricsAssistantPanel")
+        readonly property var assistant: findChild(player, "nowLyricsAssistant")
+        readonly property var trigger: findChild(player, "lyricsAssistantTrigger")
         readonly property var empty: ({ text: "", isSynced: false, hasWordTiming: false, lines: [] })
         readonly property var timed: ({ text: "Nota", isSynced: true, hasWordTiming: false,
                                         lines: [{ text: "Nota", timeMs: 0, words: [] }] })
         readonly property var words: ({ text: "Nota", isSynced: true, hasWordTiming: true,
                                         lines: [{ text: "Nota", timeMs: 0, words: [{ text: "Nota", timeMs: 0 }] }] })
 
+        function activate(target) {
+            target.forceActiveFocus(Qt.TabFocusReason)
+            tryCompare(target, "activeFocus", true)
+        }
+
+        function openPopup(byKey) {
+            if (byKey) {
+                activate(trigger)
+                keyClick(Qt.Key_Return)
+            } else {
+                mouseClick(trigger)
+            }
+            tryCompare(menu, "opened", true)
+        }
+
+        function row(id) {
+            return findChild(menu.contentItem, "lyricsAssistantAction-" + id)
+        }
+
         function test_first_frame_data() {
             const cases = []
             const actions = [
-                [words, "openCurrentLyricsStudio", "edit"],
-                [words, "refreshCurrentLyrics", "search"],
-                [words, "repairCurrentLyrics", "repair"],
-                [words, "regenerateCurrentLyrics", "regenerate"],
-                [timed, "alignCurrentLyrics", "align"],
-                [empty, "alignCurrentLyrics", "align"]
+                [words, "studio", "edit"],
+                [words, "search", "search"],
+                [words, "repair", "repair"],
+                [words, "generate", "regenerate"],
+                [timed, "sync", "align"],
+                [empty, "generate", "regenerate"]
             ]
             for (const motion of [true, false]) {
                 for (const keyboard of [true, false]) {
                     for (const [lyrics, target, command] of actions) {
                         const tag = [motion ? "motion" : "reduced", keyboard ? "key" : "click",
-                                     lyrics === empty ? "generate" : command].join("-")
-                        cases.push({ tag, motion, keyboard, lyrics, target, command })
+                                     lyrics === empty ? "generate" : (command === "regenerate" ? "replace" : command)].join("-")
+                        cases.push({tag, motion, keyboard, lyrics, target, command})
                     }
                 }
             }
@@ -87,82 +109,128 @@ Item {
         function test_first_frame(example) {
             failOnWarning(/TypeError:/)
             Theme.motion = example.motion
-            mock.studioOpen = false
             mock.command = ""
-            // Simulate a result arriving just before opening an empty menu.
             mock.lyricsData = empty
-            menu.contentItem.forceLayout()
             mock.lyricsData = example.lyrics
-            mouseClick(trigger)
-            verify(menu.opened)
-            let bottom = 0
-            let target = null
-            let keys = 0
-            for (let i = 0; i < menu.count; ++i) {
-                const item = menu.itemAt(i)
-                if (!item.visible) continue
-                verify(item.y >= bottom, item.objectName + " overlaps the preceding action")
-                bottom = item.y + item.height
-                if (!target && item.enabled) ++keys
-                if (item.objectName === example.target) target = item
-            }
-            verify(target && target.enabled)
+            openPopup(example.keyboard)
+            const index = assistant.offeredActions.findIndex(a => a.id === example.target)
+            const target = row(example.target)
+            verify(index >= 0 && target && target.visible && target.enabled)
+            const earlier = index > 0 ? row(assistant.offeredActions[index - 1].id) : null
+            if (earlier) verify(target.y >= earlier.y + earlier.height)
             if (example.keyboard) {
-                for (let i = 0; i < keys; ++i) keyClick(Qt.Key_Down)
-                compare(menu.itemAt(menu.currentIndex), target)
+                for (let i = 0; i <= index; ++i) keyClick(Qt.Key_Down)
+                tryCompare(target, "activeFocus", true)
                 keyClick(Qt.Key_Return)
             } else {
                 mouseClick(target)
             }
-            verify(!menu.visible)
+            tryCompare(menu, "opened", false)
             compare(mock.studioOpen, example.command === "edit")
             compare(mock.command, mock.studioOpen ? "" : example.command)
         }
 
-        function test_context_actions_are_explicit() {
-            const action = findChild(player, "lyricsPrimaryAction")
-            mock.command = ""
-            mock.lyricsData = empty
-            tryCompare(action, "text", "Generar letra")
-            compare(mock.command, "")
-            mouseClick(action)
-            compare(mock.command, "align")
-            mock.lyricsData = {text: "Solo texto", lines: [], isSynced: false}
-            tryCompare(action, "text", "Sincronizar")
-            mock.command = ""
-            mouseClick(action)
-            compare(mock.command, "align")
+        function test_status_keeps_verse_fixed_data() {
+            return [{tag: "amplio", width: 1400, height: 926, motion: true},
+                    {tag: "compacto-reducido", width: 960, height: 620, motion: false}]
+        }
+
+        function test_status_keeps_verse_fixed(example) {
+            player.width = example.width
+            player.height = example.height
+            Theme.motion = example.motion
             mock.lyricsData = words
-            tryCompare(action, "visible", false)
             const lyrics = findChild(player, "nowLyrics")
-            verify(lyrics.visible && lyrics.hasText)
+            const pane = findChild(player, "nowPane")
+            const tools = findChild(player, "nowPaneTools")
+            verify(waitForPolish(player))
+            const y = lyrics.mapToItem(player, 0, 0).y
+            const band = lyrics.focusBand
+            const height = lyrics.height
+            const header = trigger.mapToItem(pane, 0, 0).y
+            verify(trigger.visible && trigger.enabled)
+            verify(assistant.x >= tools.x + tools.width + 6)
+            verify(Math.abs(header - (tools.y + (tools.height - trigger.height) / 2)) < 1)
+            const stable = () => {
+                compare(lyrics.mapToItem(player, 0, 0).y, y)
+                compare(lyrics.focusBand, band)
+                compare(lyrics.height, height)
+                verify(lyrics.visible)
+                compare(trigger.mapToItem(pane, 0, 0).y, header)
+            }
+            const clock = findChild(player, "lyricsElapsedClock")
             mock.lyricsAligning = true
-            tryCompare(findChild(player, "lyricsFeedback"), "text", "Alineando letra…")
-            verify(lyrics.visible)
-            mock.localAlignBusy = true
-            mock.localAlignProgress = 0.42
-            tryCompare(findChild(player, "lyricsFeedback"), "text", "Preparando el motor de letras… 42 %")
-            const cancel = findChild(player, "lyricsCancelModel")
-            tryVerify(() => cancel.visible && cancel.width > 40)
-            waitForPolish(cancel.parent)
-            mouseClick(cancel)
-            tryCompare(mock, "command", "cancelDownload")
-            mock.localAlignBusy = false
+            mock.lyricsAlignmentState = "running"
+            tryCompare(trigger, "text", "Procesando letra…")
+            compare(clock.running, false)
+            stable()
+            openPopup(true)
+            tryCompare(clock, "running", true)
+            const details = findChild(menu.contentItem, "lyricsAssistantDetails")
+            verify(details.text.includes("Tiempo observado"))
+            verify(!details.text.includes("%"))
+            verify(!row("manage"))
+
+            assistant.phaseObservedAt = Date.now() - 17500
+            tryVerify(() => details.text.includes("no se ha recibido un avance nuevo."))
+            mock.localAlignStatus = {state: "downloading", downloadedBytes: 42, totalBytes: 100}
+            tryVerify(() => findChild(menu.contentItem, "lyricsAssistantModelInstallation").text.includes("42 %"))
+            verify(!details.text.includes("%"))
+            mock.localAlignStatus = {state: "extracting", downloadedBytes: 100, totalBytes: 100}
+            tryVerify(() => findChild(menu.contentItem, "lyricsAssistantModelInstallation").text.includes("Extrayendo"))
+            verify(!findChild(menu.contentItem, "lyricsAssistantModelInstallation").text.includes("%"))
+            mock.currentLyricsAlignment = {requestId: 1, phase: "whisperLoadingAndTranscribing"}
+            tryVerify(() => details.text.includes("Cargando Whisper y transcribiendo"))
+            verify(details.text.includes("En esta fase"))
+            mock.currentLyricsAlignment = {requestId: 1, phase: "future"}
+            tryVerify(() => details.text.includes("Procesando letra"))
+            keyClick(Qt.Key_Escape)
+            tryCompare(menu, "opened", false)
+            tryCompare(clock, "running", false)
+            stable()
+
             mock.lyricsAligning = false
+            mock.lyricsAlignmentState = "succeeded"
+            tryCompare(trigger, "text", "Letra sincronizada")
+            stable()
+            tryCompare(assistant, "successVisible", false, 4700)
+            stable()
+
             mock.lyricsAlignmentState = "failed"
-            mock.lyricsAlignmentStatus = "Cambiar a Studio y reintentar"
-            tryCompare(findChild(player, "lyricsFeedback"), "text", "Cambiar a Studio y reintentar")
-            verify(trigger.enabled && trigger.visible)
-            verify(!findChild(player, "lyricsSource").visible)
+            mock.lyricsAlignmentError = "El modelo no está listo. Prepara el modelo en Letras IA y reintenta."
+            tryCompare(trigger, "text", "Revisar letra")
+            openPopup(true)
+            tryCompare(details, "text", mock.lyricsAlignmentError)
+            compare(assistant.successVisible, false)
+            keyClick(Qt.Key_Escape)
+            tryCompare(menu, "opened", false)
+            stable()
+        }
+
+        function test_retry_policy_and_track_switch() {
+            Theme.motion = false
+            mock.lyricsData = timed
+            openPopup(true)
+            keyClick(Qt.Key_Down)
+            tryCompare(row("sync"), "activeFocus", true)
+            keyClick(Qt.Key_Return)
+            compare(mock.command, "align")
+            mock.lyricsAlignmentState = "failed"
+            mock.lyricsAlignmentError = "Instala el modelo."
+            openPopup(false)
+            verify(row("sync").text.startsWith("Reintentar: "))
+            mock.playbackInteractionKey = "2"
+            tryCompare(menu, "opened", false)
+            compare(assistant.lastAction, null)
+            mock.lyricsAlignmentError = ""
             mock.lyricsAlignmentState = "idle"
-            mock.lyricsAlignmentStatus = ""
+            mock.settings = Object.assign({}, mock.settings, {localSyncPlan: "lite", downloadLyricsOnline: false})
             mock.lyricsData = empty
-            mock.settings = Object.assign({}, mock.settings, {localSyncPlan: "lite"})
-            tryCompare(action, "text", "Buscar letra")
-            mock.command = ""
-            mouseClick(action)
-            compare(mock.command, "search")
-            mock.settings = Object.assign({}, mock.settings, {localSyncPlan: "turbo"})
+            openPopup(false)
+            compare(assistant.offeredActions.length, 1)
+            compare(row("search").text, "Actualizar letra local")
+            mouseClick(row("search"))
+            compare(mock.command, "local")
         }
 
         function test_centered_credits_and_long_title() {
@@ -213,9 +281,17 @@ Item {
             const credits = findChild(player, "nowCreditsMenu")
             if (credits.visible) credits.close()
             mock.lyricsAligning = false
-            mock.localAlignBusy = false
+            mock.lyricsLoading = false
+            mock.localAlignStatus = ({})
             mock.lyricsAlignmentState = "idle"
             mock.lyricsAlignmentStatus = ""
+            mock.lyricsAlignmentError = ""
+            mock.lyricsError = ""
+            mock.currentLyricsAlignment = {requestId: 1, phase: ""}
+            mock.playbackInteractionKey = "1"
+            mock.settings = Object.assign({}, mock.settings, {localSyncPlan: "turbo", downloadLyricsOnline: true})
+            mock.studioOpen = false
+            mock.nowPlayingOpen = true
             mock.currentTrack = {id: 1, title: "Prueba", artists: []}
             player.width = 1280
             player.height = 800
