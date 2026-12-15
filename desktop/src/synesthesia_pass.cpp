@@ -6,9 +6,16 @@
 #include <QSGMaterialShader>
 #include <QVariantList>
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
+#include <functional>
 
 namespace {
+
+// Match the std140 blocks in the vertex and fragment shader packages.
+static_assert(offsetof(SynesthesiaPass::UniformData, uOrbPos) == 96);
+static_assert(sizeof(SynesthesiaPass::UniformData) ==
+              96 + 3 * SynesthesiaPass::kMaxOrbs * 4 * sizeof(float));
 
 class SynesthesiaShader final : public QSGMaterialShader {
 public:
@@ -38,10 +45,17 @@ public:
         return new SynesthesiaShader();
     }
 
-    int compare(const QSGMaterial *) const override { return 1; }
+    int compare(const QSGMaterial *other) const override
+    {
+        // Do not batch surface instances with independent sampled uniforms.
+        if (this == other)
+            return 0;
+        return std::less<const QSGMaterial *>{}(this, other) ? -1 : 1;
+    }
 };
 
-bool SynesthesiaShader::updateUniformData(RenderState &state, QSGMaterial *newMaterial, QSGMaterial *)
+bool SynesthesiaShader::updateUniformData(RenderState &state, QSGMaterial *newMaterial,
+                                         QSGMaterial *oldMaterial)
 {
     auto *mat = static_cast<SynesthesiaMaterial *>(newMaterial);
     QByteArray *buf = state.uniformData();
@@ -49,14 +63,21 @@ bool SynesthesiaShader::updateUniformData(RenderState &state, QSGMaterial *newMa
         return false;
     }
 
-    if (state.isMatrixDirty()) {
-        const QMatrix4x4 m = state.combinedMatrix();
-        std::memcpy(mat->data.qtMatrix, m.constData(), 64);
+    // A new sampled frame replaces only the material data; the Qt transform
+    // and opacity belong to the persistent render-state region of the buffer.
+    if (!oldMaterial || state.isMatrixDirty()) {
+        const QMatrix4x4 matrix = state.combinedMatrix();
+        std::memcpy(buf->data(), matrix.constData(), sizeof(mat->data.qtMatrix));
     }
-    if (state.isOpacityDirty()) {
-        mat->data.qtOpacity = state.opacity();
+    if (!oldMaterial || state.isOpacityDirty()) {
+        const float opacity = state.opacity();
+        std::memcpy(buf->data() + offsetof(SynesthesiaPass::UniformData, qtOpacity),
+                    &opacity, sizeof(opacity));
     }
-    std::memcpy(buf->data(), &mat->data, sizeof(SynesthesiaPass::UniformData));
+    constexpr auto materialOffset = offsetof(SynesthesiaPass::UniformData, uTime);
+    const auto *snapshot = reinterpret_cast<const char *>(&mat->data);
+    std::memcpy(buf->data() + materialOffset, snapshot + materialOffset,
+                sizeof(mat->data) - materialOffset);
     return true;
 }
 
@@ -120,7 +141,8 @@ void SynesthesiaPass::syncFrame(const QVariantMap &frame, qreal aspect)
 QSGNode *SynesthesiaPass::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 {
     auto *node = static_cast<QSGGeometryNode *>(oldNode);
-    if (!node) {
+    const bool created = !node;
+    if (created) {
         node = new QSGGeometryNode();
         auto *geom = new QSGGeometry(QSGGeometry::defaultAttributes_TexturedPoint2D(), 4);
         geom->setDrawingMode(QSGGeometry::DrawTriangleStrip);
@@ -137,7 +159,9 @@ QSGNode *SynesthesiaPass::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData 
     QSGGeometry::updateTexturedRectGeometry(node->geometry(), rect, QRectF(0.0, 0.0, 1.0, 1.0));
     node->markDirty(QSGNode::DirtyGeometry);
 
-    if (m_dirty) {
+    // Replay the last sampled frame after scene-graph recreation, including
+    // when the sampler is asleep because playback is paused.
+    if (created || m_dirty) {
         static_cast<SynesthesiaMaterial *>(node->material())->data = m_data;
         node->markDirty(QSGNode::DirtyMaterial);
         m_dirty = false;
