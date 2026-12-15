@@ -1296,8 +1296,15 @@ QVariantMap CoreBridge::cachedArtistProfiles() const
     }
     QVariantMap result;
     for (auto it = entries.constBegin(); it != entries.constEnd(); ++it) {
-        QVariantMap info = it.value().toObject().value(QStringLiteral("info")).toObject().toVariantMap();
-        if (info.isEmpty()) {
+        const QJsonObject entry = it.value().toObject();
+        // Match Rust's ARTIST_IDENTITY_REVISION. Legacy entries can contain
+        // unrelated wiki extracts and provider IDs under an artist's name.
+        if (entry.value(QStringLiteral("identity_revision")).toInt() != 2) {
+            continue;
+        }
+        QVariantMap info = entry.value(QStringLiteral("info")).toObject().toVariantMap();
+        if (info.value(QStringLiteral("name")).toString().trimmed().toLower() != it.key()
+            || info.isEmpty()) {
             continue;
         }
         const QString basename = QFileInfo(info.value(QStringLiteral("imagePath")).toString()).fileName();

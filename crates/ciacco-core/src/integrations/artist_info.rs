@@ -20,6 +20,9 @@ use crate::integrations::{
 use crate::models::{ArtistInfo, SimilarArtist};
 
 const MAX_CACHE_ENTRIES: usize = 1000;
+// Version each entry so writing an unrelated verified result cannot promote
+// legacy, name-only merges. Keep the old file/portraits for rollback.
+const ARTIST_IDENTITY_REVISION: u32 = 2;
 const CACHE_TTL_SECS: u64 = ARTIST_INFO_CACHE_TTL_DAYS * 24 * 60 * 60;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Artist portraits are small; anything bigger is not a portrait.
@@ -40,6 +43,8 @@ const USER_AGENT: &str = concat!(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedArtistEntry {
+    #[serde(default)]
+    identity_revision: u32,
     info: ArtistInfo,
     fetched_at_secs: u64,
 }
@@ -209,13 +214,16 @@ impl ArtistInfoCache {
 
         let cache = guard.as_mut()?;
         cache.entries.get(&key).and_then(|entry| {
-            (now_secs.saturating_sub(entry.fetched_at_secs) < ttl_secs).then(|| entry.info.clone())
+            (entry.identity_revision == ARTIST_IDENTITY_REVISION
+                && Self::normalize_key(&entry.info.name) == key
+                && now_secs.saturating_sub(entry.fetched_at_secs) < ttl_secs)
+                .then(|| entry.info.clone())
         })
     }
 
     pub fn insert(&self, artist_name: &str, info: ArtistInfo, now_secs: u64) {
         let key = Self::normalize_key(artist_name);
-        if key.is_empty() {
+        if key.is_empty() || Self::normalize_key(&info.name) != key {
             return;
         }
 
@@ -255,6 +263,7 @@ impl ArtistInfoCache {
         cache.entries.insert(
             key,
             CachedArtistEntry {
+                identity_revision: ARTIST_IDENTITY_REVISION,
                 info,
                 fetched_at_secs: now_secs,
             },
@@ -372,8 +381,8 @@ async fn cache_artist_image(http: &reqwest::Client, image_dir: &Path, image_url:
 }
 
 /// Fetch artist info from the local cache (monthly default, `refresh_days`
-/// overrides; 0 forces a refetch), or in parallel from Deezer + TheAudioDB +
-/// Wikipedia on a miss.
+/// overrides; 0 forces a refetch), or resolve an identity through the public
+/// music catalogs and Wikimedia on a miss. No result is better than a mixed profile.
 pub async fn get_artist_info(
     http: &reqwest::Client,
     cache: &ArtistInfoCache,
@@ -410,58 +419,16 @@ pub async fn get_artist_info(
         return Ok(cached);
     }
 
-    let (deezer_opt, audiodb_opt, wiki_opt) = tokio::join!(
+    // The interface is Spanish; try eswiki first (including es-PE users).
+    // Names are only sent once the caller has opted into an online lookup.
+    let (deezer, audiodb, wiki) = tokio::join!(
         fetch_deezer_artist(http, trimmed),
         fetch_theaudiodb_artist(http, trimmed),
-        fetch_wikipedia_for_lang(http, trimmed, "en")
+        fetch_wikipedia_artist(http, trimmed)
     );
-
-    let mut info = ArtistInfo {
-        name: trimmed.to_string(),
-        biography: String::new(),
-        url: String::new(),
-        image_url: String::new(),
-        image_path: String::new(),
-        similar_artists: Vec::new(),
-    };
-
-    if let Some(dz) = deezer_opt {
-        if !dz.image_url.is_empty() {
-            info.image_url = dz.image_url;
-        }
-        if !dz.url.is_empty() {
-            info.url = dz.url;
-        }
-        info.similar_artists = dz.similar_artists;
-    }
-
-    // Portrait fallback chain: Deezer -> TheAudioDB -> Wikipedia.
-    if info.image_url.is_empty() {
-        if let Some(url) = audiodb_opt
-            .as_ref()
-            .map(|adb| adb.image_url.as_str())
-            .filter(|u| !u.is_empty())
-        {
-            info.image_url = url.to_string();
-        }
-    }
-
-    if let Some(wiki) = wiki_opt {
-        if !wiki.biography.is_empty() {
-            info.biography = wiki.biography;
-        }
-        if !wiki.url.is_empty() {
-            info.url = wiki.url;
-        }
-        if info.image_url.is_empty() && !wiki.image_url.is_empty() {
-            info.image_url = wiki.image_url;
-        }
-    }
-
-    if info.biography.is_empty() {
-        if let Some(adb) = audiodb_opt {
-            info.biography = adb.biography;
-        }
+    let (mut info, related_owner) = resolve_artist(trimmed, deezer, audiodb, wiki);
+    if let Some(owner) = related_owner {
+        info.similar_artists = fetch_deezer_related(http, owner).await;
     }
 
     if !info.image_url.is_empty() {
@@ -485,13 +452,176 @@ pub async fn get_artist_info(
     Ok(info)
 }
 
-// --- Deezer API ---
+// --- Source identity and trust boundaries ---
 
-struct DeezerArtistData {
-    url: String,
-    image_url: String,
-    similar_artists: Vec<SimilarArtist>,
+#[derive(Debug)]
+enum Candidate<T> {
+    Missing,
+    Unique(T),
+    Ambiguous,
 }
+
+impl<T> Candidate<T> {
+    fn unique(self) -> Option<T> {
+        match self {
+            Self::Unique(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// Only de-duplicate multiple records about the same provider entity.
+/// Do not pick the most popular of two different exact names.
+fn one_identity<T: PartialEq>(values: impl IntoIterator<Item = T>) -> Candidate<T> {
+    let mut values = values.into_iter();
+    let Some(first) = values.next() else {
+        return Candidate::Missing;
+    };
+    if values.any(|value| value != first) {
+        Candidate::Ambiguous
+    } else {
+        Candidate::Unique(first)
+    }
+}
+
+fn artist_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn null_string<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(de)?.unwrap_or_default())
+}
+
+fn same_artist(left: &str, right: &str) -> bool {
+    !left.trim().is_empty() && artist_key(left) == artist_key(right)
+}
+
+fn is_mbid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, ch)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                ch == b'-'
+            } else {
+                ch.is_ascii_hexdigit()
+            }
+        })
+        && !value.bytes().all(|ch| matches!(ch, b'0' | b'-'))
+}
+
+fn qid(value: &str) -> bool {
+    value.strip_prefix('Q').is_some_and(|digits| {
+        !digits.is_empty() && digits.len() <= 18 && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+fn https_asset(value: &str, host: &str) -> String {
+    let Ok(url) = reqwest::Url::parse(value) else {
+        return String::new();
+    };
+    let Some(actual) = url.host_str() else {
+        return String::new();
+    };
+    if url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port_or_known_default() == Some(443)
+        && (actual == host
+            || actual
+                .strip_suffix(host)
+                .is_some_and(|prefix| prefix.ends_with('.')))
+    {
+        url.into()
+    } else {
+        String::new()
+    }
+}
+
+fn resolve_artist(
+    name: &str,
+    deezer: Candidate<DeezerArtistItem>,
+    audiodb: Candidate<AudioDbArtistItem>,
+    wiki: Candidate<WikiArtistData>,
+) -> (ArtistInfo, Option<u64>) {
+    let mut info = ArtistInfo {
+        name: name.to_owned(),
+        ..ArtistInfo::default()
+    };
+    if matches!(deezer, Candidate::Ambiguous)
+        || matches!(audiodb, Candidate::Ambiguous)
+        || matches!(wiki, Candidate::Ambiguous)
+    {
+        return (info, None);
+    }
+    let deezer = deezer.unique();
+    let audiodb = audiodb.unique();
+    let wiki = wiki.unique();
+    let audio_link = audiodb.as_ref().zip(wiki.as_ref()).is_some_and(|(a, w)| {
+        is_mbid(&a.mbid)
+            && w.mbid
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&a.mbid))
+    });
+    let deezer_link = deezer
+        .as_ref()
+        .zip(wiki.as_ref())
+        .is_some_and(|(d, w)| Some(d.id) == w.deezer_id);
+    if audiodb
+        .as_ref()
+        .zip(wiki.as_ref())
+        .is_some_and(|(a, w)| is_mbid(&a.mbid) && w.mbid.is_some() && !audio_link)
+        || deezer
+            .as_ref()
+            .zip(wiki.as_ref())
+            .is_some_and(|(d, w)| w.deezer_id.is_some() && Some(d.id) != w.deezer_id)
+    {
+        // Two plausible people, two incompatible identifiers.
+        return (info, None);
+    }
+
+    // A short alias has too little information to guess between homonyms.
+    // Only publish it when two providers agree on a stable identifier.
+    let distinctive = name.split_whitespace().count() >= 2;
+    if !distinctive && !audio_link && !deezer_link {
+        return (info, None);
+    }
+
+    if let Some(wiki) = wiki {
+        info.biography = wiki.biography;
+        info.url = wiki.url;
+        info.image_url = wiki.image_url;
+        // Only extend the Wikipedia profile from a matching provider entity.
+        if info.image_url.is_empty() && audio_link {
+            info.image_url = audiodb
+                .as_ref()
+                .map_or_else(String::new, AudioDbArtistItem::best_image);
+        }
+        if deezer_link {
+            let owner = deezer.as_ref().expect("matched Deezer entity");
+            if info.image_url.is_empty() {
+                info.image_url = owner.best_image();
+            }
+            return (info, Some(owner.id));
+        }
+        return (info, None);
+    }
+    if let Some(audio) = audiodb {
+        info.biography = audio.biography();
+        info.image_url = audio.best_image();
+        if !info.biography.is_empty() || !info.image_url.is_empty() {
+            return (info, None);
+        }
+    }
+    if let Some(deezer) = deezer {
+        info.image_url = deezer.best_image();
+        return (info, Some(deezer.id));
+    }
+    (info, None)
+}
+
+// --- Deezer API ---
 
 #[derive(Debug, Deserialize)]
 struct DeezerArtistSearchResponse {
@@ -516,19 +646,47 @@ struct DeezerArtistItem {
     picture: String,
 }
 
+impl PartialEq for DeezerArtistItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
 impl DeezerArtistItem {
+    fn verified_url(&self) -> Option<String> {
+        if self.id == 0 {
+            return None;
+        }
+        let url = reqwest::Url::parse(&self.link).ok()?;
+        if url.scheme() != "https"
+            || !matches!(url.host_str(), Some("www.deezer.com" | "deezer.com"))
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port_or_known_default() != Some(443)
+        {
+            return None;
+        }
+        let path: Vec<_> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+        let path = match path.as_slice() {
+            [kind, id] | [_, kind, id] if *kind == "artist" => id,
+            _ => return None,
+        };
+        (path.parse::<u64>().ok()? == self.id)
+            .then(|| format!("https://www.deezer.com/artist/{}", self.id))
+    }
+
     fn best_image(&self) -> String {
-        for candidate in [
+        [
             &self.picture_big,
             &self.picture_xl,
             &self.picture_medium,
             &self.picture,
-        ] {
-            if !candidate.trim().is_empty() && !is_deezer_placeholder(candidate) {
-                return candidate.clone();
-            }
-        }
-        String::new()
+        ]
+        .iter()
+        .filter(|value| !is_deezer_placeholder(value))
+        .map(|value| https_asset(value, "dzcdn.net"))
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
     }
 }
 
@@ -536,166 +694,207 @@ fn is_deezer_placeholder(url: &str) -> bool {
     url.contains("/artist//")
 }
 
-/// Case- and punctuation-insensitive key for matching a tag artist against a
-/// search result.
-fn artist_key(name: &str) -> String {
-    name.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+fn select_deezer(search: DeezerArtistSearchResponse, name: &str) -> Candidate<DeezerArtistItem> {
+    match one_identity(
+        search
+            .data
+            .into_iter()
+            .filter(|a| same_artist(&a.name, name)),
+    ) {
+        Candidate::Unique(value) if value.verified_url().is_none() => Candidate::Missing,
+        other => other,
+    }
 }
 
-async fn fetch_deezer_artist(
-    http: &reqwest::Client,
-    artist_name: &str,
-) -> Option<DeezerArtistData> {
-    let resp = http
+async fn fetch_deezer_artist(http: &reqwest::Client, name: &str) -> Candidate<DeezerArtistItem> {
+    let Ok(resp) = http
         .get("https://api.deezer.com/search/artist")
         .header("User-Agent", USER_AGENT)
         .timeout(HTTP_TIMEOUT)
-        .query(&[("q", artist_name), ("limit", "5")])
+        .query(&[("q", name), ("limit", "8")])
         .send()
         .await
-        .ok()?;
-
+    else {
+        return Candidate::Missing;
+    };
     if !resp.status().is_success() {
-        return None;
+        return Candidate::Missing;
     }
+    json_body(resp)
+        .await
+        .map_or(Candidate::Missing, |search| select_deezer(search, name))
+}
 
-    let search: DeezerArtistSearchResponse = json_body(resp).await?;
-    // Only accept the artist the tag actually names: attaching the first search
-    // hit's portrait and related artists to a different name would be cached
-    // for a month. Case and punctuation are ignored ("AC/DC" == "AC-DC").
-    let artist = search
+fn select_deezer_related(search: DeezerArtistSearchResponse, owner: u64) -> Vec<SimilarArtist> {
+    let mut seen = std::collections::HashSet::new();
+    search
         .data
-        .iter()
-        .find(|a| artist_key(&a.name) == artist_key(artist_name))?;
+        .into_iter()
+        .filter_map(|a| {
+            if a.id == owner || a.name.trim().is_empty() || !seen.insert(a.id) {
+                return None;
+            }
+            Some(SimilarArtist {
+                url: a.verified_url()?,
+                image_url: a.best_image(),
+                name: a.name,
+            })
+        })
+        .take(6)
+        .collect()
+}
 
-    let artist_id = artist.id;
-    let url = artist.link.clone();
-    let image_url = artist.best_image();
-
-    let related_url = format!("https://api.deezer.com/artist/{artist_id}/related");
-    let similar_artists = match http
-        .get(&related_url)
+async fn fetch_deezer_related(http: &reqwest::Client, owner: u64) -> Vec<SimilarArtist> {
+    let Ok(resp) = http
+        .get(format!("https://api.deezer.com/artist/{owner}/related"))
         .header("User-Agent", USER_AGENT)
         .timeout(HTTP_TIMEOUT)
-        .query(&[("limit", "6")])
+        .query(&[("limit", "8")])
         .send()
         .await
-    {
-        Ok(r) if r.status().is_success() => {
-            match json_body::<DeezerArtistSearchResponse>(r).await {
-                Some(rel) => rel
-                    .data
-                    .into_iter()
-                    .take(6)
-                    .filter(|a| !a.name.trim().is_empty())
-                    .map(|a| SimilarArtist {
-                        image_url: a.best_image(),
-                        name: a.name,
-                        url: a.link,
-                    })
-                    .collect(),
-                None => Vec::new(),
-            }
-        }
-        _ => Vec::new(),
+    else {
+        return Vec::new();
     };
-
-    Some(DeezerArtistData {
-        url,
-        image_url,
-        similar_artists,
-    })
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    json_body(resp)
+        .await
+        .map_or_else(Vec::new, |search| select_deezer_related(search, owner))
 }
 
 // --- TheAudioDB ---
 
-struct AudioDbArtistData {
-    biography: String,
-    image_url: String,
-}
-
 #[derive(Debug, Deserialize)]
 struct AudioDbSearchResponse {
-    #[serde(default)]
     artists: Option<Vec<AudioDbArtistItem>>,
 }
 
 #[derive(Debug, Deserialize)]
 struct AudioDbArtistItem {
-    #[serde(default, rename = "strArtist")]
+    #[serde(default, rename = "idArtist", deserialize_with = "null_string")]
+    id: String,
+    #[serde(default, rename = "strArtist", deserialize_with = "null_string")]
     name: String,
-    #[serde(default, rename = "strArtistThumb")]
+    #[serde(default, rename = "strMusicBrainzID", deserialize_with = "null_string")]
+    mbid: String,
+    #[serde(default, rename = "strArtistThumb", deserialize_with = "null_string")]
     thumb: String,
-    #[serde(default, rename = "strArtistCutout")]
+    #[serde(default, rename = "strArtistCutout", deserialize_with = "null_string")]
     cutout: String,
+    #[serde(default, rename = "strBiographyEN")]
+    biography_en: Option<String>,
+    #[serde(default, rename = "strBiographyES")]
+    biography_es: Option<String>,
     #[serde(default, rename = "strBiography")]
-    biography: String,
+    biography_legacy: Option<String>,
+}
+
+impl PartialEq for AudioDbArtistItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.mbid.eq_ignore_ascii_case(&other.mbid)
+    }
 }
 
 impl AudioDbArtistItem {
     fn best_image(&self) -> String {
-        for candidate in [&self.thumb, &self.cutout] {
-            if !candidate.trim().is_empty() {
-                return candidate.clone();
-            }
+        [&self.thumb, &self.cutout]
+            .into_iter()
+            .map(|value| https_asset(value, "theaudiodb.com"))
+            .find(|value| !value.is_empty())
+            .unwrap_or_default()
+    }
+
+    fn biography(&self) -> String {
+        [
+            &self.biography_es,
+            &self.biography_en,
+            &self.biography_legacy,
+        ]
+        .into_iter()
+        .filter_map(|value| value.as_deref())
+        .map(str::trim)
+        .find(|value| plausible_biography(value) && subject_in_intro(value, &self.name))
+        .unwrap_or_default()
+        .to_owned()
+    }
+}
+
+fn select_audiodb(search: AudioDbSearchResponse, name: &str) -> Candidate<AudioDbArtistItem> {
+    match one_identity(
+        search
+            .artists
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| same_artist(&a.name, name)),
+    ) {
+        Candidate::Unique(value)
+            if !is_mbid(&value.mbid) && !value.id.parse::<u64>().is_ok_and(|id| id > 0) =>
+        {
+            Candidate::Missing
         }
-        String::new()
+        other => other,
     }
 }
 
 async fn fetch_theaudiodb_artist(
     http: &reqwest::Client,
-    artist_name: &str,
-) -> Option<AudioDbArtistData> {
-    let resp = http
+    name: &str,
+) -> Candidate<AudioDbArtistItem> {
+    let Ok(resp) = http
         .get(format!(
             "https://www.theaudiodb.com/api/v1/json/{AUDIODB_KEY}/search.php"
         ))
         .header("User-Agent", USER_AGENT)
         .timeout(HTTP_TIMEOUT)
-        .query(&[("s", artist_name)])
+        .query(&[("s", name)])
         .send()
         .await
-        .ok()?;
-
+    else {
+        return Candidate::Missing;
+    };
     if !resp.status().is_success() {
-        return None;
+        return Candidate::Missing;
     }
-
-    let search: AudioDbSearchResponse = json_body(resp).await?;
-    let target_lower = artist_name.to_lowercase();
-    let artist = search
-        .artists?
-        .into_iter()
-        .find(|a| a.name.to_lowercase() == target_lower)?;
-
-    Some(AudioDbArtistData {
-        biography: artist.biography.trim().to_string(),
-        image_url: artist.best_image(),
-    })
+    json_body(resp)
+        .await
+        .map_or(Candidate::Missing, |search| select_audiodb(search, name))
 }
 
-// --- Wikipedia REST + MediaWiki fallback ---
+// --- Wikipedia + public Wikidata statements ---
 
+#[derive(Debug)]
 struct WikiArtistData {
+    qid: String,
     biography: String,
     url: String,
     image_url: String,
+    mbid: Option<String>,
+    deezer_id: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+impl PartialEq for WikiArtistData {
+    fn eq(&self, other: &Self) -> bool {
+        self.qid == other.qid
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct WikiSummaryResponse {
     #[serde(rename = "type", default)]
     page_type: String,
     #[serde(default)]
+    lang: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    wikibase_item: String,
+    #[serde(default)]
     extract: String,
     #[serde(default)]
     thumbnail: Option<WikiThumbnail>,
-    #[serde(default)]
-    content_urls: Option<WikiContentUrls>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -705,20 +904,7 @@ struct WikiThumbnail {
 }
 
 #[derive(Debug, Deserialize)]
-struct WikiContentUrls {
-    #[serde(default)]
-    desktop: Option<WikiDesktopUrl>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WikiDesktopUrl {
-    #[serde(default)]
-    page: String,
-}
-
-#[derive(Debug, Deserialize)]
 struct MediaWikiSearchResponse {
-    #[serde(default)]
     query: Option<MediaWikiQuery>,
 }
 
@@ -730,87 +916,314 @@ struct MediaWikiQuery {
 
 #[derive(Debug, Deserialize)]
 struct MediaWikiSearchHit {
-    #[serde(default)]
+    ns: i32,
     title: String,
+}
+
+fn wiki_title_matches(title: &str, name: &str) -> bool {
+    let title = title.replace('_', " ");
+    if same_artist(&title, name) {
+        return !non_artist_topic(&title);
+    }
+    title.rsplit_once(" (").is_some_and(|(base, role)| {
+        role.strip_suffix(')').is_some_and(|role| {
+            same_artist(base, name) && musical_role(role) && !non_artist_topic(title.as_str())
+        })
+    })
+}
+
+fn non_artist_topic(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
+    [
+        "list ",
+        "a list ",
+        "lists ",
+        "lista ",
+        "listas ",
+        "anexo:",
+        "category:",
+        "categoría:",
+        "discography ",
+        "discografía ",
+        "timeline ",
+    ]
+    .iter()
+    .any(|p| text.starts_with(p))
+        || [
+            "disambiguation",
+            "desambiguación",
+            "surnames",
+            "given name",
+            "fictional character",
+            "municipality",
+            "locality",
+            "municipio",
+            "localidad",
+            "personaje ficticio",
+            "apellidos",
+        ]
+        .iter()
+        .any(|s| text.contains(s))
+}
+
+fn non_artist_description(text: &str) -> bool {
+    non_artist_topic(text)
+        || [
+            "town",
+            "city",
+            "village",
+            "ciudad",
+            "pueblo",
+            "album",
+            "álbum",
+            "song",
+            "canción",
+            "novel",
+            "película",
+            "film",
+        ]
+        .iter()
+        .any(|word| {
+            let text = text.to_lowercase();
+            text.starts_with(&format!("{word} ")) || text.ends_with(&format!(" {word}"))
+        })
+}
+
+fn plausible_biography(text: &str) -> bool {
+    text.trim().chars().count() >= 24 && !non_artist_topic(text)
+}
+
+fn subject_in_intro(text: &str, name: &str) -> bool {
+    let intro: String = text.chars().take(420).collect();
+    let key = artist_key(name);
+    if key.is_empty() || !musical_role(&intro) {
+        return false;
+    }
+    let intro = artist_key(&intro);
+    intro.match_indices(&key).any(|(i, hit)| {
+        let before = intro[..i].chars().next_back();
+        let after = intro[i + hit.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
+fn musical_role(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let roles = [
+        "musician",
+        "singer",
+        "rapper",
+        "composer",
+        "guitarist",
+        "bassist",
+        "drummer",
+        "pianist",
+        "vocalist",
+        "dj",
+        "songwriter",
+        "band",
+        "orchestra",
+        "ensemble",
+        "cantante",
+        "rapero",
+        "rapera",
+        "compositor",
+        "compositora",
+        "músico",
+        "música",
+        "banda",
+        "orquesta",
+        "vocalista",
+        "guitarrista",
+        "bajista",
+        "baterista",
+        "pianista",
+        "cantautor",
+        "cantautora",
+        "dúo",
+        "duo",
+    ];
+    text.split(|c: char| !c.is_alphabetic())
+        .any(|w| roles.contains(&w))
+        || [
+            "record producer",
+            "music group",
+            "music duo",
+            "music producer",
+            "musical group",
+            "grupo de música",
+            "productor musical",
+            "productora musical",
+        ]
+        .iter()
+        .any(|phrase| text.contains(phrase))
+}
+
+fn verified_wiki(s: WikiSummaryResponse, lang: &str, name: &str) -> Option<WikiArtistData> {
+    if s.page_type != "standard"
+        || s.lang != lang
+        || !qid(&s.wikibase_item)
+        || !wiki_title_matches(&s.title, name)
+        || !musical_role(&s.description)
+        || non_artist_description(&s.description)
+        || !plausible_biography(&s.extract)
+        || !subject_in_intro(&s.extract, name)
+    {
+        return None;
+    }
+    Some(WikiArtistData {
+        qid: s.wikibase_item,
+        biography: s.extract.trim().to_owned(),
+        url: format!(
+            "https://{lang}.wikipedia.org/wiki/{}",
+            encode_wiki_path_segment(&s.title)
+        ),
+        image_url: s.thumbnail.map_or_else(String::new, |img| {
+            https_asset(&img.source, "upload.wikimedia.org")
+        }),
+        mbid: None,
+        deezer_id: None,
+    })
+}
+
+async fn fetch_wikipedia_artist(http: &reqwest::Client, name: &str) -> Candidate<WikiArtistData> {
+    let mut result = fetch_wikipedia_for_lang(http, name, "es").await;
+    if matches!(result, Candidate::Missing) {
+        result = fetch_wikipedia_for_lang(http, name, "en").await;
+    }
+    if let Candidate::Unique(artist) = &mut result {
+        let (mbid, deezer_id) = wikidata_artist_ids(http, &artist.qid).await;
+        artist.mbid = mbid;
+        artist.deezer_id = deezer_id;
+    }
+    result
+}
+
+// One in flight and at most 150 requests/minute per Ciacco process. Once the
+// server asks for backoff, skip new API work rather than leaving UI slots held.
+static WIKI_NEXT: tokio::sync::Mutex<Option<std::time::Instant>> =
+    tokio::sync::Mutex::const_new(None);
+
+async fn wikimedia_json<T: serde::de::DeserializeOwned>(req: reqwest::RequestBuilder) -> Option<T> {
+    let mut next = WIKI_NEXT.lock().await;
+    if let Some(delay) =
+        next.and_then(|deadline| deadline.checked_duration_since(std::time::Instant::now()))
+    {
+        if delay > Duration::from_millis(400) {
+            return None;
+        }
+        tokio::time::sleep(delay).await;
+    }
+    let resp = req
+        .header("User-Agent", USER_AGENT)
+        .timeout(HTTP_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if matches!(resp.status().as_u16(), 429 | 503) {
+        let secs = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(60)
+            .clamp(5, 3600);
+        *next = Some(std::time::Instant::now() + Duration::from_secs(secs));
+        return None;
+    }
+    *next = Some(std::time::Instant::now() + Duration::from_millis(400));
+    if !resp.status().is_success() {
+        return None;
+    }
+    json_body(resp).await
 }
 
 async fn fetch_wikipedia_for_lang(
     http: &reqwest::Client,
-    artist_name: &str,
+    name: &str,
     lang: &str,
-) -> Option<WikiArtistData> {
-    let search_url = format!("https://{lang}.wikipedia.org/w/api.php");
-    let query = format!("{artist_name} musician OR band OR singer");
-    let resp = http
-        .get(&search_url)
-        .header("User-Agent", USER_AGENT)
-        .timeout(HTTP_TIMEOUT)
-        .query(&[
-            ("action", "query"),
-            ("list", "search"),
-            ("srsearch", query.as_str()),
-            ("srlimit", "3"),
-            ("format", "json"),
-        ])
-        .send()
-        .await
-        .ok()?;
-
-    if !resp.status().is_success() {
-        return None;
+) -> Candidate<WikiArtistData> {
+    let url = format!("https://{lang}.wikipedia.org/w/api.php");
+    let query = [
+        ("action", "query"),
+        ("list", "search"),
+        ("srnamespace", "0"),
+        ("srsearch", name),
+        ("srlimit", "8"),
+        ("format", "json"),
+    ];
+    let Some(search): Option<MediaWikiSearchResponse> =
+        wikimedia_json(http.get(url).query(&query)).await
+    else {
+        return Candidate::Missing;
+    };
+    let Some(query) = search.query else {
+        return Candidate::Missing;
+    };
+    let titles: Vec<_> = query
+        .search
+        .into_iter()
+        .filter(|hit| hit.ns == 0 && wiki_title_matches(&hit.title, name))
+        .collect();
+    if titles.len() > 3 {
+        return Candidate::Ambiguous;
     }
-
-    let search_data: MediaWikiSearchResponse = json_body(resp).await?;
-    let hits = search_data.query?.search;
-    for hit in hits {
-        if hit.title.trim().is_empty() {
-            continue;
-        }
-        if let Some(summary) = fetch_wiki_rest_page(http, lang, &hit.title)
-            .await
-            .filter(|s| s.page_type != "disambiguation" && !s.extract.trim().is_empty())
-        {
-            return Some(summary_to_wiki_data(summary));
+    let mut valid = Vec::new();
+    for hit in titles {
+        let encoded = encode_wiki_path_segment(&hit.title);
+        let url = format!("https://{lang}.wikipedia.org/api/rest_v1/page/summary/{encoded}");
+        if let Some(summary) = wikimedia_json(http.get(url)).await {
+            if let Some(artist) = verified_wiki(summary, lang, name) {
+                valid.push(artist);
+            }
         }
     }
-
-    None
+    one_identity(valid)
 }
 
-async fn fetch_wiki_rest_page(
+fn claim_id(value: &serde_json::Value, entity: &str, property: &str) -> Option<String> {
+    let values = value
+        .get("entities")?
+        .get(entity)?
+        .get("claims")?
+        .get(property)?
+        .as_array()?;
+    let mut ids = values
+        .iter()
+        .filter(|v| v["rank"].as_str() != Some("deprecated"))
+        .filter_map(|v| {
+            v.pointer("/mainsnak/datavalue/value")
+                .and_then(serde_json::Value::as_str)
+        })
+        .filter(|id| !id.is_empty());
+    let first = ids.next()?;
+    ids.all(|id| id.eq_ignore_ascii_case(first))
+        .then(|| first.to_owned())
+}
+
+async fn wikidata_artist_ids(
     http: &reqwest::Client,
-    lang: &str,
-    title: &str,
-) -> Option<WikiSummaryResponse> {
-    let encoded = encode_wiki_path_segment(title);
-    let url = format!("https://{lang}.wikipedia.org/api/rest_v1/page/summary/{encoded}");
-    let resp = http
-        .get(&url)
-        .header("User-Agent", USER_AGENT)
-        .timeout(HTTP_TIMEOUT)
-        .send()
-        .await
-        .ok()?;
-
-    if !resp.status().is_success() {
-        return None;
+    entity: &str,
+) -> (Option<String>, Option<u64>) {
+    // Only an already-matched public Q identifier leaves for this endpoint.
+    if !qid(entity) {
+        return (None, None);
     }
-
-    json_body(resp).await
-}
-
-fn summary_to_wiki_data(summary: WikiSummaryResponse) -> WikiArtistData {
-    let url = summary
-        .content_urls
-        .and_then(|c| c.desktop)
-        .map(|d| d.page)
-        .unwrap_or_default();
-    let image_url = summary.thumbnail.map(|t| t.source).unwrap_or_default();
-    WikiArtistData {
-        biography: summary.extract.trim().to_string(),
-        url,
-        image_url,
-    }
+    let req = http.get("https://www.wikidata.org/w/api.php").query(&[
+        ("action", "wbgetentities"),
+        ("ids", entity),
+        ("props", "claims"),
+        ("format", "json"),
+    ]);
+    let Some(value) = wikimedia_json::<serde_json::Value>(req).await else {
+        return (None, None);
+    };
+    (
+        claim_id(&value, entity, "P434").filter(|id| is_mbid(id)),
+        claim_id(&value, entity, "P2722")
+            .and_then(|id| id.parse::<u64>().ok())
+            .filter(|id| *id > 0),
+    )
 }
 
 fn encode_wiki_path_segment(input: &str) -> String {
@@ -911,13 +1324,22 @@ mod tests {
     #[test]
     fn audiodb_portrait_prefers_thumb_then_cutout() {
         let make = |thumb: &str, cutout: &str| AudioDbArtistItem {
-            name: "X".to_string(),
+            id: "12".into(),
+            name: "X".into(),
+            mbid: String::new(),
             thumb: thumb.to_string(),
             cutout: cutout.to_string(),
-            biography: String::new(),
+            biography_en: None,
+            biography_es: None,
+            biography_legacy: None,
         };
-        assert_eq!(make("t.jpg", "c.png").best_image(), "t.jpg");
-        assert_eq!(make("", "c.png").best_image(), "c.png");
+        let thumb = "https://www.theaudiodb.com/images/t.jpg";
+        let cutout = "https://www.theaudiodb.com/images/c.png";
+        assert_eq!(make(thumb, cutout).best_image(), thumb);
+        assert_eq!(
+            make("https://example.invalid/x", cutout).best_image(),
+            cutout
+        );
         assert_eq!(make("", "").best_image(), "");
     }
 
@@ -930,6 +1352,250 @@ mod tests {
         assert_ne!(a, image_file_name("https://cdn.example.com/b.jpg?x=1"));
         assert!(image_file_name("https://cdn.example.com/a.webp").ends_with(".webp"));
         assert!(image_file_name("https://cdn.example.com/a").ends_with(".jpg"));
+    }
+
+    const MBID: &str = "63e17de0-0e90-4a2e-87b6-5778cbce1b31";
+    const OTHER_MBID: &str = "12345678-1234-1234-9234-123456789abc";
+
+    fn wiki_fixture(title: &str, description: &str, extract: &str) -> WikiSummaryResponse {
+        serde_json::from_value(serde_json::json!({
+            "type":"standard", "lang":"es", "title":title,
+            "description":description, "extract":extract, "wikibase_item":"Q1001",
+            "thumbnail":{"source":"https://upload.wikimedia.org/wikipedia/commons/x.jpg"}
+        }))
+        .unwrap()
+    }
+
+    fn catalog_audio(name: &str, mbid: &str) -> AudioDbArtistItem {
+        serde_json::from_value(serde_json::json!({
+            "idArtist":"101", "strArtist":name, "strMusicBrainzID":mbid,
+            "strArtistThumb":null,
+            "strBiographyES":format!("{name} es una cantante y compositora peruana."),
+            "strBiographyEN":format!("{name} is a singer and songwriter.")
+        }))
+        .unwrap()
+    }
+
+    fn catalog_deezer(name: &str, id: u64) -> DeezerArtistItem {
+        serde_json::from_value(serde_json::json!({
+            "id":id, "name":name,
+            "link":format!("https://www.deezer.com/es/artist/{id}"),
+            "picture_big":"https://cdn-images.dzcdn.net/images/artist/abcdef/500.jpg"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn wiki_rejects_lists_places_alias_collisions_and_wrong_language() {
+        assert!(verified_wiki(
+            wiki_fixture(
+                "List of people from St Albans",
+                "musicians",
+                "A list of people from St Albans. Cyclo is a singer."
+            ),
+            "es",
+            "Cyclo"
+        )
+        .is_none());
+        for (title, description, extract) in [
+            (
+                "Cyclo",
+                "banda peruana",
+                "Lista de personas de otro pueblo. Cyclo es una banda.",
+            ),
+            (
+                "Cyclo",
+                "localidad del Perú",
+                "Cyclo es una localidad visitada por un cantante.",
+            ),
+            (
+                "Cyclo (álbum)",
+                "álbum de una banda",
+                "Cyclo es un disco de una banda peruana.",
+            ),
+            (
+                "Anexo:Cyclo",
+                "banda",
+                "Cyclo es una banda local de larga trayectoria.",
+            ),
+            (
+                "Cyclo Kid",
+                "banda peruana",
+                "Cyclo Kid es una banda local de larga trayectoria.",
+            ),
+            (
+                "Cyclo",
+                "cantante peruano",
+                "Dante es un cantante con una larga trayectoria.",
+            ),
+        ] {
+            assert!(
+                verified_wiki(wiki_fixture(title, description, extract), "es", "Cyclo").is_none(),
+                "{title} / {description}"
+            );
+        }
+        let mut disambiguation =
+            wiki_fixture("Cyclo", "banda de música", "Cyclo es una banda peruana.");
+        disambiguation.page_type = "disambiguation".into();
+        assert!(verified_wiki(disambiguation, "es", "Cyclo").is_none());
+        let summary = wiki_fixture(
+            "Cyclo (cantante)",
+            "cantante peruano",
+            "Cyclo es un cantante peruano reconocido.",
+        );
+        assert!(verified_wiki(summary, "en", "Cyclo").is_none());
+    }
+
+    #[test]
+    fn spanish_wiki_matches_authority_ids_before_adding_related_owner() {
+        let mut wiki = verified_wiki(
+            wiki_fixture(
+                "Cyclo (cantante)",
+                "cantante peruano",
+                "Cyclo es un cantante peruano de música electrónica.",
+            ),
+            "es",
+            "Cyclo",
+        )
+        .unwrap();
+        let claims = serde_json::json!({"entities":{"Q1001":{"claims":{
+            "P434":[{"rank":"normal","mainsnak":{"datavalue":{"value": MBID}}},
+                     {"rank":"deprecated","mainsnak":{"datavalue":{"value": OTHER_MBID}}}],
+            "P2722":[{"rank":"normal","mainsnak":{"datavalue":{"value":"42"}}}]
+        }}}});
+        wiki.mbid = claim_id(&claims, "Q1001", "P434");
+        wiki.deezer_id = claim_id(&claims, "Q1001", "P2722").and_then(|id| id.parse().ok());
+        let (info, owner) = resolve_artist(
+            "Cyclo",
+            Candidate::Unique(catalog_deezer("Cyclo", 42)),
+            Candidate::Unique(catalog_audio("Cyclo", MBID)),
+            Candidate::Unique(wiki),
+        );
+        assert_eq!(owner, Some(42));
+        assert_eq!(
+            info.url,
+            "https://es.wikipedia.org/wiki/Cyclo_%28cantante%29"
+        );
+        assert!(info.biography.starts_with("Cyclo es un cantante peruano"));
+        let rel = DeezerArtistSearchResponse {
+            data: vec![
+                catalog_deezer("Cyclo", 42),
+                catalog_deezer("Dante Fixture", 90),
+                catalog_deezer("Dante Fixture", 90),
+            ],
+        };
+        let related = select_deezer_related(rel, owner.unwrap());
+        assert_eq!(related.len(), 1);
+        assert_eq!(related[0].url, "https://www.deezer.com/artist/90");
+    }
+
+    #[test]
+    fn ambiguous_ids_abstain_and_independent_profiles_never_merge() {
+        let ambiguous = select_deezer(
+            DeezerArtistSearchResponse {
+                data: vec![catalog_deezer("Dante", 42), catalog_deezer("dante", 43)],
+            },
+            "Dante",
+        );
+        assert!(matches!(ambiguous, Candidate::Ambiguous));
+        let different = select_deezer(
+            DeezerArtistSearchResponse {
+                data: vec![catalog_deezer("AC DC", 2)],
+            },
+            "AC/DC",
+        );
+        assert!(matches!(different, Candidate::Missing));
+        let mut forged = catalog_deezer("Cyclo", 42);
+        forged.link = "https://www.deezer.com/artist/99".into();
+        assert!(matches!(
+            select_deezer(DeezerArtistSearchResponse { data: vec![forged] }, "Cyclo"),
+            Candidate::Missing
+        ));
+        let duplicate = select_deezer(
+            DeezerArtistSearchResponse {
+                data: vec![catalog_deezer("Cyclo", 42), catalog_deezer("Cyclo", 42)],
+            },
+            "Cyclo",
+        );
+        let (unknown, similar) =
+            resolve_artist("Cyclo", duplicate, Candidate::Missing, Candidate::Missing);
+        assert!(unknown.biography.is_empty() && unknown.image_url.is_empty() && similar.is_none());
+
+        let mut wiki = verified_wiki(
+            wiki_fixture(
+                "Dante Fixture",
+                "cantante peruano",
+                "Dante Fixture es un cantante peruano muy reconocido.",
+            ),
+            "es",
+            "Dante Fixture",
+        )
+        .unwrap();
+        wiki.mbid = Some(MBID.into());
+        let (unknown, similar) = resolve_artist(
+            "Dante Fixture",
+            Candidate::Missing,
+            Candidate::Unique(catalog_audio("Dante Fixture", OTHER_MBID)),
+            Candidate::Unique(wiki),
+        );
+        assert!(unknown.biography.is_empty() && similar.is_none());
+        let wiki = verified_wiki(
+            wiki_fixture(
+                "Dante Fixture",
+                "cantante peruano",
+                "Dante Fixture es un cantante peruano muy reconocido.",
+            ),
+            "es",
+            "Dante Fixture",
+        )
+        .unwrap();
+        let (profile, similar) = resolve_artist(
+            "Dante Fixture",
+            Candidate::Unique(catalog_deezer("Dante Fixture", 42)),
+            Candidate::Missing,
+            Candidate::Unique(wiki),
+        );
+        assert!(profile.biography.starts_with("Dante Fixture"));
+        assert!(
+            similar.is_none(),
+            "must not borrow relations from a name match"
+        );
+    }
+
+    #[test]
+    fn legacy_cache_never_becomes_valid_when_another_credit_finishes() {
+        let path = temp_cache_path("identity");
+        let raw = serde_json::json!({"entries":{"dante":{"info":{"name":"Dante",
+            "biography":"A list of people from St Albans.",
+            "url":"https://en.wikipedia.org/wiki/List","imageUrl":"","imagePath":"",
+            "similarArtists":[]},"fetched_at_secs":100}}});
+        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let cache = ArtistInfoCache::with_config(path.clone(), 100, 1000);
+        assert!(cache.get("Dante", 120).is_none());
+        let cycle = ArtistInfo {
+            name: "Cyclo".into(),
+            biography: "Cyclo es artista.".into(),
+            ..Default::default()
+        };
+        cache.insert("Dante", cycle.clone(), 120); // late callback must not be cached under current selection
+        assert!(cache.get("Dante", 121).is_none());
+        cache.insert("Cyclo", cycle, 130);
+        cache.insert(
+            "Dante & Cyclo",
+            ArtistInfo {
+                name: "Dante & Cyclo".into(),
+                ..Default::default()
+            },
+            140,
+        );
+        let disk = ArtistInfoCache::with_config(path.clone(), 100, 1000);
+        assert!(disk.get("Dante", 150).is_none());
+        assert_eq!(
+            disk.get("Cyclo", 150).unwrap().biography,
+            "Cyclo es artista."
+        );
+        assert!(disk.get("Dante & Cyclo", 150).unwrap().biography.is_empty());
+        let _ = std::fs::remove_file(&path);
     }
 
     fn synthetic_jpeg(size: u32) -> Vec<u8> {
