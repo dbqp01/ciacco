@@ -35,6 +35,7 @@ TestCase {
                 required property int index
                 width: list.width
                 height: index % 4 ? 56 : 38
+                activeFocusOnTab: true
                 Text { text: "Faro " + parent.index }
             }
         }
@@ -91,6 +92,21 @@ TestCase {
         wait(240)
         fuzzyCompare(list.contentY, landed, 1)
         verify(list.itemAtIndex(67))
+    }
+
+    function test_focus_before_the_first_scroll_frame() {
+        const list = makeList()
+        if (!list.wheel.animate) skip("Reduced motion")
+        list.itemAtIndex(0).forceActiveFocus(Qt.TabFocusReason)
+        const next = list.itemAtIndex(1)
+        const y = list.contentY
+        turn(list, -480)
+        verify(list.wheel.flight.running)
+        next.forceActiveFocus(Qt.TabFocusReason)
+        verify(next.activeFocus)
+        verify(!list.wheel.flight.running)
+        wait(180)
+        fuzzyCompare(list.contentY, y, 1)
     }
 
     function test_motion_off_edges() {

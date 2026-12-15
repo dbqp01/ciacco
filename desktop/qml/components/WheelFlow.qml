@@ -93,6 +93,15 @@ WheelHandler {
         function onHeightChanged() { wheel.flight.stop(); }
         function onWidthChanged() { wheel.flight.stop(); }
     }
+    // The next tab stop can already be on screen: no contentY change
+    // signals its arrival. Don't let an old wheel flight push it away.
+    property Connections focusHandoff: Connections {
+        target: wheel.flight?.running ? wheel.view.Window.window : null
+        function onActiveFocusItemChanged() {
+            if (wheel.view.Window.window?.activeFocusItem?.activeFocusOnTab)
+                wheel.flight.stop();
+        }
+    }
     property Binding showBar: Binding {
         target: wheel.view.ScrollBar.vertical
         property: "active"
