@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Shapes
 import Ciacco.Desktop
 
 Item {
@@ -16,14 +17,26 @@ Item {
     readonly property bool panelOpen: assistantPanel.visible || detailsExpanded
     property bool detailsExpanded: false
     readonly property bool windowActive: root.Window.window?.active === true
-    readonly property bool orbMayPulse: visible && available && !!phase && windowActive && Theme.controlMotion
-    readonly property color orbColor: Theme.dark ? "#ead8ff" : "#633e8b"
-    readonly property color menuSurface: {
-        const tone = Theme.ambientColor;
-        return Theme.dark
-            ? Qt.rgba(0.135 + 0.15 * tone.r, 0.14 + 0.15 * tone.g, 0.16 + 0.15 * tone.b, 1)
-            : Qt.rgba(0.91 + 0.07 * tone.r, 0.91 + 0.07 * tone.g, 0.92 + 0.07 * tone.b, 1);
-    }
+    readonly property bool spinnerMayRun: visible && trigger.visible && available && !!phase
+                                            && windowActive && Theme.controlMotion
+    // The menu is glazed directly over the app, not an extra blurred
+    // texture. Guarantee ink against the full range of possible backdrops.
+    readonly property bool glassy: GraphicsInfo.api !== GraphicsInfo.Software
+        && GraphicsInfo.api !== GraphicsInfo.Unknown && Theme.glassBlur && Theme.controlMotion && !store.settings.liteMode
+    readonly property color menuTop: Theme.accentWash(Qt.color(Theme.dark ? "#373042" : "#fffdfd"),
+        Theme.ambientColor, Theme.dark ? 0.20 : 0.08, glassy ? 0.88 : 1)
+    readonly property color menuBase: Theme.accentWash(Qt.color(Theme.dark ? "#211c2c" : "#eeeaf4"),
+        Theme.ambientColor, Theme.dark ? 0.16 : 0.06, glassy ? 0.93 : 1)
+    readonly property color menuHover: Theme.dark ? Qt.rgba(1, 1, 1, 0.065) : Qt.rgba(0, 0, 0, 0.055)
+    readonly property var backdropBounds: [Qt.rgba(0, 0, 0, 1), Qt.rgba(1, 1, 1, 1)]
+    readonly property var menuSurfaceRange: Theme.uniteSurfaces(
+        Theme.surfaceOver(menuTop, backdropBounds),
+        Theme.surfaceOver(menuBase, backdropBounds))
+    readonly property var menuInkRange: Theme.uniteSurfaces(menuSurfaceRange,
+        Theme.surfaceOver(menuHover, menuSurfaceRange))
+    readonly property color menuTextInk: Theme.foregroundOn(Theme.text, menuInkRange, 4.65, Theme.text)
+    readonly property color menuGlyphInk: Theme.foregroundOn(Theme.textSecondary, menuInkRange, 3.05, menuTextInk)
+    readonly property color menuFocusInk: Theme.foregroundOn(Theme.focusRing, menuInkRange, 3.15, menuTextInk)
     readonly property string trackKey: String(store.playbackInteractionKey || "")
     readonly property string alignState: store.lyricsAlignmentState || "idle"
     readonly property bool processing: store.lyricsAligning === true
@@ -86,7 +99,7 @@ Item {
         if (successVisible) return qsTr("Letra sincronizada");
         return "";
     }
-    readonly property string stateIcon: phase ? "clock" : errorText ? "warning" : successVisible ? "check" : "sparkle"
+    readonly property string stateIcon: errorText ? "warning" : successVisible ? "check" : "sparkle"
 
     function followAlignment() {
         if (alignState === "running") {
@@ -117,14 +130,9 @@ Item {
         if (assistantPanel.visible) assistantPanel.close();
         detailsExpanded = false;
     }
-    onOrbMayPulseChanged: {
-        if (orbMayPulse) orbPulse.restart();
-        else orbPulse.stop();
-    }
     onPhaseTokenChanged: {
         phaseObservedAt = phaseToken ? Date.now() : 0;
         elapsed = 0;
-        if (orbMayPulse) orbPulse.restart();
     }
 
     function dismiss() {
@@ -271,43 +279,34 @@ Item {
                     name: root.stateIcon
                     color: root.errorText ? Theme.warning : root.successVisible ? Theme.success : Theme.textSecondary
                 }
-                Item {
-                    id: phaseOrb
-                    objectName: "lyricsPhaseOrb"
+                Shape {
+                    id: phaseSpinner
+                    objectName: "lyricsPhaseSpinner"
                     anchors.fill: parent
                     visible: !!root.phase
-                    Rectangle {
-                        id: orbEcho
-                        anchors.centerIn: parent
-                        width: 8
-                        height: width
-                        radius: width / 2
-                        color: "transparent"
-                        border.color: root.orbColor
-                        opacity: root.orbMayPulse ? 0.24 : 0
+                    antialiasing: true
+                    transform: Rotation { id: arcSpin; objectName: "lyricsSpinnerRotation"; origin.x: 7; origin.y: 7; angle: 0 }
+
+                    // A single open arc. No dial, centre dot, mark or hand.
+                    ShapePath {
+                        fillColor: "transparent"
+                        strokeColor: Theme.text
+                        strokeWidth: 1.65
+                        capStyle: ShapePath.RoundCap
+                        PathAngleArc { centerX: 7; centerY: 7; radiusX: 5.05; radiusY: 5.05
+                                       startAngle: -65; sweepAngle: 264 }
                     }
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 6
-                        height: width
-                        radius: width / 2
-                        color: root.orbColor
-                    }
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 11
-                        height: width
-                        radius: width / 2
-                        color: "transparent"
-                        border.color: root.orbColor
-                        opacity: 0.36
-                    }
-                    ParallelAnimation {
-                        id: orbPulse
-                        objectName: "lyricsOrbPulse"
-                        NumberAnimation { target: orbEcho; property: "scale"; from: 0.85; to: 1.86; duration: 580; easing.type: Easing.OutCubic }
-                        NumberAnimation { target: orbEcho; property: "opacity"; from: 0.52; to: 0; duration: 580; easing.type: Easing.OutCubic }
-                        onStopped: { orbEcho.opacity = 0; orbEcho.scale = 1; }
+
+                    NumberAnimation {
+                        id: spinnerMotion
+                        objectName: "lyricsSpinnerMotion"
+                        target: arcSpin
+                        property: "angle"
+                        from: 0; to: 360
+                        duration: 950
+                        loops: Animation.Infinite
+                        running: root.spinnerMayRun
+                        onStopped: arcSpin.angle = 0
                     }
                 }
             }
@@ -447,7 +446,7 @@ Item {
         objectName: "lyricsAssistantPanel"
         popupType: Popup.Item
         x: root.width - width
-        y: root.height + (root.detailsExpanded ? 44 : 6)
+        y: root.height + (root.detailsExpanded ? 44 : 3)
         width: 270
         height: Math.min(implicitHeight, Math.max(111, root.clearanceBelow - (root.detailsExpanded ? 38 : 0)))
         implicitHeight: body.implicitHeight + topPadding + bottomPadding
@@ -467,7 +466,30 @@ Item {
         }
         onClosed: if (root.available && !root.store.studioOpen) trigger.forceActiveFocus(Qt.PopupFocusReason)
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.controlFade } }
-        background: Rectangle { radius: 8; color: root.menuSurface; border.color: Theme.borderStrong }
+        background: Rectangle {
+            objectName: "lyricsAssistantGlassSurface"
+            radius: 10
+            gradient: Gradient {
+                GradientStop { position: 0; color: root.menuTop }
+                GradientStop { position: 1; color: root.menuBase }
+            }
+            border.color: Theme.dark ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(0.26, 0.16, 0.38, 0.24)
+            Rectangle {
+                // A tiny bevel only, not a second outline or blur layer.
+                anchors.top: parent.top
+                anchors.topMargin: 1
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                width: parent.width * 0.46
+                height: 1
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: "transparent" }
+                    GradientStop { position: 0.68; color: Qt.rgba(1, 1, 1, Theme.dark ? 0.25 : 0.58) }
+                    GradientStop { position: 1; color: "transparent" }
+                }
+            }
+        }
 
         function focusAction(direction) {
             const count = rows.count;
@@ -518,8 +540,9 @@ Item {
                         }
                         background: Rectangle {
                             radius: 6
-                            color: action.hovered || action.visualFocus ? Theme.hover : "transparent"
-                            border.color: action.visualFocus ? Theme.focusRing : "transparent"
+                            color: action.hovered || action.visualFocus ? root.menuHover : "transparent"
+                            border.width: action.visualFocus ? 2 : 0
+                            border.color: action.visualFocus ? root.menuFocusInk : "transparent"
                         }
                         contentItem: Item {
                             AppIcon {
@@ -530,7 +553,7 @@ Item {
                                 anchors.leftMargin: 5
                                 anchors.verticalCenter: parent.verticalCenter
                                 name: action.modelData.icon
-                                color: Theme.textSecondary
+                                color: root.menuGlyphInk
                             }
                             Text {
                                 anchors.left: glyph.right
@@ -540,7 +563,7 @@ Item {
                                 text: action.text
                                 font.family: Theme.font
                                 font.pixelSize: 13
-                                color: Theme.text
+                                color: root.menuTextInk
                                 elide: Text.ElideRight
                             }
                         }

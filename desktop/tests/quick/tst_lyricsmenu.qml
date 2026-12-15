@@ -164,12 +164,18 @@ Item {
             mock.lyricsAlignmentState = "running"
             tryCompare(trigger, "text", trigger.width <= 164 ? "En curso" : "Procesando letra…")
             compare(clock.running, false)
-            const pulse = findChild(player, "lyricsOrbPulse")
-            const orb = findChild(player, "lyricsPhaseOrb")
+            const pulse = findChild(player, "lyricsSpinnerMotion")
+            const orb = findChild(player, "lyricsPhaseSpinner")
             verify(orb.visible)
+            const angle = findChild(player, "lyricsSpinnerRotation")
+            if (assistant.spinnerMayRun) {
+                const firstAngle = angle.angle
+                tryVerify(() => Math.abs(angle.angle - firstAngle) > 1)
+            }
             if (!example.motion) {
                 compare(Theme.controlFade, 0)
                 compare(pulse.running, false)
+                compare(angle.angle, 0)
             }
             mouseMove(trigger, trigger.width / 2, trigger.height / 2)
             tryCompare(trigger, "hovered", true)
@@ -205,12 +211,18 @@ Item {
             tryCompare(assistant, "detailsExpanded", false)
             tryCompare(clock, "running", false)
             tryCompare(trigger, "activeFocus", true)
-            tryCompare(pulse, "running", false, 1000)
+            tryCompare(pulse, "running", assistant.spinnerMayRun)
+            assistant.visible = false
+            tryCompare(pulse, "running", false)
+            assistant.visible = true
+            tryCompare(pulse, "running", assistant.spinnerMayRun)
             stable()
 
             mock.lyricsAligning = false
             mock.lyricsAlignmentState = "succeeded"
             tryCompare(trigger, "text", "Letra sincronizada")
+            tryCompare(pulse, "running", false)
+            compare(orb.visible, false)
             stable()
             tryCompare(assistant, "successVisible", false, 4700)
             stable()
@@ -227,6 +239,36 @@ Item {
             keyClick(Qt.Key_Escape)
             tryCompare(assistant, "detailsExpanded", false)
             stable()
+        }
+
+        function test_glass_ink_bounds() {
+            const savedLight = Theme.light
+            const savedTone = Theme.ambientColor
+            const savedGlass = Theme.glassBlur
+            const savedMotion = Theme.motion
+            Theme.motion = true
+            Theme.glassBlur = true
+            for (const light of [false, true]) {
+                Theme.light = light
+                for (const tone of ["#5828a5", "#ff4900", "#f5e224", "#1c263e"]) {
+                    Theme.ambientColor = tone
+                    verify(Theme.luminance(assistant.menuTop) > (light ? 0.7 : 0.025),
+                           "The tint must not collapse to a black backing")
+                    verify(Theme.foregroundRatio(assistant.menuTextInk, assistant.menuInkRange) >= 4.5)
+                    verify(Theme.foregroundRatio(assistant.menuGlyphInk, assistant.menuInkRange) >= 3)
+                    verify(Theme.foregroundRatio(assistant.menuFocusInk, assistant.menuInkRange) >= 3)
+                    if (!assistant.glassy) compare(assistant.menuTop.a, 1)
+                    if (assistant.glassy) verify(assistant.menuTop.a < 1 && assistant.menuBase.a < 1)
+                }
+            }
+            Theme.motion = false
+            compare(assistant.glassy, false)
+            compare(assistant.menuTop.a, 1)
+            compare(assistant.menuBase.a, 1)
+            Theme.light = savedLight
+            Theme.ambientColor = savedTone
+            Theme.glassBlur = savedGlass
+            Theme.motion = savedMotion
         }
 
         function test_retry_policy_and_track_switch() {
