@@ -9,6 +9,8 @@ description = "Pure Rust core for Ciacco v5 (audio/DSP, library, player, sync, M
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize"] }
+quick-xml = { version = "0.42", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "io-util", "fs", "time", "process"] }
 rusqlite = { version = "0.32", features = ["bundled"] }

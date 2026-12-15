@@ -70,6 +70,25 @@ Item {
             compare(view.activeWordIndex, -1);
         }
 
+        function test_supplied_syllables_keep_spelling_and_word_seek() {
+            const words = ["can", "ción", ",", "a", "quí"].map((text, i) => ({ text, timeMs: i * 300 }));
+            view.lyrics = timed([{timeMs: 0, text: "canción, aquí", words}]);
+            view.heuristic = false;
+            tryVerify(() => findChild(view, "lyricWord-0-4") !== null);
+            const token = i => findChild(view, "lyricWord-0-" + i);
+            tryVerify(() => token(1).x > 0 && token(4).x > token(1).x);
+            compare(token(0).gap, 0);
+            compare(token(1).gap, 0);
+            verify(token(2).gap > 0);
+            compare(token(3).gap, 0);
+            mouseClick(token(1));
+            compare(seeks.signalArguments[0][0], 300);
+            compare(view.segmentGaps("otra versión", words), null);
+            compare(view.segmentGaps("清风", [{text:"清"}, {text:"风"}])[0], false);
+            compare(view.segmentGaps("dos\npartes", [{text:"dos"}, {text:"partes"}])[0], true);
+            compare(view.segmentGaps("dos partes", [{text:"dos "}, {text:"partes"}])[0], false);
+        }
+
         function test_estimated_words_seek_to_line_and_can_be_disabled() {
             view.lyrics = timed([
                 { timeMs: 200, text: "a bbb", words: [] },

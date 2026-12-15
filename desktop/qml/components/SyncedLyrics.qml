@@ -114,6 +114,25 @@ Item {
                && !/^[,.;:!?%)\]}>»”’…、。，！？」』】]/.test(right);
     }
 
+    // A timing marker can split a syllable, not just a word. Recover the
+    // actual separators once per visible line, never on the playback clock.
+    // If the provider's tokens disagree with the text, retain the old rules.
+    function segmentGaps(text, words) {
+        if (!text || words.length < 2) return null;
+        let cursor = 0;
+        const gaps = [];
+        for (let i = 0; i < words.length; ++i) {
+            const token = (words[i].text || "").trim();
+            if (!token) return null;
+            const start = cursor;
+            while (cursor < text.length && /\s/.test(text[cursor])) ++cursor;
+            if (!text.startsWith(token, cursor)) return null;
+            if (i) gaps.push(cursor > start && !/\s$/.test(words[i-1].text) && !/^\s/.test(words[i].text));
+            cursor += token.length;
+        }
+        return text.slice(cursor).trim().length ? null : gaps;
+    }
+
     // Word timestamps from the aligner always win. The optional weighted
     // fallback is visual only: it must never invent word-level seek targets.
     function displayWords(line, index) {
@@ -455,6 +474,7 @@ Item {
                 required property var modelData
                 objectName: "lyricLine-" + index
                 readonly property var words: root.wordsByLine[index] || []
+                readonly property var gaps: root.segmentGaps(modelData.text, words)
                 readonly property bool active: index === root.activeLineIndex
                 readonly property bool near: Math.abs(index - root.activeLineIndex) === 1
                 readonly property bool past: index < root.activeLineIndex
@@ -627,7 +647,8 @@ Item {
                                         readonly property bool current: line.active && index === root.activeWordIndex
                                         readonly property bool dim: line.active && index >= root.activeWordIndex
                                                                     && !(current && !root.motion)
-                                        readonly property real gap: next && root.needsGap(modelData.text, next.text)
+                                        readonly property real gap: next && (line.gaps ? line.gaps[index]
+                                                                                      : root.needsGap(modelData.text, next.text))
                                                                      ? metrics.advanceWidth(" ") : 0
                                         width: Math.min(flow.width, base.implicitWidth + gap)
                                         height: Math.max(32, base.implicitHeight)

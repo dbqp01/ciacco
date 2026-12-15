@@ -53,10 +53,29 @@ FocusScope {
     property int windowEnd: 4000
 
     function snapshot() {
-        return store.lyricLines.map(row => ({
-            timeMs: row.timeMs, text: row.text,
-            words: (row.words || []).map(word => ({ timeMs: word.timeMs, text: word.text }))
-        }));
+        return store.lyricLines.map(row => {
+            // Display-only estimates are not edits. Never turn them into
+            // permanent word timings when saving a different line.
+            const words = (row.words || []).filter(word => !word.synthetic).map(word => ({
+                timeMs: word.timeMs, endMs: word.endMs ?? null, text: word.text.trim(), before: ""
+            }));
+            let rest = row.text.trim();
+            for (const word of words) {
+                const next = rest.replace(/^\s+/, "");
+                // Inconsistent provider fragments must not replace the lyric.
+                if (!word.text || !next.startsWith(word.text)) {
+                    words.length = 0;
+                    break;
+                }
+                word.before = rest.slice(0, rest.length - next.length);
+                rest = next.slice(word.text.length);
+            }
+            return { timeMs: row.timeMs, text: row.text, words: rest.trim() ? [] : words };
+        });
+    }
+
+    function joinSegments(tokens, render) {
+        return tokens.map((word, i) => (i ? (word.before ?? " ") : "") + render(word)).join("");
     }
 
     function rememberDraft() {
@@ -129,35 +148,21 @@ FocusScope {
              + String(Math.floor(cs / 100) % 60).padStart(2, "0") + "." + String(cs % 100).padStart(2, "0");
     }
 
-    // Word starts are authoritative. Rebuild ends on export, never by
-    // assigning the old line's words to new text or crossing the next cue.
+    function cue(ms) {
+        const value = Math.max(0, Math.round(ms));
+        return clock(value) + (value % 10 ? String(value % 10) : "");
+    }
+
+    // Preserve millisecond cues and real gaps. Missing ends stay open:
+    // the renderer may infer a display duration; the file must not.
     function buildLrc() {
-        const normalized = [];
-        let floor = 0;
-        for (const row of draft) {
-            const text = row.text.trim();
-            if (!text) continue;
-            let time = Math.max(floor, Math.round(row.timeMs));
-            const tokens = [];
-            let wordFloor = time;
-            for (const word of row.words) {
-                const ms = Math.max(wordFloor, Math.round(word.timeMs / 10) * 10);
-                tokens.push({ timeMs: ms, text: word.text });
-                wordFloor = ms + 30;
-            }
-            if (tokens.length) time = tokens[0].timeMs;
-            floor = tokens.length ? tokens[tokens.length - 1].timeMs + 50 : time + 200;
-            normalized.push({ timeMs: time, text: text, words: tokens });
-        }
-        return normalized.map((row, i) => {
-            const stamp = "[" + clock(row.timeMs, true) + "]";
+        return draft.filter(row => row.text.trim()).map(row => {
+            const stamp = "[" + cue(row.timeMs) + "]";
             if (!row.words.length) return stamp + row.text;
-            return stamp + row.words.map((word, j) => {
-                const next = row.words[j + 1] || normalized[i + 1];
-                const end = next ? Math.max(word.timeMs + 40, Math.min(next.timeMs - 10, word.timeMs + 1200))
-                                 : word.timeMs + 600;
-                return "<" + clock(word.timeMs, true) + ">" + word.text + "<" + clock(end, true) + ">";
-            }).join(" ");
+            return stamp + joinSegments(row.words, word => {
+                const end = word.endMs > word.timeMs ? "<" + cue(word.endMs) + ">" : "";
+                return "<" + cue(word.timeMs) + ">" + word.text + end;
+            });
         }).join("\n");
     }
 
@@ -169,7 +174,7 @@ FocusScope {
         for (let i = selectedLine; i < end; ++i) {
             const row = rows[i];
             rows[i] = { timeMs: row.timeMs, text: row.text,
-                        words: row.words.map(word => ({ timeMs: word.timeMs, text: word.text })) };
+                        words: row.words.map(word => Object.assign({}, word)) };
         }
         draft = rows;
         dirty = dragging || JSON.stringify(draft) !== initialJson;
@@ -188,8 +193,14 @@ FocusScope {
                       ? words[selectedWord + 1].timeMs : startOf(draft[selectedLine + 1]);
         const lower = before + 30;
         const upper = after === null ? Infinity : Math.max(lower, after - 30);
-        marker.timeMs = Math.min(upper, Math.max(lower, Math.round(ms / 10) * 10));
-        if (selectedWord === 0) line.timeMs = marker.timeMs;
+        const oldStart = marker.timeMs;
+        marker.timeMs = Math.min(upper, Math.max(lower, Math.round(ms)));
+        if (selectedWord > 0) {
+            const prev = words[selectedWord - 1];
+            if (prev.endMs === oldStart || prev.endMs > marker.timeMs) prev.endMs = marker.timeMs;
+        }
+        if (selectedWord >= 0 && marker.endMs !== null && marker.endMs <= marker.timeMs) marker.endMs = null;
+        if (selectedWord === 0) line.timeMs = Math.max(0, line.timeMs + marker.timeMs - oldStart);
         changed();
     }
 
@@ -211,7 +222,10 @@ FocusScope {
         const shift = Math.max(delta, floor - Math.min(line.timeMs, startOf(line)));
         for (let i = selectedLine; i < draft.length; ++i) {
             draft[i].timeMs += shift;
-            for (const word of draft[i].words) word.timeMs += shift;
+            for (const word of draft[i].words) {
+                word.timeMs += shift;
+                if (word.endMs != null) word.endMs += shift;
+            }
         }
         changed(true);
         refreshWindow();
@@ -220,7 +234,7 @@ FocusScope {
     function editText(value) {
         if (!editable || !marker) return;
         marker.text = value;
-        if (selectedWord >= 0) line.text = words.map(word => word.text).join(" ");
+        if (selectedWord >= 0) line.text = joinSegments(words, word => word.text);
         changed();
     }
 
@@ -246,9 +260,10 @@ FocusScope {
 
     function removeWord() {
         if (!editable || selectedWord < 0) return;
-        words.splice(selectedWord, 1);
+        const removed = words.splice(selectedWord, 1)[0];
         if (words.length) {
-            line.text = words.map(word => word.text).join(" ");
+            if (removed.before && words[selectedWord]?.before === "") words[selectedWord].before = removed.before;
+            line.text = joinSegments(words, word => word.text);
             if (selectedWord === 0) line.timeMs = words[0].timeMs;
             selectedWord = Math.min(selectedWord, words.length - 1);
         } else {
@@ -906,8 +921,8 @@ FocusScope {
                         anchors.verticalCenter: wordAction.verticalCenter
                         anchors.right: parent.right
                         text: root.saveSidecar
-                              ? qsTr("Los finales de palabra se recalculan al guardar; si se reemplaza tu .lrc, se conserva una copia .bak.")
-                              : qsTr("Los finales de palabra se recalculan al guardar.")
+                              ? qsTr("Se conservan los tiempos originales. Si se reemplaza tu .lrc, se guarda una copia .bak.")
+                              : qsTr("Se conservan los tiempos originales de las palabras que no edites.")
                         font.pixelSize: 11
                         wrapMode: Text.Wrap
                     }

@@ -64,7 +64,7 @@ FolderCase {
         compare(store.lyricLines[0].text, "Primer acorde")
         mouseClick(itemNamed("studioNudge10"))
         compare(panel.selectedTime, 110)
-        compare(panel.buildLrc(), "[00:00.11]<00:00.11>Nuevo<00:00.69> <00:00.70>acorde<00:01.90>\n[00:02.00]Cierre")
+        compare(panel.buildLrc(), "[00:00.11]<00:00.11>Nuevo<00:00.70> <00:00.70>acorde\n[00:02.00]Cierre")
         capture("studio-edited")
         const revision = store.lyricsRevision
         mouseClick(itemNamed("studioSave"))
@@ -73,9 +73,9 @@ FolderCase {
         compare(store.lyricLines[0].text, "Nuevo acorde")
         compare(store.lyricLines[0].timeMs, 110)
         compare(store.lyricLines[0].words.length, 2)
-        compare(store.lyricLines[0].words[0].endMs, 690)
+        compare(store.lyricLines[0].words[0].endMs, 700)
         compare(store.lyricLines[0].words[1].timeMs, 700)
-        compare(store.lyricLines[0].words[1].endMs, 1900)
+        verify(store.lyricLines[0].words[1].endMs == null)
         compare(store.lyricLines[1].timeMs, 2000)
 
         const reopened = openEditor()
@@ -135,6 +135,47 @@ FolderCase {
         function saveLyrics(lrc, sidecar) { ++saves; return false }
     }
     Component { id: editor; LyricsStudio { store: fake; anchors.fill: parent } }
+
+    function test_segments_preserve_whitespace_boundaries_and_precision() {
+        const old = fake.lyricsData
+        fake.lyricsData = { lines: [
+            {timeMs: 999, text: "Mi canción", words: [
+                {timeMs: 1000, endMs: 1289, text: "Mi"},
+                {timeMs: 1400, endMs: 1672, text: "can"},
+                {timeMs: 1672, endMs: 2499, text: "ción"}]},
+            {timeMs: 3712, text: "Solo línea", words: [
+                {timeMs: 3712, text: "Solo", synthetic: true},
+                {timeMs: 3800, text: "línea", synthetic: true}]}
+        ] }
+        const panel = createTemporaryObject(editor, win.contentItem, { z: 500 })
+        verify(panel)
+        fake.studioOpen = true
+        tryCompare(panel, "selectedTime", 1000)
+        const original = "[00:00.999]<00:01.00>Mi<00:01.289> <00:01.40>can<00:01.672><00:01.672>ción<00:02.499>\n[00:03.712]Solo línea"
+        compare(panel.buildLrc(), original)
+        panel.editText("Tu")
+        compare(panel.line.text, "Tu canción")
+        compare(panel.buildLrc(), original.replace("Mi", "Tu"))
+        panel.editText("Mi")
+        verify(!panel.dirty)
+        panel.nudge(10)
+        panel.nudge(-10)
+        compare(panel.buildLrc(), original)
+        verify(!panel.dirty)
+        panel.selectedWord = 2
+        panel.nudge(10)
+        compare(panel.words[1].endMs, 1682)
+        compare(panel.words[2].endMs, 2499)
+        panel.nudge(-10)
+        compare(panel.buildLrc(), original)
+        panel.selectedWord = 1
+        panel.removeWord()
+        compare(panel.line.text, "Mi ción")
+        panel.shiftFollowing(-100)
+        compare(panel.words[0].endMs, 1189)
+        fake.studioOpen = false
+        fake.lyricsData = old
+    }
 
     function test_drag_clamps_and_track_change_keeps_drafts_separate() {
         const panel = createTemporaryObject(editor, win.contentItem, { z: 500 })

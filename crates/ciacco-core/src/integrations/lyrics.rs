@@ -1,4 +1,8 @@
-//! Synced lyrics lookup: local `.lrc` sidecar files + LRCLIB online API with auto-save.
+//! Synced lyrics lookup: local sidecars, embedded tags and LRCLIB.
+
+mod timed;
+#[cfg(test)]
+mod timed_tests;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -26,6 +30,10 @@ const LRCLIB_TIMEOUT: Duration = Duration::from_secs(4);
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LrclibResponse {
+    #[serde(default)]
+    has_word_sync: Option<bool>,
+    #[serde(default)]
+    lyricsfile: Option<String>,
     #[serde(default)]
     track_name: Option<String>,
     #[serde(default)]
@@ -118,6 +126,7 @@ pub fn parse_lrc(content: &str) -> Vec<LyricsLine> {
     let cleaned = content.strip_prefix('\u{feff}').unwrap_or(content);
     let mut offset_ms: i64 = 0;
     let mut parsed: Vec<LyricsLine> = Vec::new();
+    let mut expanded_bytes = 0usize;
 
     for raw_line in cleaned.lines() {
         let line = raw_line.trim();
@@ -154,6 +163,13 @@ pub fn parse_lrc(content: &str) -> Vec<LyricsLine> {
             continue;
         }
 
+        // A single long line with thousands of repeated timestamps otherwise
+        // multiplies into gigabytes even under the input size cap.
+        expanded_bytes =
+            expanded_bytes.saturating_add(cursor.len().saturating_mul(timestamps.len()));
+        if expanded_bytes > MAX_LRC_BYTES as usize || parsed.len() + timestamps.len() > 16_384 {
+            return Vec::new();
+        }
         let (text, words) = parse_line_words(cursor);
         let first_ts = timestamps[0] as i64;
         for ts in timestamps {
@@ -165,10 +181,16 @@ pub fn parse_lrc(content: &str) -> Vec<LyricsLine> {
                 words: words
                     .iter()
                     .map(|word| LyricWord {
-                        time_ms: (word.time_ms as i64 + shift - offset_ms).max(0) as u64,
-                        end_ms: word
-                            .end_ms
-                            .map(|end| (end as i64 + shift - offset_ms).max(0) as u64),
+                        time_ms: (word.time_ms as i64)
+                            .saturating_add(shift)
+                            .saturating_sub(offset_ms)
+                            .max(0) as u64,
+                        end_ms: word.end_ms.map(|end| {
+                            (end as i64)
+                                .saturating_add(shift)
+                                .saturating_sub(offset_ms)
+                                .max(0) as u64
+                        }),
                         text: word.text.clone(),
                         synthetic: false,
                     })
@@ -294,7 +316,7 @@ pub fn lrc_has_word_timings(content: &str) -> bool {
             }
             cursor = tail.trim_start();
         }
-        leading_word_tag(cursor).is_some()
+        leading_word_tag(cursor).is_some() && !parse_line_words(cursor).1.is_empty()
     })
 }
 
@@ -360,10 +382,13 @@ fn split_at_word_tag(text: &str) -> (&str, Option<(u64, &str)>) {
             break;
         };
         let close = open + close_rel;
+        // Only the innermost '<' can open a valid timestamp. Avoid rescanning
+        // the entire suffix for each stray '<' in a malformed remote line.
+        let open = open + text[open..close].rfind('<').unwrap_or(0);
         if let Some(ts) = parse_lrc_timestamp(&text[open + 1..close]) {
             return (&text[..open], Some((ts, &text[close + 1..])));
         }
-        search_from = open + 1;
+        search_from = close + 1;
     }
     (text, None)
 }
@@ -749,13 +774,7 @@ fn read_sidecar(path: &Path, title: &str, artist: &str) -> Option<LyricsResult> 
     })
 }
 
-fn read_local_lyrics(track_path: &str, title: &str, artist: &str) -> Option<LyricsResult> {
-    if let Some(local) =
-        lrc_path_for_track(track_path).and_then(|p| read_sidecar(&p, title, artist))
-    {
-        return Some(local);
-    }
-
+fn read_embedded_result(track_path: &str) -> Option<LyricsResult> {
     if let Some(embedded) = read_embedded_lyrics(track_path) {
         let lines = parse_lrc(&embedded);
         if !lines.is_empty() {
@@ -845,15 +864,19 @@ pub async fn get_lyrics(
         let title_for_local = title.clone();
         let artist_for_local = artist.clone();
         let cached_online = stored.is_some();
+        let duration = track.duration_ms;
         let local = tokio::task::spawn_blocking(move || {
-            if cached_online {
-                // A local .lrc edited outside the app beats an old remote
-                // cache. When cached, avoid opening audio just to check tags.
-                let path = lrc_path_for_track(&track_path)?;
-                read_sidecar(&path, &title_for_local, &artist_for_local)
-            } else {
-                read_local_lyrics(&track_path, &title_for_local, &artist_for_local)
-            }
+            // A manually supplied sidecar always beats the online cache.
+            let path = lrc_path_for_track(&track_path)?;
+            read_sidecar(&path, &title_for_local, &artist_for_local)
+                .or_else(|| timed::read_ttml(&path, duration))
+                .or_else(|| {
+                    if cached_online {
+                        None
+                    } else {
+                        read_embedded_result(&track_path)
+                    }
+                })
         })
         .await
         .ok()
@@ -869,7 +892,12 @@ pub async fn get_lyrics(
         return Ok(local_reference.unwrap_or_default());
     }
 
-    let protected = || has_protected_local_lyrics(db, track, lrc_path.as_deref());
+    let protected = || {
+        local_reference
+            .as_ref()
+            .is_some_and(|local| local.source == LyricsSource::Lrc)
+            || has_protected_local_lyrics(db, track, lrc_path.as_deref())
+    };
     // This API has no separate candidate preview. Returning the remote
     // result would replace the active Studio reference and could trigger
     // search-then-align. Keep it on screen and give the existing UI a notice.
@@ -881,11 +909,15 @@ pub async fn get_lyrics(
     let Some(identity) = LyricsIdentity::for_track(track, &title, &artist) else {
         return Ok(local_reference.unwrap_or_default());
     };
-    let lrclib_hit = match fetch_lrclib_get(http, &title, &artist, &identity).await {
-        ExactLookup::Hit(hit) => Some(hit),
-        ExactLookup::Miss => fetch_lrclib_search(http, &title, &artist, &identity).await,
-        ExactLookup::Unavailable => None,
-    };
+    let lrclib_hit = fetch_lrclib(
+        http,
+        LRCLIB_BASE_URL,
+        &LRCLIB_GATE,
+        &title,
+        &artist,
+        &identity,
+    )
+    .await;
 
     // A save may have raced the lookup. The database and sidecar writes
     // below also protect against changes after this check.
@@ -900,6 +932,13 @@ pub async fn get_lyrics(
     };
 
     if let Some((synced, lines)) = hit.valid_lrc(identity.duration_ms) {
+        if local_reference
+            .as_ref()
+            .is_some_and(|local| local.has_word_timing)
+            && !lrc_has_word_timings(synced)
+        {
+            return Ok(local_reference.unwrap_or_default());
+        }
         let mut saved_path: Option<String> = None;
         if save_lrc && !force {
             let mut existing_sidecar = false;
@@ -908,7 +947,10 @@ pub async fn get_lyrics(
                 // already verified remote identity, not display spelling.
                 let contents = sidecar_contents(&title, &artist, synced);
                 let saved = tokio::task::spawn_blocking(move || {
-                    if !path.exists() && publish_lrc(&path, &contents, false) {
+                    if !path.exists()
+                        && !path.with_extension("ttml").exists()
+                        && publish_lrc(&path, &contents, false)
+                    {
                         (Some(path.to_string_lossy().into_owned()), false)
                     } else {
                         (None, path.exists())
@@ -969,12 +1011,6 @@ pub async fn get_lyrics(
     }
 
     Ok(local_reference.unwrap_or_default())
-}
-
-enum ExactLookup {
-    Hit(LrclibResponse),
-    Miss,
-    Unavailable,
 }
 
 /// Match a recording before comparing timing richness. A title prefix, an
@@ -1088,11 +1124,20 @@ impl LrclibResponse {
         if !lines.iter().any(|line| !line.text.trim().is_empty())
             || lines.iter().any(|line| {
                 line.time_ms > duration_ms
+                    || line.words.iter().any(|word| {
+                        !word.synthetic
+                            && (word.time_ms < line.time_ms
+                                || word.time_ms > duration_ms
+                                || word
+                                    .end_ms
+                                    .is_some_and(|end| end <= word.time_ms || end > duration_ms))
+                    })
                     || line
                         .words
-                        .iter()
-                        .any(|word| !word.synthetic && word.time_ms > duration_ms)
+                        .windows(2)
+                        .any(|p| !p[0].synthetic && p[1].time_ms <= p[0].time_ms)
             })
+            || sidecar_timing_collapsed(&lines)
         {
             return None;
         }
@@ -1121,62 +1166,140 @@ fn select_lrclib_hit(
     use std::cmp::Reverse;
     items
         .into_iter()
-        .filter_map(|item| {
+        .filter_map(|mut item| {
             let (album_matches, duration_delta) = identity.evidence(&item)?;
+            timed::promote_lyricsfile(&mut item, identity.duration_ms);
             let timing = item.timing(identity.duration_ms)?;
-            // An explicitly matching album beats an unlabelled one. Only within
-            // this identity tier prefer supplied word timestamps over line times.
-            Some(((album_matches, timing, Reverse(duration_delta)), item))
+            // Whole-second metadata can differ by a fraction of a second.
+            // Prefer precision only inside a matching edition and duration tier.
+            Some((
+                (
+                    album_matches,
+                    Reverse((duration_delta + 499) / 1000),
+                    timing,
+                    Reverse(duration_delta),
+                ),
+                item,
+            ))
         })
         .max_by(|(rank, _), (other, _)| rank.cmp(other))
         .map(|(_, item)| item)
 }
 
-async fn fetch_lrclib_get(
-    http: &reqwest::Client,
-    title: &str,
-    artist: &str,
-    identity: &LyricsIdentity<'_>,
-) -> ExactLookup {
-    let url = format!("{LRCLIB_BASE_URL}/get");
-    let mut params: Vec<(&str, String)> = vec![
-        ("track_name", title.to_string()),
-        ("artist_name", artist.to_string()),
-    ];
-    if !identity.album.is_empty() {
-        params.push(("album_name", identity.album.to_string()));
-    }
-    if let Some(duration_ms) = identity.duration_ms {
-        params.push(("duration", (duration_ms / 1000).to_string()));
-    }
+// A single gate also covers simultaneous requests for different tracks. Do
+// not block the UI (or sleep for minutes) on a server-requested cooldown.
+#[derive(Default)]
+struct LrclibGate(tokio::sync::Mutex<Option<tokio::time::Instant>>);
 
-    let Ok(resp) = http
-        .get(&url)
+static LRCLIB_GATE: LrclibGate = LrclibGate(tokio::sync::Mutex::const_new(None));
+const REQUEST_GAP: Duration = Duration::from_millis(250);
+
+enum Reply<T> {
+    NotFound,
+    Data(T),
+}
+
+async fn lrclib_request<T: serde::de::DeserializeOwned>(
+    http: &reqwest::Client,
+    url: &str,
+    gate: &LrclibGate,
+    params: &[(&str, &str)],
+) -> Option<Reply<T>> {
+    use tokio::time::{sleep_until, Instant};
+    let mut next = gate.0.lock().await;
+    if let Some(deadline) = *next {
+        if deadline > Instant::now() + REQUEST_GAP {
+            return None;
+        }
+        sleep_until(deadline).await;
+    }
+    let response = http
+        .get(url)
         .header("Lrclib-Client", LRCLIB_CLIENT_HEADER)
         .header("User-Agent", LRCLIB_CLIENT_HEADER)
         .timeout(LRCLIB_TIMEOUT)
-        .query(&params)
+        .query(params)
         .send()
-        .await
-    else {
-        return ExactLookup::Unavailable;
-    };
-
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return ExactLookup::Miss;
-    }
-    // Do not try another endpoint for the same request after a 429, a
-    // service failure, or malformed data.
-    if !resp.status().is_success() {
-        return ExactLookup::Unavailable;
-    }
-
-    match json_body::<LrclibResponse>(resp).await {
-        Some(data) => {
-            select_lrclib_hit([data], identity).map_or(ExactLookup::Miss, ExactLookup::Hit)
+        .await;
+    *next = Some(Instant::now() + REQUEST_GAP);
+    let resp = response.ok()?;
+    match resp.status().as_u16() {
+        429 | 503 => {
+            let delay = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(60);
+            let jitter = Duration::from_millis((unix_millis() % 251) as u64);
+            *next = Some(Instant::now() + Duration::from_secs(delay as u64) + REQUEST_GAP + jitter);
+            None
         }
-        None => ExactLookup::Unavailable,
+        404 => Some(Reply::NotFound),
+        200 if resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            }) =>
+        {
+            // Finish the bounded body before allowing a second request.
+            let result = json_body(resp).await;
+            *next = Some(Instant::now() + REQUEST_GAP);
+            result.map(Reply::Data)
+        }
+        _ => None,
     }
+}
+
+async fn fetch_lrclib(
+    http: &reqwest::Client,
+    base: &str,
+    gate: &LrclibGate,
+    title: &str,
+    artist: &str,
+    identity: &LyricsIdentity<'_>,
+) -> Option<LrclibResponse> {
+    let search = [("track_name", title), ("artist_name", artist)];
+    let mut params = search.to_vec();
+    if !identity.album.is_empty() {
+        params.push(("album_name", identity.album));
+    }
+    let seconds;
+    if let Some(duration_ms) = identity.duration_ms {
+        seconds = ((duration_ms.saturating_add(500)) / 1000).to_string();
+        params.push(("duration", &seconds));
+    }
+    let exact = match lrclib_request(http, &format!("{base}/get"), gate, &params).await? {
+        Reply::NotFound => None,
+        Reply::Data(hit) => select_lrclib_hit([hit], identity),
+    };
+    if exact.as_ref().is_some_and(|hit| {
+        hit.timing(identity.duration_ms) == Some(LyricsTiming::Word)
+            && identity.evidence(hit).is_some_and(|(album, delta)| {
+                (album || identity.album_key.is_empty()) && delta <= 500
+            })
+    }) {
+        return exact;
+    }
+    // /get can return only line timings even if a second record for the
+    // same edition has actual words. One bounded search, never a fan-out.
+    let Some(Reply::Data(items)) =
+        lrclib_request::<Vec<LrclibResponse>>(http, &format!("{base}/search"), gate, &search).await
+    else {
+        return exact;
+    };
+    if items.len() > 20 {
+        return exact;
+    }
+    // On a tie prefer the /get result. In particular, a bad search response
+    // cannot make an already usable fallback disappear.
+    select_lrclib_hit(items.into_iter().chain(exact), identity)
 }
 
 /// Folds common Latin accents so tags and LRCLIB metadata still compare equal.
@@ -1221,37 +1344,6 @@ fn text_matches(target: &str, candidate: &str) -> bool {
         (candidate, target)
     };
     shorter.len() >= 4 && longer.starts_with(shorter.as_str())
-}
-
-async fn fetch_lrclib_search(
-    http: &reqwest::Client,
-    title: &str,
-    artist: &str,
-    identity: &LyricsIdentity<'_>,
-) -> Option<LrclibResponse> {
-    let url = format!("{LRCLIB_BASE_URL}/search");
-    let params = [("track_name", title), ("artist_name", artist)];
-
-    let resp = http
-        .get(&url)
-        .header("Lrclib-Client", LRCLIB_CLIENT_HEADER)
-        .header("User-Agent", LRCLIB_CLIENT_HEADER)
-        .timeout(LRCLIB_TIMEOUT)
-        .query(&params)
-        .send()
-        .await
-        .ok()?;
-
-    if !resp.status().is_success() {
-        return None;
-    }
-
-    let items: Vec<LrclibResponse> = json_body(resp).await?;
-    // The documented v1 endpoint returns at most 20 candidates.
-    if items.len() > 20 {
-        return None;
-    }
-    select_lrclib_hit(items, identity)
 }
 
 #[cfg(test)]
@@ -1761,6 +1853,8 @@ mod tests {
         word: bool,
     ) -> LrclibResponse {
         LrclibResponse {
+            has_word_sync: None,
+            lyricsfile: None,
             track_name: Some(title.into()),
             artist_name: Some(artist.into()),
             album_name: album.map(str::to_string),
