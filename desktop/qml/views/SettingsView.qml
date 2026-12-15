@@ -540,7 +540,7 @@ Item {
 
                 Text {
                     width: parent.width - 8
-                    text: qsTr("Carpetas de música, escaneo automático y análisis de audio.")
+                    text: qsTr("Carpetas de música, escaneo y análisis de audio.")
                     color: Theme.muted
                     font.family: Theme.font
                     font.pixelSize: 12
@@ -585,6 +585,16 @@ Item {
                         }
                     }
 
+                    SettingRow {
+                        width: parent.width
+                        title: qsTr("Analizar pistas automáticamente")
+                        subtitle: qsTr("Calcula Mood y canciones similares al terminar de escanear. Apagado por defecto; puedes analizar manualmente.")
+                        ToggleSwitch {
+                            checked: root.store.settings.autoAnalyzeLibrary === true
+                            onToggled: function (value) { root.store.setSetting("autoAnalyzeLibrary", value); }
+                        }
+                    }
+
                     JobProgress {
                         width: parent.width
                         store: root.store
@@ -596,7 +606,7 @@ Item {
                         width: parent.width
                         store: root.store
                         job: root.store.analysisJob
-                        fallbackLabel: qsTr("Análisis de audio")
+                        fallbackLabel: qsTr("Análisis de audio · Mood y similares")
                     }
 
                     Text {

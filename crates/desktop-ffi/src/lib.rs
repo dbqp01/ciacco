@@ -516,12 +516,18 @@ pub fn start_library_scan(core: &DesktopCore, full: bool) -> String {
                         0.95,
                         &format!("{count} pistas indexadas o actualizadas"),
                     );
-                    match inner.analyze_library(false) {
-                        Ok(analysis_job) => {
-                            log::info!("[DesktopFFI] Library analysis queued as {analysis_job}");
-                        }
-                        Err(err) => {
-                            log::warn!("[DesktopFFI] Failed to queue library analysis: {err}");
+                    // Indexing is cheap and always available. Mood/similarity
+                    // decodes audio and runs separately, only on explicit opt-in.
+                    if inner.settings.get().auto_analyze_library && !token.is_cancelled() {
+                        match inner.analyze_library(false) {
+                            Ok(analysis_job) => {
+                                log::info!(
+                                    "[DesktopFFI] Library analysis queued as {analysis_job}"
+                                );
+                            }
+                            Err(err) => {
+                                log::warn!("[DesktopFFI] Failed to queue library analysis: {err}");
+                            }
                         }
                     }
                     jobs.complete(&worker_job_id);
@@ -3273,6 +3279,133 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
+    }
+
+    #[test]
+    fn desktop_scan_indexes_without_analysis_for_new_and_existing_profiles() {
+        let root = temp_root("analysis-default-off");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+
+        for legacy in [false, true] {
+            let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+            assert!(!core.inner.settings.get().auto_analyze_library);
+            assert!(!core
+                .inner
+                .jobs
+                .list()
+                .iter()
+                .any(|job| job.kind == "analyze"));
+            if !legacy {
+                ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+            }
+            let wav = write_test_wav(
+                &music,
+                if legacy {
+                    "Old profile.wav"
+                } else {
+                    "New profile.wav"
+                },
+            );
+            run_scan(&core, false);
+            run_scan(&core, true);
+            assert!(core
+                .inner
+                .db
+                .get_track_by_path(wav.to_str().unwrap())
+                .unwrap()
+                .is_some());
+            assert!(!core
+                .inner
+                .jobs
+                .list()
+                .iter()
+                .any(|job| job.kind == "analyze"));
+
+            if !legacy {
+                let mut old = serde_json::to_value(core.inner.settings.get()).unwrap();
+                old.as_object_mut().unwrap().remove("autoAnalyzeLibrary");
+                old["theme"] = serde_json::json!("light");
+                fs::write(core.inner.paths.settings_path(), old.to_string()).unwrap();
+            } else {
+                assert_eq!(core.inner.settings.get().theme, "light");
+            }
+            drop(core);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn desktop_analysis_is_manual_or_explicit_opt_in_and_stays_cancellable() {
+        // Empty synthetic library: exercises the real FFI and job manager
+        // without decoding tracks or running an audio model.
+        let root = temp_root("analysis-opt-in");
+        let music = root.join("music");
+        fs::create_dir_all(&music).unwrap();
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        ok_envelope(&library_add_folder_json(&core, music.to_str().unwrap()));
+        for force in [false, true] {
+            let id = ok_envelope(&analyze_library_json(&core, force));
+            let job = core.inner.jobs.get(id.as_str().unwrap()).unwrap();
+            assert_eq!(job.kind, "analyze");
+            assert_eq!(serde_json::to_value(job).unwrap()["state"], "done");
+        }
+
+        let enabled = ok_envelope(&patch_settings_json(
+            &core,
+            r#"{"autoAnalyzeLibrary":true}"#,
+        ));
+        assert_eq!(enabled["autoAnalyzeLibrary"], true);
+        drop(core);
+
+        let core = boot_core(root.to_str().unwrap(), "", false, false, false).unwrap();
+        assert!(core.inner.settings.get().auto_analyze_library);
+        assert!(!core
+            .inner
+            .jobs
+            .list()
+            .iter()
+            .any(|job| job.kind == "analyze"));
+        run_scan(&core, false);
+        assert_eq!(
+            core.inner
+                .jobs
+                .list()
+                .iter()
+                .filter(|job| job.kind == "analyze")
+                .count(),
+            1
+        );
+
+        // A held test job makes cancellation deterministic without
+        // depending on the speed of a real decoder.
+        let (running, running_token) = core.inner.jobs.create("analyze", None, None);
+        assert!(core.inner.jobs.start(&running));
+        let disabled = ok_envelope(&patch_settings_json(
+            &core,
+            r#"{"autoAnalyzeLibrary":false}"#,
+        ));
+        assert_eq!(disabled["autoAnalyzeLibrary"], false);
+        assert!(!running_token.is_cancelled());
+        let result = ok_envelope(&cancel_job_json(&core, &running));
+        assert_eq!(result["cancelled"], true);
+        assert!(running_token.is_cancelled());
+        assert_eq!(
+            serde_json::to_value(core.inner.jobs.get(&running).unwrap()).unwrap()["state"],
+            "cancelled"
+        );
+        run_scan(&core, false);
+        assert_eq!(
+            core.inner
+                .jobs
+                .list()
+                .iter()
+                .filter(|job| job.kind == "analyze")
+                .count(),
+            2
+        );
+        drop(core);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
