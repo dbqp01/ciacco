@@ -1276,6 +1276,7 @@ Item {
             // Artist
             Flickable {
                 id: artistTab
+                objectName: "nowArtistPane"
                 transform: Translate { y: paneMotion.remaining * 15 }
                 opacity: 1 - .32 * paneMotion.remaining
                 visible: root.tab === 2
@@ -1288,97 +1289,25 @@ Item {
                 contentHeight: artistColumn.height
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.VerticalFlick
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                WheelFlow { view: artistTab }
 
                 Column {
                     id: artistColumn
-                    width: parent.width - 12
-                    spacing: 12
-
-                    Row {
-                        spacing: 14
-
-                        CoverArt {
-                            width: 76
-                            height: 76
-                            radius: Theme.radiusMd
-                            title: root.artistName
-                            source: root.artistInfo
-                                    ? (root.artistInfo.imagePath
-                                       ? root.store.fileUrl(root.artistInfo.imagePath)
-                                       : (root.artistInfo.imageUrl || ""))
-                                    : ""
-                        }
-
-                        Column {
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 4
-
-                            Text {
-                                text: root.artistName.length > 0 ? root.artistName : qsTr("Artista")
-                                textFormat: Text.PlainText
-                                color: Theme.text
-                                font.family: Theme.display
-                                font.pixelSize: 22
-                                font.weight: 700
-                            }
-
-                            Text {
-                                visible: !root.temporarySource
-                                text: root.store.artistInfoLoading === root.artistName
-                                      ? qsTr("Cargando biografía…")
-                                      : (root.artistInfo ? qsTr("Biografía local") : qsTr("Sin biografía descargada"))
-                                color: Theme.muted
-                                font.family: Theme.font
-                                font.pixelSize: 11
-                            }
-
-                            ActionButton {
-                                text: qsTr("Actualizar")
-                                icon: "refresh"
-                                small: true
-                                visible: !root.temporarySource
-                                enabled: !root.temporarySource && root.artistName.length > 0
-                                onClicked: root.store.loadArtistInfo(root.artistName, true)
-                            }
-                        }
-                    }
-
-                    Text {
+                    width: Math.max(1, artistTab.width - 16)
+                    ArtistProfile {
                         width: parent.width
-                        objectName: "nowArtistBiography"
-                        text: root.temporarySource
-                              ? qsTr("Para esta fuente, Ciacco no consulta biografías en otros servicios.")
-                              : root.artistInfo && root.artistInfo.biography
-                              ? root.artistInfo.biography
-                              : qsTr("Descarga la información del artista desde Ajustes o con el botón Actualizar.")
-                        color: Theme.textSecondary
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                        lineHeight: 1.45
-                        wrapMode: Text.WordWrap
-                        textFormat: Text.PlainText
+                        viewport: artistTab
+                        store: root.store
+                        nowPlaying: true
+                        artist: root.artistName
+                        restricted: root.temporarySource
+                        info: root.artistInfo
+                        onChoose: name => root.store.openArtist(name)
+                        onArtistChanged: artistTab.contentY = artistTab.originY
                     }
 
-                    Column {
-                        width: parent.width
-                        spacing: 4
-                        visible: root.artistInfo && root.artistInfo.similarArtists
-                                 && root.artistInfo.similarArtists.length > 0
-
-                        SectionLabel { caption: qsTr("Artistas similares") }
-
-                        Repeater {
-                            model: root.artistInfo && root.artistInfo.similarArtists
-                                   ? root.artistInfo.similarArtists : []
-
-                            ActionButton {
-                                text: modelData.name
-                                small: true
-                                onClicked: root.store.openArtist(modelData.name)
-                            }
-                        }
-                    }
                 }
             }
         }

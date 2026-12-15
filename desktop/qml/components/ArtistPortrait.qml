@@ -10,11 +10,14 @@ Item {
     required property string artist
     required property color accent
     property bool hero: false
+    property bool sleeve: false
+    property bool localPhoto: true
+    readonly property real corner: Math.round(width * .12)
     readonly property string initial: (artist.trim().charAt(0) || "#").toUpperCase()
     // Artist.artworkId can be a track's album cover. A portrait comes only
     // from the artist cache; opening the index never starts a network lookup.
     readonly property string photo: {
-        const path = artist && store ? store.artistInfoFor(artist)?.imagePath : "";
+        const path = localPhoto && artist && store ? store.artistInfoFor(artist)?.imagePath : "";
         if (!path) return "";
         const url = String(store.fileUrl(path));
         if (!/^file:\/\/\/(?!\/)/i.test(url)) return "";
@@ -25,7 +28,17 @@ Item {
     implicitWidth: 42
     implicitHeight: width
 
+    Rectangle {
+        anchors.fill: parent
+        visible: portrait.sleeve && !portrait.hasPhoto
+        radius: portrait.corner
+        gradient: Gradient {
+            GradientStop { position: 0; color: Theme.accentWash(Theme.elevated, portrait.accent, .31, 1) }
+            GradientStop { position: 1; color: Theme.elevated }
+        }
+    }
     Shape {
+        visible: !portrait.sleeve && !portrait.hasPhoto
         id: disk
         anchors.fill: parent
         preferredRendererType: Shape.CurveRenderer
@@ -50,11 +63,11 @@ Item {
     }
     Text {
         anchors.centerIn: parent
-        visible: portrait.artist.length > 0
+        visible: portrait.artist.length > 0 && !portrait.hasPhoto
         text: portrait.initial
         textFormat: Text.PlainText
         font.family: "Segoe UI"
-        font.pixelSize: portrait.hero ? 72 : 17
+        font.pixelSize: portrait.sleeve ? Math.round(portrait.width * .48) : portrait.hero ? 72 : Math.max(17, Math.round(portrait.width * .34))
         font.weight: Font.Bold
         color: Theme.text
     }
@@ -102,10 +115,13 @@ Item {
                 const edge = Math.min(w, h);
                 if (edge <= 0) return;
                 ctx.beginPath();
-                ctx.arc(width / 2, height / 2, width / 2, 0, 2 * Math.PI);
+                if (portrait.sleeve)
+                    ctx.roundedRect(0, 0, width, height, portrait.corner, portrait.corner);
+                else
+                    ctx.arc(width / 2, height / 2, width / 2, 0, 2 * Math.PI);
                 ctx.clip();
                 ctx.drawImage(path, (w - edge) / 2, (h - edge) / 2, edge, edge, 0, 0, width, height);
-                if (paintedUrl !== path && Theme.motion) reveal.restart();
+                if (paintedUrl !== path && Theme.motion && visible) reveal.restart();
                 paintedUrl = path;
             }
             NumberAnimation on opacity {

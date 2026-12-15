@@ -650,65 +650,22 @@ Item {
             }
         }
 
-        // v5 adds biography and related artists. Keep those actions below the
-        // collection rather than between the records and their track list.
+        // The library already shows the artist and record sleeves above.
+        // Keep the editorial page below the songs, in the same scroller.
         footer: Item {
             width: details.width
-            height: root.artist ? biography.implicitHeight + 34 : 0
+            height: root.artist ? profile.height + 18 : 0
             visible: !!root.artist
-            Column {
-                id: biography
-                x: details.stacked ? 20 : 32; y: 18
-                width: parent.width - 2 * x
-                spacing: 10
-                Rectangle { width: parent.width; height: 1; color: Theme.border }
-                Row {
-                    width: parent.width
-                    spacing: 8
-                    LabelText {
-                        width: parent.width - refresh.width - (wiki.visible ? wiki.width + 8 : 0) - 8
-                        height: 28
-                        text: qsTr("Información")
-                        font.bold: true; font.pixelSize: 16
-                    }
-                    ActionButton {
-                        id: wiki
-                        objectName: "artistWiki"
-                        visible: !!root.info?.url
-                        text: qsTr("Wikipedia"); small: true; icon: "external"
-                        onClicked: shell.openExternal(root.info.url)
-                    }
-                    ActionButton {
-                        id: refresh
-                        objectName: "artistRefresh"
-                        text: root.loading ? qsTr("Cargando…") : qsTr("Actualizar")
-                        enabled: !root.loading; small: true
-                        onClicked: root.store.loadArtistInfo(root.artist, true)
-                    }
-                }
-                LabelText {
-                    width: parent.width
-                    text: root.info?.biography || (root.loading
-                          ? qsTr("Buscando información del artista…")
-                          : qsTr("Sin información descargada. Activa la descarga en Ajustes o pulsa Actualizar."))
-                    color: Theme.textSecondary; font.pixelSize: 13
-                    lineHeight: 1.35; wrapMode: Text.WordWrap; maximumLineCount: 12
-                }
-                Flow {
-                    width: parent.width; spacing: 6
-                    Repeater {
-                        model: root.info?.similarArtists || []
-                        ActionButton {
-                            required property var modelData
-                            small: true; text: modelData.name
-                            enabled: root.store.hasArtist(text) || !!modelData.url
-                            onClicked: {
-                                if (root.store.hasArtist(text)) root.choose(text);
-                                else if (modelData.url) shell.openExternal(modelData.url);
-                            }
-                        }
-                    }
-                }
+            ArtistProfile {
+                id: profile
+                x: details.stacked ? 20 : 32
+                y: 18
+                width: Math.max(1, parent.width - 2 * x)
+                viewport: details
+                store: root.store
+                artist: root.artist
+                info: root.info
+                onChoose: name => root.choose(name)
             }
         }
     }

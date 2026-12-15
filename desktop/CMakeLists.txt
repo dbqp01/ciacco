@@ -85,6 +85,7 @@ set(CIACCO_QML_FILES
         qml/views/ArtistsView.qml
         qml/views/ArtistIndex.qml
         qml/views/ArtistShelf.qml
+        qml/views/ArtistProfile.qml
         qml/views/GenresView.qml
         qml/views/FoldersView.qml
         qml/views/PlaylistsView.qml

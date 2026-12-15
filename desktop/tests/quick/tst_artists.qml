@@ -313,6 +313,81 @@ FolderCase {
         }
     }
 
+    Component {
+        id: profilePanel
+        Flickable {
+            id: pane
+            required property var app
+            width: 720; height: 400; z: 500
+            clip: true
+            contentHeight: profile.height
+            ArtistProfile {
+                id: profile
+                objectName: "testProfile"
+                width: parent.width
+                nowPlaying: true
+                store: pane.app; viewport: pane
+                artist: "Rupatrupa"
+                info: store.artistInfoFor(artist)
+                onChoose: name => store.openArtist(name)
+            }
+        }
+    }
+
+    function test_profile_provenance_and_compact_layout() {
+        const app = createTemporaryObject(offline, null)
+        const api = app.core
+        api.library = {
+            artists: [{name: "Rupatrupa", albumCount: 1, trackCount: 2}, {name: "Sol"}],
+            albums: [{albumKey: "mar", title: "Mar", artists: ["Rupatrupa"]}]
+        }
+        const pane = createTemporaryObject(profilePanel, win.contentItem, {app})
+        verify(pane)
+        const page = part(pane, "testProfile")
+        const bio = part(pane, "nowArtistBiography")
+        const portrait = part(pane, "profilePortrait")
+        // This is what the stale, mismatched pre-v5 cache entry looked like.
+        api.artistInfoReady("Rupatrupa", {biography: "Artistas del Gremio", url: "file:///never",
+            imageUrl: "https://example.invalid/never-fetch"})
+        compare(page.biography, "")
+        compare(page.profile, "")
+        compare(portrait.photo, "")
+        verify(!bio.text.includes("Gremio"))
+        compare(part(pane, "profileAlbums-0").text, "Mar")
+        compare(page.counts, "1 álbum   2 canciones en tu biblioteca")
+        const id = "a4452210-ef49-42ad-adeb-ace32d164400"
+        const data = {musicbrainzId: id, url: "https://musicbrainz.org/artist/" + id,
+            biography: "Ficha sintética.", biographySource: "https://es.wikipedia.org/wiki/Prueba",
+            similarArtists: [{name: "Sol"}, {name: "Bruma", url: "https://www.deezer.com/artist/12"},
+                {name: "Niebla", url: "https://www.deezer.com.ejemplo.invalid/artist/12"},
+                {name: "Orquesta de los músicos de la isla de las flores"}, {name: "Sur"}, {name: "Norte"}],
+            collaborators: [{name: "Invitada", url: "https://musicbrainz.org/artist/" + id}]}
+        api.artistInfoReady("Rupatrupa", data)
+        compare(bio.text, data.biography)
+        compare(page.profile, data.url)
+        compare(part(pane, "artistWiki").address, data.biographySource)
+        verify(part(pane, "profileSimilar-1").enabled)
+        verify(!part(pane, "profileSimilar-2").enabled)
+        compare(part(pane, "profileCollaborators-0").text, "Invitada")
+        waitForPolish(win)
+        const first = part(pane, "profileSimilar-0")
+        const last = part(pane, "profileSimilar-5")
+        compare(first.y, last.y)
+        pane.width = 380
+        waitForPolish(win)
+        verify(first.y < last.y)
+        verify(last.mapToItem(pane, last.width, 0).x <= pane.width)
+        const guest = part(pane, "profileCollaborators-0")
+        guest.forceActiveFocus(Qt.TabFocusReason)
+        tryVerify(() => guest.mapToItem(pane, 0, guest.height).y <= pane.height)
+        first.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(app.selectedArtist, "Sol")
+        compare(api.requests.length, 0)
+        pane.destroy()
+        wait(0)
+    }
+
     function test_switch_while_loading() {
         const page = pageWith(["Sol", "Luna"])
         const api = page.store.core
