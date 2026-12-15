@@ -10,6 +10,8 @@ Item {
     property bool live: false
     property real level: 0
     property real size: 28
+    // Optional scene palette. The normal player keeps its cover-derived ink.
+    property var sceneInk: null
 
     width: size
     height: size
@@ -19,18 +21,20 @@ Item {
     readonly property real energy: canAnimate && live && Number.isFinite(level)
                                    ? Math.max(0, Math.min(1, level * 2.4)) : 0
     readonly property color outerColor: {
+        if (sceneInk) return sceneInk.outer;
         if (!Theme.hasAmbientColor) return Theme.text;
         const base = Theme.ambientColor;
         const h = (base.hsvHue >= 0 ? base.hsvHue : 0.14);
         return Qt.hsla((h + 0.16) % 1.0, 0.42, Theme.dark ? 0.72 : 0.42, 1.0);
     }
     readonly property color innerColor: {
+        if (sceneInk) return sceneInk.inner;
         if (!Theme.hasAmbientColor) return Theme.textSecondary;
         const base = Theme.ambientColor;
         const h = (base.hsvHue >= 0 ? base.hsvHue : 0.02);
         return Qt.hsla((h + 0.96) % 1.0, 0.72, Theme.dark ? 0.72 : 0.48, 1.0);
     }
-    readonly property color dotColor: Theme.accent
+    readonly property color dotColor: sceneInk ? sceneInk.dot : Theme.accent
 
     property real rotorAngle: 0
     property bool settling: false

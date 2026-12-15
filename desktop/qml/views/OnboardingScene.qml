@@ -50,18 +50,31 @@ Item {
             verse(9000, ["veo", "tu", "voz."], [9500, 9850, 10950])
         ]
     })
-    readonly property int end: lyric ? 11200 : 3400
+    readonly property bool opening: chapter === 0 && !reduced
+    readonly property int end: lyric || opening ? 11200 : 3400
     property real time: 0
     readonly property bool playing: clock.running
     readonly property real part: Math.min(1, time / end)
-    readonly property var words: sample.lines[2].words
+    readonly property var words: {
+        if (opening) {
+            for (let i = sample.lines.length - 1; i >= 0; --i)
+                if (time >= sample.lines[i].timeMs) return sample.lines[i].words;
+        }
+        return sample.lines[2].words;
+    }
     readonly property int syllable: {
-        const ms = time + 3800;
+        const ms = time + (opening ? 0 : 3800);
         for (let i = words.length - 1; i >= 0; --i)
             if (ms >= words[i].timeMs) return i;
         return 0;
     }
-    readonly property real beat: playing ? Math.pow(0.5 + 0.5 * Math.cos(part * Math.PI * 12), 2) : 0
+    readonly property real beat: playing ? Math.pow(0.5 + 0.5 * Math.cos(part * Math.PI * (opening ? 36 : 12)), 2) : 0
+    property bool pendingOpening: true
+    function settleOpening() {
+        if (!pendingOpening || chapter !== 0 || !visible || !foreground) return;
+        pendingOpening = false;
+        if (!reduced && canMove && !playing) playFrom(0);
+    }
 
     function reset() {
         clock.stop();
@@ -78,6 +91,7 @@ Item {
     }
     function toggle() {
         if (!foreground) return;
+        pendingOpening = false;
         if (reduced) {
             // An actual alternative to animation: advance one word/line by hand.
             if (lyric) {
@@ -91,8 +105,10 @@ Item {
     }
 
     onCanMoveChanged: if (!canMove && clock) clock.stop()
-    onChapterChanged: if (clock) reset()
-    Component.onCompleted: reset()
+    onForegroundChanged: if (openingTimer && foreground && pendingOpening) openingTimer.restart()
+    onChapterChanged: if (clock) { if (chapter !== 0) pendingOpening = false; reset(); }
+    Component.onCompleted: { reset(); if (foreground && pendingOpening) openingTimer.restart(); }
+    Timer { id: openingTimer; interval: 200; onTriggered: scene.settleOpening() }
     NumberAnimation { id: clock; target: scene; property: "time" }
 
     // Etched grooves in two independent plates. The score moves the plates
@@ -205,7 +221,8 @@ Item {
             id: recordStage
             readonly property bool quiet: scene.chapter === 1 && (scene.reduced || scene.settings.bloomIntensity === "off")
             readonly property real diameter: Math.min(width, height - 65, 565)
-            readonly property bool activeField: scene.chapter === 1 && scene.playing && !quiet
+            readonly property bool activeField: scene.record && scene.playing && !quiet
+                && scene.settings.bloomIntensity !== "off" && scene.canMove
 
             Loader {
                 // Paint the single rehearsal field behind the whole tour, not
@@ -215,7 +232,10 @@ Item {
                 anchors.fill: parent
                 active: recordStage.activeField
                 sourceComponent: Component {
-                    OnboardingDemoField { part: scene.part; preferences: scene.settings }
+                    OnboardingDemoField {
+                        part: scene.opening ? scene.part * 3 % 1 : scene.part
+                        preferences: scene.settings
+                    }
                 }
             }
 
@@ -249,7 +269,7 @@ Item {
                     Behavior on lean { NumberAnimation { duration: scene.canMove ? 320 : 0; easing.type: Easing.OutCubic } }
                     readonly property real pressure: recordStage.quiet ? 0
                         : scene.beat * (scene.chapter === 1 && scene.settings.bloomIntensity === "subtle" ? .32 : 1)
-                    readonly property real rotationAmount: recordStage.quiet ? 0 : scene.part
+                    readonly property real rotationAmount: recordStage.quiet ? 0 : scene.part * (scene.opening ? 3 : 1)
                     scale: 1 + lean * .022 + .018 * pressure
                     Plate {
                         anchors.fill: parent

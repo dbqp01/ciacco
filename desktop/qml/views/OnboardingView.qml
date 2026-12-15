@@ -684,7 +684,7 @@ Rectangle {
 
                                 Repeater {
                                     model: [
-                                        { id: "bokeh", label: qsTr("Bokeh") },
+                                        { id: "bokeh", label: qsTr("Sinestesia") },
                                         { id: "lava", label: qsTr("Lava") },
                                         { id: "rorschach", label: qsTr("Rorschach") },
                                         { id: "intense", label: qsTr("Intenso"), group: "intensity" },

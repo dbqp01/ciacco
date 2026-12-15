@@ -11,6 +11,10 @@ Item {
     required property bool strong
     required property real gutter
     required property string startPage
+    required property var score
+    required property int firstMarker
+    required property real topInset
+    required property color chapterInk
     required property var memory
     required property Item fieldHost
     required property var preferences
@@ -26,9 +30,10 @@ Item {
         && !preferences.liteMode && visible && !!Window.window?.active && Window.window.visibility !== Window.Minimized
     readonly property color ink: Theme.text
     readonly property color quiet: strong ? ink : Theme.textSecondary
-    readonly property color accent: strong ? ink : Theme.light ? "#633ca5" : "#d6bcff"
+    readonly property color accent: strong ? ink : guided ? chapterInk : Theme.light ? "#633ca5" : "#d6bcff"
     objectName: "onboardingWorkshop"
     signal dismissed()
+    signal coverRequested()
     signal reviewRequested()
     signal folderRequested()
     signal preferencePicked(string key, var value)
@@ -37,22 +42,22 @@ Item {
     readonly property string track: "La luz aprende a cantar"
     readonly property string artist: "Lía Nácar"
     readonly property string album: "El cielo al revés"
-    readonly property bool guided: startPage === "library" || startPage === "resume"
+    readonly property bool guided: startPage === "guide"
     readonly property var pages: [
         { key: "library", title: qsTr("Biblioteca"), view: library },
         { key: "audio", title: qsTr("Audio"), view: audio },
         { key: "looks", title: qsTr("Apariencia"), view: looks },
         { key: "words", title: qsTr("Letras e IA"), view: words },
         { key: "sources", title: qsTr("Plugins"), view: sources },
-        { key: "links", title: qsTr("Integraciones"), view: integrations, optional: true }
+        { key: "links", title: qsTr("Integraciones"), view: integrations }
     ]
-    readonly property string firstPage: startPage === "models" ? "words"
-        : startPage === "resume" ? memory.last || "sources" : startPage
+    readonly property string firstPage: startPage === "models" ? "words" : startPage
     property int section: Math.max(0, pages.findIndex(p => p.key === firstPage))
     readonly property string chapter: pages[section].key
     readonly property var panel: demo.item
     readonly property var entry: panel?.entries[panel.topic]
-    readonly property bool end: !guided || !pages[section + 1] || pages[section + 1].optional === true
+    readonly property int marker: panel ? score.findIndex(p => p.page === section && p.topic === panel.topic) : firstMarker
+    readonly property bool end: !guided || marker === score.length - 2
     readonly property real roomWidth: width - 2 * gutter
 
     // A single panel is mounted at a time. Retain its small, inert selections
@@ -63,7 +68,7 @@ Item {
         saved.topic = panel.topic;
         saved[panel.topic] = { choice: panel.choice, extra: panel.snapshot ? panel.snapshot() : null };
         memory[chapter] = saved;
-        memory.last = chapter;
+        memory.marker = marker;
     }
     function recall(topic) {
         if (!panel) return;
@@ -77,7 +82,7 @@ Item {
             if (previous.extra && panel.restore) panel.restore(previous.extra);
         }
     }
-    function change(page, topic) {
+    function change(page, topic, direct) {
         if (page < 0 || page >= pages.length) return;
         const switching = page !== section;
         remember();
@@ -85,20 +90,30 @@ Item {
         explanation.cancelFlick();
         explanation.contentY = 0;
         section = page;
-        recall(switching ? -1 : topic);
+        recall(switching && !direct ? -1 : topic);
         if (motion) arrive.restart();
+    }
+    function jump(index) {
+        const point = score[index];
+        if (!point || index <= 0 || index >= score.length - 1) return;
+        change(point.page, point.topic, true);
     }
     function advance() {
         if (!guided) dismissed();
         else if (end) reviewRequested();
-        else change(section + 1, 0);
+        else jump(marker + 1);
     }
     function retreat() {
-        if (guided && section > 0) change(section - 1, 0);
-        else dismissed();
+        if (!guided) dismissed();
+        else if (marker > 1) jump(marker - 1);
+        else coverRequested();
     }
     Component.onCompleted: {
-        recall(startPage === "models" ? 2 : -1);
+        if (guided) {
+            const point = score[firstMarker];
+            section = point.page;
+            recall(point.topic);
+        } else recall(startPage === "models" ? 2 : -1);
         explanation.forceActiveFocus(Qt.OtherFocusReason);
     }
     Keys.onPressed: event => {
@@ -143,19 +158,18 @@ Item {
 
     Row {
         id: bar
+        visible: !lab.guided
         x: lab.gutter
         y: Theme.titlebarHeight + (lab.compact ? 7 : 18)
         spacing: lab.compact ? 4 : 10
         Repeater {
-            model: lab.pages
+            model: lab.guided ? [] : lab.pages
             Pick {
                 required property var modelData
                 required property int index
                 objectName: "workshopSection-" + modelData.key
                 text: modelData.title
-                glyph: modelData.optional ? "plus" : ""
-                Accessible.description: modelData.optional ? qsTr("Parada opcional")
-                    : qsTr("Paso %1 de %2").arg(index + 1).arg(lab.pages.length - 1)
+                Accessible.description: qsTr("Paso %1 de %2").arg(index + 1).arg(lab.pages.length)
                 active: lab.section === index
                 tab: true
                 quiet: true
@@ -165,20 +179,21 @@ Item {
     }
     OnboardingWorkshopButton {
         objectName: "workshopClose"
+        visible: !lab.guided
         anchors.verticalCenter: bar.verticalCenter
         anchors.right: parent.right
         anchors.rightMargin: lab.gutter
         glyph: "close"
         quiet: true
         motion: lab.motion
-        text: lab.guided ? qsTr("Salir de la guía") : qsTr("Volver a ajustes")
+        text: qsTr("Volver a ajustes")
         onClicked: lab.dismissed()
     }
 
     Item {
         id: body
         x: lab.gutter
-        y: bar.y + bar.height + 10
+        y: lab.guided ? lab.topInset : bar.y + bar.height + 10
         width: lab.roomWidth
         height: actions.y - y - 14
         readonly property real gap: lab.compact ? 34 : 58
@@ -198,13 +213,13 @@ Item {
                 x: 3
                 width: parent.width - 15
                 y: Math.max(5, (explanation.height - height) / 2)
-                spacing: lab.compact ? 15 : 22
+                spacing: lab.compact && lab.guided ? 11 : lab.compact ? 15 : 22
                 Flow {
                     width: parent.width
-                    visible: (lab.panel?.entries.length || 0) > 1
+                    visible: !lab.guided && (lab.panel?.entries.length || 0) > 1
                     spacing: 4
                     Repeater {
-                        model: lab.panel?.entries || []
+                        model: lab.guided ? [] : lab.panel?.entries || []
                         Pick {
                             required property var modelData
                             required property int index
@@ -216,6 +231,15 @@ Item {
                             onClicked: if (!active) lab.change(lab.section, index)
                         }
                     }
+                }
+                Copy {
+                    visible: lab.guided
+                    font.pixelSize: lab.compact ? 13 : 14
+                    font.weight: 610
+                    font.letterSpacing: .7
+                    color: lab.accent
+                    text: String(Math.max(1, lab.marker)).padStart(2, "0") + "   /   "
+                        + lab.pages[lab.section].title.toUpperCase() + (lab.panel?.entries.length > 1 ? "    ·    " + (lab.entry?.name || "") : "")
                 }
                 Copy {
                     color: lab.ink
@@ -286,11 +310,35 @@ Item {
             motion: lab.motion
             glyph: "arrow-left"
             quiet: true
-            text: lab.section ? lab.pages[lab.section - 1].title : qsTr("Volver")
+            text: lab.score[lab.marker - 1]?.name || qsTr("Volver")
             onClicked: lab.retreat()
         }
         Row {
             anchors.centerIn: parent
+            spacing: 14
+            visible: lab.guided
+            OnboardingThread {
+                width: lab.compact ? 180 : 214
+                height: 44
+                chapter: lab.section
+                marker: Math.max(1, lab.marker)
+                count: lab.score.length - 2
+                ink: lab.accent
+                motion: lab.motion
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                font.family: Theme.font
+                font.pixelSize: 12
+                text: lab.saveWarning || qsTr("Ejemplo sin sonido")
+                color: lab.saveWarning ? Theme.danger : lab.quiet
+                width: lab.saveWarning ? 182 : implicitWidth
+                wrapMode: Text.Wrap
+            }
+        }
+        Row {
+            anchors.centerIn: parent
+            visible: !lab.guided
             spacing: 12
             OnboardingDemoArt {
                 width: 36
@@ -327,7 +375,7 @@ Item {
             compact: false
             glyph: lab.end ? "check" : "chevron-right"
             text: !lab.guided ? qsTr("Listo") : lab.end ? qsTr("Revisar mis ajustes")
-                : lab.pages[lab.section + 1].title
+                : lab.score[lab.marker + 1]?.name || qsTr("Continuar")
             onClicked: lab.advance()
         }
     }

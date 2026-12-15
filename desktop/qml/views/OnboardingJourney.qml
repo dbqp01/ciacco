@@ -13,6 +13,17 @@ Rectangle {
     property Component sourceBrowser
     property bool browsing: false
     property string workshopPage: ""
+    property int firstMarker: 1
+    readonly property bool guided: workshopPage === "guide"
+    readonly property bool mapped: !browsing && (guided || !exploring && (home || summary && guidedReview))
+    readonly property int marker: guided ? Math.max(0, workshop.item?.marker || firstMarker) : summary ? map.last : 0
+    readonly property real hue: [.682, .72, .645, .685, .754, .624, .592, .682][1 + (map.score[marker]?.page ?? -1)]
+    readonly property color chapterInk: strong ? Theme.text : Qt.hsla(hue, .78, Theme.light ? .34 : .83, 1)
+    readonly property var brandPalette: ({
+        outer: Qt.hsla(hue, .9, Theme.light ? .32 : .83, 1),
+        inner: Qt.hsla(hue, .87, Theme.light ? .51 : .64, 1),
+        dot: Qt.hsla(hue, .92, Theme.light ? .24 : .91, 1)
+    })
     // Per-visit, never persisted: only synthetic selections and slider values.
     readonly property var workshopMemory: ({})
     readonly property bool exploring: workshopPage !== ""
@@ -136,6 +147,18 @@ Rectangle {
         browsing = false;
         page.forceActiveFocus(Qt.OtherFocusReason);
     }
+    function openMarker(index) {
+        if (index < 0 || index > map.last) return;
+        if (index === map.last) { reviewJourney(); return; }
+        if (index === 0) {
+            if (exploring) exitWorkshop();
+            guidedReview = false;
+            goStep(0);
+            return;
+        }
+        if (guided && workshop.item) workshop.item.jump(index);
+        else { firstMarker = index; rehearse("guide"); }
+    }
     function rehearse(key) {
         workshopOrigin = Window.window?.activeFocusItem || page;
         workshopPage = key;
@@ -186,7 +209,7 @@ Rectangle {
         } else if (shortRoute) {
             shortRoute = false;
             goStep(0);
-        } else if (summary && guidedReview) rehearse("resume");
+        } else if (summary && guidedReview) openMarker(workshopMemory.marker || map.last - 1);
         else if (step > 0) goStep(step - 1);
     }
     function openPlan() {
@@ -283,6 +306,11 @@ Rectangle {
             else if (reviewing || !home) back();
             else store.finishOnboarding();
             event.accepted = true;
+        } else if (mapped && !event.isAutoRepeat && inside(Window.window?.activeFocusItem, map)) {
+            if (event.key === Qt.Key_Right || event.key === Qt.Key_Left) {
+                openMarker(marker + (event.key === Qt.Key_Right ? 1 : -1));
+                event.accepted = true;
+            }
         } else if (!reviewing && !exploring && !event.isAutoRepeat) {
             if (event.key === Qt.Key_Right && !summary && !shortRoute) {
                 next(); event.accepted = true;
@@ -499,32 +527,59 @@ Rectangle {
 
     Item {
         id: header
-        visible: !root.browsing && !root.exploring
+        visible: !root.browsing && (!root.exploring || root.guided)
         x: root.gutter
         y: Theme.titlebarHeight + (root.compact ? 3 : 13)
         width: root.width - 2 * x
         height: 43
         Row {
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
+            spacing: -2
+            Accessible.role: Accessible.StaticText
+            Accessible.name: "Ciacco"
             BrandMark {
-                size: 28
+                objectName: "onboardingC"
+                size: 30
+                sceneInk: root.brandPalette
+                scale: root.home && !root.exploring && firstScore.playing ? 1 + firstScore.beat * .045 : 1
                 anchors.verticalCenter: parent.verticalCenter
                 Component.onCompleted: Qt.callLater(syncMotion)
             }
             Text {
-                text: "Ciacco"
+                objectName: "onboardingName"
+                text: "iacco"
                 color: Theme.text
-                font.family: Theme.display
-                font.weight: 660
+                font.family: "Segoe UI"
+                font.weight: 800
                 font.pixelSize: 21
-                font.letterSpacing: -.65
+                font.letterSpacing: -.63
+                Accessible.ignored: true
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
         Row {
             anchors.centerIn: parent
-            visible: !root.home
+            visible: root.mapped && !root.summary || root.guided
+            spacing: 10
+            OnboardingDemoArt {
+                id: playingArt
+                objectName: "onboardingMotif"
+                width: 30; height: width
+                motion: root.motion
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Text {
+                text: "La luz aprende a cantar  ·  Lía Nácar"
+                color: root.quiet
+                font.family: Theme.font
+                font.pixelSize: 13
+                font.weight: 520
+                anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+        Row {
+            anchors.centerIn: parent
+            visible: !root.home && !root.guided
             spacing: 12
             Row {
                 visible: !root.reviewing && !root.shortRoute && !root.guidedReview
@@ -556,21 +611,34 @@ Rectangle {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             objectName: "onboardingSkip"
-            visible: !root.summary && !root.reviewing
+            visible: root.guided || !root.summary && !root.reviewing
             compact: true
-            text: root.home ? qsTr("Entrar sin configurar") : qsTr("Salir de la guía")
+            text: root.guided ? qsTr("Saltar guía") : root.home ? qsTr("Entrar sin configurar") : qsTr("Salir de la guía")
             glyph: "close"
             onClicked: root.store.finishOnboarding()
         }
     }
 
+    OnboardingMap {
+        id: map
+        visible: root.mapped
+        x: header.x
+        y: header.y + header.height + (root.compact ? 0 : 5)
+        width: header.width
+        compact: root.compact
+        motion: root.motion
+        strong: root.strong
+        current: root.marker
+        accent: root.chapterInk
+        onSelected: index => root.openMarker(index)
+    }
     Item {
         id: stage
         visible: !root.browsing && !root.exploring
         x: header.x
-        y: header.y + header.height + (root.compact ? 8 : 12)
+        y: (map.visible ? map.y + map.height : header.y + header.height) + (root.compact ? 8 : 12)
         width: header.width
-        height: (root.home ? root.height - 48 : footer.y - 12) - y
+        height: (root.home ? root.height - (root.compact ? 23 : 42) : footer.y - 12) - y
         readonly property real gap: root.compact ? 29 : 56
         Flickable {
             id: page
@@ -704,18 +772,18 @@ Rectangle {
                 width: parent.width
                 spacing: 10
                 Route {
-                    objectName: "onboardingQuick"
+                    objectName: "onboardingExplore"
                     primary: true
+                    glyph: "chevron-right"
+                    text: qsTr("Comenzar")
+                    onClicked: root.openMarker(1)
+                }
+                Route {
+                    objectName: "onboardingQuick"
+                    outlined: true
                     glyph: "folder"
                     text: qsTr("Añadir mi música")
                     onClicked: root.start(true)
-                }
-                Route {
-                    objectName: "onboardingExplore"
-                    outlined: true
-                    glyph: "play"
-                    text: qsTr("Guíame")
-                    onClicked: root.rehearse("library")
                 }
             }
             Flow {
@@ -1348,6 +1416,10 @@ Rectangle {
                 strong: root.strong
                 gutter: root.gutter
                 startPage: root.workshopPage
+                score: map.score
+                firstMarker: root.firstMarker
+                topInset: map.y + map.height + (root.compact ? 6 : 12)
+                chapterInk: root.chapterInk
                 memory: root.workshopMemory
                 fieldHost: wholeSurface
                 preferences: ({
@@ -1376,6 +1448,7 @@ Rectangle {
                 onFolderRequested: root.store.requestMusicFolder()
                 onPreferencePicked: (key, value) => root.pickPreference(key, value)
                 onReviewRequested: root.reviewJourney()
+                onCoverRequested: root.openMarker(0)
                 onDismissed: root.exitWorkshop()
             }
         }

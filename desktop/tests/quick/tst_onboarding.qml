@@ -14,7 +14,7 @@ FolderCase {
         verify(app.isReady, app.bootError)
         if (app.onboardingOpen) {
             tryVerify(() => itemNamed("onboardingQuick") !== null)
-            compare(itemNamed("onboardingScene").playing, false)
+            verify(!app.playing) // The first-run score is visual, never audio.
         }
         app.finishOnboarding()
         tryCompare(app, "onboardingOpen", false)
@@ -219,7 +219,7 @@ FolderCase {
         tour.strong = false
         Theme.motion = true
         tryCompare(win, "active", true)
-        press("Pulse")
+        if (!scene.playing) press("Pulse")
         tryVerify(() => scene.playing && scene.time > 0)
         verify(!app.playing)
         press("Quick")

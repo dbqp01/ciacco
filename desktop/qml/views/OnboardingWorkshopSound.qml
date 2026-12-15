@@ -277,43 +277,17 @@ Item {
         Column {
             objectName: "workshopTransition"
             spacing: 18
-            Heading { text: sound.blend ? qsTr("%1 s de fundido").arg(sound.seconds) : sound.entries[3].choices[sound.choice] }
-            Item {
-                id: joiner
+            // Deliberately the original converging channels, not a second
+            // approximation of the transition or an audio backend.
+            OnboardingScene {
                 width: parent.width
-                height: sound.ui.compact ? 172 : 216
-                property real overlap: sound.blend ? sound.seconds * .039 : sound.choice === 1 ? 0 : -.09
-                Behavior on overlap { Ease {} }
-                Repeater {
-                    model: 2
-                    Item {
-                        required property int index
-                        id: clipPart
-                        width: parent.width * (.5 + joiner.overlap / 2)
-                        x: index ? parent.width - width : 0
-                        y: index ? parent.height / 2 + 4 : 0
-                        height: parent.height / 2 - 4
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: 9
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0; color: Qt.alpha(sound.ui.accent, clipPart.index && joiner.overlap > 0 ? .04 : .43) }
-                                GradientStop { position: 1; color: Qt.alpha(sound.ui.accent, !clipPart.index && joiner.overlap > 0 ? .04 : .43) }
-                            }
-                            Label {
-                                width: parent.width - 18
-                                anchors.centerIn: parent
-                                text: clipPart.index ? "Tras la última luz" : sound.ui.track
-                                font.weight: 560; color: sound.ui.ink
-                            }
-                        }
-                    }
-                }
-                Rectangle {
-                    width: 2; height: parent.height; color: sound.ui.ink
-                    x: (parent.width - width) * sound.cursor
-                }
+                height: 244
+                objectName: "workshopConvergence"
+                chapter: 3
+                strong: sound.ui.strong
+                tracks: 0; albums: 0; artists: 0
+                settings: ({ gaplessPlayback: sound.choice === 1, crossfadeSeconds: sound.blend ? sound.seconds : 0,
+                    reducedMotion: sound.ui.preferences.reducedMotion, liteMode: sound.ui.preferences.liteMode })
             }
             ValueSlider {
                 objectName: "workshopFade"
