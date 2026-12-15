@@ -222,6 +222,7 @@ pub struct SettingsPatch {
     pub ambient_mode: Option<bool>,
     pub crossfade_ms: Option<u32>,
     pub gapless_playback: Option<bool>,
+    pub auto_analyze_library: Option<bool>,
     /// Omitted leaves the selection untouched; an explicit JSON `null`
     /// (`Some(None)`) switches back to the system default output.
     #[serde(default, deserialize_with = "deserialize_some")]

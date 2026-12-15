@@ -625,6 +625,9 @@ pub struct AppSettings {
     pub bloom_style: String,
     #[serde(default)]
     pub lite_mode: bool,
+    /// Desktop opt-in: compute Mood and similarity after a library scan.
+    #[serde(default)]
+    pub auto_analyze_library: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
@@ -709,6 +712,7 @@ impl Default for AppSettings {
             bloom_intensity: BloomIntensity::Intense,
             bloom_style: default_bloom_style(),
             lite_mode: false,
+            auto_analyze_library: false,
             auto_check_updates: true,
             output_device: None,
             sync_enabled: false,
