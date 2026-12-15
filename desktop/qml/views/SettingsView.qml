@@ -546,8 +546,17 @@ Item {
             }
         }
         TapHandler { id: tap; onTapped: bloomCard.choose() }
-        Keys.onReturnPressed: choose()
-        Keys.onSpacePressed: choose()
+        // Main owns Space for transport. Claim it here only while this
+        // radio option has focus, never for a modified keyboard shortcut.
+        Keys.onShortcutOverride: event => {
+            if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier) event.accepted = true;
+        }
+        Keys.onPressed: event => {
+            if (event.modifiers !== Qt.NoModifier ||
+                    ![Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter].includes(event.key)) return;
+            event.accepted = true;
+            if (!event.isAutoRepeat) bloomCard.choose();
+        }
     }
 
     component Section: Column {
