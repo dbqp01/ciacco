@@ -7,7 +7,8 @@ Column {
     id: colors
     required property var store
     required property bool stacked
-    readonly property real posterHeight: Window.window && Window.window.height < 690 ? 87 : 149
+    property bool tight: false
+    readonly property real posterHeight: tight ? 68 : Window.window && Window.window.height < 690 ? 87 : 149
     readonly property color ink: Theme.foregroundOn(Theme.accent, [Theme.bg, Theme.elevated], 4.7, Theme.text)
     readonly property var settings: store.settings || ({})
     readonly property string accent: String(settings.accentColor || "").toLowerCase()
@@ -60,7 +61,7 @@ Column {
     Column {
         id: rows
         width: parent.width
-        spacing: 6
+        spacing: colors.tight ? 3 : 6
 
         Choices {
             name: "themeMode"
@@ -149,7 +150,7 @@ Column {
             panelOpen: colors.customOpen
             objectName: "themeCustom"
             width: rows.width
-            height: 48
+            height: colors.tight ? 38 : 48
             leftPadding: 0
             rightPadding: leftPadding
             text: qsTr("Colores personalizados")
@@ -241,7 +242,9 @@ Column {
         Rectangle { anchors.bottom: parent.bottom; width: line.width; height: 1; color: Theme.border }
     }
 
-    component Choices: Flow {
+    // Every choice group fits one row. Flow can wrap the third sleeve
+    // when a fractional third rounds up by a subpixel at 125% scaling.
+    component Choices: Row {
         id: group
         required property string name
         required property string label
@@ -249,7 +252,9 @@ Column {
         required property string value
         property bool swatches: true
         readonly property int selected: options.findIndex(option => option.value === value)
-        readonly property int target: colors.stacked ? Math.min(44, Math.max(30, Math.floor((rows.width - 14) / 8))) : 30
+        // Keep a 24 px hit target and space for the label next to eight colors.
+        readonly property int target: colors.stacked ? Math.min(44, Math.max(30, Math.floor((rows.width - 14) / 8)))
+                                   : colors.tight ? Math.max(24, Math.min(30, Math.floor((rows.width - 147) / 8))) : 30
         width: colors.stacked || !swatches ? rows.width : options.length * (target + 2) - 2
         spacing: swatches ? 2 : 8
         padding: 0

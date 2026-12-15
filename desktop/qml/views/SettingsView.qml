@@ -1451,7 +1451,8 @@ Item {
                     SettingsColors {
                         width: root.columnWidth
                         store: root.store
-                        stacked: width < 376
+                        tight: root.paired && !rail.oneLine && root.height < 602
+                        stacked: width < 376 && !tight
                     }
 
                     Column {

@@ -56,12 +56,12 @@ FolderCase {
     }
 
     function test_geometry_data() {
-        return [960, 1001, 1400].map(width => ({tag: String(width), width: width}))
+        return [960, 1001, 1056, 1400].map(width => ({tag: String(width), width: width}))
     }
 
     function test_geometry(data) {
         win.width = data.width
-        if (win.width > 1000) win.height = 926
+        if (data.width === 1001 || data.width === 1400) win.height = 926
         const page = openSettings()
         const nav = itemNamed("settingsNavigation")
         const content = itemNamed("settingsContent")
@@ -87,17 +87,25 @@ FolderCase {
             verify(left >= 0 && left + tab.width <= nav.width, "Tab clipped: " + i)
         }
         for (const group of ["themeMode", "themePalette", "themeFallback"]) {
+            const first = itemNamed(group + "-0").mapToItem(content, 0, 0).y
             for (let i = 0; i < (group === "themeMode" ? 3 : 8); i++) {
                 const chip = itemNamed(group + "-" + i)
                 verify(chip && chip.visible && chip.enabled)
                 const p = chip.mapToItem(content, 0, 0)
+                compare(p.y, first, "Unexpected second row: " + chip.objectName)
+                verify(chip.width >= 24 && chip.height >= 24)
                 verify(p.x >= 0 && p.x + chip.width <= content.width, "Clipped: " + chip.objectName)
                 verify(p.y >= 0 && p.y + chip.height <= content.height, "Below fold: " + chip.objectName)
             }
         }
         compare(itemNamed("settingsBack").Accessible.name, "Volver a la biblioteca")
         compare(app.settingsTab, 3)
-        if (data.width !== 1001) capture(data.width === 960 ? "settings-compact" : "settings-normal")
+        if (data.width === 1056) {
+            const custom = itemNamed("themeCustom")
+            verify(custom.mapToItem(content, 0, 0).y + custom.height <= content.height)
+        }
+        if (data.width === 960 || data.width === 1400)
+            capture(data.width === 960 ? "settings-compact" : "settings-normal")
     }
 
     function test_back_and_general_entry() {
