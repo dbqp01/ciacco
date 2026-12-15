@@ -181,6 +181,7 @@ Item {
         contentWidth: width
         contentHeight: results.height + 32
         clip: true
+        WheelFlow { view: scroller }
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 

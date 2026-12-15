@@ -348,6 +348,7 @@ Item {
                 clip: true
                 model: root.favoriteContext
                 cacheBuffer: 600
+                WheelFlow { view: trackList }
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {
                     policy: trackList.contentHeight > trackList.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff

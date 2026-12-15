@@ -280,6 +280,7 @@ Item {
             cellHeight: cellWidth - gap + 52 + 24
             // A stats update replaces the arrays, not the controls being used.
             model: root.orderedAlbums.length
+            WheelFlow { view: grid }
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             bottomMargin: 26
@@ -478,6 +479,7 @@ Item {
             // Keep the focused row and its open menu alive when a play or skip
             // arrives for this same track list. Bind the row data separately.
             model: root.tracks.length
+            WheelFlow { view: songs }
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             ScrollBar.vertical: ScrollBar {}

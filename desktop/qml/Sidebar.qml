@@ -377,6 +377,7 @@ Item {
         width: parent.width
         height: Math.max(0, parent.height - y)
         clip: true
+        WheelFlow { view: viewport }
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: settingsNav.y + settingsNav.height + 10

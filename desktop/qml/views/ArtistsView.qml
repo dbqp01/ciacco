@@ -305,6 +305,7 @@ Item {
         onMovementEnded: root.schedulePortraits()
         onWidthChanged: root.schedulePortraits()
         onHeightChanged: root.schedulePortraits()
+        WheelFlow { view: details }
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         bottomMargin: 24
