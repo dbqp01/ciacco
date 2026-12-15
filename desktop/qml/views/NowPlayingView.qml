@@ -41,15 +41,34 @@ Item {
     readonly property bool sceneOpen: visible && store.nowPlayingOpen && !!track
     readonly property bool mayRest: sceneOpen && Theme.controlMotion
     readonly property bool chromeHeld: coverHover.hovered || controlsHover.hovered || controlsPress.active
-                                        || albumHover.hovered || loveHover.hovered || inChromeFocus
+                                        || seekControl.dragging || volumeControl.dragging
+                                        || albumHover.hovered || loveHover.hovered || keyboardChromeFocus
                                         || focusRequest !== 0 || sleepMenu.visible || lyricsAssistant.panelOpen || lyricsMetadata.visible
                                         || creditsMenu.visible || store.eqOpen || store.similarOpen || store.studioOpen
-    readonly property bool inChromeFocus: {
-        for (let item = root.Window.window?.activeFocusItem; item; item = item.parent) {
-            if (item === controls || item === meta) return true;
+    readonly property Item chromeFocusItem: {
+        const focused = root.Window.window?.activeFocusItem ?? null;
+        for (let item = focused; item; item = item.parent) {
+            if (item === controls || item === meta) return focused;
             if (item === root) break;
         }
-        return false;
+        return null;
+    }
+    property Item pointerOverride: null
+    readonly property bool keyboardChromeFocus: {
+        const item = chromeFocusItem;
+        if (!item) return false;
+        if (item.keyboardFocus !== undefined) return item.keyboardFocus;
+        return item !== pointerOverride && (item.visualFocus === true || item.keepsChromeForKeys === true);
+    }
+    onChromeFocusItemChanged: pointerOverride = null
+
+    function useChromePointer() {
+        const item = chromeFocusItem;
+        if (!item) return;
+        if (typeof item.usePointer === "function")
+            item.usePointer(false);
+        else
+            pointerOverride = item;
     }
     property bool resting: false
     property int focusRequest: 0
@@ -80,6 +99,7 @@ Item {
         restDelay.stop();
         resting = false;
         focusRequest = 0;
+        pointerOverride = null;
         if (sceneOpen) wakeChrome();
     }
     onMayRestChanged: {
@@ -213,6 +233,7 @@ Item {
     component MetadataLink: Text {
         id: link
         property bool navigable: true
+        readonly property bool keepsChromeForKeys: activeFocus && navigable
         signal activated()
         elide: Text.ElideRight
         font.family: "Segoe UI"
@@ -649,6 +670,7 @@ Item {
                         id: controlsPress
                         enabled: root.sceneOpen
                         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                        onActiveChanged: if (active) root.useChromePointer()
                     }
                     Item {
                         id: controls
@@ -693,7 +715,7 @@ Item {
                                 onClicked: root.store.previous()
                             }
 
-                            Item {
+                            KeyboardTarget {
                                 id: playButton
                                 objectName: "nowPlay"
                                 width: 48
@@ -702,16 +724,25 @@ Item {
                                 Accessible.role: Accessible.Button
                                 Accessible.name: root.store.playing ? qsTr("Pausa") : qsTr("Reproducir")
                                 Accessible.onPressAction: root.store.togglePlay()
-                                Keys.onReturnPressed: root.store.togglePlay()
-                                Keys.onSpacePressed: root.store.togglePlay()
+                                Keys.onReturnPressed: { useKeys(); root.store.togglePlay(); }
+                                Keys.onSpacePressed: { useKeys(); root.store.togglePlay(); }
                                 scale: !Theme.motion ? 1 : playArea.pressed ? 0.9 : playArea.containsMouse ? 1.08 : 1
                                 Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
                                 Rectangle {
                                     anchors.fill: parent
                                     radius: width / 2
                                     color: Theme.accent
-                                    border.width: parent.activeFocus ? 3 : 0
-                                    border.color: Theme.accentText
+                                }
+                                Rectangle {
+                                    objectName: "keyboardCue"
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    anchors.bottom: parent.bottom
+                                    anchors.bottomMargin: 5
+                                    width: 14
+                                    height: playButton.focusCueHeight
+                                    radius: height / 2
+                                    color: Theme.accentText
+                                    visible: playButton.keyboardFocus
                                 }
                                 PlayGlyph {
                                     anchors.centerIn: parent
@@ -724,7 +755,7 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.store.togglePlay()
+                                    onClicked: { playButton.usePointer(); root.store.togglePlay(); }
                                 }
                             }
 
@@ -767,6 +798,7 @@ Item {
                                 font.pixelSize: 11
                             }
                             SeekBar {
+                                id: seekControl
                                 objectName: "nowSeek"
                                 anchors.left: elapsed.right
                                 anchors.leftMargin: 8
@@ -855,6 +887,7 @@ Item {
                                         if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier)) return;
                                         const delta = event.angleDelta.y || event.angleDelta.x;
                                         if (!delta) return;
+                                        root.useChromePointer();
                                         const step = event.modifiers & Qt.ShiftModifier ? 0.005 : 0.025;
                                         root.store.setVolume(controls.volume + delta / 120 * step);
                                         event.accepted = true;
@@ -871,6 +904,7 @@ Item {
                                     onClicked: root.store.toggleMute()
                                 }
                                 SeekBar {
+                                    id: volumeControl
                                     objectName: "nowVolume"
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
@@ -894,7 +928,7 @@ Item {
                         anchors.fill: parent
                         enabled: !controls.enabled || pressed
                         preventStealing: true
-                        onPressed: root.wakeChrome()
+                        onPressed: { root.useChromePointer(); root.wakeChrome(); }
                     }
                 }
             }
