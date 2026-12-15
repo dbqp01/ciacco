@@ -266,7 +266,11 @@ FolderCase {
         if (tour.hasCatalog) {
             press("Catalog")
             tryCompare(tour, "browsing", true)
-            verify(itemNamed("onboardingPluginRepos") !== null)
+            verify(itemNamed("onboardingPluginRepos") === null)
+            const advanced = itemNamed("onboardingPluginAdvanced")
+            verify(advanced && advanced.visible)
+            advanced.clicked()
+            tryVerify(() => itemNamed("onboardingPluginRepos") !== null)
             press("CatalogClose")
             tryCompare(tour, "browsing", false)
         } else if (tour.radioBundled && !tour.stations?.enabled) {

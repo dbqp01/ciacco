@@ -551,6 +551,41 @@ impl PluginManager {
         self.finish_install(&manifest)
     }
 
+    /// Only the explicit action on a catalogue card calls this. The pinned
+    /// artifact and the reviewed scope must match before publishing a plugin.
+    /// A freshly installed entry stays off, even if its manifest opts in.
+    pub fn install_catalogue_entry(&self, entry: &RegistryEntry) -> CoreResult<PluginInfo> {
+        if !self.settings.plugin_catalogue_online() {
+            return Err(CoreError::Conflict("El catálogo en línea está desactivado".into()));
+        }
+        validate_plugin_id(&entry.id)?;
+        entry.validate_pinned_download()?;
+        if self.plugins_dir.join(&entry.id).exists() {
+            return Err(CoreError::Conflict("El plugin ya está instalado".into()));
+        }
+        let manifest = registry::install_catalogue_from_url(
+            entry,
+            &self.plugins_dir,
+            |manifest| {
+                entry.check_reviewed_manifest(manifest)?;
+                let guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
+                if !self.settings.plugin_catalogue_online() {
+                    return Err(CoreError::Conflict("El catálogo en línea está desactivado".into()));
+                }
+                if self.plugins_dir.join(&entry.id).exists() {
+                    return Err(CoreError::Conflict("El plugin ya está instalado".into()));
+                }
+                // Write the off bit before the directory becomes visible to
+                // concurrent listings, regardless of manifest.default_enabled.
+                let previous = self.db.get_plugin_state(&entry.id).map_err(CoreError::from)?;
+                let config = previous.as_ref().map(|x| x.config_json.as_str()).unwrap_or("{}");
+                self.db.upsert_plugin_state(&entry.id, false, config).map_err(CoreError::from)?;
+                Ok(guard)
+            },
+        )?;
+        self.get_plugin(&manifest.id)
+    }
+
     fn finish_install(&self, manifest: &PluginManifest) -> CoreResult<PluginInfo> {
         let session_only = self.effective_session_only(manifest);
         let existing = self
@@ -703,9 +738,23 @@ impl PluginManager {
             .map(|catalog| catalog.entries)
     }
 
+    /// Other clients keep their configured registries; the official one is
+    /// discovered only when the desktop's catalogue surface is opened.
     pub fn fetch_marketplace_catalogue(
         &self,
         refresh: RegistryRefresh,
+    ) -> CoreResult<RegistryCatalogue> {
+        self.catalogue_with_default(refresh, None)
+    }
+
+    pub fn discover_plugin_catalogue(&self, refresh: RegistryRefresh) -> CoreResult<RegistryCatalogue> {
+        self.catalogue_with_default(refresh, Some(registry_catalog::CIACCO_REGISTRY))
+    }
+
+    fn catalogue_with_default(
+        &self,
+        refresh: RegistryRefresh,
+        official: Option<&str>,
     ) -> CoreResult<RegistryCatalogue> {
         // A cache preview should never wait for the current HTTP request.
         // Network refreshes are serialized so reopen cannot launch duplicate lookups.
@@ -714,13 +763,20 @@ impl PluginManager {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
         });
-        let urls = self.settings.plugin_registries();
-        registry_catalog::load_catalogue(&urls, &self.registry_cache_dir, refresh, |candidate| {
-            self.settings
-                .plugin_registries()
-                .iter()
-                .any(|url| url == candidate)
-        })
+        let mut urls = self.settings.plugin_registries();
+        if let Some(official) = official {
+            urls.retain(|url| url != official);
+            urls.insert(0, official.to_owned());
+        }
+        registry_catalog::load_catalogue(
+            &urls,
+            &self.registry_cache_dir,
+            refresh,
+            |candidate| {
+                official == Some(candidate) || self.settings.plugin_registries().iter().any(|url| url == candidate)
+            },
+            || self.settings.plugin_catalogue_online(),
+        )
     }
 
     pub fn get_health(&self, plugin_id: &str) -> CoreResult<PluginHealth> {

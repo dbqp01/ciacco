@@ -943,6 +943,95 @@ fn js_home_feed_requires_declared_capability() {
 }
 
 #[test]
+fn discovery_lists_without_configuration_and_installs_only_the_reviewed_package() {
+    use super::RegistryRefresh;
+
+    let env = TestEnv::new("discover_catalogue");
+    let index_hits = Arc::new(AtomicU64::new(0));
+    let package_hits = Arc::new(AtomicU64::new(0));
+    let i = Arc::clone(&index_hits);
+    let p = Arc::clone(&package_hits);
+    let mut manifest = sample_js_manifest("catalogue-standalone", vec![], false);
+    manifest.name = "Standalone test source".into();
+    manifest.default_enabled = true; // Catalogue installation must ignore this.
+    manifest.capabilities = vec![PluginCapability::Home];
+    let zip = build_plugin_zip(
+        &manifest,
+        r#"globalThis.plugin = { getHome() { return { shelves: [] }; } };"#,
+    );
+    let hash = sha256_hex(&zip);
+    let addr = Arc::new(std::sync::Mutex::new(String::new()));
+    let server_addr = Arc::clone(&addr);
+    let server = spawn_test_server(move |path, _, _| match path.as_str() {
+        "/registry.json" => {
+            i.fetch_add(1, Ordering::Relaxed);
+            let base = server_addr.lock().unwrap().clone();
+            (200, vec![], serde_json::to_vec(&json!({"plugins":[{
+                "id":"catalogue-standalone", "name":"Standalone test source", "version":"0.1.0",
+                "runtime":"js","capabilities":["home"],"sha256":hash,
+                "downloadUrl":format!("{base}/plugin.zip")
+            }]})).unwrap())
+        }
+        "/plugin.zip" => {
+            p.fetch_add(1, Ordering::Relaxed);
+            (200, vec![], zip.clone())
+        }
+        _ => (404, vec![], vec![]),
+    });
+    *addr.lock().unwrap() = server.base_url.clone();
+    let official = format!("{}/registry.json", server.base_url);
+    let lookup = |mode| env.plugins.catalogue_with_default(mode, Some(&official)).unwrap();
+    let set_online = |online| {
+        let mut settings = env.settings.get();
+        settings.plugin_catalogue_online = online;
+        env.settings.replace(settings).unwrap();
+    };
+    assert!(env.settings.get().plugin_registries.is_empty());
+    assert!(lookup(RegistryRefresh::Cached).entries.is_empty());
+    set_online(false);
+    assert!(lookup(RegistryRefresh::Open).entries.is_empty());
+    assert_eq!(index_hits.load(Ordering::Relaxed), 0);
+    set_online(true);
+    let entry = lookup(RegistryRefresh::Open).entries.remove(0);
+    assert_eq!(lookup(RegistryRefresh::Open).entries[0].id, entry.id);
+    assert_eq!(index_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(package_hits.load(Ordering::Relaxed), 0);
+    assert!(env.plugins.list_plugins().unwrap().is_empty());
+    assert!(env.settings.get().plugin_registries.is_empty());
+
+    let mut no_hash = entry.clone();
+    no_hash.sha256.clear();
+    assert!(env.plugins.install_catalogue_entry(&no_hash).is_err());
+    let mut not_zip = entry.clone();
+    not_zip.download_url = format!("{}/registry.json", server.base_url);
+    assert!(env.plugins.install_catalogue_entry(&not_zip).is_err());
+    assert_eq!(package_hits.load(Ordering::Relaxed), 0);
+
+    set_online(false);
+    assert_eq!(lookup(RegistryRefresh::All).entries[0].id, entry.id);
+    assert!(env.plugins.install_catalogue_entry(&entry).is_err());
+    assert_eq!(index_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(package_hits.load(Ordering::Relaxed), 0);
+    set_online(true);
+
+    let mut wrong_hash = entry.clone();
+    wrong_hash.sha256 = "0".repeat(64);
+    assert!(env.plugins.install_catalogue_entry(&wrong_hash).is_err());
+    assert!(!env.plugins.plugins_dir().join(&entry.id).exists());
+    let mut changed_scope = entry.clone();
+    changed_scope.capabilities = vec![PluginCapability::Search];
+    assert!(env.plugins.install_catalogue_entry(&changed_scope).is_err());
+    assert!(env.plugins.list_plugins().unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(env.plugins.plugins_dir()).unwrap().count(), 0);
+    let installed = env.plugins.install_catalogue_entry(&entry).unwrap();
+    assert_eq!(package_hits.load(Ordering::Relaxed), 3);
+    assert!(!installed.enabled);
+    assert!(env.plugins.get_home(&entry.id).is_err());
+    assert!(env.plugins.set_enabled(&entry.id, true).unwrap().enabled);
+    assert!(env.plugins.get_home(&entry.id).unwrap().shelves.is_empty());
+}
+
+#[test]
 fn opened_catalogue_checks_only_consented_stale_sources_and_keeps_valid_cache() {
     use super::RegistryRefresh;
 

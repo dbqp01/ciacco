@@ -14,9 +14,11 @@ Rectangle {
 
     property var store: journey.store
     readonly property bool marketplaceLoading: store?.marketplaceLoading === true
+    readonly property bool catalogueOnline: settings.pluginCatalogueOnline !== false
+    property bool showAdvancedRegistries: false
     objectName: "onboardingCatalogHost"
     Component.onCompleted: Qt.callLater(function () {
-        if (root && root.visible && root.registries.length && typeof root.store?.openPluginCatalog === "function")
+        if (root && root.visible && typeof root.store?.openPluginCatalog === "function")
             root.store.openPluginCatalog();
     })
 
@@ -248,6 +250,7 @@ Rectangle {
                 description: entry.description || "",
                 author: entry.author || "",
                 license: entry.license || "",
+                runtime: entry.runtime || "js",
                 capabilities: arrayLike(entry.capabilities),
                 allowedDomains: arrayLike(entry.allowedDomains),
                 allowLocalhost: entry.allowLocalhost === true,
@@ -283,10 +286,10 @@ Rectangle {
     }
 
     function installCard(card, confirmed) {
-        if (!store || !card || (card.sessionOnly && confirmed !== true)) return;
+        if (!store || !card || ((card.sessionOnly || card.origin === "registry") && confirmed !== true)) return;
         if (card.origin === "bundled") store.installBundledPlugin(card.id);
-        else if (card.origin === "registry" && card.downloadUrl.length > 0)
-            store.installPlugin(card.downloadUrl, card.sha256);
+        else if (card.origin === "registry" && typeof store.installMarketplacePlugin === "function")
+            store.installMarketplacePlugin(card);
     }
 
     function pluginIcon(card) {
@@ -324,9 +327,11 @@ Rectangle {
 
     function pluginStateHint(card, info) {
         if (!info || info.enabled !== true) return "";
+        if (typeof store.catalogueRequiresService === "function" && store.catalogueRequiresService(info.manifest || card))
+            return qsTr("Activarla no confirma que el servicio esté disponible.");
         const caps = card.capabilities || [];
-        if (caps.indexOf("home") >= 0) return qsTr("Aparece en Inicio como fuente nativa");
-        return qsTr("Lista para buscar y escuchar");
+        if (caps.indexOf("home") >= 0) return qsTr("Aparece en Inicio cuando la fuente responde.");
+        return qsTr("Puedes probar la fuente en Ciacco.");
     }
 
     function refreshPlugins() {
@@ -2041,6 +2046,10 @@ Rectangle {
         readonly property bool installing: root.isCardInstalling(card)
         readonly property var manifest: info?.manifest || card
         property bool consent: false
+        readonly property bool registryCard: card.origin === "registry"
+        readonly property bool pinned: typeof root.store?.hasPinnedCataloguePackage === "function"
+            && root.store.hasPinnedCataloguePackage(card)
+        onCardChanged: consent = false
 
         width: root.pluginCardWidth
         height: cardColumn.implicitHeight + 32
@@ -2190,6 +2199,18 @@ Rectangle {
 
             Text {
                 width: parent.width
+                visible: typeof root.store?.catalogueRequiresService === "function"
+                    && root.store.catalogueRequiresService(cardSurface.manifest)
+                text: qsTr("Requiere un servicio externo")
+                color: Theme.warning
+                font.family: Theme.font
+                font.pixelSize: 11
+                font.weight: 600
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                width: parent.width
                 text: root.pluginDomains(cardSurface.manifest)
                 color: Theme.muted
                 font.family: Theme.font
@@ -2198,7 +2219,7 @@ Rectangle {
             }
 
             Row {
-                visible: cardSurface.manifest.sessionOnly === true && !cardSurface.installed
+                visible: !cardSurface.installed && (cardSurface.manifest.sessionOnly === true || cardSurface.registryCard)
                 width: parent.width
                 spacing: 8
 
@@ -2213,7 +2234,9 @@ Rectangle {
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - consentToggle.width - 8
-                    text: qsTr("El complemento queda instalado. Las pistas de esta fuente son solo de sesión y no se guardan en listas.")
+                    text: cardSurface.manifest.sessionOnly === true
+                        ? qsTr("Las pistas de esta fuente son de sesión y no se guardan en listas.")
+                        : qsTr("Confirmo los permisos indicados. El complemento se instala apagado.")
                     color: Theme.textSecondary
                     font.family: Theme.font
                     font.pixelSize: 11
@@ -2230,8 +2253,8 @@ Rectangle {
                 small: true
                 enabled: !root.store.pluginInstalling
                          && (cardSurface.card.origin === "bundled"
-                             || cardSurface.card.downloadUrl.length > 0)
-                         && (cardSurface.card.sessionOnly !== true || cardSurface.consent)
+                             || (root.catalogueOnline && cardSurface.pinned))
+                         && (!(cardSurface.card.sessionOnly === true || cardSurface.registryCard) || cardSurface.consent)
                 onClicked: {
                     const confirmed = cardSurface.consent;
                     cardSurface.consent = false;
@@ -2419,7 +2442,7 @@ Rectangle {
                 Text {
                     visible: root.pluginCards.length === 0
                     width: parent.width
-                    text: qsTr("Todavía no hay plugins disponibles. Añade un repositorio para descubrirlos.")
+                    text: root.marketplaceLoading ? qsTr("Buscando plugins…") : qsTr("Por ahora no hay plugins en el catálogo.")
                     color: Theme.muted
                     font.family: Theme.font
                     font.pixelSize: 12
@@ -2435,8 +2458,55 @@ Rectangle {
                     wrapMode: Text.WordWrap
                 }
 
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    ToggleSwitch {
+                        anchors.verticalCenter: parent.verticalCenter
+                        objectName: "onboardingPluginCatalogueOnline"
+                        checked: root.catalogueOnline
+                        label: qsTr("Consultar el catálogo en línea")
+                        onToggled: value => {
+                            if (typeof root.store?.setPluginCatalogueOnline === "function")
+                                root.store.setPluginCatalogueOnline(value, true);
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - 55
+                        text: qsTr("Consultar el catálogo en línea")
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Text {
+                    objectName: "onboardingRepositoryError"
+                    visible: text.length > 0
+                    width: parent.width
+                    text: root.store?.marketplaceError || root.store?.marketplaceNotice
+                        || (root.marketplaceLoading ? qsTr("Buscando plugins en el catálogo…") : "")
+                    textFormat: Text.PlainText
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+
+                ActionButton {
+                    objectName: "onboardingPluginAdvanced"
+                    text: qsTr("Repositorios avanzados")
+                    icon: "settings"
+                    small: true
+                    panelOpen: root.showAdvancedRegistries
+                    onClicked: root.showAdvancedRegistries = !root.showAdvancedRegistries
+                }
+
                 Rectangle {
                     objectName: "onboardingPluginRepos"
+                    visible: root.showAdvancedRegistries
                     width: parent.width
                     implicitHeight: repoCol.implicitHeight + 26
                     radius: Theme.radiusMd
@@ -2477,27 +2547,6 @@ Rectangle {
                         Text {
                             width: parent.width
                             text: qsTr("Añade un repositorio público de GitHub o el enlace directo a su registry.json. Consultarlo no instala ni activa plugins.")
-                            color: Theme.textSecondary
-                            font.family: Theme.font
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                        }
-
-                        ActionButton {
-                            objectName: "onboardingConsultCiaccoCatalogue"
-                            visible: root.registries.length === 0
-                            enabled: visible && !root.marketplaceLoading
-                            text: qsTr("Consultar catálogo de Ciacco")
-                            icon: "search"
-                            small: true
-                            onClicked: root.store.consultCiaccoCatalogue()
-                        }
-
-                        Text {
-                            visible: !!root.store?.marketplaceNotice
-                            width: parent.width
-                            text: root.store?.marketplaceNotice || ""
-                            textFormat: Text.PlainText
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 11
@@ -2571,7 +2620,7 @@ Rectangle {
                                 small: true
                                 icon: "refresh"
                                 text: root.marketplaceLoading ? qsTr("Cargando…") : qsTr("Actualizar")
-                                enabled: root.registries.length > 0 && !root.marketplaceLoading
+                                enabled: root.catalogueOnline && !root.marketplaceLoading
                                 onClicked: root.refreshPlugins()
                             }
                         }
@@ -2585,17 +2634,6 @@ Rectangle {
                             font.pixelSize: 11
                         }
 
-                        Text {
-                            visible: !root.marketplaceLoading
-                                     && ((root.store && root.store.marketplaceError) || "").length > 0
-                            width: parent.width
-                            objectName: "onboardingRepositoryError"
-                            text: (root.store && root.store.marketplaceError) || ""
-                            color: Theme.danger
-                            font.family: Theme.font
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                        }
                     }
                 }
             }
@@ -2623,7 +2661,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             text: root.step === root.lastStep
                   ? qsTr("Puedes cambiar todo desde Ajustes")
-                  : qsTr("Añadir, quitar o actualizar puede consultar tus repositorios.")
+                  : qsTr("Consultar el catálogo no instala ni activa complementos.")
             color: Theme.muted
             font.family: Theme.font
             font.pixelSize: 12

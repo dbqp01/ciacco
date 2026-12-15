@@ -49,7 +49,7 @@ Item {
             capabilities: ["home", "search", "stream"],
             allowedDomains: ["music.example.test"],
             downloadUrl: "https://example.test/registry-demo.zip",
-            sha256: "abc123"
+            sha256: "a".repeat(64)
         }]
         property var plugins: []
         readonly property var streamingSources: []
@@ -68,18 +68,20 @@ Item {
         function removeFolder() {}
         function scanLibrary() {}
         function installBundledPlugin(id) { action = "install-bundled:" + id; return true; }
-        function installPlugin(url, sha) { action = "install-url:" + url; return true; }
+        function installMarketplacePlugin(entry) { action = "install-entry:" + entry.id; return true; }
+        function hasPinnedCataloguePackage(entry) { return /^[a-f0-9]{64}$/i.test(entry.sha256); }
+        function catalogueRequiresService(manifest) { return manifest.runtime === "http" && manifest.allowLocalhost === true; }
         function setPluginEnabled(id, enabled) {
             action = "toggle:" + id + ":" + enabled;
             return true;
         }
         function fetchMarketplace() { fetchCalls += 1; }
         function openPluginCatalog() {
-            if (settings.pluginRegistries.length > 0) openCalls += 1;
+            if (settings.pluginCatalogueOnline !== false) openCalls += 1;
         }
-        function consultCiaccoCatalogue() {
-            addPluginRegistry("https://github.com/dbqp01/ciacco-plugin-catalog");
-            fetchMarketplace();
+        function setPluginCatalogueOnline(enabled, discover) {
+            setSetting("pluginCatalogueOnline", enabled);
+            if (enabled && discover) openPluginCatalog();
         }
         function addPluginRegistry(url) {
             action = "add-registry:" + url;
@@ -144,8 +146,11 @@ Item {
             verify(findChild(tour, "onboardingPlugins").visible);
             tryCompare(fixture, "openCalls", 1);
             compare(fixture.fetchCalls, 0, "opening does not trigger a forced network refresh");
+            const advanced = findChild(tour, "onboardingPluginAdvanced");
+            verify(advanced && advanced.visible);
+            advanced.clicked();
             const refresh = findChild(tour, "onboardingRefreshRegistries");
-            verify(refresh);
+            verify(refresh && refresh.visible);
             refresh.clicked();
             compare(fixture.fetchCalls, 1);
             verify(findChild(tour, "onboardingPluginCard-bundled-demo").visible);
@@ -159,9 +164,14 @@ Item {
             compare(fixture.action, "install-bundled:bundled-demo");
 
             const registryAction = findChild(tour, "onboardingPluginAction-registry-demo");
-            verify(registryAction && registryAction.visible);
-            mouseClick(registryAction);
-            compare(fixture.action, "install-url:https://example.test/registry-demo.zip");
+            verify(registryAction && !registryAction.enabled);
+            const review = findChild(tour, "onboardingPluginConsent-registry-demo");
+            verify(review && review.visible);
+            review.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => registryAction.enabled);
+            registryAction.clicked();
+            compare(fixture.action, "install-entry:registry-demo");
         }
 
         function test_catalog_returns_to_same_guided_example() {
@@ -226,7 +236,7 @@ Item {
             keyClick(Qt.Key_Space);
             tryVerify(() => install.enabled);
             mouseClick(install);
-            compare(fixture.action, "install-url:http://127.0.0.1:48139/mock-plugin.zip");
+            compare(fixture.action, "install-entry:registry-demo");
             // Mock does not resolve an installation. The card must remain uninstalled.
             verify(install.visible && !install.enabled);
             compare(fixture.plugins.length, 0);
@@ -255,6 +265,9 @@ Item {
 
         function test_repositories_are_added_and_removed_only_by_explicit_controls() {
             openPlugins();
+            const advanced = findChild(tour, "onboardingPluginAdvanced");
+            verify(advanced && advanced.visible);
+            advanced.clicked();
             const url = "http://127.0.0.1:48139/local-registry.json";
             const entry = findChild(tour, "onboardingRegistryField");
             verify(entry);
@@ -272,30 +285,27 @@ Item {
             tryVerify(() => !fixture.settings.pluginRegistries.includes(url));
         }
 
-        function test_no_registry_fetch_without_repositories() {
+        function test_discovery_open_does_not_register_a_repository_and_can_go_offline() {
             fixture.settings = Object.assign({}, fixture.settings, { pluginRegistries: [] });
-            openPlugins();
-            wait(40);
-            compare(fixture.fetchCalls, 0);
             compare(fixture.openCalls, 0);
-            const bundledAction = findChild(tour, "onboardingPluginAction-bundled-demo");
-            verify(bundledAction && bundledAction.visible);
-            const suggest = findChild(tour, "onboardingConsultCiaccoCatalogue");
-            tryVerify(() => suggest && suggest.visible);
-            suggest.clicked();
-            const address = "https://github.com/dbqp01/ciacco-plugin-catalog";
-            compare(fixture.action, "add-registry:" + address);
-            compare(fixture.settings.pluginRegistries, [address]);
-            compare(fixture.fetchCalls, 1);
-            tryVerify(() => !suggest.visible);
-            const remove = findChild(tour, "onboardingRemoveRegistry-" + address);
-            remove.clicked();
+            openPlugins();
+            tryCompare(fixture, "openCalls", 1);
+            compare(fixture.fetchCalls, 0);
             compare(fixture.settings.pluginRegistries.length, 0);
+            verify(findChild(tour, "onboardingPluginCard-registry-demo").visible);
+            const advanced = findChild(tour, "onboardingPluginRepos");
+            verify(advanced && !advanced.visible);
+            const online = findChild(tour, "onboardingPluginCatalogueOnline");
+            online.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(fixture.settings, "pluginCatalogueOnline", false);
+            compare(fixture.openCalls, 1);
             tour.closeCatalog();
             openPlugins();
+            compare(fixture.openCalls, 1);
             compare(fixture.settings.pluginRegistries.length, 0);
-            compare(fixture.fetchCalls, 1);
-            compare(fixture.openCalls, 0);
+            verify(findChild(tour, "onboardingPluginCard-registry-demo").visible);
+            verify(!findChild(tour, "onboardingPluginAction-registry-demo").enabled);
         }
 
         function withTextHelper(label) {

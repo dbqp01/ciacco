@@ -48,8 +48,13 @@ Item {
     readonly property var plugins: core.plugins
     readonly property var marketplacePlugins: core.marketplacePlugins
     readonly property var marketplaceRepositories: core.marketplaceRepositories || []
-    readonly property string ciaccoCatalogueUrl: "https://github.com/dbqp01/ciacco-plugin-catalog"
+    readonly property bool pluginCatalogueOnline: settings.pluginCatalogueOnline !== false
     readonly property string marketplaceNotice: {
+        if (!pluginCatalogueOnline) {
+            return (marketplacePlugins || []).length
+                ? qsTr("Consultas en línea desactivadas. Se muestra la copia guardada.")
+                : qsTr("Consultas en línea desactivadas. Aún no hay una copia guardada.");
+        }
         const reports = Array.from(marketplaceRepositories);
         const offline = reports.find(row => row.state === "offline");
         const unavailable = reports.find(row => row.state === "unavailable");
@@ -1918,13 +1923,18 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function openPluginCatalog() {
-        if (!(settings.pluginRegistries || []).length || marketplaceLoading) return false;
         return fetchMarketplace("open");
     }
 
+    function setPluginCatalogueOnline(enabled, discoverOpen) {
+        if (enabled === pluginCatalogueOnline) return;
+        if (setSetting("pluginCatalogueOnline", enabled))
+            fetchMarketplace(enabled && discoverOpen ? "open" : "cache");
+    }
+
     function fetchMarketplace(mode, address) {
-        const policy = mode || "refresh";
-        if (policy !== "cache" && !(settings.pluginRegistries || []).length) return false;
+        if (!isReady) return false;
+        const policy = pluginCatalogueOnline ? (mode || "refresh") : "cache";
         marketplaceLoading = policy !== "cache";
         marketplaceError = "";
         const request = typeof core.fetchMarketplaceMode === "function"
@@ -2403,9 +2413,27 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         }
     }
 
-    function consultCiaccoCatalogue() {
-        if ((settings.pluginRegistries || []).length > 0) return false;
-        return addPluginRegistry(ciaccoCatalogueUrl);
+    function hasPinnedCataloguePackage(entry) {
+        return /^[0-9a-fA-F]{64}$/.test(String(entry?.sha256 || ""));
+    }
+
+    function catalogueRequiresService(manifest) {
+        return manifest?.runtime === "http" && manifest.allowLocalhost === true
+            && (manifest.allowedDomains || []).length === 0;
+    }
+
+    function installMarketplacePlugin(entry) {
+        if (!pluginCatalogueOnline || pluginInstalling || !entry?.id
+                || !hasPinnedCataloguePackage(entry) || typeof core.installMarketplacePlugin !== "function") return false;
+        pluginInstalling = true;
+        pluginInstallingId = entry.id;
+        if (core.installMarketplacePlugin(entry.id, entry.sha256) < 0) {
+            pluginInstalling = false;
+            pluginInstallingId = "";
+            showToast(qsTr("La ficha cambió. Vuelve a revisar el plugin."));
+            return false;
+        }
+        return true;
     }
 
     function addPluginRegistry(url) {

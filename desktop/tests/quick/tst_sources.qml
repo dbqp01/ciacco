@@ -37,9 +37,9 @@ FolderCase {
         verify(!ids.includes("audius"), ids.join(","))
         verify(withText("Internet Radio") !== null)
         verify(itemNamed("pluginInstall-audius") === null)
-        // Opening Fuentes without configured catalogues never touches the network.
-        const suggest = itemNamed("sourcesConsultCiaccoCatalogue");
-        verify(suggest && suggest.enabled)
+        // Opening Fuentes defaults to installed sources, independent of discovery.
+        verify(itemNamed("sourcesDiscoverTab").enabled)
+        verify(itemNamed("sourcesDiscoverPane") === null)
         compare(app.marketplacePlugins.length, 0)
         compare(app.marketplaceLoading, false)
     }

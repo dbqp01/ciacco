@@ -41,6 +41,10 @@ impl SettingsStore {
         self.lock_settings().clone()
     }
 
+    pub(crate) fn plugin_catalogue_online(&self) -> bool {
+        self.lock_settings().plugin_catalogue_online
+    }
+
     pub(crate) fn plugin_registries(&self) -> Vec<String> {
         self.lock_settings().plugin_registries.clone()
     }

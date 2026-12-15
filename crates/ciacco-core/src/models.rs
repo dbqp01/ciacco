@@ -669,6 +669,9 @@ pub struct AppSettings {
     pub onboarding_version: u32,
     #[serde(default)]
     pub floating_player_enabled: bool,
+    /// Fetch public plugin indexes when opening catalogue discovery.
+    #[serde(default = "default_true")]
+    pub plugin_catalogue_online: bool,
     #[serde(default)]
     pub plugin_registries: Vec<String>,
 }
@@ -746,6 +749,7 @@ impl Default for AppSettings {
             sync_token: String::new(),
             onboarding_version: 0,
             floating_player_enabled: false,
+            plugin_catalogue_online: true,
             plugin_registries: Vec::new(),
         }
     }

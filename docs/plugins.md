@@ -183,23 +183,35 @@ cuando el medio y el servidor autorizan acceso por rangos.
 
 ## Catálogo de repositorios
 
-El gestor empieza sin catálogos. «Consultar catálogo de Ciacco» añade el
-repositorio público sólo cuando se pulsa; nada se instala ni se activa. También
-puedes pegar la raíz HTTPS de un repositorio propio o el enlace directo al JSON.
-Para una raíz de GitHub, el host consulta `registry.json` mediante su
-[API de contenidos](https://docs.github.com/en/rest/repos/contents#get-repository-content),
-sin `ref`: GitHub elige la rama por defecto real. Para una rama específica usa
-la URL directa del JSON, no la vista `blob`. Se permiten direcciones HTTP de
-loopback literal para pruebas; los catálogos remotos usan HTTPS, sin credenciales,
-consultas, fragmentos ni redirecciones.
+En **Fuentes → Descubrir plugins** aparece el catálogo público de Ciacco sin
+pegar enlaces. Se lee al entrar, no al arrancar Ciacco ni al abrir **Instaladas**.
+El control **Consultar el catálogo en línea** desactiva las consultas y la
+instalación desde el catálogo; si existe una copia local, sigue visible. No
+cambia la configuración de radio, letras ni otros servicios.
 
-Al abrir el gestor se comprueban sólo repositorios ya configurados, como
-máximo una vez cada 20 minutos de forma automática. «Actualizar» pide una
-comprobación explícita; al añadir se consulta sólo ese repositorio. La copia
-anterior queda visible si hay una caída o un índice inválido. Quitar un
-repositorio no lo vuelve a registrar ni consulta a los demás.
-Un repositorio privado o un índice ausente se indica como no disponible:
-no se usan cuentas, cookies ni tokens.
+**Avanzado** admite otros repositorios GitHub o un enlace directo al índice.
+Para una raíz GitHub se lee `registry.json` mediante la
+[API de contenidos](https://docs.github.com/en/rest/repos/contents#get-repository-content),
+sin `ref`, de modo que GitHub elige la rama por defecto. Usa la URL directa
+del JSON para otra rama, no una vista `blob`. Se hace como máximo una
+comprobación automática por origen cada 20 minutos y **Actualizar catálogo**
+permite repetirla. Añadir consulta sólo el repositorio añadido; quitarlo no
+consulta a los demás. El catálogo automático no se añade a la lista manual.
+
+La tarjeta muestra versión, funciones, permisos de red y si el plugin
+necesita un servicio externo. **Instalar** abre la revisión de permisos; al
+confirmarla se descarga el ZIP (HTTPS directo, sin credenciales ni
+redirecciones), se verifica su SHA-256 y se comprueba que ID, versión, runtime
+y permisos coincidan con el manifiesto. Se mantienen los límites del
+instalador para el paquete y su extracción. Instalar no inicia sesión ni
+arranca servicios: la fuente permanece desactivada hasta la acción del usuario.
+En **Instaladas** se puede activar, desactivar o desinstalar. En desarrollo
+puedes usar HTTP de loopback literal para el índice y el ZIP.
+
+Un índice ausente o inaccesible no oculta los datos de una copia previa.
+El catálogo es anónimo: no se usan cuentas, cookies ni tokens. Si la versión
+del catálogo difiere de la instalada, la ficha muestra ambas; no se sustituye
+una instalación existente ni se actualizan plugins automáticamente.
 
 ## UX objetivo para que sea intuitivo
 

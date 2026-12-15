@@ -1630,12 +1630,39 @@ QVariantMap CoreBridge::normalizePluginRegistry(const QString &address)
     return {{QStringLiteral("address"), data.toString()}};
 }
 
+int CoreBridge::installMarketplacePlugin(const QString &pluginId, const QString &reviewedSha256)
+{
+    if (!m_ready || pluginId.isEmpty() || reviewedSha256.isEmpty())
+        return -1;
+    // Only an entry in the last displayed catalogue can reach the verified
+    // installer. The UI cannot substitute a URL after the permission review.
+    for (const auto &value : std::as_const(m_marketplacePlugins)) {
+        const auto entry = value.toMap();
+        if (entry.value(QStringLiteral("id")).toString() == pluginId
+            && entry.value(QStringLiteral("sha256")).toString() == reviewedSha256) {
+            const QByteArray payload = QJsonDocument::fromVariant(entry).toJson(QJsonDocument::Compact);
+            const QString raw = rustString(plugin_catalogue_install_request(**m_core->core, rustStr(payload)));
+            return trackAsyncRequest(raw, QStringLiteral("plugin_install"), pluginId);
+        }
+    }
+    return -1;
+}
+
 int CoreBridge::fetchMarketplaceMode(const QString &mode, const QString &address)
 {
     if (!m_ready)
         return -1;
     m_marketplaceCachedRequestId = 0;
-    const QByteArray modeUtf8 = mode.toUtf8();
+    QByteArray modeUtf8 = mode.toUtf8();
+    QByteArray cacheMode = QByteArrayLiteral("cache");
+#ifdef QUICK_TEST_SOURCE_DIR
+    // The loopback test exercises a configured synthetic catalogue only.
+    // The shipped application never reads this environment variable.
+    if (qEnvironmentVariableIntValue("CIACCO_TEST_REGISTRY_PORT") > 0) {
+        modeUtf8.prepend("configured:");
+        cacheMode.prepend("configured:");
+    }
+#endif
     const QByteArray addressUtf8 = address.toUtf8();
     const QString raw = rustString(plugins_catalogue_request(
         **m_core->core, rustStr(modeUtf8), rustStr(addressUtf8)));
@@ -1644,7 +1671,7 @@ int CoreBridge::fetchMarketplaceMode(const QString &mode, const QString &address
     if (request > 0 && mode != QStringLiteral("cache") && m_marketplacePlugins.isEmpty()) {
         // Show last good rows during a cold/offline open without waiting on sockets.
         const QString cached = rustString(plugins_catalogue_request(
-            **m_core->core, rustStr("cache"), rustStr("")));
+            **m_core->core, rustStr(cacheMode), rustStr("")));
         const int preview = trackAsyncRequest(cached, QStringLiteral("plugins_catalogue"));
         m_marketplaceCachedRequestId = preview > 0 ? preview : 0;
     }

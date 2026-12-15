@@ -24,6 +24,8 @@ const MAX_ZIP_ENTRIES: usize = 10_000;
 
 static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
 static REGISTRY_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static CATALOGUE_ZIP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static LOOPBACK_ZIP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
 pub(crate) fn registry_http_client() -> CoreResult<&'static reqwest::Client> {
     let res = REGISTRY_HTTP_CLIENT.get_or_init(|| {
@@ -60,6 +62,96 @@ pub struct RegistryEntry {
     pub sha256: String,
     #[serde(default)]
     pub homepage: Option<String>,
+}
+
+impl RegistryEntry {
+    pub(super) fn validate_pinned_download(&self) -> CoreResult<()> {
+        if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(CoreError::InvalidArgument("El catálogo no publicó un SHA-256 válido".into()));
+        }
+        catalogue_package_url(&self.download_url).map(|_| ())
+    }
+
+    pub(super) fn check_reviewed_manifest(&self, manifest: &PluginManifest) -> CoreResult<()> {
+        fn domains(values: &[String]) -> std::collections::HashSet<String> {
+            values.iter().map(|x| x.trim().to_ascii_lowercase()).collect()
+        }
+        let caps = |values: &[PluginCapability]| values.iter().copied().collect::<std::collections::HashSet<_>>();
+        if manifest.id != self.id || manifest.version != self.version || manifest.runtime != self.runtime
+            || manifest.session_only != self.session_only || manifest.allow_localhost != self.allow_localhost
+            || domains(&manifest.allowed_domains) != domains(&self.allowed_domains)
+            || caps(&manifest.capabilities) != caps(&self.capabilities)
+        {
+            return Err(CoreError::Conflict("El paquete no coincide con la versión o los permisos revisados".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Catalogue packages are direct ZIP links. Do not follow redirects: the
+/// location approved on the card must remain the actual destination.
+fn catalogue_package_url(input: &str) -> CoreResult<(reqwest::Url, bool)> {
+    let invalid = || CoreError::InvalidArgument(
+        "El catálogo requiere un enlace directo HTTPS a un ZIP, sin credenciales".into(),
+    );
+    if input.len() > 2048 || input.contains(['\\', '#', '?', '%'])
+        || input.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(invalid());
+    }
+    let (_, rest) = input.split_once("://").ok_or_else(invalid)?;
+    let (authority, path) = rest.split_once('/').ok_or_else(invalid)?;
+    let url = reqwest::Url::parse(input).map_err(|_| invalid())?;
+    let host = url.host_str().ok_or_else(invalid)?;
+    let loopback = ["127.0.0.1", "[::1]"].iter().any(|literal| {
+        if host != *literal {
+            return false;
+        }
+        authority.strip_prefix(literal).is_some_and(|tail| {
+            tail.is_empty() || tail.strip_prefix(':')
+                .and_then(|port| port.parse::<u16>().ok()).is_some_and(|port| port > 0)
+        })
+    });
+    let host_ok = loopback || (host.contains('.') && !host.ends_with('.')
+        && !host.ends_with(".localhost") && !host.ends_with(".local")
+        && host.parse::<std::net::IpAddr>().is_err());
+    let scheme_ok = url.scheme() == "https" || (loopback && url.scheme() == "http");
+    if !host_ok || !scheme_ok || authority.contains('@') || !url.username().is_empty()
+        || url.password().is_some() || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || !path.to_ascii_lowercase().ends_with(".zip")
+    {
+        return Err(invalid());
+    }
+    Ok((url, loopback))
+}
+
+pub(super) fn install_catalogue_from_url<G>(
+    entry: &RegistryEntry,
+    plugins_dir: &Path,
+    before_publish: impl FnOnce(&PluginManifest) -> CoreResult<G>,
+) -> CoreResult<PluginManifest> {
+    let (url, loopback) = catalogue_package_url(&entry.download_url)?;
+    let bytes = run_plugin_async(async move {
+        let slot = if loopback { &LOOPBACK_ZIP_CLIENT } else { &CATALOGUE_ZIP_CLIENT };
+        let client = slot.get_or_init(|| {
+            let builder = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
+                .redirect(reqwest::redirect::Policy::none());
+            let builder = if loopback { builder.no_proxy() } else { builder };
+            builder.build().map_err(|err| err.to_string())
+        }).as_ref().map_err(|_| CoreError::Internal("No se pudo iniciar la descarga del paquete".into()))?;
+        let response = client.get(url).send().await
+            .map_err(|_| CoreError::Internal("No se pudo descargar el paquete del catálogo".into()))?;
+        if !response.status().is_success() {
+            return Err(CoreError::Internal(format!("El paquete no está disponible (HTTP {})", response.status().as_u16())));
+        }
+        crate::http_util::body_limited(response, MAX_PACKAGE_BYTES).await
+            .ok_or_else(|| CoreError::InvalidArgument("El paquete supera 20 MiB".into()))
+    })?;
+    if !sha256_hex(&bytes).eq_ignore_ascii_case(&entry.sha256) {
+        return Err(CoreError::InvalidArgument("El SHA-256 no coincide con el catálogo".into()));
+    }
+    install_zip_bytes(&bytes, plugins_dir, before_publish)
 }
 
 /// Downloads a plugin `.zip` package, checks `expected_sha256` (if provided),

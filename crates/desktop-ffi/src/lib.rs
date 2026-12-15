@@ -219,6 +219,7 @@ mod ffi {
         fn plugins_marketplace_request(core: &DesktopCore) -> String;
         fn plugins_catalogue_request(core: &DesktopCore, mode: &str, address: &str) -> String;
         fn normalize_plugin_registry_json(address: &str) -> String;
+        fn plugin_catalogue_install_request(core: &DesktopCore, entry_json: &str) -> String;
         fn plugin_install_request(core: &DesktopCore, url: &str, sha256: &str) -> String;
         fn plugin_play_queue_request(
             core: &DesktopCore,
@@ -2255,6 +2256,8 @@ pub fn normalize_plugin_registry_json(address: &str) -> String {
 
 pub fn plugins_catalogue_request(core: &DesktopCore, mode: &str, address: &str) -> String {
     use ciacco_core::plugins::RegistryRefresh;
+    let (mode, include_official) = mode.strip_prefix("configured:")
+        .map_or((mode, true), |configured| (configured, false));
     let refresh = match mode {
         "cache" => RegistryRefresh::Cached,
         "open" => RegistryRefresh::Open,
@@ -2268,7 +2271,13 @@ pub fn plugins_catalogue_request(core: &DesktopCore, mode: &str, address: &str) 
     let inner = Arc::clone(&core.inner);
     let result = spawn_async(core, "plugins_catalogue", async move {
         let report =
-            tokio::task::spawn_blocking(move || inner.plugins.fetch_marketplace_catalogue(refresh))
+            tokio::task::spawn_blocking(move || {
+                if include_official {
+                    inner.plugins.discover_plugin_catalogue(refresh)
+                } else {
+                    inner.plugins.fetch_marketplace_catalogue(refresh)
+                }
+            })
                 .await
                 .map_err(|_| "No se pudo iniciar la consulta del catálogo".to_string())?
                 .map_err(|err| err.to_string())?;
@@ -2276,6 +2285,25 @@ pub fn plugins_catalogue_request(core: &DesktopCore, mode: &str, address: &str) 
     });
     match result {
         Ok(id) => request_started(id, "plugins_catalogue"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_catalogue_install_request(core: &DesktopCore, entry_json: &str) -> String {
+    let entry: ciacco_core::plugins::RegistryEntry = match serde_json::from_str(entry_json) {
+        Ok(entry) => entry,
+        Err(_) => return err_json("No se pudo verificar la ficha del catálogo"),
+    };
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_install", async move {
+        let info = tokio::task::spawn_blocking(move || inner.plugins.install_catalogue_entry(&entry))
+            .await
+            .map_err(|_| "No se pudo iniciar la instalación del plugin".to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_install"),
         Err(err) => err_json(err),
     }
 }

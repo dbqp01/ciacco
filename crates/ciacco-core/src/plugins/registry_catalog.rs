@@ -17,6 +17,7 @@ use crate::contracts::{CoreError, CoreResult};
 use super::registry::{sha256_hex, RegistryEntry};
 use super::run_plugin_async;
 
+pub(super) const CIACCO_REGISTRY: &str = "https://github.com/dbqp01/ciacco-plugin-catalog";
 const MAX_REGISTRY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_META_BYTES: usize = 4096;
 const OPEN_TTL_SECS: u64 = 20 * 60;
@@ -238,6 +239,7 @@ pub(super) fn load_catalogue(
     cache_dir: &Path,
     refresh: RegistryRefresh,
     still_configured: impl Fn(&str) -> bool + Sync,
+    network_enabled: impl Fn() -> bool + Sync,
 ) -> CoreResult<RegistryCatalogue> {
     if let RegistryRefresh::One(address) = &refresh {
         if !configured.contains(address) {
@@ -259,6 +261,7 @@ pub(super) fn load_catalogue(
                 .iter()
                 .map(|address| {
                     let authorized = &still_configured;
+                    let can_contact = &network_enabled;
                     let mode = &refresh;
                     scope.spawn(move || {
                         let parsed = RegistryAddress::parse(address).ok()?;
@@ -268,7 +271,7 @@ pub(super) fn load_catalogue(
                         if !authorized(address) {
                             return None;
                         }
-                        Some(load_entry(parsed, cache_dir, network, force))
+                        Some(load_entry(parsed, cache_dir, network && can_contact(), force))
                     })
                 })
                 .collect::<Vec<_>>()

@@ -142,6 +142,7 @@ public:
     Q_INVOKABLE int installBundledPlugin(const QString &pluginId);
     Q_INVOKABLE int installPluginPath(const QString &path);
     Q_INVOKABLE int fetchMarketplace();
+    Q_INVOKABLE int installMarketplacePlugin(const QString &pluginId, const QString &reviewedSha256);
     Q_INVOKABLE int fetchMarketplaceMode(const QString &mode, const QString &address = QString());
     Q_INVOKABLE QVariantMap normalizePluginRegistry(const QString &address);
     Q_INVOKABLE int installPlugin(const QString &url, const QString &sha256);

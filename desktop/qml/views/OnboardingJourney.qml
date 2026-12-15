@@ -1082,7 +1082,7 @@ Rectangle {
             }
             Hint {
                 visible: root.hasCatalog && (root.settings.pluginRegistries || []).length > 0
-                text: qsTr("Al abrir el catálogo, Ciacco comprueba sólo los repositorios que añadiste y reutiliza su copia reciente.")
+                text: qsTr("Descubre plugins del catálogo de Ciacco. Consultarlo no instala nada y puedes desactivar las consultas en línea.")
             }
             Column {
                 visible: !root.hasCatalog && (!!root.stations || root.radioBundled)

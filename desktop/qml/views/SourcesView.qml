@@ -4,18 +4,23 @@ import QtQuick.Controls
 import QtQuick.Dialogs as Dialogs
 import Ciacco.Desktop
 
-// "Fuentes" hub: included sources, installed plugins and advanced installs.
-// Only catalogues the user has already configured are checked on entry.
+// Browsing installed sources is local. Entering Discover can read catalogue indexes.
 Item {
     id: root
 
     required property var store
     required property string appDataDir
     objectName: "sourcesView"
-    Component.onCompleted: Qt.callLater(function () {
-        if (root && root.visible && root.registries.length && typeof root.store?.openPluginCatalog === "function")
-            root.store.openPluginCatalog();
-    })
+    property string pane: "installed"
+    readonly property bool catalogueOnline: settings.pluginCatalogueOnline !== false
+
+    function selectPane(next) {
+        if (pane === next) return;
+        pane = next;
+        sourcesScroll.contentY = sourcesScroll.originY;
+        if (next === "discover" && typeof store.openPluginCatalog === "function")
+            store.openPluginCatalog();
+    }
 
     // appDataDir is the same profile root passed to the core (AppPaths::downloads_dir).
     readonly property string pluginDownloadsPath: {
@@ -476,6 +481,7 @@ Item {
                 spacing: 8
 
                 ToggleSwitch {
+                    objectName: "sourceEnable-" + card.manifest.id
                     anchors.verticalCenter: parent.verticalCenter
                     checked: card.isActive
                     label: card.manifest.name || card.manifest.id
@@ -574,6 +580,7 @@ Item {
 
                 ActionButton {
                     visible: card.installed
+                    objectName: "sourceUninstall-" + card.manifest.id
                     text: card.armedUninstall ? qsTr("¿Desinstalar?") : qsTr("Desinstalar")
                     icon: "trash"
                     destructive: true
@@ -662,6 +669,153 @@ Item {
         }
     }
 
+    component CatalogueCard: Rectangle {
+        id: listing
+
+        required property var entry
+        property bool reviewing: false
+        readonly property var installed: root.findPlugin(entry.id)
+        readonly property bool pinned: typeof root.store.hasPinnedCataloguePackage === "function"
+            && root.store.hasPinnedCataloguePackage(entry)
+        readonly property bool requiresService: typeof root.store.catalogueRequiresService === "function"
+            && root.store.catalogueRequiresService(entry)
+        readonly property bool installing: root.store.pluginInstalling && root.store.pluginInstallingId === entry.id
+
+        objectName: "sourcesCatalogueCard-" + entry.id
+        width: root.cardWidth
+        height: listingContent.implicitHeight + 32
+        radius: Theme.radiusLg
+        color: Theme.glassCard
+        border.width: 1
+        border.color: reviewing ? Theme.accentRing : Theme.glassBorder
+        onEntryChanged: reviewing = false
+        onInstalledChanged: reviewing = false
+
+        Column {
+            id: listingContent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 16
+            spacing: 8
+
+            Text {
+                width: parent.width
+                text: listing.entry.name || listing.entry.id
+                textFormat: Text.PlainText
+                color: Theme.text
+                font.family: Theme.display
+                font.pixelSize: 18
+                font.weight: 700
+                elide: Text.ElideRight
+            }
+
+            Text {
+                width: parent.width
+                text: !listing.installed ? "v" + listing.entry.version
+                    : qsTr("Instalada v%1 · %2")
+                        .arg(listing.installed.manifest.version)
+                        .arg(listing.installed.enabled ? qsTr("Activada") : qsTr("Desactivada"))
+                        + (listing.entry.version !== listing.installed.manifest.version
+                            ? qsTr(" · Catálogo v%1").arg(listing.entry.version) : "")
+                textFormat: Text.PlainText
+                color: Theme.muted
+                font.family: Theme.font
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+
+            Text {
+                objectName: "sourcesCatalogueService-" + listing.entry.id
+                visible: listing.requiresService
+                width: parent.width
+                text: qsTr("Requiere un servicio externo")
+                color: Theme.warning
+                font.family: Theme.font
+                font.pixelSize: 12
+                font.weight: 600
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                visible: text.length > 0
+                width: parent.width
+                text: listing.entry.description || ""
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            Flow {
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: root.capabilityList(listing.entry.capabilities)
+                    Badge { required property var modelData; label: modelData }
+                }
+            }
+
+            Text {
+                width: parent.width
+                text: root.domainSummary(listing.entry)
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                width: parent.width
+                visible: listing.reviewing || (!listing.installed && !listing.pinned)
+                text: listing.reviewing
+                    ? qsTr("Revisa los permisos de arriba. Se instala apagado y solo se activa si tú lo decides.")
+                    : qsTr("El catálogo no publicó una huella verificable para el paquete.")
+                color: Theme.muted
+                font.family: Theme.font
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            Row {
+                spacing: 8
+                ActionButton {
+                    objectName: "sourcesCatalogueInstall-" + listing.entry.id
+                    visible: !listing.installed
+                    text: listing.installing ? qsTr("Instalando…")
+                        : listing.reviewing ? qsTr("Confirmar instalación") : qsTr("Instalar")
+                    icon: listing.reviewing ? "check" : "plus"
+                    primary: true
+                    small: true
+                    enabled: root.catalogueOnline && listing.pinned && !root.store.pluginInstalling
+                    onClicked: {
+                        if (listing.reviewing) {
+                            if (root.store.installMarketplacePlugin(listing.entry))
+                                listing.reviewing = false;
+                        } else {
+                            listing.reviewing = true;
+                        }
+                    }
+                }
+                ActionButton {
+                    visible: listing.reviewing
+                    objectName: "sourcesCatalogueCancel-" + listing.entry.id
+                    text: qsTr("Cancelar")
+                    small: true
+                    onClicked: listing.reviewing = false
+                }
+                ActionButton {
+                    visible: !!listing.installed
+                    text: qsTr("Ver instaladas")
+                    small: true
+                    onClicked: root.selectPane("installed")
+                }
+            }
+        }
+    }
+
     Dialogs.FileDialog {
         id: pluginFileDialog
         objectName: "sourcesPluginFileDialog"
@@ -682,6 +836,7 @@ Item {
     }
 
     Flickable {
+        id: sourcesScroll
         anchors.fill: parent
         contentWidth: width
         contentHeight: body.height + 48
@@ -763,11 +918,129 @@ Item {
                 }
             }
 
+            Row {
+                width: parent.width
+                spacing: 8
+
+                ActionButton {
+                    objectName: "sourcesInstalledTab"
+                    text: qsTr("Instaladas")
+                    icon: "library"
+                    small: true
+                    primary: root.pane === "installed"
+                    onClicked: root.selectPane("installed")
+                }
+
+                ActionButton {
+                    objectName: "sourcesDiscoverTab"
+                    text: qsTr("Descubrir plugins")
+                    icon: "sparkle"
+                    small: true
+                    primary: root.pane === "discover"
+                    onClicked: root.selectPane("discover")
+                }
+
+                ActionButton {
+                    objectName: "sourcesAdvancedTab"
+                    text: qsTr("Avanzado")
+                    icon: "settings"
+                    small: true
+                    primary: root.pane === "advanced"
+                    onClicked: root.selectPane("advanced")
+                }
+            }
+
+            Column {
+                objectName: "sourcesDiscoverPane"
+                visible: root.pane === "discover"
+                width: parent.width
+                spacing: 12
+
+                Row {
+                    width: parent.width
+                    spacing: 8
+
+                    ToggleSwitch {
+                        objectName: "sourcesCatalogueOnline"
+                        anchors.verticalCenter: parent.verticalCenter
+                        checked: root.catalogueOnline
+                        label: qsTr("Consultar el catálogo en línea")
+                        onToggled: value => {
+                            if (typeof root.store.setPluginCatalogueOnline === "function")
+                                root.store.setPluginCatalogueOnline(value, true);
+                        }
+                    }
+
+                    Text {
+                        width: parent.width - 55
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Consultar el catálogo en línea")
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Text {
+                    width: parent.width
+                    text: qsTr("El catálogo de Ciacco y tus repositorios añadidos. Consultar no instala ni activa nada.")
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    visible: text.length > 0
+                    width: parent.width
+                    text: root.store.marketplaceError || root.store.marketplaceNotice
+                        || (root.store.marketplaceLoading ? qsTr("Buscando plugins…") : "")
+                    textFormat: Text.PlainText
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+
+                Flow {
+                    width: parent.width
+                    spacing: 16
+                    Repeater {
+                        model: root.pane === "discover" ? root.marketplace : []
+                        CatalogueCard {
+                            required property var modelData
+                            entry: modelData
+                        }
+                    }
+                }
+
+                Text {
+                    visible: root.catalogueOnline && !root.store.marketplaceLoading
+                        && !root.store.marketplaceError && !root.store.marketplaceNotice
+                        && root.marketplace.length === 0
+                    width: parent.width
+                    text: qsTr("Por ahora el catálogo no tiene plugins publicados.")
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+
+                ActionButton {
+                    text: qsTr("Actualizar catálogo")
+                    icon: "refresh"
+                    small: true
+                    enabled: root.catalogueOnline && !root.store.marketplaceLoading
+                    onClicked: root.store.fetchMarketplace()
+                }
+            }
+
             Column {
                 objectName: "pluginDownloadsNotice"
                 width: parent.width
                 spacing: 4
-                visible: root.pluginDownloadsPath.length > 0
+                visible: root.pane === "installed" && root.pluginDownloadsPath.length > 0
 
                 Text {
                     width: parent.width
@@ -792,6 +1065,7 @@ Item {
 
             // ----- Included sources -----
             Column {
+                visible: root.pane === "installed"
                 width: parent.width
                 spacing: 12
 
@@ -846,7 +1120,7 @@ Item {
             Column {
                 width: parent.width
                 spacing: 12
-                visible: root.extraInstalled().length > 0
+                visible: root.pane === "installed" && root.extraInstalled().length > 0
 
                 Text {
                     text: qsTr("Otras fuentes instaladas")
@@ -874,6 +1148,7 @@ Item {
 
             // ----- Advanced -----
             Rectangle {
+                visible: root.pane === "advanced"
                 width: parent.width
                 implicitHeight: advancedCol.implicitHeight + 36
                 radius: Theme.radiusLg
@@ -959,7 +1234,7 @@ Item {
                             text: qsTr("Instalar")
                             primary: true
                             small: true
-                            enabled: root.urlDraft.trim().length > 0 && !root.store.pluginInstalling
+                            enabled: root.catalogueOnline && root.urlDraft.trim().length > 0 && !root.store.pluginInstalling
                             onClicked: {
                                 root.store.installPlugin(root.urlDraft, root.shaDraft);
                                 urlInput.clear();
@@ -979,29 +1254,8 @@ Item {
                         Text {
                             visible: root.registries.length === 0
                             width: parent.width
-                            text: qsTr("Sin catálogos. Puedes consultar el de Ciacco o añadir un repositorio público de GitHub o la URL directa a su registry.json. No se instala nada al consultar.")
+                            text: qsTr("Puedes añadir otros catálogos. El de Ciacco ya aparece en Descubrir.")
                             color: Theme.muted
-                            font.family: Theme.font
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                        }
-
-                        ActionButton {
-                            objectName: "sourcesConsultCiaccoCatalogue"
-                            visible: root.registries.length === 0
-                            enabled: visible && !root.store.marketplaceLoading
-                            text: qsTr("Consultar catálogo de Ciacco")
-                            icon: "search"
-                            small: true
-                            onClicked: root.store.consultCiaccoCatalogue()
-                        }
-
-                        Text {
-                            visible: !!root.store.marketplaceNotice
-                            width: parent.width
-                            text: root.store.marketplaceNotice || ""
-                            textFormat: Text.PlainText
-                            color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 11
                             wrapMode: Text.WordWrap
@@ -1052,7 +1306,7 @@ Item {
 
                         FieldInput {
                             id: registryInput
-                            width: Math.max(140, parent.width - addRegistryBtn.width - refreshMarketBtn.width - 16)
+                            width: Math.max(140, parent.width - addRegistryBtn.width - 8)
                             placeholder: qsTr("https://github.com/autor/repo o URL del JSON")
                             edited: function (value) { root.registryDraft = value; }
                             onAccepted: {
@@ -1076,120 +1330,6 @@ Item {
                             }
                         }
 
-                        ActionButton {
-                            id: refreshMarketBtn
-                            text: root.store.marketplaceLoading ? qsTr("Cargando…") : qsTr("Actualizar")
-                            icon: "refresh"
-                            small: true
-                            enabled: root.registries.length > 0 && !root.store.marketplaceLoading
-                            onClicked: root.store.fetchMarketplace()
-                        }
-                    }
-
-                    Text {
-                        visible: root.store.marketplaceLoading
-                        width: parent.width
-                        text: qsTr("Descargando índices de plugins…")
-                        color: Theme.muted
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                    }
-
-                    Text {
-                        visible: !root.store.marketplaceLoading && root.store.marketplaceError.length > 0
-                        width: parent.width
-                        text: root.store.marketplaceError
-                        color: Theme.danger
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Text {
-                        visible: !root.store.marketplaceLoading && root.store.marketplaceError.length === 0
-                                 && !root.store.marketplaceNotice && root.registries.length > 0
-                                 && root.marketplace.length === 0
-                        width: parent.width
-                        text: qsTr("Sin entradas. Añade un catálogo y pulsa Actualizar.")
-                        color: Theme.muted
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                    }
-
-                    Repeater {
-                        model: root.marketplace
-
-                        Rectangle {
-                            required property var modelData
-                            readonly property bool installed: root.findPlugin(modelData.id) !== null
-                            width: parent.width
-                            height: marketItem.implicitHeight + 16
-                            radius: Theme.radiusSm
-                            color: Theme.hover
-                            border.width: 1
-                            border.color: Theme.border
-
-                            Item {
-                                id: marketItem
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.leftMargin: 12
-                                anchors.rightMargin: 12
-                                implicitHeight: Math.max(marketMeta.implicitHeight, marketInstall.height)
-
-                                Column {
-                                    id: marketMeta
-                                    anchors.left: parent.left
-                                    anchors.right: marketInstall.left
-                                    anchors.rightMargin: 10
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 2
-
-                                    Text {
-                                        width: parent.width
-                                        text: (modelData.name || modelData.id) + "  ·  v" + (modelData.version || "")
-                                        color: Theme.text
-                                        font.family: Theme.font
-                                        font.pixelSize: 12
-                                        font.weight: 600
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Text {
-                                        visible: (modelData.description || "").length > 0
-                                        width: parent.width
-                                        text: modelData.description || ""
-                                        color: Theme.textSecondary
-                                        font.family: Theme.font
-                                        font.pixelSize: 11
-                                        wrapMode: Text.WordWrap
-                                    }
-
-                                    Text {
-                                        width: parent.width
-                                        text: root.capabilityList(modelData.capabilities).join(" · ")
-                                              + ((modelData.allowedDomains || []).length > 0
-                                                 ? (" · " + modelData.allowedDomains.join(", ")) : "")
-                                        color: Theme.muted
-                                        font.family: Theme.font
-                                        font.pixelSize: 10
-                                        elide: Text.ElideRight
-                                    }
-                                }
-
-                                ActionButton {
-                                    id: marketInstall
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    small: true
-                                    text: installed ? qsTr("Instalado") : qsTr("Instalar")
-                                    primary: !installed
-                                    enabled: !installed && !root.store.pluginInstalling
-                                    onClicked: root.store.installPlugin(modelData.downloadUrl, modelData.sha256 || "")
-                                }
-                            }
-                        }
                     }
                 }
             }

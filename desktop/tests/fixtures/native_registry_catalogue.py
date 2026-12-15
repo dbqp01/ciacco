@@ -1,33 +1,65 @@
-"""Synthetic loopback registry. Run with --ready-file in a scratch directory."""
+"""Synthetic loopback catalogue and autonomous JS plugin. Never contacts any real provider."""
 import argparse
+import hashlib
+import io
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from zipfile import ZipFile
+
+
+def standalone_package():
+    manifest = {
+        "id": "catalogue-standalone", "name": "Fuente autónoma de prueba", "version": "1.0.0",
+        "apiVersion": 1, "runtime": "js", "entry": "index.js", "capabilities": ["home"],
+        "defaultEnabled": True,
+    }
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as package:
+        package.writestr("manifest.json", json.dumps(manifest))
+        package.writestr("index.js", "globalThis.plugin = { getHome() { return { shelves: [] }; } };")
+    return buf.getvalue()
+
+
+ZIP = standalone_package()
+SHA256 = hashlib.sha256(ZIP).hexdigest()
+
 
 class RegistryHandler(BaseHTTPRequestHandler):
     registry_checks = 0
 
+    def reply(self, payload, content_type, etag=None):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        if etag:
+            self.send_header("ETag", etag)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_GET(self):
         if self.path == "/registry.json":
             type(self).registry_checks += 1
-            if self.registry_checks == 1:
-                payload = json.dumps({"plugins": [{
-                    "id": "catalogue-fixture", "name": "Catálogo de prueba", "version": "1",
-                    "allowLocalhost": True, "capabilities": ["home"],
-                    "downloadUrl": f"http://127.0.0.1:{self.server.server_port}/must-not-install.zip"
-                }]}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("ETag", '"native-catalogue-1"')
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-            else:
+            if self.registry_checks != 1:
                 self.send_error(503)
+                return
+            base = f"http://127.0.0.1:{self.server.server_port}"
+            payload = json.dumps({"plugins": [
+                {"id": "catalogue-standalone", "name": "Fuente autónoma de prueba", "version": "1.0.0",
+                 "runtime": "js", "description": "Plugin sintético sin servicios propios.",
+                 "capabilities": ["home"], "sha256": SHA256, "downloadUrl": f"{base}/standalone.zip"},
+                {"id": "catalogue-dependent", "name": "Descriptor de prueba", "version": "1.0.0",
+                 "runtime": "http", "allowLocalhost": True, "capabilities": ["search"],
+                 "sha256": "0" * 64, "downloadUrl": f"{base}/do-not-download.zip"},
+            ]}).encode()
+            self.reply(payload, "application/json", '"native-catalogue-1"')
+        elif self.path == "/standalone.zip":
+            self.reply(ZIP, "application/zip")
         elif self.path == "/missing/registry.json":
             self.send_error(404)
         else:
             self.send_error(400, "Unexpected request")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
