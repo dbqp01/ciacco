@@ -480,7 +480,7 @@ Item {
                     NumberAnimation { duration: 298; easing.type: Easing.InOutSine }
                 }
                 readonly property real blurAmount: {
-                    if (!root.depthEnabled || !inViewport || reading || active) return 0;
+                    if (!root?.depthEnabled || !list || !inViewport || reading || active) return 0;
                     // A sung row needs no intermediate blur texture. The
                     // departing row can still ease out, but is never sharp.
                     const depth = Math.max(0, Math.min(1, (lensDistance - 0.18) / 0.82));
@@ -489,7 +489,7 @@ Item {
                 }
                 property real driftCarry: 0
                 readonly property real verseDrift: {
-                    if (!root.applyingFollow || !root.stageMotion || reading || layoutY > list.height + 18
+                    if (!root?.applyingFollow || !list || !root.stageMotion || reading || layoutY > list.height + 18
                         || layoutY + height < -18) return 0;
                     const phase = root.versePhase;
                     const lag = distanceAt(layoutY + height / 2) * 0.14;
