@@ -102,6 +102,29 @@ FolderCase {
         compare(win.store.playing, false)
     }
 
+    function test_queue_restores_focus_without_a_mouse_outline() {
+        const opener = itemNamed("dockQueue")
+        const ring = findChild(opener, "glyphKeyFocus")
+        const drawer = findChild(win.contentItem, "queueDrawer")
+        verify(!!opener && !!ring && !!drawer)
+        mouseClick(opener)
+        tryCompare(win.store, "queueOpen", true)
+        tryCompare(drawer, "slide", 0)
+        mouseClick(itemNamed("queueClose"))
+        tryCompare(drawer, "visible", false)
+        compare(opener.activeFocus, true)
+        compare(ring.visible, false)
+
+        // Same focused opener, now activated from the keyboard. Return the
+        // visual cue as well as focus so the next Tab has a visible origin.
+        keyClick(Qt.Key_Return)
+        tryCompare(win.store, "queueOpen", true)
+        keyClick(Qt.Key_Escape)
+        tryCompare(win.store, "queueOpen", false)
+        tryCompare(opener, "activeFocus", true)
+        compare(ring.visible, true)
+    }
+
     function test_rise_reverse_and_resize() {
         const dock = itemNamed("dockCover")
         const from = rect(dock)

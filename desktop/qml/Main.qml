@@ -751,6 +751,7 @@ Window {
 
     QueuePanel {
         id: queuePanel
+        property bool openedByPointer: false
         property Item previousFocus: null
         property string originSection: ""
         StageMotion {
@@ -778,6 +779,10 @@ Window {
     // reach a hidden search field, or a hidden EQ slider can keep the arrows.
     function focusLayer(layer, open, initial) {
         if (open) {
+            // IconButton clears its input flags on blur. Remember the gesture
+            // before handing the queue focus so a click never becomes a Tab cue.
+            if (layer === queuePanel)
+                queuePanel.openedByPointer = activeFocusItem instanceof IconButton && activeFocusItem.pointerFocus;
             layer.previousFocus = activeFocusItem;
             layer.originSection = app.section;
             const target = initial || layer.item;
@@ -792,7 +797,8 @@ Window {
                 && activeFocusItem === win.contentItem)) return;
         if (app.section === layer.originSection && previous && previous !== win.contentItem
                 && previous.visible && previous.enabled) {
-            previous.forceActiveFocus(Qt.ShortcutFocusReason);
+            previous.forceActiveFocus(layer === queuePanel && queuePanel.openedByPointer
+                                      ? Qt.MouseFocusReason : Qt.ShortcutFocusReason);
         } else if (app.nowPlayingOpen) {
             nowPlayingLoader.item?.forceActiveFocus();
         } else {
