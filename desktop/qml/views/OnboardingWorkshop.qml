@@ -41,6 +41,9 @@ Item {
     signal modelPicked(string key)
     signal catalogRequested()
     property bool hasCatalog: false
+    property real liveShift: 0
+    property real entryShift: 0
+    property int direction: 1
 
     readonly property string track: "La luz aprende a cantar"
     readonly property string artist: "Lía Nácar"
@@ -61,8 +64,7 @@ Item {
     readonly property var entry: panel?.entries[panel.topic]
     readonly property int marker: panel ? score.findIndex(p => p.page === section && p.topic === panel.topic) : firstMarker
     readonly property bool end: !guided || activeChapter === 4
-    readonly property int rail: guided && !compact ? 140 : 0
-    readonly property real roomWidth: width - 2 * gutter - rail
+    readonly property real roomWidth: width - 2 * gutter
 
     // A single panel is mounted at a time. Retain its small, inert selections
     // when going back, never a pointer to a player, account or file.
@@ -90,6 +92,11 @@ Item {
     function change(page, topic, direct) {
         if (page < 0 || page >= pages.length) return;
         const switching = page !== section;
+        const from = Math.min(section, 4);
+        const to = Math.min(page, 4);
+        direction = from !== to ? (to > from ? 1 : -1)
+            : page !== section ? (page > section ? 1 : -1)
+            : topic >= (panel?.topic || 0) ? 1 : -1;
         remember();
         explanation.forceActiveFocus(Qt.OtherFocusReason);
         explanation.cancelFlick();
@@ -132,7 +139,7 @@ Item {
         if (event.key === Qt.Key_Left) { retreat(); event.accepted = true; }
         if (event.key === Qt.Key_Right) { advance(); event.accepted = true; }
     }
-    onMotionChanged: if (!motion && arrive) { arrive.stop(); demo.opacity = 1; demo.y = 0; }
+    onMotionChanged: if (!motion && arrive) { arrive.stop(); demo.opacity = 1; entryShift = 0; }
     Connections {
         target: lab.Window.window
         function onActiveFocusItemChanged() {
@@ -203,10 +210,11 @@ Item {
 
     Item {
         id: body
-        x: lab.gutter + lab.rail
+        x: lab.gutter
         y: lab.guided ? lab.topInset : bar.y + bar.height + 10
         width: lab.roomWidth
-        height: actions.y - y - (lab.guided && lab.compact ? 58 : 14)
+        height: actions.y - y - 12
+        transform: Translate { x: lab.entryShift + (lab.motion ? .62 * lab.liveShift : 0) }
         readonly property real gap: lab.compact ? 34 : 58
         Flickable {
             id: explanation
@@ -265,7 +273,7 @@ Item {
                 Copy { text: lab.entry?.body || "" }
                 Pick {
                     objectName: "workshopOpenCatalog"
-                    visible: lab.activeChapter === 4 && lab.hasCatalog
+                    visible: lab.hasCatalog && (lab.entry?.key === "overview" || lab.entry?.key === "radio")
                     text: qsTr("Gestionar plugins y repositorios")
                     glyph: "plus"
                     onClicked: lab.catalogRequested()
@@ -312,7 +320,7 @@ Item {
         ParallelAnimation {
             id: arrive
             NumberAnimation { target: demo; property: "opacity"; from: .48; to: 1; duration: 210; easing.type: Easing.OutCubic }
-            NumberAnimation { target: demo; property: "y"; from: 12; to: 0; duration: 310; easing.type: Easing.OutCubic }
+            NumberAnimation { target: lab; property: "entryShift"; from: 48 * lab.direction; to: 0; duration: 300; easing.type: Easing.OutCubic }
         }
     }
     Item {
@@ -403,5 +411,5 @@ Item {
     Component { id: library; OnboardingWorkshopCollection { ui: lab; radio: false } }
     Component { id: sources; OnboardingWorkshopCollection { ui: lab; radio: true } }
     Component { id: audio; OnboardingWorkshopSound { ui: lab } }
-    Component { id: looks; OnboardingWorkshopLooks { ui: lab } }
+    Component { id: looks; Guided.OnboardingWorkshopLooks { ui: lab } }
 }

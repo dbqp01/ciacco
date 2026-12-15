@@ -11,8 +11,12 @@ Item {
     required property bool strong
     required property int current
     required property color accent
-    readonly property real laneHeight: compact ? 30 : 36
-    height: compact ? 40 : 220
+    readonly property int tabHeight: compact ? 32 : 37
+    height: tabHeight + 30
+    property real dragAmount: 0
+    readonly property real preview: motion ? dragAmount : 0
+    readonly property real fractionalIndex: Math.max(0, Math.min(4, activeChapter - dragAmount / 145))
+    signal dragComplete(int direction)
     objectName: "onboardingMap"
     signal selected(int marker)
     readonly property var score: [
@@ -51,20 +55,25 @@ Item {
             readonly property bool selected: map.activeChapter === index
             required property int index
             objectName: "onboardingChapter-" + index
-            x: map.compact ? index * map.width / 5 : 0
-            y: map.compact ? 0 : index * 44
-            width: map.compact ? map.width / 5 : map.width
-            height: 40
+            x: index * map.width / 5
+            width: map.width / 5
+            height: map.tabHeight
             text: map.names[index]
             textCue: false
             Accessible.role: Accessible.PageTab
             Accessible.selected: tab.selected
             onClicked: map.chapterSelected(index)
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+                    map.chapterSelected(Math.max(0, Math.min(4, index + (event.key === Qt.Key_Right ? 1 : -1))));
+                    event.accepted = true;
+                }
+            }
             contentItem: Text {
                 color: tab.selected ? map.accent : Theme.textSecondary
                 text: parent.text
                 verticalAlignment: Text.AlignVCenter
-                horizontalAlignment: map.compact ? Text.AlignHCenter : Text.AlignLeft
+                horizontalAlignment: Text.AlignHCenter
                 font.family: Theme.font
                 font.pixelSize: map.compact ? 12 : 14
                 font.weight: tab.selected ? 700 : 500
@@ -74,6 +83,57 @@ Item {
                 color: parent.hovered ? Theme.hover : "transparent"
                 border.width: parent.visualFocus ? 1 : 0
                 border.color: Theme.focusRing
+            }
+        }
+    }
+    Rectangle {
+        y: map.tabHeight
+        width: parent.width
+        height: 1
+        color: Theme.glassBorderStrong
+        Rectangle {
+            width: parent.width / 5
+            x: width * map.fractionalIndex
+            height: 2
+            radius: 1
+            color: map.accent
+            Behavior on x {
+                enabled: map.motion && !swipe.active
+                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+            }
+        }
+    }
+    Item {
+        objectName: "onboardingChapterDrag"
+        y: map.tabHeight + 2
+        width: parent.width
+        height: 28
+        Text {
+            anchors.centerIn: parent
+            text: qsTr("%1 de 5    ·    Arrastra para avanzar o volver").arg(map.activeChapter + 1)
+            color: Theme.textSecondary
+            font.family: Theme.font
+            font.pixelSize: 11
+        }
+        HoverHandler { cursorShape: swipe.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor }
+        DragHandler {
+            id: swipe
+            target: null
+            xAxis.enabled: true
+            yAxis.enabled: false
+            onActiveTranslationChanged: {
+                if (!active) return;
+                const dx = activeTranslation.x;
+                const bounded = (map.activeChapter === 0 && dx > 0) || (map.activeChapter === 4 && dx < 0);
+                map.dragAmount = Math.max(-145, Math.min(145, dx * (bounded ? .18 : 1)));
+            }
+            onActiveChanged: {
+                if (active) map.dragAmount = 0;
+                else {
+                    const move = Math.abs(map.dragAmount) >= 52 ? (map.dragAmount < 0 ? 1 : -1) : 0;
+                    map.dragAmount = 0;
+                    if (move) map.dragComplete(move);
+                }
             }
         }
     }

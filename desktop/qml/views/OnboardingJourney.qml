@@ -627,14 +627,19 @@ Rectangle {
         visible: root.guided && !root.browsing
         z: 2
         x: header.x
-        y: root.compact ? root.height - 110 : header.y + header.height + 32
-        width: root.compact ? header.width : 116
+        y: header.y + header.height + 5
+        width: header.width
         compact: root.compact
         motion: root.motion
         strong: root.strong
         current: root.marker
         accent: root.chapterInk
         onChapterSelected: index => workshop.item?.goChapter(index)
+        onDragComplete: direction => {
+            const visit = workshop.item;
+            if (!visit) return;
+            visit.goChapter(Math.max(0, Math.min(4, visit.activeChapter + direction)));
+        }
     }
     Item {
         id: stage
@@ -1424,7 +1429,8 @@ Rectangle {
                 startPage: root.workshopPage
                 score: map.score
                 firstMarker: root.firstMarker
-                topInset: header.y + header.height + 12
+                topInset: map.y + map.height + 4
+                liveShift: map.preview
                 chapterInk: root.chapterInk
                 memory: root.workshopMemory
                 fieldHost: wholeSurface

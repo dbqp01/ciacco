@@ -6,7 +6,7 @@ Pulsa el disco para pausar o reanudar. La muestra termina sola y se detiene si l
 
 ## Entrar por donde quieras
 
-- **Comenzar** sigue una misma canción desde la carpeta hasta el resumen. El índice aparece después de empezar y muestra cinco capítulos: Biblioteca, Audio, Apariencia, Letras y Conexiones. Los ejemplos de cada capítulo quedan a la vista como controles de su escena. Conexiones abre en una vista general; Discord queda visible junto a los demás ejemplos. Siguiente avanza de capítulo sin obligarte a probar cada control. Ciacco no avanza de pantalla por su cuenta.
+- **Comenzar** sigue una misma canción desde la carpeta hasta el resumen. La barra horizontal aparece después de empezar y muestra cinco capítulos: Biblioteca, Audio, Apariencia, Letras y Conexiones. Los ejemplos de cada capítulo quedan a la vista como controles de su escena. Conexiones abre en una vista general; Discord queda visible junto a los demás ejemplos. Pulsa un capítulo, usa Atrás/Siguiente, o arrastra la franja de progreso sin tocar el scroll ni los controles de la escena. Con movimiento reducido, el cambio es inmediato. Ciacco no avanza de pantalla por su cuenta.
 - **Añadir mi música** abre directamente Biblioteca. Es la ruta corta. Aquí puedes revisar las consultas en línea y la escritura de `.lrc` antes de elegir una carpeta.
 - **Ajustar a mano** lleva a los controles reales de las seis secciones. Los cambios manuales se guardan al elegirlos.
 - **Configurar con mi agente** permite revisar una propuesta visual de un asistente externo. No requiere vincular cuentas ni arrancar el servicio de agente de Ciacco. También está disponible en el resumen.

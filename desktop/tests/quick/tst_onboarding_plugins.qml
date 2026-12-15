@@ -159,8 +159,8 @@ Item {
             const workshop = findChild(tour, "onboardingWorkshop");
             tryVerify(() => workshop !== null);
             workshop.goChapter(4);
-            workshop.jump(15);
-            compare(workshop.entry.key, "discord");
+            workshop.jump(20);
+            compare(workshop.entry.key, "overview");
             const launcher = findChild(workshop, "workshopOpenCatalog");
             verify(launcher && launcher.visible);
             launcher.forceActiveFocus(Qt.TabFocusReason);
@@ -170,7 +170,7 @@ Item {
             verify(done && done.visible);
             mouseClick(done);
             tryVerify(() => !tour.browsing);
-            compare(workshop.entry.key, "discord");
+            compare(workshop.entry.key, "overview");
             tryVerify(() => launcher.activeFocus);
             compare(fixture.fetchCalls, 0);
             tour.exitWorkshop();

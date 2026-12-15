@@ -21,6 +21,7 @@ FolderCase {
         original = app.clone(app.settings)
     }
     function press(name) {
+        if (room) tryVerify(() => Math.abs(room.entryShift) < 1)
         const b = itemNamed(name)
         verify(!!b && b.visible && b.enabled, name + " missing or disabled")
         waitForPolish(b.parent)
@@ -97,6 +98,42 @@ FolderCase {
         verify(!disc.playing)
         press("onboardingSkip")
         tryCompare(app, "onboardingOpen", false)
+    }
+    function test_horizontal_chapters_drag_without_stealing_controls() {
+        win.width = 960
+        win.height = 620
+        tryCompare(win, "width", 960)
+        tryCompare(win, "height", 620)
+        openFrom("onboardingExplore")
+        const drag = itemNamed("onboardingChapterDrag")
+        verify(!!drag)
+        const first = itemNamed("onboardingChapter-0")
+        const last = itemNamed("onboardingChapter-4")
+        compare(first.mapToItem(room, 0, 0).y, last.mapToItem(room, 0, 0).y)
+        mouseDrag(drag, drag.width / 2, 12, -118, 0)
+        tryCompare(room, "activeChapter", 1)
+        press("workshopTopic-join")
+        press("workshopOption-2")
+        const fade = itemNamed("workshopFade")
+        verify(!!fade)
+        fade.commit(8)
+        compare(room.activeChapter, 1)
+        mouseDrag(drag, drag.width / 2, 12, 0, 60)
+        compare(room.activeChapter, 1)
+        mouseDrag(drag, drag.width / 2, 12, 118, 0)
+        tryCompare(room, "activeChapter", 0)
+        press("onboardingChapter-1")
+        tryCompare(room, "activeChapter", 1)
+        compare(room.panel.seconds, 8)
+        win.width = 1280
+        win.height = 800
+        tryCompare(win, "width", 1280)
+        compare(first.mapToItem(room, 0, 0).y, last.mapToItem(room, 0, 0).y)
+        tour.strong = true
+        itemNamed("onboardingChapter-1").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Right)
+        tryCompare(room, "activeChapter", 2)
+        compare(room.entryShift, 0)
     }
     function test_whole_song_to_review_keeps_choices_and_services_untouched() {
         openFrom("onboardingExplore")

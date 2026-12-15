@@ -34,6 +34,11 @@ Item {
     readonly property bool showingField: topic > 0 && amount !== "off"
     readonly property string amount: topic === 2 ? proposal : "intense"
     readonly property string style: topic === 1 ? proposal : ui.preferences.bloomStyle
+    // Static color key, not a substitute renderer. Remains legible when a
+    // real shader sample is paused, reduced, or not yet started.
+    readonly property var styleInk: style === "lava" ? ["#8f3d72", "#713b95", "#472f86"]
+        : style === "rorschach" ? ["#4f458e", "#203450", "#51478d"]
+        : ["#7551a3", "#363c85", "#293555"]
     readonly property string hint: {
         if (!topic) return qsTr("Solo cambia la miniatura hasta que pulses «Usar».")
         if (!motion) return qsTr("Con movimiento reducido, alto contraste o modo Lite, la luz queda quieta. Avanza el ejemplo a mano.")
@@ -131,8 +136,24 @@ Item {
             radius: 24
             gradient: Gradient {
                 orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: looks.light ? "#decff2" : "#312041"; Behavior on color { Dye {} } }
-                GradientStop { position: 1; color: looks.light ? "#fbf9ff" : "#120e18"; Behavior on color { Dye {} } }
+                GradientStop {
+                    position: 0
+                    color: !looks.showingField || looks.ui.strong ? (looks.light ? "#decff2" : "#312041")
+                        : Qt.tint(looks.light ? "#eee4fa" : "#201934", Qt.alpha(looks.styleInk[0], looks.light ? .21 : looks.amount === "intense" ? .62 : .32))
+                    Behavior on color { Dye {} }
+                }
+                GradientStop {
+                    position: .5
+                    color: !looks.showingField || looks.ui.strong ? (looks.light ? "#eee5f9" : "#21172b")
+                        : Qt.tint(looks.light ? "#f7f0fc" : "#170f26", Qt.alpha(looks.styleInk[1], looks.light ? .13 : looks.amount === "intense" ? .43 : .22))
+                    Behavior on color { Dye {} }
+                }
+                GradientStop {
+                    position: 1
+                    color: !looks.showingField || looks.ui.strong ? (looks.light ? "#fbf9ff" : "#120e18")
+                        : Qt.tint(looks.light ? "#fcfaff" : "#17142b", Qt.alpha(looks.styleInk[2], looks.light ? .20 : looks.amount === "intense" ? .58 : .27))
+                    Behavior on color { Dye {} }
+                }
             }
             border.width: looks.ui.strong ? 2 : 1
             border.color: looks.ui.strong ? looks.ui.ink : Qt.alpha(looks.ui.ink, .16)
@@ -183,7 +204,7 @@ Item {
                             color: looks.ink
                             font.family: Theme.mono
                             font.pixelSize: 12
-                            text: "3.4 s"
+                            text: looks.playing ? "3.4 s" : qsTr("En pausa")
                         }
                     }
                 }
