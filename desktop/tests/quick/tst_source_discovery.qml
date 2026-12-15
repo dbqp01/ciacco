@@ -1,0 +1,235 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtTest
+import Ciacco.Desktop
+
+// Exercise the shipping Main / sidebar / view loader, not a second browser.
+// The native test harness installs only its local, account-free JS fixture.
+FolderCase {
+    id: qa
+    name: "SourceDiscovery"
+    readonly property var app: win.store
+    readonly property string sourceId: "fixture-home"
+
+    function initTestCase() {
+        verify(app.isReady, app.bootError)
+        app.finishOnboarding()
+        verify(app.setSetting("downloadArtistInformation", false))
+        verify(app.setSetting("downloadLyricsOnline", false))
+        verify(app.setSetting("reducedMotion", true))
+        verify(app.installPluginPath(fixture.createHomePluginFixture(false)))
+        tryCompare(app, "pluginInstalling", false, 10000)
+        verify(app.pluginById(sourceId) && !app.pluginById(sourceId).enabled)
+    }
+
+    function init() {
+        win.width = 1130
+        win.height = 760
+        win.requestActivate()
+        tryCompare(win, "active", true)
+        Theme.motion = false
+        app.go("home")
+    }
+
+    function cleanup() {
+        if (app.onboardingOpen) app.finishOnboarding()
+        app.go("home")
+        app.searchQuery = ""
+        if (app.pluginById(sourceId).enabled) verify(app.setPluginEnabled(sourceId, false))
+        tryCompare(app, "pluginHomeSourceId", "")
+        tryVerify(() => !app.pluginHomeFeed.shelves.length)
+    }
+
+    function enableSource() {
+        verify(app.setPluginEnabled(sourceId, true))
+        tryVerify(() => app.pluginHomeFeed.shelves.length === 1 && !app.pluginHomeLoading, 10000)
+    }
+
+    function entry(id) {
+        return visibleItem(it => it.media?.remoteId === id && it.action !== undefined)
+    }
+
+    function openBrowse() {
+        const open = itemNamed("pluginHomeExplore")
+        verify(open && open.enabled)
+        waitForPolish(win)
+        mouseClick(open)
+        tryVerify(() => !!itemNamed("pluginBrowser") && !!entry("record"))
+        compare(app.pluginSearchQuery, "")
+        verify(!app.pluginSearching)
+    }
+
+    function test_catalog_only_leaves_after_explicit_finish() {
+        app.replayOnboarding()
+        tryVerify(() => !!itemNamed("onboardingView"))
+        const tour = itemNamed("onboardingView")
+        tour.goStep(6)
+        tour.openCatalog()
+        const name = "onboardingPluginExplore-" + sourceId
+        tryVerify(() => !!itemNamed("onboardingPluginToggle-" + sourceId))
+        verify(!itemNamed(name))
+        enableSource()
+        verify(app.onboardingOpen && tour.browsing)
+        verify(!app.searchOpen)
+        tryVerify(() => !!itemNamed(name))
+        itemNamed(name).triggerAction()
+        tryCompare(app, "onboardingOpen", false)
+        tryVerify(() => app.searchOpen && !!entry("record"))
+        compare(app.pluginSearchPluginId, sourceId)
+        compare(app.trackCount, 0)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.searchOpen && app.section === "home")
+    }
+
+    function test_sources_uses_explicit_explore_and_returns() {
+        enableSource()
+        app.go("sources")
+        tryVerify(() => !!itemNamed("pluginExplore-" + sourceId))
+        itemNamed("pluginExplore-" + sourceId).triggerAction()
+        tryVerify(() => !!entry("record"))
+        verify(!app.pluginSearching && app.pluginSearchQuery === "")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.searchOpen && app.section === "sources")
+    }
+
+    function test_discover_nested_back_and_capabilities() {
+        enableSource()
+        openBrowse()
+        const artist = entry("who")
+        verify(artist && artist.action.enabled)
+        verify(entry("solo") && !entry("solo").action.visible)
+        artist.action.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => app.pluginDetail?.kind === "artist" && !app.pluginDetailLoading)
+        tryVerify(() => !!entry("record"))
+        mouseClick(entry("record"))
+        tryVerify(() => app.pluginDetail?.kind === "album" && !app.pluginDetailLoading)
+        compare(app.pluginDetail.tracks.length, 1)
+        verify(!itemNamed("pluginPlayCollection"))
+        verify(!itemNamed("pluginDetailLyrics"))
+        verify(!itemNamed("pluginImportPlaylist"))
+        verify(!itemNamed("pluginEntry-0-0-download"))
+        compare(app.pluginDetailBack.length, 1)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => app.pluginDetail?.kind === "artist")
+        mouseClick(itemNamed("pluginDetailBack"))
+        tryVerify(() => app.searchOpen && !app.pluginDetail && !!entry("who"))
+        tryVerify(() => entry("who").action.activeFocus)
+        compare(app.trackCount, 0)
+        compare(app.queue.length, 0)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.searchOpen && app.section === "home")
+    }
+
+    function test_search_requires_submission_and_local_switch() {
+        enableSource()
+        openBrowse()
+        win.focusSearch()
+        const field = itemNamed("railSearchField")
+        tryVerify(() => field.activeFocus)
+        keyClick(Qt.Key_A)
+        tryCompare(app, "trimmedQuery", "a")
+        verify(!app.pluginSearching && !app.pluginSearchQuery)
+        verify(itemNamed("pluginSelect-" + sourceId).selected)
+        keyClick(Qt.Key_Return)
+        tryCompare(app, "pluginSearchQuery", "a")
+        tryCompare(app, "pluginSearching", false, 8000)
+        mouseClick(itemNamed("pluginLocalLibrary"))
+        tryVerify(() => !itemNamed("pluginBrowser"))
+        compare(app.trimmedQuery, "a")
+        compare(app.pluginSearchPluginId, "")
+        verify(!app.pluginSearching)
+        app.searchQuery = ""
+        verify(!itemNamed("pluginBrowser"))
+    }
+
+    function test_global_search_keeps_source_but_filters_stay_local() {
+        enableSource()
+        win.focusSearch()
+        tryVerify(() => !!entry("record"))
+        const field = itemNamed("railSearchField")
+        tryVerify(() => field.activeFocus)
+        keyClick(Qt.Key_B)
+        tryCompare(app, "trimmedQuery", "b")
+        verify(itemNamed("pluginSelect-" + sourceId).selected)
+        verify(!app.pluginSearching && !app.pluginSearchQuery)
+        for (const local of ["artist:Test", "ALBUM:Test", "genre:Test", ">Test"]) {
+            app.searchQuery = local
+            verify(!itemNamed("pluginBrowser"))
+            verify(!itemNamed("pluginSelect-" + sourceId))
+            verify(!app.pluginSearching && !app.pluginSearchQuery)
+        }
+        app.searchQuery = ""
+        tryVerify(() => !!entry("record"))
+    }
+
+    function test_retained_feed_and_retry_then_disable() {
+        enableSource()
+        app.pluginHomeError = "Sin red"
+        tryVerify(() => !!itemNamed("pluginHomeRetry"))
+        verify(itemNamed("pluginHomeItem0-0") !== null)
+        openBrowse()
+        tryVerify(() => !!itemNamed("pluginStale-action"))
+        mouseClick(itemNamed("pluginStale-action"))
+        tryVerify(() => !app.pluginHomeError && !app.pluginHomeLoading, 8000)
+        tryVerify(() => !!entry("record"))
+        verify(app.setPluginEnabled(sourceId, false))
+        tryVerify(() => !itemNamed("pluginBrowser"))
+        verify(!entry("record"))
+        verify(!app.pluginDetail && !app.pluginHomeSourceId)
+        verify(!!itemNamed("sourcesHint"))
+    }
+
+    function test_resize_restores_the_same_record() {
+        enableSource()
+        win.width = 1520
+        openBrowse()
+        const many = Array.from({ length: 8 }, (_, i) =>
+            ({ kind: "album", remoteId: "album-" + i, title: "Disco " + i }))
+        app.pluginHomeFeed = app.normalizePluginHome({ shelves: [
+            { id: "more", title: "Más", items: many }
+        ] }, sourceId)
+        tryVerify(() => !!entry("album-3") && itemNamed("pluginBrowser").columns === 4)
+        entry("album-3").action.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => app.pluginDetail?.remoteId === "album-3" && !app.pluginDetailLoading)
+        win.width = 960
+        tryVerify(() => itemNamed("pluginBrowser").columns < 4)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !!entry("album-3")?.action.activeFocus)
+    }
+
+    function test_home_return_recovers_shelf_and_focus() {
+        enableSource()
+        win.width = 960
+        win.height = 620
+        const original = app.pluginHomeFeed.shelves[0]
+        const many = Array.from({ length: 16 }, (_, i) => Object.assign({}, original.items[1],
+            { remoteId: "album-" + i, title: "Disco " + i }))
+        app.pluginHomeFeed = app.normalizePluginHome({ shelves: [
+            original, { id: "more", title: "Más", items: many }, original
+        ] }, sourceId)
+        tryVerify(() => !!itemNamed("pluginHomeRail1"))
+        const scroll = itemNamed("homeScroll")
+        const rail = itemNamed("pluginHomeRail1")
+        waitForPolish(win)
+        scroll.contentY = 370
+        rail.positionViewAtIndex(8, ListView.Beginning)
+        tryVerify(() => !!itemNamed("pluginHomeItem1-8"))
+        const chosen = itemNamed("pluginHomeItem1-8")
+        chosen.forceActiveFocus(Qt.TabFocusReason)
+        waitForPolish(win)
+        verify(waitForRendering(chosen))
+        const y = scroll.contentY
+        const x = rail.contentX
+        verify(x > 0 && y > 0)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => app.pluginDetail?.kind === "album" && !app.pluginDetailLoading)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.searchOpen && !!itemNamed("pluginHomeRail1"))
+        tryVerify(() => !!itemNamed("pluginHomeItem1-8") && itemNamed("pluginHomeItem1-8").activeFocus)
+        fuzzyCompare(itemNamed("homeScroll").contentY, y, 1)
+        fuzzyCompare(itemNamed("pluginHomeRail1").contentX, x, 1)
+        verify(!app.pluginHomeBookmark)
+    }
+}

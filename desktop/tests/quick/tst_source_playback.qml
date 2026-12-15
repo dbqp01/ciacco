@@ -1,0 +1,172 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtTest
+import Ciacco.Desktop
+
+// Opt in with CIACCO_TEST_NATIVE_BROWSER_PORT pointing at a fresh instance of
+// tests/fixtures/native_music_source.py --delay-last-ms 550. Do not share the port with
+// PluginNativeFlow: each run exercises its own sequence of failures.
+FolderCase {
+    id: qa
+    name: "SourcePlayback"
+    readonly property var app: win.store
+    readonly property string sourceId: "native-qa"
+
+    function entry(id) {
+        return visibleItem(it => it.media?.remoteId === id && it.action !== undefined)
+    }
+
+    function queueIds() {
+        return Array.from(app.queue).map(item => item.entryId).join("|")
+    }
+
+    function clickButton(name) {
+        tryVerify(() => !!itemNamed(name)?.enabled, 8000, "Expected an enabled " + name)
+        waitForPolish(win)
+        mouseClick(itemNamed(name))
+    }
+
+    function test_browse_play_and_lyrics() {
+        const path = fixture.createNativeHttpPluginFixture(true)
+        if (!path) {
+            skip("Requires a dedicated loopback CIACCO_TEST_NATIVE_BROWSER_PORT")
+            return
+        }
+
+        verify(app.isReady, app.bootError)
+        win.width = 960
+        win.height = 620
+        win.requestActivate()
+        tryCompare(win, "active", true)
+        app.finishOnboarding()
+        verify(app.setSetting("downloadArtistInformation", false))
+        verify(app.setSetting("downloadLyricsOnline", false))
+        verify(app.setSetting("reducedMotion", true))
+        Theme.motion = false
+
+        verify(app.installPluginPath(path))
+        tryCompare(app, "pluginInstalling", false, 10000)
+        verify(!app.pluginById(sourceId).enabled)
+        verify(app.setPluginEnabled(sourceId, true))
+        tryCompare(app, "pluginHomeStatus", "ready", 10000)
+        app.go("home")
+        compare(app.trackCount, 0)
+        clickButton("pluginHomeExplore")
+        tryVerify(() => !!itemNamed("pluginBrowser") && !!entry("record"))
+        compare(app.pluginSearchQuery, "")
+        verify(!app.pluginSearching)
+
+        // A transient catalog failure should not eject the user or hide
+        // the last known album. Nothing is imported into the local library.
+        clickButton("pluginExploreRefresh")
+        tryCompare(app, "pluginHomeStatus", "unavailable", 10000)
+        verify(!!entry("record"))
+        clickButton("pluginStale-action")
+        tryCompare(app, "pluginHomeStatus", "ready", 10000)
+        tryVerify(() => !!entry("record"))
+        waitForPolish(win)
+        mouseClick(entry("record"))
+        tryVerify(() => app.pluginDetail?.kind === "album" && !app.pluginDetailLoading && !!entry("gap"))
+        verify(!itemNamed("pluginDetailLyrics"))
+        verify(!itemNamed("pluginImportPlaylist"))
+        verify(!itemNamed("pluginEntry-0-0-download"))
+        compare(app.pluginDetail.tracks.length, 3)
+        compare(app.queue.length, 0)
+        const browser = itemNamed("pluginBrowser")
+        tryVerify(() => itemNamed("pluginDetail").mapToItem(browser, 0, 0).y >= 0)
+        capture("source-album")
+
+        clickButton("pluginPlayCollection")
+        tryVerify(() => app.playing && app.currentTrack.path === "plugin://native-qa/first", 10000)
+        tryVerify(() => entry("first").current && !entry("gap").current)
+        verify(!itemNamed("pluginPlayCollection").visualFocus)
+        compare(app.queue.length, 3)
+        compare(app.trackCount, 0)
+        tryVerify(() => app.coverUrlForTrack(app.currentTrack).endsWith("/art.svg"))
+        const before = queueIds()
+        capture("source-playing")
+        clickButton("pluginDetailLyrics")
+        tryCompare(app, "nowPlayingOpen", true)
+        tryVerify(() => app.hasSyncedLyrics && app.lyricsData.hasWordTiming, 10000)
+        compare(app.lyricLines[1].words[1].timeMs, 2400)
+        compare(queueIds(), before)
+        capture("source-lyrics")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.nowPlayingOpen && app.searchOpen && !!entry("gap"))
+        verify(app.playing)
+        compare(queueIds(), before)
+
+        // The second track fails twice. Direct selection and retry leave
+        // the playing track alone until resolution actually succeeds.
+        waitForPolish(win)
+        mouseClick(entry("gap"))
+        tryVerify(() => app.pluginPlaybackRetry?.remoteId === "gap", 10000)
+        compare(queueIds(), before)
+        verify(app.playing && app.currentTrack.path === "plugin://native-qa/first")
+        capture("source-retry")
+        app.showToast("Library update")
+        itemNamed("pluginPlaybackRetry").triggerAction()
+        compare(itemNamed("appToast")?.message, "Library update")
+        tryVerify(() => app.pluginPlaybackRetry?.remoteId === "gap" && !core.pluginPlayPending, 10000)
+        compare(queueIds(), before)
+        tryVerify(() => itemNamed("appToast")?.failedSelection === app.failedPluginPlayback)
+        clickButton("pluginPlaybackRetry")
+        tryVerify(() => app.playing && app.currentTrack.path === "plugin://native-qa/gap", 10000)
+        tryVerify(() => !itemNamed("appToast"), 1000)
+        compare(app.queue.length, 3)
+        compare(app.currentQueueIndex, 1)
+        tryVerify(() => entry("gap").current && !itemNamed("pluginPlaybackRetry"))
+        capture("source-recovered")
+
+        // The delayed final track lets the user cancel without losing the
+        // current song. A late reply must not replace the playing queue.
+        const recoveredQueue = queueIds()
+        clickButton("dockNext")
+        tryCompare(app, "pluginNextSourceId", sourceId)
+        verify(!itemNamed("pluginPlayCollection").enabled)
+        verify(!entry("gap").action.enabled)
+        verify(!itemNamed("pluginPlaybackRetry"))
+        verify(app.playing && app.currentQueueIndex === 1)
+        capture("source-preparing-next")
+        clickButton("cancel-plugin-play")
+        tryCompare(app, "pluginNextPending", false)
+        tryVerify(() => itemNamed("pluginPlayCollection").enabled && entry("gap").action.enabled)
+        wait(700) // longer than the controlled response from the cancelled request
+        compare(app.currentQueueIndex, 1)
+        compare(queueIds(), recoveredQueue)
+        verify(app.playing)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.pluginDetail && !!entry("record"))
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.searchOpen && app.section === "home")
+        compare(app.trackCount, 0)
+        verify(app.playing)
+        clickButton("dockNext")
+        tryVerify(() => !!itemNamed("pluginHomeCancelNext")?.enabled)
+        verify(!itemNamed("pluginHomePlaybackRetry"))
+        compare(app.currentQueueIndex, 1)
+        tryVerify(() => app.currentQueueIndex === 2 && !app.pluginNextPending && app.playing, 10000)
+        compare(app.currentTrack.path, "plugin://native-qa/last")
+        verify(!itemNamed("pluginHomeCancelNext"))
+        compare(queueIds(), recoveredQueue)
+        app.togglePlay()
+        tryCompare(app, "playing", false)
+
+        // A different catalog must not borrow the first provider's results,
+        // change the playing queue or trigger library imports.
+        verify(app.installPluginPath(fixture.createHomePluginFixture(false)))
+        tryCompare(app, "pluginInstalling", false, 10000)
+        verify(app.setPluginEnabled("fixture-home", true))
+        clickButton("homeSelect-fixture-home")
+        tryCompare(app, "pluginHomeSourceId", "fixture-home")
+        tryVerify(() => app.pluginHomeFeed.pluginId === "fixture-home"
+            && itemNamed("pluginHomeItem0-0")?.item.remoteId === "who", 10000)
+        clickButton("homeSelect-" + sourceId)
+        tryCompare(app, "pluginHomeSourceId", sourceId)
+        tryVerify(() => app.pluginHomeFeed.pluginId === sourceId
+            && itemNamed("pluginHomeItem0-0")?.item.remoteId === "record", 10000)
+        compare(app.trackCount, 0)
+        compare(queueIds(), recoveredQueue)
+        verify(!app.playing)
+    }
+}
