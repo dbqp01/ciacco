@@ -57,23 +57,64 @@ Item {
     }
     implicitWidth: 216
 
-    GlassSurface {
-        anchors.fill: parent
-        backdropSource: root.backdropSource
-        backdropX: root.x
-        backdropY: root.y
-        tint: Theme.hasAmbientColor
+    readonly property color washTop: Theme.hasAmbientColor
               ? Qt.rgba(Theme.ambientColor.r * 0.28 + (Theme.dark ? 0.02 : 0.72),
                         Theme.ambientColor.g * 0.28 + (Theme.dark ? 0.02 : 0.72),
                         Theme.ambientColor.b * 0.28 + (Theme.dark ? 0.02 : 0.72),
                         Theme.dark ? 0.88 : 0.90)
               : Theme.dark ? Qt.rgba(0.09, 0.09, 0.09, 0.9) : Theme.glassRailTop
-        tintEnd: Theme.hasAmbientColor
+    readonly property color washBottom: Theme.hasAmbientColor
                  ? Qt.rgba(Theme.ambientColor.r * 0.10 + (Theme.dark ? 0.015 : 0.86),
                            Theme.ambientColor.g * 0.10 + (Theme.dark ? 0.015 : 0.86),
                            Theme.ambientColor.b * 0.10 + (Theme.dark ? 0.015 : 0.86),
                            Theme.dark ? 0.94 : 0.90)
                  : Theme.glassRailBottom
+
+    // Keep the rail tint as-is. Bound the live backdrop by black and white
+    // beneath both tint stops, so no contrast binding samples animation or
+    // depends on scroll position. Include the pill's shadow/hover in flight.
+    readonly property var backingRange: [Qt.rgba(0, 0, 0, 1), Qt.rgba(1, 1, 1, 1)]
+    readonly property var railRange: Theme.uniteSurfaces(
+        Theme.surfaceOver(washTop, backingRange), Theme.surfaceOver(washBottom, backingRange))
+    property bool preferHighContrast: Qt.HighContrast !== undefined
+        && Application.styleHints.accessibility?.contrastPreference === Qt.HighContrast
+    readonly property color highlightPaint: Theme.dark
+        ? Theme.accentWash(Theme.side, Theme.accent, 0.46, 0.16) : Theme.navPill
+    readonly property color shadowPaint: Theme.dark
+        ? Theme.accentWash(Theme.side, Theme.accent, 0.35, Theme.shadowGlow.a)
+        : Qt.rgba(0.07, 0.08, 0.13, 0.12)
+    readonly property color shadowFill: Theme.dark ? "#0b0b0d" : Theme.navPill
+    readonly property var shadowRange: Theme.uniteSurfaces(railRange, Theme.uniteSurfaces(
+        Theme.surfaceOver(shadowPaint, railRange), [shadowFill, shadowFill]))
+    readonly property var highlightRange: Theme.surfaceOver(highlightPaint, shadowRange)
+    readonly property var travelingRange: Theme.uniteSurfaces(shadowRange, highlightRange)
+    readonly property var navRange: Theme.uniteSurfaces(travelingRange, Theme.surfaceOver(Theme.hover, travelingRange))
+    readonly property color badgePaint: Theme.accentWash(Theme.dark ? Theme.side : Theme.elevated,
+                                                        Theme.accent, 0.52, Theme.dark ? 0.18 : 0.14)
+    readonly property real controlTarget: preferHighContrast ? 4.65 : 3.16
+    readonly property real typeTarget: preferHighContrast ? 7.12 : 4.68
+    readonly property var navInk: ({
+        activeGlyph: Theme.foregroundOn(Theme.accent, travelingRange, controlTarget, Theme.text),
+        glyph: Theme.foregroundOn(Theme.textSecondary, navRange, controlTarget, Theme.text),
+        hoveredGlyph: Theme.foregroundOn(Theme.text, navRange, controlTarget, Theme.text),
+        title: Theme.foregroundOn(Theme.text, navRange, typeTarget, Theme.text),
+        mutedTitle: Theme.foregroundOn(Theme.textSecondary, navRange, typeTarget, Theme.text),
+        dot: Theme.foregroundOn(Theme.success, navRange, controlTarget, Theme.text),
+        badge: Theme.foregroundOn(Theme.accent, Theme.surfaceOver(badgePaint, travelingRange), typeTarget, Theme.text),
+        mutedBadge: Theme.foregroundOn(Theme.textSecondary, Theme.surfaceOver(Theme.hover, navRange), typeTarget, Theme.text),
+        badgeFill: badgePaint,
+        focus: Theme.foregroundOn(Theme.focusRing, navRange, controlTarget, Theme.text),
+        focusWidth: preferHighContrast ? 3 : 2
+    })
+    readonly property color markerInk: Theme.foregroundOn(Theme.accent, travelingRange, controlTarget, Theme.text)
+
+    GlassSurface {
+        anchors.fill: parent
+        backdropSource: root.backdropSource
+        backdropX: root.x
+        backdropY: root.y
+        tint: root.washTop
+        tintEnd: root.washBottom
         borderColor: Theme.glassBorder
         rightBorder: true
         topHighlight: true
@@ -313,6 +354,7 @@ Item {
     component Destination: NavItem {
         id: entry
         property string route: ""
+        railInk: root.navInk
         objectName: "rail-" + route
         width: root.navWidth
         compact: root.compact
@@ -350,8 +392,8 @@ Item {
             visible: pill.selected
             active: pill.selected
             opacity: pill.opacity
-            color: Theme.dark ? Theme.shadowGlow : Qt.rgba(0.07, 0.08, 0.13, 0.12)
-            fillColor: Theme.dark ? "#0b0b0d" : Theme.navPill
+            color: root.shadowPaint
+            fillColor: root.shadowFill
             blur: 0.75
             verticalOffset: 3
             blurMax: 16
@@ -367,7 +409,7 @@ Item {
             height: root.compact ? 44 : 38
             radius: 8
             opacity: selected ? 1 : 0
-            color: Theme.navPill
+            color: root.highlightPaint
             border.color: Theme.navPillBorder
 
             Behavior on y {
@@ -377,11 +419,12 @@ Item {
             Behavior on opacity { NumberAnimation { duration: Theme.controlMotion ? 160 : 0 } }
 
             Rectangle {
+                objectName: "railSelectionMark"
                 x: 4
                 y: 9
                 width: 2.5
                 height: parent.height - 18
-                color: Theme.accent
+                color: root.markerInk
                 radius: 1.25
             }
         }

@@ -11,6 +11,9 @@ Button {
     property bool compact: false
     property string badge: ""
     property bool showDot: false
+    // Other uses can keep the stock palette. Only the rail knows the
+    // composite surface beneath this destination.
+    property var railInk: null
 
     height: compact ? 44 : 38
     hoverEnabled: true
@@ -18,6 +21,7 @@ Button {
     horizontalPadding: 0
     focusPolicy: Qt.StrongFocus
     Accessible.name: badge.length ? text + " · " + badge : text
+    Accessible.selected: active
     ToolTip.visible: (compact || caption.truncated) && (hovered || visualFocus)
     ToolTip.text: Accessible.name
     ToolTip.delay: 420
@@ -62,14 +66,17 @@ Button {
         scale: root.visualFocus ? 1 : press.scaleFor(0.97)
         radius: 8
         color: root.hovered && !root.active ? Theme.hover : "transparent"
-        border.width: root.visualFocus ? 2 : 0
-        border.color: Theme.focusRing
+        border.width: root.visualFocus ? (root.railInk?.focusWidth || 2) : 0
+        border.color: root.railInk ? root.railInk.focus : Theme.focusRing
         Behavior on color { ColorAnimation { duration: Theme.controlFade } }
     }
 
     contentItem: Item {
         scale: press.scaleFor(0.97)
+        opacity: !root.railInk || root.enabled ? 1 : 0.48
+
         AppIcon {
+            objectName: "railNavGlyph"
             visible: root.glyphVisible
             width: 18
             height: 18
@@ -77,7 +84,9 @@ Button {
             anchors.verticalCenter: parent.verticalCenter
             name: root.glyph
             strokeWidth: root.active ? 2.2 : 1.8
-            color: root.active ? Theme.ink : root.hovered ? Theme.text : Theme.textSecondary
+            color: root.railInk
+                   ? (root.active ? root.railInk.activeGlyph : root.hovered ? root.railInk.hoveredGlyph : root.railInk.glyph)
+                   : (root.active ? Theme.ink : root.hovered ? Theme.text : Theme.textSecondary)
             scale: root.pose[3]
             rotation: root.pose[2]
             transform: Translate {
@@ -88,11 +97,12 @@ Button {
             }
             Behavior on scale { Gesture {} }
             Behavior on rotation { Gesture {} }
-            Behavior on color { ColorAnimation { duration: Theme.controlFade } }
+            Behavior on color { enabled: !root.railInk; ColorAnimation { duration: Theme.controlFade } }
         }
 
         Text {
             id: caption
+            objectName: "railNavTitle"
             visible: !root.compact
             anchors.left: parent.left
             anchors.leftMargin: 42
@@ -101,7 +111,9 @@ Button {
             anchors.verticalCenter: parent.verticalCenter
             text: root.text
             textFormat: Text.PlainText
-            color: root.active || root.hovered ? Theme.text : Theme.textSecondary
+            color: root.railInk
+                   ? (root.active || root.hovered ? root.railInk.title : root.railInk.mutedTitle)
+                   : (root.active || root.hovered ? Theme.text : Theme.textSecondary)
             font.family: "Segoe UI"
             font.pixelSize: 14
             font.weight: root.active ? 700 : 600
@@ -116,27 +128,32 @@ Button {
             spacing: 6
 
             Rectangle {
+                objectName: "railStatusDot"
                 visible: root.showDot
                 width: 6
                 height: 6
                 radius: 3
                 anchors.verticalCenter: parent.verticalCenter
-                color: root.active ? Theme.accent : Theme.success
+                color: root.railInk ? root.railInk.dot : root.active ? Theme.accent : Theme.success
             }
 
             Rectangle {
+                objectName: "railBadge"
                 visible: root.badge.length > 0 && !root.compact
                 width: badgeLabel.implicitWidth + 10
                 height: 18
                 radius: 9
-                color: root.active ? Theme.accentSoft : Theme.hover
+                color: root.active ? (root.railInk ? root.railInk.badgeFill : Theme.accentSoft) : Theme.hover
                 border.color: root.active ? Theme.navActiveBorder : Theme.border
 
                 Text {
                     id: badgeLabel
+                    objectName: "railBadgeLabel"
                     anchors.centerIn: parent
                     text: root.badge
-                    color: root.active ? Theme.accent : Theme.textSecondary
+                    color: root.railInk
+                           ? (root.active ? root.railInk.badge : root.railInk.mutedBadge)
+                           : (root.active ? Theme.accent : Theme.textSecondary)
                     font.family: Theme.font
                     font.pixelSize: 10
                     font.weight: 600
