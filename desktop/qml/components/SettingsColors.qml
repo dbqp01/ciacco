@@ -192,6 +192,43 @@ Column {
                 HexLine { title: qsTr("Respaldo"); backup: true }
             }
         }
+        Rectangle {
+            id: contrastExample
+            readonly property color cover: "#48236b"
+            readonly property color effective: colors.follows ? cover : (colors.accent || Theme.accent)
+            width: parent.width
+            height: colors.tight ? 32 : 42
+            radius: 7
+            color: Theme.accentWash(Theme.elevated, effective, .46, 1)
+            Behavior on color {
+                enabled: Theme.motion && contrastExample.visible && contrastExample.Window.window?.active === true
+                         && !colors.settings.liteMode && !colors.settings.reducedMotion
+                ColorAnimation { duration: 220 }
+            }
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                x: 8
+                spacing: 8
+                Rectangle {
+                    width: 28; height: 24; radius: 4
+                    color: contrastExample.cover
+                    AppIcon {
+                        anchors.centerIn: parent
+                        name: "album"
+                        width: 13; height: 13
+                        color: "#e8beff"
+                    }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: colors.follows ? qsTr("Ejemplo · color de portada") : qsTr("Ejemplo · paleta elegida")
+                    color: Theme.foregroundOn(Theme.text, [contrastExample.color, contrastExample.color], 4.7, Theme.text)
+                    font.family: Theme.font
+                    font.pixelSize: 11
+                }
+            }
+        }
+
     }
 
     component ToneLine: Item {

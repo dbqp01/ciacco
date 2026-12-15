@@ -739,6 +739,103 @@ Item {
     }
 
     // A typographic readout, never a second set of counters or a network request.
+    component SignalRoute: Item {
+        id: route
+        required property var stages
+        width: parent.width
+        height: 60
+        Accessible.role: Accessible.Graphic
+        Accessible.name: stages.map(s => s.label).join(" → ")
+        Row {
+            anchors.fill: parent
+            Repeater {
+                model: route.stages
+                Item {
+                    required property var modelData
+                    required property int index
+                    width: route.width / route.stages.length
+                    height: route.height
+                    Rectangle {
+                        x: parent.width / 2
+                        y: 13
+                        width: parent.index === route.stages.length - 1 ? 0 : parent.width
+                        height: 1
+                        color: Theme.borderStrong
+                    }
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 7
+                        width: parent.modelData.active ? 13 : 8
+                        height: width
+                        radius: width / 2
+                        color: parent.modelData.active ? root.pigment : Theme.elevated
+                        border.color: root.pigment
+                        Behavior on width {
+                            enabled: root.motion && route.visible
+                            NumberAnimation { duration: 210; easing.type: Easing.OutBack }
+                        }
+                    }
+                    Text {
+                        y: 25
+                        width: parent.width - 5
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: parent.modelData.label
+                        color: parent.modelData.active ? Theme.text : Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 11
+                    }
+                }
+            }
+        }
+    }
+
+    component LevelPair: Row {
+        id: levels
+        width: parent.width
+        height: 42
+        spacing: 16
+        property real ambientLevel: 0
+        Accessible.role: Accessible.Graphic
+        Accessible.name: qsTr("Normal: %1 %. Ambiente: %2 %. Activo: %3.")
+                         .arg(Math.round((root.settings.volume ?? 1) * 100))
+                         .arg(Math.round(ambientLevel * 100))
+                         .arg(root.settings.ambientMode ? qsTr("Ambiente") : qsTr("Normal"))
+        Repeater {
+            model: [
+                { label: qsTr("Normal"), value: root.settings.volume ?? 1, active: !root.settings.ambientMode },
+                { label: qsTr("Ambiente"), value: levels.ambientLevel, active: !!root.settings.ambientMode }
+            ]
+            Column {
+                required property var modelData
+                width: (levels.width - levels.spacing) / 2
+                spacing: 7
+                Text {
+                    text: modelData.label + "  " + Math.round(modelData.value * 100) + " %"
+                    color: modelData.active ? root.pigment : Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                }
+                Rectangle {
+                    width: parent.width
+                    height: 4
+                    radius: 2
+                    color: Theme.borderStrong
+                    Rectangle {
+                        width: parent.width * Math.max(0, Math.min(1, modelData.value))
+                        height: parent.height
+                        radius: 2
+                        color: modelData.active ? root.pigment : Theme.textSecondary
+                        Behavior on color {
+                            enabled: root.motion && levels.visible
+                            ColorAnimation { duration: 210 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     component Readout: Row {
         id: readout
         required property var entries
@@ -1344,6 +1441,11 @@ Item {
                             }
                         }
                     }
+                    LevelPair {
+                        objectName: "settingsLevelPair"
+                        ambientLevel: ambient.value
+                    }
+
                 }
 
                 Card {
@@ -1656,6 +1758,21 @@ Item {
                             default: return qsTr("Lite alinea una letra existente con wav2vec2. No transcribe la voz.");
                             }
                         }
+                    }
+
+                    SignalRoute {
+                        objectName: "settingsLyricRoute"
+                        readonly property string plan: root.settings.localSyncPlan || "lite"
+                        stages: [
+                            { label: qsTr("Audio"), active: true },
+                            { label: plan === "lite"
+                                     ? qsTr("Letra existente")
+                                     : plan === "auto"
+                                       ? qsTr("Letra o Whisper") : qsTr("Transcribir"),
+                              active: plan !== "lite" },
+                            { label: qsTr("Alinear"), active: true },
+                            { label: qsTr("Por palabra"), active: true }
+                        ]
                     }
 
                     Preference {
@@ -2025,6 +2142,15 @@ Item {
                             { value: (root.store.plugins || []).length, caption: qsTr("Instalados") },
                             { value: (root.store.plugins || []).filter(p => p.enabled).length, caption: qsTr("Activos") },
                             { value: (root.settings.pluginRegistries || []).length, caption: qsTr("Repositorios") }
+                        ]
+                    }
+                    SignalRoute {
+                        objectName: "settingsLibraryReach"
+                        stages: [
+                            { label: qsTr("Tu biblioteca"), active: true },
+                            { label: (root.store.plugins || []).some(p => p.enabled)
+                                     ? qsTr("Fuentes activas") : qsTr("Sin fuentes activas"),
+                              active: (root.store.plugins || []).some(p => p.enabled) }
                         ]
                     }
                     ActionButton {

@@ -154,6 +154,38 @@ FolderCase {
         app.marketplaceError = ""
     }
 
+    function test_examples_follow_settings_without_starting_services() {
+        openSettings(2)
+        const levels = itemNamed("settingsLevelPair")
+        verify(!!levels)
+        const original = app.settings.ambientMode === true
+        try {
+            verify(app.setAmbientMode(true))
+            tryVerify(() => levels.Accessible.name.includes("Activo: Ambiente"))
+            compare(app.playing, false)
+
+            app.openSettings(4)
+            const flow = itemNamed("settingsLyricRoute")
+            verify(!!flow)
+            const plan = app.settings.localSyncPlan || "lite"
+            try {
+                verify(app.setSetting("localSyncPlan", "lite"))
+                tryVerify(() => flow.Accessible.name.includes("Letra existente"))
+                verify(app.setSetting("localSyncPlan", "basic"))
+                tryVerify(() => flow.Accessible.name.includes("Transcribir"))
+                compare(app.localAlignBusy, false)
+            } finally {
+                app.setSetting("localSyncPlan", plan)
+            }
+            app.openSettings(6)
+            const sources = itemNamed("settingsLibraryReach")
+            verify(sources.Accessible.name.includes("Tu biblioteca"))
+            compare(app.marketplaceLoading, false)
+        } finally {
+            app.setAmbientMode(original)
+        }
+    }
+
     function test_keyboard() {
         openSettings()
         const back = itemNamed("settingsBack")
