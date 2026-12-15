@@ -1,6 +1,6 @@
 # Plugins, conectores y frontera de licencias
 
-Estado: 2026-12-14. Resumen operativo del sistema de plugins v5. La especificación
+Estado: 2026-12-15. Resumen operativo del sistema de plugins v5. La especificación
 detallada del host embebido está en `docs/plan-plugins.md`; `docs/plan-streaming-repo.md`
 es una propuesta histórica y no la arquitectura vigente.
 
@@ -29,9 +29,8 @@ terceros al binario principal. La decisión de negocio es:
 | **3. Sidecar HTTP** | Proceso separado que expone `/v1/*` en loopback/LAN | Proceso y repo propios; puede ser GPL-3.0 | Cuando hace falta un crate nativo (`rustypipe`/`ytmusic-rs`) o una herramienta externa (`yt-dlp`) |
 
 El sidecar puede estar en Rust, Python, Node o cualquier lenguaje. Ciacco solo conoce
-el contrato JSON, el manifiesto y la URL base. Ejemplo ya prototipado fuera del
-monorepo: `C:\Users\akimi\Desktop\ciacco-ytm-bridge` (GPL-3.0-or-later, `rustypipe`
-+ `yt-dlp`, manifiesto `runtime: "http"`).
+el contrato JSON, el manifiesto y la URL base. Los conectores externos no se
+distribuyen con el reproductor.
 
 ## Contrato común
 
@@ -48,12 +47,21 @@ Campos relevantes del manifiesto:
   - `stream`: resolver una pista para escuchar.
   - `download`: descargar una copia local (usa `resolveStream`, no concede streaming).
   - `import_playlists`, `import_likes`: importar listas o favoritos.
-  - `auth`: informativo; no concede las operaciones anteriores.
+  - `auth`: permite descubrir una credencial de sidecar local vinculada al origen;
+    no concede las operaciones anteriores.
 - `allowedDomains` + `allowLocalhost`: allowlist de red; se comprueba en cada
   petición y en destinos resueltos.
 - `sessionOnly` (opcional, por defecto falso): fuente que nunca descarga, importa,
   guarda filas en SQLite ni URLs; el audio vive en memoria. El JS ve
   `ciacco.sessionOnly === true` y debe comprobarlo.
+- `defaultEnabled` (opcional, por defecto `true`): con `false` el plugin se instala
+  desactivado hasta que el usuario lo active. Guardar su configuración no lo activa y
+  el host rechaza sus operaciones mientras siga apagado. Las fuentes `sessionOnly`
+  se instalan **siempre apagadas**: aceptar las condiciones de instalación no las
+  activa. El catálogo puede declarar `sessionOnly` en `registry.json`; al instalar
+  manda el manifiesto del paquete. Las actualizaciones conservan la elección del
+  usuario salvo cambios de capacidades, dominios, acceso local, endpoint, runtime,
+  alcance de sesión o claves secretas. Ante esos cambios se debe volver a activar.
 - `configSchema`: campos de configuración con `key`, `label`, `type`, `required`,
   `secret`.
 
@@ -89,10 +97,17 @@ no hay un segundo pipeline de audio.
   es un mensaje genérico para no filtrar datos del proveedor.
 - La descarga de una pista de plugin pasa por `JobManager`, escritura atómica
   `.part`, etiquetado/portada con `lofty` e indexado en la biblioteca.
-- **Hueco de seguridad del prototipo sidecar:** `ciacco-ytm-bridge` usa hoy puerto
-  fijo `127.0.0.1:47910` y token Bearer opcional. Para instalación real conviene
-  token aleatorio obligatorio por instalación, guardado en el llavero, y descriptor
-  local con puerto/token/PID (mismo patrón que `agent.json`).
+- **Autenticación del sidecar:** `token` o `bearerToken` configurados explícitamente
+  prevalecen. Para descubrimiento opcional, hacen falta `auth`, `allowLocalhost` y
+  `endpoint` de loopback literal (`127.0.0.1` o `[::1]` con esquema y puerto
+  explícitos). El sidecar puede crear `<directorio>/<id>/sidecar.json` con
+  `pluginId`, `origin` y `token`. El identificador y el origen deben coincidir
+  exactamente con el manifiesto y la URL en uso; no se siguen redirecciones.
+  En Windows el directorio es `%LOCALAPPDATA%\ciacco\plugins`; en otros sistemas,
+  `$XDG_DATA_HOME/ciacco/plugins` o `~/.local/share/ciacco/plugins`. Se puede
+  sobrescribir con `CIACCO_PLUGIN_TOKEN_DIR`. Los antiguos archivos `token` sin
+  vínculo de origen no se abren ni se migran: usa configuración explícita o
+  actualiza el sidecar. Nunca incluyas credenciales en una URL ni en el catálogo.
 
 ## Qué existe hoy
 

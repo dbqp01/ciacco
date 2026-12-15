@@ -120,6 +120,7 @@ fn sample_js_manifest(
         author: None,
         license: None,
         homepage: None,
+        default_enabled: true,
     }
 }
 
@@ -303,6 +304,113 @@ fn manifest_validation_and_url_allowlist() {
         &["*.radio-browser.info".into()],
         true
     ));
+}
+
+#[test]
+fn session_sources_require_consent_and_updates_recheck_permissions() {
+    let env = TestEnv::new("consent");
+    let source = env.root.join("incoming");
+    let mut m = sample_js_manifest("session-test", vec!["media.example".into()], false);
+    m.capabilities = vec![PluginCapability::Search, PluginCapability::Stream];
+    m.session_only = true;
+    let script = "globalThis.plugin = {};";
+    write_test_plugin(&source, &m, script);
+    assert!(!env.plugins.install_from_dir(&source).unwrap().enabled);
+    assert!(
+        !env.plugins
+            .set_config(&m.id, json!({}), None)
+            .unwrap()
+            .enabled
+    );
+    assert!(env
+        .plugins
+        .check_capability(&m.id, PluginCapability::Search)
+        .is_err());
+    env.plugins.set_enabled(&m.id, true).unwrap();
+
+    m.version = "0.2.0".into();
+    m.capabilities.reverse();
+    write_test_plugin(&source, &m, script);
+    assert!(env.plugins.install_from_dir(&source).unwrap().enabled);
+    m.allowed_domains.push("more.example".into());
+    write_test_plugin(&source, &m, script);
+    assert!(!env.plugins.install_from_dir(&source).unwrap().enabled);
+    env.plugins.set_enabled(&m.id, true).unwrap();
+
+    let zip = env.root.join("update.zip");
+    m.capabilities.push(PluginCapability::Auth);
+    fs::write(&zip, build_plugin_zip(&m, script)).unwrap();
+    assert!(!env.plugins.install_from_path(&zip).unwrap().enabled);
+    env.plugins.set_enabled(&m.id, true).unwrap();
+    assert!(env.plugins.install_from_path(&zip).unwrap().enabled);
+    env.db.delete_plugin_state(&m.id).unwrap();
+    assert!(!env.plugins.get_plugin(&m.id).unwrap().enabled);
+    assert!(!env.plugins.list_plugins().unwrap()[0].enabled);
+    assert!(env
+        .plugins
+        .check_capability(&m.id, PluginCapability::Search)
+        .is_err());
+}
+
+#[test]
+fn manifest_default_enabled_opt_in_plugin_installs_disabled_until_enabled() {
+    let omitted: PluginManifest = serde_json::from_value(json!({
+        "id": "legacy",
+        "name": "Legacy",
+        "version": "0.1.0",
+        "apiVersion": 1,
+        "entry": "index.js"
+    }))
+    .unwrap();
+    assert!(omitted.default_enabled);
+
+    let env = TestEnv::new("default_disabled");
+    let src = env.root.join("src_opt_in");
+    let mut manifest = sample_js_manifest("experimental-source", vec![], false);
+    manifest.capabilities = vec![PluginCapability::Search];
+    manifest.default_enabled = false;
+    write_test_plugin(&src, &manifest, "globalThis.plugin = {};");
+
+    let installed = env.plugins.install_from_dir(&src).unwrap();
+    assert!(!installed.enabled);
+    assert!(!env.plugins.list_plugins().unwrap()[0].enabled);
+    assert!(
+        !env.plugins
+            .get_plugin("experimental-source")
+            .unwrap()
+            .enabled
+    );
+    assert!(matches!(
+        env.plugins
+            .check_capability("experimental-source", PluginCapability::Search),
+        Err(CoreError::Conflict(message)) if message.contains("disabled")
+    ));
+
+    let configured = env
+        .plugins
+        .set_config("experimental-source", json!({}), None)
+        .unwrap();
+    assert!(
+        !configured.enabled,
+        "config save must not opt in implicitly"
+    );
+
+    let enabled = env
+        .plugins
+        .set_enabled("experimental-source", true)
+        .unwrap();
+    assert!(enabled.enabled);
+    env.plugins
+        .check_capability("experimental-source", PluginCapability::Search)
+        .unwrap();
+    let after_config = env
+        .plugins
+        .set_config("experimental-source", json!({}), None)
+        .unwrap();
+    assert!(
+        after_config.enabled,
+        "explicit opt-in survives config saves"
+    );
 }
 
 #[test]
@@ -589,6 +697,7 @@ fn http_plugin_adapter_against_mock_json_server() {
         author: None,
         license: None,
         homepage: None,
+        default_enabled: true,
     };
     write_test_plugin(&src, &manifest, "");
     env.plugins.install_from_dir(&src).unwrap();
@@ -655,7 +764,8 @@ fn http_plugin_adapter_against_mock_json_server() {
 
 #[test]
 fn marketplace_registry_etag_cache_and_sha256_verification() {
-    let manifest = sample_js_manifest("zip-plugin", vec![], false);
+    let mut manifest = sample_js_manifest("zip-plugin", vec![], false);
+    manifest.session_only = true;
     let zip_bytes = Arc::new(build_plugin_zip(
         &manifest,
         r#"globalThis.plugin = { search() { return { items: [] }; } };"#,
@@ -686,6 +796,7 @@ fn marketplace_registry_etag_cache_and_sha256_verification() {
                     "capabilities": ["search"],
                     "allowedDomains": [],
                     "allowLocalhost": false,
+                    "sessionOnly": true,
                     "downloadUrl": format!("{base}/plugin.zip"),
                     "sha256": sha_for_reg
                 }]
@@ -711,6 +822,7 @@ fn marketplace_registry_etag_cache_and_sha256_verification() {
     let first = env.plugins.fetch_marketplace().expect("fetch registry 1");
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].id, "zip-plugin");
+    assert!(first[0].session_only);
 
     let second = env.plugins.fetch_marketplace().expect("fetch registry 2");
     assert_eq!(second.len(), 1);
@@ -726,6 +838,7 @@ fn marketplace_registry_etag_cache_and_sha256_verification() {
         .install_from_url(&first[0].download_url, Some(&first[0].sha256))
         .expect("install verified zip");
     assert_eq!(installed.manifest.id, "zip-plugin");
+    assert!(!installed.enabled);
     assert_eq!(env.plugins.list_plugins().unwrap().len(), 1);
 
     // A crash leftover (or live install staging dir) carries a full manifest but
@@ -1335,7 +1448,9 @@ fn session_only_provider_keeps_local_and_durable_rows_but_never_saves_remote_con
         Arc::clone(&env.db),
         Arc::clone(&env.settings),
     ));
-    plugins.install_from_dir(&src).unwrap();
+    let installed = plugins.install_from_dir(&src).unwrap();
+    assert!(!installed.enabled);
+    plugins.set_enabled(&manifest.id, true).unwrap();
     assert!(plugins
         .search("temporary-fixture", "fixture", "track", 1)
         .unwrap()
@@ -1528,6 +1643,7 @@ fn session_only_js_errors_use_exact_host_notices_without_formatting_exceptions()
         "#,
     );
     env.plugins.install_from_dir(&src).unwrap();
+    env.plugins.set_enabled(&manifest.id, true).unwrap();
     for (query, expected) in [
         ("rate", "La fuente recibió demasiadas solicitudes. Espera un momento antes de volver a intentar."),
         ("outage", "La fuente no está disponible temporalmente. Inténtalo más tarde."),
@@ -1577,6 +1693,7 @@ fn session_only_js_errors_use_exact_host_notices_without_formatting_exceptions()
     manifest.id = "closed-session-loader".into();
     write_test_plugin(&loader, &manifest, r#"throw new Error("not_available");"#);
     env.plugins.install_from_dir(&loader).unwrap();
+    env.plugins.set_enabled(&manifest.id, true).unwrap();
     assert!(matches!(
         env.plugins.search(&manifest.id, "fixture", "track", 1),
         Err(CoreError::Internal(message)) if message == "No se pudo completar la operación en esta fuente."

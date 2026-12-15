@@ -3086,7 +3086,12 @@ mod tests {
             };"#,
         )
         .unwrap();
-        core.inner.plugins.install_from_dir(&source).unwrap();
+        let installed = core.inner.plugins.install_from_dir(&source).unwrap();
+        assert!(!installed.enabled);
+        core.inner
+            .plugins
+            .set_enabled("projection-fixture", true)
+            .unwrap();
 
         let tracks: Vec<_> = [
             root.join("unindexed.wav").to_string_lossy().into_owned(),

@@ -4,6 +4,7 @@
 //! clean so external connectors never link into `ciacco-core`.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use reqwest::header::CONTENT_TYPE;
 use serde::de::DeserializeOwned;
@@ -11,9 +12,9 @@ use serde_json::{json, Value};
 
 use crate::contracts::{CoreError, CoreResult};
 
-use super::manifest::{is_safe_stream_url, is_url_allowed, PluginManifest};
+use super::manifest::{is_safe_stream_url, is_url_allowed, validate_plugin_id, PluginManifest};
 use super::{
-    plugin_http_client, run_plugin_async, PluginAlbumDetail, PluginPlaylistDetail,
+    plugin_http_client_for, run_plugin_async, PluginAlbumDetail, PluginPlaylistDetail,
     PluginPlaylistsPage, PluginProvider, PluginSearchResult, PluginTracksPage, ResolvedStream,
 };
 
@@ -65,13 +66,19 @@ impl HttpPluginAdapter {
             ))
         })?;
 
-        let bearer_token = config
+        let config_token = config
             .get("token")
             .or_else(|| config.get("bearerToken"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
+        // Never discover credentials using an untrusted plugin id alone.
+        // Explicitly configured credentials retain precedence.
+        let bearer_token = config_token.or_else(|| {
+            let origin = sidecar_origin(&manifest, raw_base)?;
+            read_sidecar_token_in(&auto_token_root()?, &manifest.id, origin)
+        });
 
         Ok(Self {
             manifest,
@@ -137,8 +144,9 @@ impl HttpPluginAdapter {
             })
             .transpose()?;
 
+        let local = matches!(self.base_url.host_str(), Some("127.0.0.1" | "[::1]"));
         let bytes = run_plugin_async(async move {
-            let client = plugin_http_client()?;
+            let client = plugin_http_client_for(local)?;
             let mut req = client.request(method, &url);
             if let Some(tok) = token {
                 req = req.bearer_auth(tok);
@@ -224,5 +232,156 @@ impl PluginProvider for HttpPluginAdapter {
         let page_str = page.to_string();
         let url = self.endpoint(&["v1", "user", "likes"], &[("page", &page_str)])?;
         self.send_json(reqwest::Method::GET, url, None)
+    }
+}
+
+/// Root shared with local sidecars: `%LOCALAPPDATA%\ciacco\plugins` on Windows,
+/// `$XDG_DATA_HOME/ciacco/plugins` (fallback `~/.local/share`) elsewhere.
+/// `CIACCO_PLUGIN_TOKEN_DIR` overrides it for tests and custom installs.
+fn auto_token_root() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("CIACCO_PLUGIN_TOKEN_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(local).join("ciacco").join("plugins"));
+        }
+    }
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("share"))
+        })?;
+    Some(base.join("ciacco").join("plugins"))
+}
+
+// Only a manifest explicitly declaring auth and a literal loopback origin
+// (including the port) may discover a local credential. The configured base
+// cannot redirect discovery to another host, port, scheme or path.
+fn sidecar_origin<'a>(manifest: &'a PluginManifest, base: &str) -> Option<&'a str> {
+    if !manifest.allow_localhost
+        || !manifest
+            .capabilities
+            .contains(&super::PluginCapability::Auth)
+    {
+        return None;
+    }
+    let origin = manifest.endpoint.as_deref()?.trim().trim_end_matches('/');
+    if origin != base.trim_end_matches('/') {
+        return None;
+    }
+    let authority = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))?;
+    let (host, port) = authority.rsplit_once(':')?;
+    let number: u16 = port.parse().ok()?;
+    if !matches!(host, "127.0.0.1" | "[::1]") || number == 0 || port != number.to_string() {
+        return None;
+    }
+    Some(origin)
+}
+
+fn read_sidecar_token_in(root: &Path, plugin_id: &str, origin: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SidecarCredential {
+        plugin_id: String,
+        origin: String,
+        token: String,
+    }
+    validate_plugin_id(plugin_id).ok()?;
+    // A legacy unscoped 'token' file is never read or migrated.
+    let path = root.join(plugin_id).join("sidecar.json");
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > 16 * 1024 {
+        return None;
+    }
+    let record: SidecarCredential = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if record.plugin_id != plugin_id || record.origin != origin {
+        return None;
+    }
+    let token = record.token.trim();
+    (!token.is_empty() && !token.chars().any(char::is_control)).then(|| token.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidecar_discovery_needs_an_explicit_matching_loopback_origin() {
+        let mut manifest: PluginManifest = serde_json::from_value(json!({
+            "id": "fixture",
+            "name": "Synthetic fixture",
+            "version": "1.0.0",
+            "apiVersion": 1,
+            "runtime": "http",
+            "endpoint": "http://127.0.0.1:7181",
+            "capabilities": ["auth", "search"],
+            "allowLocalhost": true
+        }))
+        .unwrap();
+        let origin = "http://127.0.0.1:7181";
+        assert_eq!(sidecar_origin(&manifest, origin), Some(origin));
+        for alternate in [
+            "http://127.0.0.1:7182",
+            "https://127.0.0.1:7181",
+            "http://localhost:7181",
+            "http://192.168.1.2:7181",
+            "https://example.invalid:7181",
+            "http://127.0.0.1:7181/path",
+        ] {
+            assert!(sidecar_origin(&manifest, alternate).is_none());
+        }
+        manifest.endpoint = Some("https://example.invalid:7181".into());
+        assert!(sidecar_origin(&manifest, "https://example.invalid:7181").is_none());
+        manifest.endpoint = Some(origin.into());
+        manifest.allow_localhost = false;
+        assert!(sidecar_origin(&manifest, origin).is_none());
+        manifest.allow_localhost = true;
+        manifest.capabilities.clear();
+        assert!(sidecar_origin(&manifest, origin).is_none());
+        let explicit = HttpPluginAdapter::new(
+            manifest,
+            HashMap::from([("bearerToken".to_string(), json!("synthetic"))]),
+        )
+        .unwrap();
+        assert!(explicit.bearer_token.as_deref() == Some("synthetic"));
+    }
+
+    #[test]
+    fn sidecar_file_must_bind_both_provider_and_origin() {
+        let root = std::env::temp_dir().join(format!(
+            "ciacco-plugin-credential-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        let origin = "http://127.0.0.1:7181";
+        std::fs::write(dir.join("token"), "unscoped-fixture").unwrap();
+        assert!(read_sidecar_token_in(&root, "fixture", origin).is_none());
+        for id in ["different", "fixture"] {
+            let record = json!({"pluginId": id, "origin": origin, "token": "synthetic"});
+            std::fs::write(
+                dir.join("sidecar.json"),
+                serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                read_sidecar_token_in(&root, "fixture", origin).is_some(),
+                id == "fixture"
+            );
+        }
+        assert!(read_sidecar_token_in(&root, "fixture", "http://127.0.0.1:7182").is_none());
+        assert!(read_sidecar_token_in(&root, "../fixture", origin).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

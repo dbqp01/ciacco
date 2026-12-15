@@ -181,6 +181,7 @@ pub struct PluginManager {
     // Sticky for this process. Uninstalling or replacing a provider does not
     // turn already loaded session-only rows into persistable content.
     session_only: Mutex<HashSet<String>>,
+    installation: Mutex<()>,
 }
 
 impl PluginManager {
@@ -198,6 +199,7 @@ impl PluginManager {
             // Audius was distributed as session-only. Preserve that policy
             // for old queue rows even when its manifest is no longer installed.
             session_only: Mutex::new(HashSet::from(["audius".to_owned()])),
+            installation: Mutex::new(()),
         };
         manager.remember_installed_session_only();
         manager
@@ -278,7 +280,9 @@ impl PluginManager {
             };
             manifest.session_only = self.effective_session_only(&manifest);
             let state = states.get(&manifest.id);
-            let enabled = state.map(|s| s.enabled).unwrap_or(true);
+            let enabled = state
+                .map(|s| s.enabled)
+                .unwrap_or_else(|| manifest.initially_enabled());
             let config_raw = state.map(|s| s.config_json.as_str()).unwrap_or("{}");
             let installed_at = state.as_ref().map(|s| s.installed_at).unwrap_or(0);
             out.push(PluginInfo {
@@ -306,7 +310,10 @@ impl PluginManager {
             .db
             .get_plugin_state(&manifest.id)
             .map_err(CoreError::from)?;
-        let enabled = state.as_ref().map(|s| s.enabled).unwrap_or(true);
+        let enabled = state
+            .as_ref()
+            .map(|s| s.enabled)
+            .unwrap_or_else(|| manifest.initially_enabled());
         let config_raw = state
             .as_ref()
             .map(|s| s.config_json.as_str())
@@ -320,10 +327,40 @@ impl PluginManager {
         })
     }
 
+    // Check before publishing the new files, not after: a newly granted Home
+    // capability can otherwise be queried while the old enabled bit is live.
+    fn before_publish(
+        &self,
+        manifest: &PluginManifest,
+    ) -> CoreResult<std::sync::MutexGuard<'_, ()>> {
+        let guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
+        let dest = self.plugins_dir.join(&manifest.id);
+        let state = self
+            .db
+            .get_plugin_state(&manifest.id)
+            .map_err(CoreError::from)?;
+        let changed = if dest.exists() {
+            !load_manifest(&dest).is_ok_and(|old| old.same_access_as(manifest))
+        } else {
+            state.is_some() // orphaned settings are not proof of consent
+        };
+        if changed {
+            let config = state
+                .as_ref()
+                .map(|s| s.config_json.as_str())
+                .unwrap_or("{}");
+            self.db
+                .upsert_plugin_state(&manifest.id, false, config)
+                .map_err(CoreError::from)?;
+        }
+        Ok(guard)
+    }
+
     pub fn install_from_dir(&self, source_dir: &Path) -> CoreResult<PluginInfo> {
         fs::create_dir_all(&self.plugins_dir)?;
         let manifest = load_manifest(source_dir)?;
         let dest = self.plugins_dir.join(&manifest.id);
+        let _guard = self.before_publish(&manifest)?;
         copy_dir_atomic(source_dir, &dest, &self.plugins_dir, &manifest.id)?;
         self.finish_install(&manifest)
     }
@@ -333,17 +370,23 @@ impl PluginManager {
         url: &str,
         expected_sha256: Option<&str>,
     ) -> CoreResult<PluginInfo> {
-        let manifest = registry::install_from_url(url, expected_sha256, &self.plugins_dir)?;
+        let manifest =
+            registry::install_from_url_checked(url, expected_sha256, &self.plugins_dir, |new| {
+                self.before_publish(new)
+            })?;
         self.finish_install(&manifest)
     }
 
     fn finish_install(&self, manifest: &PluginManifest) -> CoreResult<PluginInfo> {
-        self.remember_session_only(manifest);
+        let session_only = self.effective_session_only(manifest);
         let existing = self
             .db
             .get_plugin_state(&manifest.id)
             .map_err(CoreError::from)?;
-        let enabled = existing.as_ref().map(|s| s.enabled).unwrap_or(true);
+        let enabled = existing
+            .as_ref()
+            .map(|s| s.enabled)
+            .unwrap_or(manifest.default_enabled && !session_only);
         let config_json = existing
             .as_ref()
             .map(|s| s.config_json.as_str())
@@ -402,11 +445,13 @@ impl PluginManager {
             ));
         }
         let bytes = fs::read(path)?;
-        let manifest = registry::install_zip_bytes(&bytes, &self.plugins_dir)?;
+        let manifest =
+            registry::install_zip_bytes(&bytes, &self.plugins_dir, |new| self.before_publish(new))?;
         self.finish_install(&manifest)
     }
 
     pub fn uninstall(&self, plugin_id: &str) -> CoreResult<()> {
+        let _guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
         validate_plugin_id(plugin_id)?;
         let dir = self.plugins_dir.join(plugin_id);
         if dir.exists() {
@@ -419,6 +464,7 @@ impl PluginManager {
     }
 
     pub fn set_enabled(&self, plugin_id: &str, enabled: bool) -> CoreResult<PluginInfo> {
+        let _guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
         let info = self.get_plugin(plugin_id)?;
         let existing = self
             .db
@@ -440,6 +486,7 @@ impl PluginManager {
         config: Value,
         enabled: Option<bool>,
     ) -> CoreResult<PluginInfo> {
+        let _guard = self.installation.lock().unwrap_or_else(|e| e.into_inner());
         if !config.is_object() {
             return Err(CoreError::InvalidArgument(
                 "Plugin config must be a JSON object".into(),
@@ -450,8 +497,12 @@ impl PluginManager {
             .db
             .get_plugin_state(&info.manifest.id)
             .map_err(CoreError::from)?;
-        let next_enabled =
-            enabled.unwrap_or_else(|| existing.as_ref().map(|s| s.enabled).unwrap_or(true));
+        let next_enabled = enabled.unwrap_or_else(|| {
+            existing
+                .as_ref()
+                .map(|s| s.enabled)
+                .unwrap_or_else(|| info.manifest.initially_enabled())
+        });
         let mut merged: Map<String, Value> = existing
             .as_ref()
             .and_then(|s| serde_json::from_str(&s.config_json).ok())
@@ -553,7 +604,11 @@ impl PluginManager {
             .db
             .get_plugin_state(plugin_id)
             .map_err(CoreError::from)?;
-        if state.as_ref().is_some_and(|row| !row.enabled) {
+        let enabled = state
+            .as_ref()
+            .map(|row| row.enabled)
+            .unwrap_or_else(|| manifest.initially_enabled());
+        if !enabled {
             return Err(CoreError::Conflict(format!(
                 "Plugin '{plugin_id}' is disabled"
             )));
@@ -689,8 +744,24 @@ pub(crate) fn plugin_runtime() -> CoreResult<&'static tokio::runtime::Runtime> {
 }
 
 pub(crate) fn plugin_http_client() -> CoreResult<&'static reqwest::Client> {
-    let res = PLUGIN_HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+    plugin_http_client_for(false)
+}
+
+fn plugin_http_client_for(loopback: bool) -> CoreResult<&'static reqwest::Client> {
+    static DIRECT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    let slot = if loopback {
+        &DIRECT
+    } else {
+        &PLUGIN_HTTP_CLIENT
+    };
+    let res = slot.get_or_init(|| {
+        let builder = reqwest::Client::builder();
+        let builder = if loopback {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        builder
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())

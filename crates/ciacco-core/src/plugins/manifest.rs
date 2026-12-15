@@ -89,9 +89,41 @@ pub struct PluginManifest {
     pub license: Option<String>,
     #[serde(default)]
     pub homepage: Option<String>,
+    /// Experimental/opt-in plugins install disabled until the user enables them.
+    #[serde(default = "default_true")]
+    pub default_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl PluginManifest {
+    /// A temporary source must never become active just because it was installed
+    /// or because its settings row is missing.
+    pub(super) fn initially_enabled(&self) -> bool {
+        self.default_enabled && !self.session_only
+    }
+
+    pub(super) fn same_access_as(&self, other: &Self) -> bool {
+        fn domains(m: &PluginManifest) -> HashSet<String> {
+            m.allowed_domains
+                .iter()
+                .map(|d| d.trim().to_ascii_lowercase())
+                .collect()
+        }
+        self.id == other.id
+            && self.runtime == other.runtime
+            && self.api_version == other.api_version
+            && self.endpoint == other.endpoint
+            && self.session_only == other.session_only
+            && self.allow_localhost == other.allow_localhost
+            && self.secret_keys() == other.secret_keys()
+            && domains(self) == domains(other)
+            && self.capabilities.iter().collect::<HashSet<_>>()
+                == other.capabilities.iter().collect::<HashSet<_>>()
+    }
+
     pub fn validate(&self) -> CoreResult<()> {
         validate_plugin_id(&self.id)?;
         if self.name.trim().is_empty() {

@@ -57,6 +57,8 @@ pub struct RegistryEntry {
     pub allowed_domains: Vec<String>,
     #[serde(default)]
     pub allow_localhost: bool,
+    #[serde(default)]
+    pub session_only: bool,
     pub download_url: String,
     #[serde(default)]
     pub sha256: String,
@@ -194,6 +196,15 @@ pub fn install_from_url(
     expected_sha256: Option<&str>,
     plugins_dir: &Path,
 ) -> CoreResult<PluginManifest> {
+    install_from_url_checked(url, expected_sha256, plugins_dir, |_| Ok(()))
+}
+
+pub(super) fn install_from_url_checked<G>(
+    url: &str,
+    expected_sha256: Option<&str>,
+    plugins_dir: &Path,
+    before_publish: impl FnOnce(&PluginManifest) -> CoreResult<G>,
+) -> CoreResult<PluginManifest> {
     validate_http_url(url)?;
     let url_owned = url.to_string();
     let bytes = run_plugin_async(async move {
@@ -223,10 +234,14 @@ pub fn install_from_url(
         }
     }
 
-    install_zip_bytes(&bytes, plugins_dir)
+    install_zip_bytes(&bytes, plugins_dir, before_publish)
 }
 
-pub(crate) fn install_zip_bytes(bytes: &[u8], plugins_dir: &Path) -> CoreResult<PluginManifest> {
+pub(super) fn install_zip_bytes<G>(
+    bytes: &[u8],
+    plugins_dir: &Path,
+    before_publish: impl FnOnce(&PluginManifest) -> CoreResult<G>,
+) -> CoreResult<PluginManifest> {
     fs::create_dir_all(plugins_dir)?;
     let seq = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
     let staging = plugins_dir.join(format!(".zip-staging-{}-{seq}", std::process::id()));
@@ -239,6 +254,9 @@ pub(crate) fn install_zip_bytes(bytes: &[u8], plugins_dir: &Path) -> CoreResult<
         extract_zip_safely(bytes, &staging)?;
         let root = locate_manifest_root(&staging)?;
         let manifest = load_manifest(&root)?;
+        // Hold the manager's scope check across the atomic publication, never
+        // across the download or extraction of untrusted bytes.
+        let _guard = before_publish(&manifest)?;
         let dest = plugins_dir.join(&manifest.id);
         let backup = plugins_dir.join(format!(".zip-backup-{}-{seq}", std::process::id()));
         if backup.exists() {

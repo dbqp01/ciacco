@@ -1436,7 +1436,9 @@ Item {
     function setPluginEnabled(pluginId, enabled) {
         const info = pluginById(pluginId);
         if (!info) return false;
-        return setPluginConfig(pluginId, enabled, info.config || ({}));
+        // Readback masks secrets. Toggling must patch only the enabled bit,
+        // never write the masked values back into the provider's configuration.
+        return setPluginConfig(pluginId, enabled, ({}));
     }
 
     function fetchMarketplace() {
