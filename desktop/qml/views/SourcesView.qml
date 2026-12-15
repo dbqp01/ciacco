@@ -10,7 +10,15 @@ Item {
     id: root
 
     required property var store
+    required property string appDataDir
     objectName: "sourcesView"
+
+    // appDataDir is the same profile root passed to the core (AppPaths::downloads_dir).
+    readonly property string pluginDownloadsPath: {
+        if (!appDataDir) return "";
+        const path = appDataDir.replace(/[\\/]+$/, "") + "/downloads";
+        return Qt.platform.os === "windows" ? path.replace(/\//g, "\\") : path;
+    }
 
     readonly property var settings: store.settings || ({})
     readonly property var installedPlugins: store.plugins || []
@@ -705,6 +713,33 @@ Item {
                         font.pixelSize: 18
                         font.italic: true
                     }
+                }
+            }
+
+            Column {
+                objectName: "pluginDownloadsNotice"
+                width: parent.width
+                spacing: 4
+                visible: root.pluginDownloadsPath.length > 0
+
+                Text {
+                    width: parent.width
+                    text: qsTr("Las fuentes que permiten descargas guardan aquí, en subcarpetas por fuente. Ciacco añade cada pista a la biblioteca al terminar.")
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    objectName: "pluginDownloadsPath"
+                    width: parent.width
+                    text: root.pluginDownloadsPath
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.mono
+                    font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
                 }
             }
 

@@ -42,6 +42,17 @@ FolderCase {
         compare(app.marketplaceLoading, false)
     }
 
+    function test_download_destination_uses_active_profile() {
+        app.go("sources")
+        tryVerify(() => itemNamed("pluginDownloadsPath") !== null)
+        const label = itemNamed("pluginDownloadsPath")
+        verify(label.visible)
+        const base = shell.appDataDir.replace(/\\/g, "/").replace(/\/+$/, "")
+        const displayed = label.text.replace(/\\/g, "/")
+        compare(displayed, base + "/downloads")
+        verify(itemNamed("pluginDownloadsNotice").visible)
+    }
+
     function test_session_only_source_needs_consent() {
         app.go("sources")
         tryVerify(() => itemNamed("sourcesView") !== null)

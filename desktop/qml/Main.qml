@@ -627,7 +627,7 @@ Window {
     Component { id: artistsViewComponent; ArtistsView { store: app } }
     Component { id: genresViewComponent; GenresView { store: app } }
     Component { id: lyricsAiViewComponent; LyricsAiView { store: app } }
-    Component { id: sourcesViewComponent; SourcesView { store: app } }
+    Component { id: sourcesViewComponent; SourcesView { store: app; appDataDir: shell.appDataDir } }
     Component { id: settingsViewComponent; SettingsView { store: app } }
 
     Loader {
