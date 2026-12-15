@@ -384,10 +384,35 @@ pub struct SimilarArtist {
 pub struct ArtistInfo {
     pub name: String,
     pub biography: String,
+    /// Attribution URL of the Wikipedia excerpt. Not the artist profile.
+    #[serde(default)]
+    pub biography_source: String,
+    /// Canonical MusicBrainz profile, not an official artist website.
     pub url: String,
+    #[serde(default)]
+    pub musicbrainz_id: String,
+    #[serde(default)]
+    pub artist_type: String,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub releases: Vec<String>,
+    /// Joint release credits are not algorithmic recommendations.
+    #[serde(default)]
+    pub collaborators: Vec<SimilarArtist>,
     pub image_url: String,
     #[serde(default)]
     pub image_path: String,
+    #[serde(default)]
+    pub image_credit: String,
+    #[serde(default)]
+    pub image_source: String,
+    #[serde(default)]
+    pub image_license: String,
+    #[serde(default)]
+    pub image_license_url: String,
     pub similar_artists: Vec<SimilarArtist>,
 }
 

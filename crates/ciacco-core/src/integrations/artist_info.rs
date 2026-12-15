@@ -1,12 +1,13 @@
-//! Artist Info integration: Deezer profile & related artists + TheAudioDB portrait
-//! and biography + Wikipedia REST summary, with a persistent JSON disk cache
-//! (monthly refresh by default, max 1000 entries) and permanent local copies of
-//! artist photos under `Cache/artist-images/`.
+//! Evidence-based artist profiles. Use a separate cache namespace: older
+//! entries can combine unrelated biographies, portraits and search hits.
+//! The previous file is never mutated or imported automatically.
+
+mod identity;
 
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
@@ -14,9 +15,7 @@ use image::imageops::FilterType;
 use image::{ExtendedColorType, ImageFormat};
 use serde::{Deserialize, Serialize};
 
-use crate::integrations::{
-    body_limited, encode_url_segment, json_body, IntegrationsResult, ARTIST_INFO_CACHE_TTL_DAYS,
-};
+use crate::integrations::{body_limited, IntegrationsResult, ARTIST_INFO_CACHE_TTL_DAYS};
 use crate::models::{ArtistInfo, SimilarArtist};
 
 const MAX_CACHE_ENTRIES: usize = 1000;
@@ -30,12 +29,10 @@ const PORTRAIT_MAX_DIM: u32 = 512;
 const PORTRAIT_JPEG_QUALITY: u8 = 85;
 const IMAGE_DIR_NAME: &str = "artist-images";
 const PORTRAIT_SWEEP_MARKER: &str = ".portraits-512";
-/// TheAudioDB's documented public test key; if revoked, the chain falls through.
-const AUDIODB_KEY: &str = "123";
 const USER_AGENT: &str = concat!(
     "Ciacco/",
     env!("CARGO_PKG_VERSION"),
-    " (https://github.com/dbqp01)"
+    " (https://github.com/dbqp01/ciacco)"
 );
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,9 +52,11 @@ struct ArtistCacheInner {
     max_entries: usize,
     ttl_secs: u64,
     state: Mutex<Option<ArtistCacheFile>>,
+    pending: tokio::sync::Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    misses: tokio::sync::Mutex<HashMap<String, u64>>,
 }
 
-/// Persistent JSON cache for artist info (`<appData>/Cache/artist-info-cache.json`).
+/// Persistent JSON cache for artist info (`<appData>/Cache/artist-info-verified-v1.json`).
 #[derive(Clone)]
 pub struct ArtistInfoCache {
     inner: Arc<ArtistCacheInner>,
@@ -65,7 +64,9 @@ pub struct ArtistInfoCache {
 
 impl ArtistInfoCache {
     pub fn in_app_data_dir(app_data_dir: &Path) -> Self {
-        let path = app_data_dir.join("Cache").join("artist-info-cache.json");
+        let path = app_data_dir
+            .join("Cache")
+            .join("artist-info-verified-v1.json");
         Self::with_config(path, MAX_CACHE_ENTRIES, CACHE_TTL_SECS)
     }
 
@@ -81,6 +82,8 @@ impl ArtistInfoCache {
                 max_entries,
                 ttl_secs,
                 state: Mutex::new(None),
+                pending: Default::default(),
+                misses: Default::default(),
             }),
         }
     }
@@ -104,6 +107,9 @@ impl ArtistInfoCache {
                 if let Ok(entries) = std::fs::read_dir(&image_dir) {
                     for entry in entries.flatten() {
                         let path = entry.path();
+                        if !cached_portrait(&image_dir, &path) || path.is_symlink() {
+                            continue;
+                        }
                         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
                             continue;
                         };
@@ -122,9 +128,6 @@ impl ArtistInfoCache {
                             all_ok = false;
                             continue;
                         }
-                        if path.exists() {
-                            let _ = std::fs::remove_file(&path);
-                        }
                         if std::fs::rename(&tmp_path, &path).is_err() {
                             let _ = std::fs::remove_file(&tmp_path);
                             all_ok = false;
@@ -141,7 +144,11 @@ impl ArtistInfoCache {
     }
 
     fn normalize_key(artist_name: &str) -> String {
-        artist_name.trim().to_lowercase()
+        // NFC fixes decomposed tags without folding punctuation or accents
+        // (e.g. "M.I.A." and "MIA" are not interchangeable identities).
+        icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+            .normalize(artist_name.trim())
+            .to_lowercase()
     }
 
     fn load_from_disk(path: &Path) -> ArtistCacheFile {
@@ -171,9 +178,7 @@ impl ArtistInfoCache {
             return;
         }
         for attempt in 0..5 {
-            if path.exists() {
-                let _ = std::fs::remove_file(path);
-            }
+            // Rename replaces the old file; a failed write leaves it intact.
             match std::fs::rename(&tmp_path, path) {
                 Ok(()) => return,
                 Err(error) if attempt == 4 => {
@@ -292,7 +297,7 @@ fn image_file_name(image_url: &str) -> String {
     format!("{hash:016x}.{}", image_ext(image_url))
 }
 
-/// shortcut: webp portraits are left untouched, TheAudioDB/Deezer serve JPEG.
+/// Already downsized WebP thumbnails are kept as supplied.
 fn shrink_portrait(bytes: &[u8], ext: &str) -> Option<Vec<u8>> {
     if !matches!(ext, "jpg" | "jpeg" | "png") {
         return None;
@@ -317,17 +322,29 @@ fn shrink_portrait(bytes: &[u8], ext: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn cached_portrait(image_dir: &Path, file: &Path) -> bool {
+    file.parent() == Some(image_dir)
+        && matches!(
+            file.extension().and_then(|ext| ext.to_str()),
+            Some("jpg" | "jpeg" | "webp" | "png")
+        )
+        && file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| name.len() == 16 && name.bytes().all(|ch| ch.is_ascii_hexdigit()))
+}
+
 fn remove_cached_image(image_dir: &Path, path: &str) {
-    if path.is_empty() {
-        return;
-    }
     let file = Path::new(path);
-    if file.starts_with(image_dir) {
+    if cached_portrait(image_dir, file) {
         let _ = std::fs::remove_file(file);
     }
 }
 
 async fn cache_artist_image(http: &reqwest::Client, image_dir: &Path, image_url: &str) -> String {
+    if !identity::portrait_allowed(image_url) {
+        return String::new();
+    }
     let path = image_dir.join(image_file_name(image_url));
     if path.is_file() {
         return path.to_string_lossy().into_owned();
@@ -349,7 +366,12 @@ async fn cache_artist_image(http: &reqwest::Client, image_dir: &Path, image_url:
         Some(bytes) => bytes,
         None => return String::new(),
     };
-    if bytes.is_empty() {
+    // Bound decoded area as well as compressed bytes; never cache an HTML error.
+    let dimensions = image::ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok());
+    if !matches!(dimensions, Some((1..=4096, 1..=4096))) {
         return String::new();
     }
     if std::fs::create_dir_all(image_dir).is_err() {
@@ -361,9 +383,6 @@ async fn cache_artist_image(http: &reqwest::Client, image_dir: &Path, image_url:
     if std::fs::write(&tmp_path, payload).is_err() {
         return String::new();
     }
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
     if std::fs::rename(&tmp_path, &path).is_err() {
         let _ = std::fs::remove_file(&tmp_path);
         return String::new();
@@ -371,587 +390,127 @@ async fn cache_artist_image(http: &reqwest::Client, image_dir: &Path, image_url:
     path.to_string_lossy().into_owned()
 }
 
-/// Fetch artist info from the local cache (monthly default, `refresh_days`
-/// overrides; 0 forces a refetch), or in parallel from Deezer + TheAudioDB +
-/// Wikipedia on a miss.
+/// On-demand artist identity. The caller controls the online preference and
+/// the visible window. Manual refresh (0) bypasses both positive and negative
+/// TTLs; it never bypasses MusicBrainz's rate limit.
 pub async fn get_artist_info(
     http: &reqwest::Client,
     cache: &ArtistInfoCache,
     artist_name: &str,
     refresh_days: Option<u32>,
 ) -> IntegrationsResult<ArtistInfo> {
-    let trimmed = artist_name.trim();
-    if trimmed.is_empty() {
-        return Ok(ArtistInfo::default());
+    lookup(
+        &identity::Sources::new(http),
+        cache,
+        artist_name,
+        refresh_days,
+    )
+    .await
+}
+
+async fn lookup(
+    sources: &identity::Sources<'_>,
+    cache: &ArtistInfoCache,
+    artist_name: &str,
+    refresh_days: Option<u32>,
+) -> IntegrationsResult<ArtistInfo> {
+    let name = artist_name.trim();
+    let fallback = || ArtistInfo {
+        name: name.to_owned(),
+        ..Default::default()
+    };
+    if name.is_empty()
+        || name.len() > 256
+        || name.chars().any(char::is_control)
+        || name.eq_ignore_ascii_case("unknown artist")
+    {
+        return Ok(fallback());
     }
 
-    let ttl_secs = match refresh_days {
-        Some(days) => u64::from(days) * 24 * 60 * 60,
-        None => CACHE_TTL_SECS,
+    let key = ArtistInfoCache::normalize_key(name);
+    let ttl = refresh_days.map_or(cache.inner.ttl_secs, |days| u64::from(days) * 86400);
+    // A viewport request and an explicit artist selection can overlap. The
+    // second reader rechecks the cache; cancellation just drops the guard.
+    let gate = {
+        let mut pending = cache.inner.pending.lock().await;
+        pending.retain(|_, gate| gate.strong_count() > 0);
+        if let Some(gate) = pending.get(&key).and_then(Weak::upgrade) {
+            gate
+        } else {
+            let gate = Arc::new(tokio::sync::Mutex::new(()));
+            pending.insert(key.clone(), Arc::downgrade(&gate));
+            gate
+        }
     };
+    let _guard = gate.lock().await;
     let now = current_unix_secs();
-    let cache_for_get = cache.clone();
-    let name_for_get = trimmed.to_string();
-    let cached_opt = tokio::task::spawn_blocking(move || {
-        cache_for_get.get_with_ttl(&name_for_get, now, ttl_secs)
+    if ttl > 0
+        && cache
+            .inner
+            .misses
+            .lock()
+            .await
+            .get(&key)
+            .is_some_and(|until| *until > now)
+    {
+        return Ok(fallback());
+    }
+    let read = cache.clone();
+    let artist = key.clone();
+    let (fresh, stale) = tokio::task::spawn_blocking(move || {
+        let fresh = read.get_with_ttl(&artist, now, ttl);
+        let stale = if fresh.is_none() {
+            read.get_with_ttl(&artist, now, 90 * 86400)
+        } else {
+            None
+        };
+        (fresh, stale)
     })
     .await
-    .ok()
-    .flatten()
-    .filter(|info| !is_deezer_placeholder(&info.image_url));
-    if let Some(mut cached) = cached_opt {
-        if cached.name.trim().is_empty() || cached.name.eq_ignore_ascii_case("unknown artist") {
-            cached.name = trimmed.to_string();
+    .unwrap_or_default();
+
+    if let Some(mut info) = fresh {
+        if !info.image_url.is_empty() {
+            info.image_path =
+                cache_artist_image(sources.http, cache.image_dir(), &info.image_url).await;
         }
-        if !cached.image_url.is_empty() {
-            cached.image_path =
-                cache_artist_image(http, cache.image_dir(), &cached.image_url).await;
-        }
-        return Ok(cached);
+        return Ok(info);
     }
 
-    let (deezer_opt, audiodb_opt, wiki_opt) = tokio::join!(
-        fetch_deezer_artist(http, trimmed),
-        fetch_theaudiodb_artist(http, trimmed),
-        fetch_wikipedia_for_lang(http, trimmed, "en")
-    );
-
-    let mut info = ArtistInfo {
-        name: trimmed.to_string(),
-        biography: String::new(),
-        url: String::new(),
-        image_url: String::new(),
-        image_path: String::new(),
-        similar_artists: Vec::new(),
+    let resolved = tokio::time::timeout(Duration::from_secs(20), sources.resolve(name)).await;
+    let Ok(Some((mut info, complete))) = resolved else {
+        // Network failures are not evidence that an artist does not exist.
+        return stale.ok_or_else(|| {
+            crate::integrations::IntegrationsError::Message(
+                "No se pudo verificar el artista. Vuelve a intentarlo.".into(),
+            )
+        });
     };
-
-    if let Some(dz) = deezer_opt {
-        if !dz.image_url.is_empty() {
-            info.image_url = dz.image_url;
+    if info.musicbrainz_id.is_empty() {
+        let mut misses = cache.inner.misses.lock().await;
+        misses.retain(|_, until| *until > now);
+        if misses.len() < MAX_CACHE_ENTRIES {
+            misses.insert(key, now + 1800);
         }
-        if !dz.url.is_empty() {
-            info.url = dz.url;
-        }
-        info.similar_artists = dz.similar_artists;
+        return Ok(info);
     }
-
-    // Portrait fallback chain: Deezer -> TheAudioDB -> Wikipedia.
-    if info.image_url.is_empty() {
-        if let Some(url) = audiodb_opt
-            .as_ref()
-            .map(|adb| adb.image_url.as_str())
-            .filter(|u| !u.is_empty())
-        {
-            info.image_url = url.to_string();
+    cache.inner.misses.lock().await.remove(&key);
+    if !complete {
+        if let Some(previous) = stale.filter(|old| old.musicbrainz_id == info.musicbrainz_id) {
+            return Ok(previous);
         }
     }
-
-    if let Some(wiki) = wiki_opt {
-        if !wiki.biography.is_empty() {
-            info.biography = wiki.biography;
-        }
-        if !wiki.url.is_empty() {
-            info.url = wiki.url;
-        }
-        if info.image_url.is_empty() && !wiki.image_url.is_empty() {
-            info.image_url = wiki.image_url;
-        }
-    }
-
-    if info.biography.is_empty() {
-        if let Some(adb) = audiodb_opt {
-            info.biography = adb.biography;
-        }
-    }
-
     if !info.image_url.is_empty() {
-        info.image_path = cache_artist_image(http, cache.image_dir(), &info.image_url).await;
+        info.image_path =
+            cache_artist_image(sources.http, cache.image_dir(), &info.image_url).await;
     }
-
-    let has_data = !info.biography.is_empty()
-        || !info.image_url.is_empty()
-        || !info.url.is_empty()
-        || !info.similar_artists.is_empty();
-    if has_data {
-        let cache_for_insert = cache.clone();
-        let name_for_insert = trimmed.to_string();
-        let info_for_insert = info.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            cache_for_insert.insert(&name_for_insert, info_for_insert, now);
-        })
-        .await;
+    if complete {
+        let writer = cache.clone();
+        let value = info.clone();
+        let _ = tokio::task::spawn_blocking(move || writer.insert(&key, value, now)).await;
     }
-
     Ok(info)
 }
 
-// --- Deezer API ---
-
-struct DeezerArtistData {
-    url: String,
-    image_url: String,
-    similar_artists: Vec<SimilarArtist>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DeezerArtistSearchResponse {
-    #[serde(default)]
-    data: Vec<DeezerArtistItem>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DeezerArtistItem {
-    id: u64,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    link: String,
-    #[serde(default)]
-    picture_xl: String,
-    #[serde(default)]
-    picture_big: String,
-    #[serde(default)]
-    picture_medium: String,
-    #[serde(default)]
-    picture: String,
-}
-
-impl DeezerArtistItem {
-    fn best_image(&self) -> String {
-        for candidate in [
-            &self.picture_big,
-            &self.picture_xl,
-            &self.picture_medium,
-            &self.picture,
-        ] {
-            if !candidate.trim().is_empty() && !is_deezer_placeholder(candidate) {
-                return candidate.clone();
-            }
-        }
-        String::new()
-    }
-}
-
-fn is_deezer_placeholder(url: &str) -> bool {
-    url.contains("/artist//")
-}
-
-/// Case- and punctuation-insensitive key for matching a tag artist against a
-/// search result.
-fn artist_key(name: &str) -> String {
-    name.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-async fn fetch_deezer_artist(
-    http: &reqwest::Client,
-    artist_name: &str,
-) -> Option<DeezerArtistData> {
-    let resp = http
-        .get("https://api.deezer.com/search/artist")
-        .header("User-Agent", USER_AGENT)
-        .timeout(HTTP_TIMEOUT)
-        .query(&[("q", artist_name), ("limit", "5")])
-        .send()
-        .await
-        .ok()?;
-
-    if !resp.status().is_success() {
-        return None;
-    }
-
-    let search: DeezerArtistSearchResponse = json_body(resp).await?;
-    // Only accept the artist the tag actually names: attaching the first search
-    // hit's portrait and related artists to a different name would be cached
-    // for a month. Case and punctuation are ignored ("AC/DC" == "AC-DC").
-    let artist = search
-        .data
-        .iter()
-        .find(|a| artist_key(&a.name) == artist_key(artist_name))?;
-
-    let artist_id = artist.id;
-    let url = artist.link.clone();
-    let image_url = artist.best_image();
-
-    let related_url = format!("https://api.deezer.com/artist/{artist_id}/related");
-    let similar_artists = match http
-        .get(&related_url)
-        .header("User-Agent", USER_AGENT)
-        .timeout(HTTP_TIMEOUT)
-        .query(&[("limit", "6")])
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => {
-            match json_body::<DeezerArtistSearchResponse>(r).await {
-                Some(rel) => rel
-                    .data
-                    .into_iter()
-                    .take(6)
-                    .filter(|a| !a.name.trim().is_empty())
-                    .map(|a| SimilarArtist {
-                        image_url: a.best_image(),
-                        name: a.name,
-                        url: a.link,
-                    })
-                    .collect(),
-                None => Vec::new(),
-            }
-        }
-        _ => Vec::new(),
-    };
-
-    Some(DeezerArtistData {
-        url,
-        image_url,
-        similar_artists,
-    })
-}
-
-// --- TheAudioDB ---
-
-struct AudioDbArtistData {
-    biography: String,
-    image_url: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct AudioDbSearchResponse {
-    #[serde(default)]
-    artists: Option<Vec<AudioDbArtistItem>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct AudioDbArtistItem {
-    #[serde(default, rename = "strArtist")]
-    name: String,
-    #[serde(default, rename = "strArtistThumb")]
-    thumb: String,
-    #[serde(default, rename = "strArtistCutout")]
-    cutout: String,
-    #[serde(default, rename = "strBiography")]
-    biography: String,
-}
-
-impl AudioDbArtistItem {
-    fn best_image(&self) -> String {
-        for candidate in [&self.thumb, &self.cutout] {
-            if !candidate.trim().is_empty() {
-                return candidate.clone();
-            }
-        }
-        String::new()
-    }
-}
-
-async fn fetch_theaudiodb_artist(
-    http: &reqwest::Client,
-    artist_name: &str,
-) -> Option<AudioDbArtistData> {
-    let resp = http
-        .get(format!(
-            "https://www.theaudiodb.com/api/v1/json/{AUDIODB_KEY}/search.php"
-        ))
-        .header("User-Agent", USER_AGENT)
-        .timeout(HTTP_TIMEOUT)
-        .query(&[("s", artist_name)])
-        .send()
-        .await
-        .ok()?;
-
-    if !resp.status().is_success() {
-        return None;
-    }
-
-    let search: AudioDbSearchResponse = json_body(resp).await?;
-    let target_lower = artist_name.to_lowercase();
-    let artist = search
-        .artists?
-        .into_iter()
-        .find(|a| a.name.to_lowercase() == target_lower)?;
-
-    Some(AudioDbArtistData {
-        biography: artist.biography.trim().to_string(),
-        image_url: artist.best_image(),
-    })
-}
-
-// --- Wikipedia REST + MediaWiki fallback ---
-
-struct WikiArtistData {
-    biography: String,
-    url: String,
-    image_url: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct WikiSummaryResponse {
-    #[serde(rename = "type", default)]
-    page_type: String,
-    #[serde(default)]
-    extract: String,
-    #[serde(default)]
-    thumbnail: Option<WikiThumbnail>,
-    #[serde(default)]
-    content_urls: Option<WikiContentUrls>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WikiThumbnail {
-    #[serde(default)]
-    source: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct WikiContentUrls {
-    #[serde(default)]
-    desktop: Option<WikiDesktopUrl>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WikiDesktopUrl {
-    #[serde(default)]
-    page: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct MediaWikiSearchResponse {
-    #[serde(default)]
-    query: Option<MediaWikiQuery>,
-}
-
-#[derive(Debug, Deserialize)]
-struct MediaWikiQuery {
-    #[serde(default)]
-    search: Vec<MediaWikiSearchHit>,
-}
-
-#[derive(Debug, Deserialize)]
-struct MediaWikiSearchHit {
-    #[serde(default)]
-    title: String,
-}
-
-async fn fetch_wikipedia_for_lang(
-    http: &reqwest::Client,
-    artist_name: &str,
-    lang: &str,
-) -> Option<WikiArtistData> {
-    let search_url = format!("https://{lang}.wikipedia.org/w/api.php");
-    let query = format!("{artist_name} musician OR band OR singer");
-    let resp = http
-        .get(&search_url)
-        .header("User-Agent", USER_AGENT)
-        .timeout(HTTP_TIMEOUT)
-        .query(&[
-            ("action", "query"),
-            ("list", "search"),
-            ("srsearch", query.as_str()),
-            ("srlimit", "3"),
-            ("format", "json"),
-        ])
-        .send()
-        .await
-        .ok()?;
-
-    if !resp.status().is_success() {
-        return None;
-    }
-
-    let search_data: MediaWikiSearchResponse = json_body(resp).await?;
-    let hits = search_data.query?.search;
-    for hit in hits {
-        if hit.title.trim().is_empty() {
-            continue;
-        }
-        if let Some(summary) = fetch_wiki_rest_page(http, lang, &hit.title)
-            .await
-            .filter(|s| s.page_type != "disambiguation" && !s.extract.trim().is_empty())
-        {
-            return Some(summary_to_wiki_data(summary));
-        }
-    }
-
-    None
-}
-
-async fn fetch_wiki_rest_page(
-    http: &reqwest::Client,
-    lang: &str,
-    title: &str,
-) -> Option<WikiSummaryResponse> {
-    let encoded = encode_wiki_path_segment(title);
-    let url = format!("https://{lang}.wikipedia.org/api/rest_v1/page/summary/{encoded}");
-    let resp = http
-        .get(&url)
-        .header("User-Agent", USER_AGENT)
-        .timeout(HTTP_TIMEOUT)
-        .send()
-        .await
-        .ok()?;
-
-    if !resp.status().is_success() {
-        return None;
-    }
-
-    json_body(resp).await
-}
-
-fn summary_to_wiki_data(summary: WikiSummaryResponse) -> WikiArtistData {
-    let url = summary
-        .content_urls
-        .and_then(|c| c.desktop)
-        .map(|d| d.page)
-        .unwrap_or_default();
-    let image_url = summary.thumbnail.map(|t| t.source).unwrap_or_default();
-    WikiArtistData {
-        biography: summary.extract.trim().to_string(),
-        url,
-        image_url,
-    }
-}
-
-fn encode_wiki_path_segment(input: &str) -> String {
-    let replaced = input.trim().replace(' ', "_");
-    encode_url_segment(&replaced)
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_cache_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "ciacco_artist_cache_{}_{}.json",
-            name,
-            std::process::id()
-        ))
-    }
-
-    #[test]
-    fn artist_cache_read_write_and_ttl_eviction() {
-        let path = temp_cache_path("ttl");
-        let _ = std::fs::remove_file(&path);
-
-        let ttl = 14 * 24 * 60 * 60;
-        let cache = ArtistInfoCache::with_config(path.clone(), 150, ttl);
-
-        let info = ArtistInfo {
-            name: "Daft Punk".to_string(),
-            biography: "French electronic music duo.".to_string(),
-            url: "https://en.wikipedia.org/wiki/Daft_Punk".to_string(),
-            image_url: "https://example.com/daft.jpg".to_string(),
-            image_path: String::new(),
-            similar_artists: vec![SimilarArtist {
-                name: "Justice".to_string(),
-                url: "https://www.deezer.com/artist/1".to_string(),
-                image_url: "https://example.com/justice.jpg".to_string(),
-            }],
-        };
-
-        let t0 = 1_700_000_000;
-        cache.insert("Daft Punk", info, t0);
-
-        let reloaded = ArtistInfoCache::with_config(path.clone(), 150, ttl);
-        let hit = reloaded
-            .get("daft punk", t0 + 100)
-            .expect("expected cache hit from disk");
-        assert_eq!(hit.name, "Daft Punk");
-        assert_eq!(hit.similar_artists.len(), 1);
-        assert_eq!(hit.similar_artists[0].name, "Justice");
-
-        assert!(reloaded.get("Daft Punk", t0 + ttl + 1).is_none());
-
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn artist_cache_evicts_oldest_when_max_entries_reached() {
-        let path = temp_cache_path("max");
-        let _ = std::fs::remove_file(&path);
-
-        let cache = ArtistInfoCache::with_config(path.clone(), 2, 3600);
-        let make = |name: &str| ArtistInfo {
-            name: name.to_string(),
-            ..ArtistInfo::default()
-        };
-
-        cache.insert("Artist A", make("Artist A"), 100);
-        cache.insert("Artist B", make("Artist B"), 200);
-        cache.insert("Artist C", make("Artist C"), 300);
-
-        assert!(
-            cache.get("Artist A", 350).is_none(),
-            "oldest should be evicted"
-        );
-        assert!(cache.get("Artist B", 350).is_some());
-        assert!(cache.get("Artist C", 350).is_some());
-
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn encodes_wiki_path_segments() {
-        assert_eq!(encode_wiki_path_segment("Daft Punk"), "Daft_Punk");
-        assert_eq!(encode_wiki_path_segment("AC/DC"), "AC%2FDC");
-    }
-
-    #[test]
-    fn deezer_generic_avatar_is_not_a_portrait() {
-        assert!(is_deezer_placeholder(
-            "https://cdn-images.dzcdn.net/images/artist//1000x1000-000000-80-0-0.jpg"
-        ));
-        assert!(!is_deezer_placeholder(
-            "https://cdn-images.dzcdn.net/images/artist/d436860d1533979131de7c05347420c5/500x500-000000-80-0-0.jpg"
-        ));
-    }
-
-    #[test]
-    fn audiodb_portrait_prefers_thumb_then_cutout() {
-        let make = |thumb: &str, cutout: &str| AudioDbArtistItem {
-            name: "X".to_string(),
-            thumb: thumb.to_string(),
-            cutout: cutout.to_string(),
-            biography: String::new(),
-        };
-        assert_eq!(make("t.jpg", "c.png").best_image(), "t.jpg");
-        assert_eq!(make("", "c.png").best_image(), "c.png");
-        assert_eq!(make("", "").best_image(), "");
-    }
-
-    #[test]
-    fn image_file_names_are_stable_and_keyed_by_url() {
-        let a = image_file_name("https://cdn.example.com/a.jpg?x=1");
-        assert_eq!(a, image_file_name("https://cdn.example.com/a.jpg?x=1"));
-        assert_eq!(a.len(), 16 + 4);
-        assert!(a.ends_with(".jpg"));
-        assert_ne!(a, image_file_name("https://cdn.example.com/b.jpg?x=1"));
-        assert!(image_file_name("https://cdn.example.com/a.webp").ends_with(".webp"));
-        assert!(image_file_name("https://cdn.example.com/a").ends_with(".jpg"));
-    }
-
-    fn synthetic_jpeg(size: u32) -> Vec<u8> {
-        let rgb = image::RgbImage::from_fn(size, size, |x, y| {
-            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
-        });
-        let mut out = Vec::new();
-        JpegEncoder::new_with_quality(&mut out, 90)
-            .encode(rgb.as_raw(), size, size, ExtendedColorType::Rgb8)
-            .expect("encode synthetic jpeg");
-        out
-    }
-
-    #[test]
-    fn portraits_are_downscaled_before_they_reach_the_webview() {
-        let shrunk = shrink_portrait(&synthetic_jpeg(1000), "jpg").expect("large portrait shrinks");
-        let decoded = image::load_from_memory(&shrunk).expect("decoded shrunk portrait");
-        assert_eq!((decoded.width(), decoded.height()), (512, 512));
-
-        assert!(
-            shrink_portrait(&synthetic_jpeg(200), "jpg").is_none(),
-            "small portraits must keep their original bytes"
-        );
-    }
-}
+mod tests;
