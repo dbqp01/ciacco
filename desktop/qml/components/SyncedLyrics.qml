@@ -460,7 +460,7 @@ Item {
                         if (reading) return activeFocus || pointer.containsMouse ? 1 : 0.82;
                         const depth = 1 - lensDistance;
                         const quiet = root.highContrast ? 0.85
-                            : root.depthEnabled ? 0.37 + 0.23 * depth : 0.43 + 0.28 * depth;
+                            : root.depthEnabled ? 0.37 + 0.32 * depth : 0.43 + 0.28 * depth;
                         // The entire active verse takes focus at the cue. Word
                         // timing/ink below still distinguishes what is sung.
                         return root.stageMotion ? quiet + (1 - quiet) * 0.30 * focusWeight : quiet;
@@ -515,21 +515,25 @@ Item {
                     }
                     Behavior on scale { NumberAnimation { duration: root.motion ? 380 : 0; easing.type: Easing.OutQuart } }
 
-                    // One effect only, on the visible inactive text. The
-                    // fixed spread extends its soft edges without increasing
-                    // the shader's blurMax. Padding does not move the ink.
+                    // Keep the original texture out of Qt's blur mix: at a
+                    // subthreshold LOD it produces a sharp core plus soft
+                    // copies. Vary the spread of the blurred levels instead.
+                    // Fixed geometry and no automatic padding per frame.
                     Item {
                         id: lensTexture
-                        readonly property int padding: 18
+                        readonly property int padding: 24
                         anchors.fill: parent
                         anchors.margins: -padding
                         layer.enabled: line.blurAmount > 0.012
                         layer.smooth: true
                         layer.effect: MultiEffect {
                             blurEnabled: true
-                            blurMax: 12
-                            blurMultiplier: 0.85
-                            blur: line.blurAmount
+                            blurMax: 29
+                            blur: 1
+                            blurMultiplier: {
+                                const depth = Math.max(0, (line.blurAmount - 0.30) / 0.70);
+                                return 0.72 * depth * (0.22 + 0.78 * depth);
+                            }
                             autoPaddingEnabled: false
                         }
                         Item {
