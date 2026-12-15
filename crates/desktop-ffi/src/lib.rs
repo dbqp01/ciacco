@@ -92,6 +92,10 @@ mod ffi {
         high: f32,
         kick: f32,
         pan: f32,
+        mid_level: f32,
+        side_level: f32,
+        transient: f32,
+        centroid: f32,
     }
 
     extern "Rust" {
@@ -396,6 +400,10 @@ pub fn visual_meters(core: &DesktopCore) -> ffi::VisualMeters {
             high: progress.level_high.max(0.0),
             kick: progress.kick_impulse.max(0.0),
             pan: progress.stereo_pan,
+            mid_level: progress.meters.mid_level.max(0.0),
+            side_level: progress.meters.side_level.max(0.0),
+            transient: progress.meters.transient_strength.max(0.0),
+            centroid: progress.meters.spectral_centroid.clamp(0.0, 1.0),
         },
         Err(err) => {
             log::warn!("[DesktopFFI] Failed to read visual meters: {err}");
@@ -407,6 +415,10 @@ pub fn visual_meters(core: &DesktopCore) -> ffi::VisualMeters {
                 high: 0.0,
                 kick: 0.0,
                 pan: 0.0,
+                mid_level: 0.0,
+                side_level: 0.0,
+                transient: 0.0,
+                centroid: 0.5,
             }
         }
     }

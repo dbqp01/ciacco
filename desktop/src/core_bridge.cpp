@@ -338,7 +338,11 @@ QVariantMap CoreBridge::sampleVisualMeters(qint64 expectedTrackId) const
             {QStringLiteral("mid"), double(meters.mid)},
             {QStringLiteral("high"), double(meters.high)},
             {QStringLiteral("kick"), double(meters.kick)},
-            {QStringLiteral("pan"), double(meters.pan)}};
+            {QStringLiteral("pan"), double(meters.pan)},
+            {QStringLiteral("midLevel"), double(meters.mid_level)},
+            {QStringLiteral("sideLevel"), double(meters.side_level)},
+            {QStringLiteral("transient"), double(meters.transient)},
+            {QStringLiteral("centroid"), double(meters.centroid)}};
 }
 
 void CoreBridge::refreshProgress()
