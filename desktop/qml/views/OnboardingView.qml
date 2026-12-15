@@ -3,13 +3,17 @@ import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
 
-// First-run tour (v4-native): copy + live stage on every step, editable
-// summary at the end. Everything shown here is real app state.
+// The optional plugin browser is retained as an isolated component while the
+// catalog and the guided tour evolve independently. Do not instantiate it at boot.
+OnboardingJourney {
+    id: journey
+    sourceBrowser: Component {
 Rectangle {
     id: root
 
-    required property var store
-    objectName: "onboardingView"
+    property var store: journey.store
+    readonly property bool marketplaceLoading: store?.marketplaceLoading === true
+    objectName: "onboardingCatalogHost"
 
     property int step: 0
     readonly property int lastStep: 5
@@ -227,6 +231,10 @@ Rectangle {
     }
 
     function goStep(target) {
+        if (lastStep > 5 && step === 5 && target !== step) {
+            journey.closeCatalog();
+            return;
+        }
         const nextStep = Math.max(0, Math.min(lastStep, target));
         if (nextStep === step) return;
         step = nextStep;
@@ -2111,5 +2119,7 @@ Rectangle {
                 onClicked: root.next()
             }
         }
+    }
+}
     }
 }

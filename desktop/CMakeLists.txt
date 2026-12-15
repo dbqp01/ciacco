@@ -97,6 +97,9 @@ set(CIACCO_QML_FILES
         qml/views/EqualizerView.qml
         qml/views/LyricsStudio.qml
         qml/views/OnboardingView.qml
+        qml/views/OnboardingJourney.qml
+        qml/views/OnboardingScene.qml
+        qml/views/OnboardingPlan.js
         qml/windows/FloatingPlayer.qml
 )
 
