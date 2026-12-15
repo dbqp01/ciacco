@@ -1,11 +1,12 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "." as Guided
 import QtQuick.Controls
 import Ciacco.Desktop
 
 // The optional plugin browser is retained as an isolated component while the
 // catalog and the guided tour evolve independently. Do not instantiate it at boot.
-OnboardingJourney {
+Guided.OnboardingJourney {
     id: journey
     sourceBrowser: Component {
 Rectangle {
@@ -15,12 +16,13 @@ Rectangle {
     readonly property bool marketplaceLoading: store?.marketplaceLoading === true
     objectName: "onboardingCatalogHost"
 
-    property int step: 0
-    readonly property int lastStep: 5
+    readonly property int step: 5
+    readonly property int lastStep: 6
     property bool editingFromSummary: false
     property real demoPositionMs: 0
     property double demoAnchor: 0
     property int pulseTick: 0
+    property string registryDraft: ""
 
     readonly property var settings: store ? (store.settings || ({})) : ({})
     readonly property var alignStatus: store ? (store.localAlignStatus || ({})) : ({})
@@ -33,6 +35,17 @@ Rectangle {
     readonly property var albums: store && store.albums ? store.albums : []
     readonly property var folders: store && store.folders ? store.folders : []
     readonly property var bundled: store && store.bundledPlugins ? store.bundledPlugins : []
+    readonly property var registries: (settings && settings.pluginRegistries) ? settings.pluginRegistries : []
+    readonly property var marketplace: (store && store.marketplacePlugins) ? store.marketplacePlugins : []
+    readonly property var installedPlugins: (store && store.plugins) ? store.plugins : []
+    readonly property var pluginCards: buildPluginCards()
+    readonly property int activePluginCount: installedPlugins.filter(p => p && p.enabled === true).length
+    readonly property real pluginCardWidth: {
+        const paneWidth = Math.min(1180, Math.max(0, root.width - 56));
+        const w = Math.max(0, paneWidth - 48);
+        const cols = w >= 920 ? 3 : w >= 600 ? 2 : 1;
+        return Math.floor((w - (cols - 1) * 14) / cols);
+    }
 
     readonly property var showcaseTrack: (store && store.currentTrack)
                                          || (tracks.length > 0 ? tracks[0] : null)
@@ -101,7 +114,7 @@ Rectangle {
             key: "sources",
             term: qsTr("Fuentes"),
             value: sourceSummary(),
-            step: 4
+            step: 5
         }
     ]
 
@@ -209,63 +222,120 @@ Rectangle {
         save("localSyncPlan", plan);
     }
 
-    function findSource(pluginId, installedOnly) {
-        const list = installedOnly ? (store.plugins || []) : bundled;
+    function arrayLike(value) {
+        if (Array.isArray(value)) return value;
+        if (value && typeof value.length === "number") return Array.prototype.slice.call(value);
+        return [];
+    }
+
+    function buildPluginCards() {
+        const result = [];
+        const seen = {};
+        const add = function (entry, origin) {
+            if (!entry) return;
+            const id = entry.id || "";
+            if (!id || seen[id]) return;
+            seen[id] = true;
+            result.push({
+                id: id,
+                origin: origin,
+                name: entry.name || id,
+                version: entry.version || "0.1.0",
+                description: entry.description || "",
+                author: entry.author || "",
+                license: entry.license || "",
+                capabilities: arrayLike(entry.capabilities),
+                allowedDomains: arrayLike(entry.allowedDomains),
+                sessionOnly: entry.sessionOnly === true,
+                downloadUrl: entry.downloadUrl || "",
+                sha256: entry.sha256 || ""
+            });
+        };
+        const bundledList = arrayLike(bundled);
+        for (let i = 0; i < bundledList.length; ++i) add(bundledList[i], "bundled");
+        const marketList = arrayLike(marketplace);
+        for (let i = 0; i < marketList.length; ++i) add(marketList[i], "registry");
+        const installedList = arrayLike(installedPlugins);
+        for (let i = 0; i < installedList.length; ++i) {
+            if (installedList[i] && installedList[i].manifest)
+                add(installedList[i].manifest, "installed");
+        }
+        return result;
+    }
+
+    function installedInfo(pluginId) {
+        const list = arrayLike(installedPlugins);
         for (let i = 0; i < list.length; ++i) {
-            if (installedOnly) {
-                if (list[i].manifest && list[i].manifest.id === pluginId) return list[i];
-            } else if (list[i].id === pluginId) {
-                return list[i];
-            }
+            if (list[i] && list[i].manifest && list[i].manifest.id === pluginId) return list[i];
         }
         return null;
     }
 
-    function sourceInstalled(pluginId) {
-        return findSource(pluginId, true) !== null;
+    function isCardInstalling(card) {
+        if (!store || store.pluginInstalling !== true || !card) return false;
+        const target = store.pluginInstallingId || "";
+        return target === card.id || (card.downloadUrl.length > 0 && target === card.downloadUrl);
     }
 
-    function sourceEnabled(pluginId) {
-        const info = findSource(pluginId, true);
-        return !!info && info.enabled === true;
+    function installCard(card, confirmed) {
+        if (!store || !card || (card.sessionOnly && confirmed !== true)) return;
+        if (card.origin === "bundled") store.installBundledPlugin(card.id);
+        else if (card.origin === "registry" && card.downloadUrl.length > 0)
+            store.installPlugin(card.downloadUrl, card.sha256);
     }
 
-    function goStep(target) {
-        if (lastStep > 5 && step === 5 && target !== step) {
-            journey.closeCatalog();
-            return;
+    function pluginIcon(card) {
+        const caps = card.capabilities || [];
+        if (caps.indexOf("home") >= 0) return "radio";
+        if (caps.indexOf("stream") >= 0) return "sparkle";
+        if (caps.indexOf("download") >= 0) return "download";
+        if (caps.indexOf("search") >= 0) return "search";
+        if (caps.indexOf("import_playlists") >= 0 || caps.indexOf("import_likes") >= 0) return "queue";
+        return "external";
+    }
+
+    function pluginOriginLabel(card) {
+        if (card.origin === "bundled") return qsTr("Incluido en Ciacco");
+        if (card.origin === "registry") return qsTr("Repositorio");
+        return qsTr("Instalado");
+    }
+
+    function pluginCapabilities(card) {
+        if (store && typeof store.pluginCapabilityLabels === "function")
+            return arrayLike(store.pluginCapabilityLabels(card.capabilities || []));
+        return arrayLike(card.capabilities);
+    }
+
+    function pluginDomains(card) {
+        const domains = arrayLike(card.allowedDomains);
+        if (domains.length === 0) return qsTr("No se conecta a servidores externos.");
+        return qsTr("Solo accede a ") + domains.join(", ");
+    }
+
+    function pluginStateHint(card, info) {
+        if (!info || info.enabled !== true) return "";
+        const caps = card.capabilities || [];
+        if (caps.indexOf("home") >= 0) return qsTr("Aparece en Inicio como fuente nativa");
+        return qsTr("Lista para buscar y escuchar");
+    }
+
+    function refreshPlugins() {
+        if (!store || typeof store.fetchMarketplace !== "function") return;
+        store.fetchMarketplace();
+    }
+
+    function addRegistry() {
+        const value = String(registryDraft || "").trim();
+        if (!store || value.length === 0) return;
+        if (store.addPluginRegistry(value)) {
+            registryDraft = "";
+            if (registryField) registryField.clear();
         }
-        const nextStep = Math.max(0, Math.min(lastStep, target));
-        if (nextStep === step) return;
-        step = nextStep;
     }
 
-    function next() {
-        if (step === lastStep) {
-            root.store.completeOnboarding();
-            return;
-        }
-        if (editingFromSummary) {
-            editingFromSummary = false;
-            goStep(lastStep);
-            return;
-        }
-        goStep(step + 1);
-    }
-
+    function next() { back(); }
     function back() {
-        if (editingFromSummary) {
-            editingFromSummary = false;
-            goStep(lastStep);
-            return;
-        }
-        if (step > 0) goStep(step - 1);
-        else root.store.completeOnboarding();
-    }
-
-    function editFromSummary(target) {
-        editingFromSummary = true;
-        goStep(target);
+        if (!store.pluginInstalling) journey.closeCatalog();
     }
 
     function stepLabel() {
@@ -276,28 +346,12 @@ Rectangle {
 
     function flickToTop() {
         copyScroll.contentY = 0;
+        if (pluginScroll) pluginScroll.contentY = 0;
     }
 
-    onStepChanged: {
-        flickToTop();
-        if (step === 4) {
-            demoAnchor = Date.now();
-            demoPositionMs = Theme.motion ? 0 : 1200;
-        }
-        if (Theme.motion) {
-            stepFade.restart();
-        }
-    }
-
-    Keys.onPressed: function (event) {
-        if (event.modifiers !== Qt.NoModifier) return;
-        if (event.key === Qt.Key_Right) {
-            next();
-            event.accepted = true;
-        } else if (event.key === Qt.Key_Left) {
-            back();
-            event.accepted = true;
-        }
+    Keys.onEscapePressed: function (event) {
+        back();
+        event.accepted = true;
     }
 
     Timer {
@@ -318,6 +372,7 @@ Rectangle {
     SequentialAnimation {
         id: stepFade
         NumberAnimation { target: bodyRow; property: "opacity"; from: 0.0; to: 1.0; duration: 180; easing.type: Easing.OutCubic }
+        NumberAnimation { target: pluginPane; property: "opacity"; from: 0.0; to: 1.0; duration: 180; easing.type: Easing.OutCubic }
     }
 
     // ----- Header: progress + skip -----
@@ -328,86 +383,22 @@ Rectangle {
         width: Math.min(1180, root.width - 56)
         height: 44
 
-        Row {
+        Text {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 12
-
-            Row {
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 5
-
-                Repeater {
-                    model: 5
-
-                    Rectangle {
-                        required property int index
-                        width: 26
-                        height: 3
-                        radius: 1.5
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: index < root.step ? Theme.accent : Theme.borderStrong
-                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                    }
-                }
-            }
-
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.stepLabel()
-                color: Theme.muted
-                font.family: Theme.editorial
-                font.italic: true
-                font.pixelSize: 13
-            }
-        }
-
-        Text {
-            id: skipButton
-            activeFocusOnTab: visible
-            Accessible.role: Accessible.Button
-            Accessible.name: text
-            Accessible.onPressAction: skip()
-            Keys.onReturnPressed: skip()
-            Keys.onEnterPressed: skip()
-            Keys.onSpacePressed: skip()
-            function skip() {
-                if (!visible || !enabled) return;
-                skipScore.activate();
-                root.store.completeOnboarding();
-            }
-            ButtonGesture {
-                id: skipScore
-                anchors.fill: parent
-                anchors.bottomMargin: -6
-                cue: true
-                hovered: skipPointer.containsMouse
-                held: skipPointer.pressed
-            }
-            objectName: "onboardingSkip"
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            visible: root.step < root.lastStep
-            text: qsTr("Saltar")
-            color: skipPointer.containsMouse || activeFocus ? Theme.text : Theme.muted
+            text: qsTr("Conexiones   /   Plugins y repositorios")
+            color: Theme.textSecondary
             font.family: Theme.font
-            font.pixelSize: 12
-            font.weight: 500
-
-            MouseArea {
-                id: skipPointer
-                anchors.fill: parent
-                anchors.margins: -8
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: skipButton.skip()
-            }
+            font.pixelSize: 14
+            font.weight: 600
         }
+
     }
 
     // ----- Body: copy + live stage -----
     Row {
         id: bodyRow
+        visible: root.step !== 5
         x: header.x
         y: header.y + header.height + 12
         width: header.width
@@ -461,7 +452,7 @@ Rectangle {
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("5 pasos, unos 2 minutos. Puedes saltarlo cuando quieras.")
+                            text: qsTr("6 pasos, unos 2 minutos. Puedes saltarlo cuando quieras.")
                             color: Theme.muted
                             font.family: Theme.font
                             font.pixelSize: 12
@@ -931,13 +922,13 @@ Rectangle {
                         }
                     }
 
-                    // ===== Step 4: Lyrics, engine and sources =====
+                    // ===== Step 4: Lyrics and engine =====
                     Column {
                         width: parent.width
                         visible: root.step === 4
                         spacing: 12
 
-                        Text { text: qsTr("LETRAS E INTEGRACIONES"); color: Theme.accent; font.family: Theme.font; font.pixelSize: 11; font.weight: 700; font.letterSpacing: 1.4 }
+                        Text { text: qsTr("LETRAS Y ALINEACIÓN"); color: Theme.accent; font.family: Theme.font; font.pixelSize: 11; font.weight: 700; font.letterSpacing: 1.4 }
                         Text {
                             width: parent.width
                             text: qsTr("Cada palabra a tiempo.")
@@ -1117,88 +1108,9 @@ Rectangle {
                                 wrapMode: Text.WordWrap
                             }
                         }
-
-                        Column {
-                            width: parent.width
-                            spacing: 6
-
-                            Text { text: qsTr("Fuente incluida"); color: Theme.muted; font.family: Theme.font; font.pixelSize: 11; font.weight: 600 }
-
-                            Rectangle {
-                                width: parent.width
-                                height: radioRow.implicitHeight + 16
-                                radius: Theme.radiusMd
-                                color: Theme.glassCard
-                                border.width: 1
-                                border.color: Theme.glassBorder
-
-                                Item {
-                                    id: radioRow
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    height: Math.max(radioCopy.implicitHeight, radioButton.height)
-
-                                    Column {
-                                        id: radioCopy
-                                        anchors.left: parent.left
-                                        anchors.right: radioButton.left
-                                        anchors.rightMargin: 10
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        spacing: 1
-
-                                        Text {
-                                            text: qsTr("Internet Radio")
-                                            color: Theme.text
-                                            font.family: Theme.font
-                                            font.pixelSize: 13
-                                            font.weight: 600
-                                        }
-                                        Text {
-                                            width: parent.width
-                                            text: qsTr("Emisoras por internet y presets propios.")
-                                            color: Theme.textSecondary
-                                            font.family: Theme.font
-                                            font.pixelSize: 11
-                                            wrapMode: Text.WordWrap
-                                        }
-                                    }
-
-                                    ActionButton {
-                                        id: radioButton
-                                        anchors.right: parent.right
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        small: true
-                                        primary: !root.sourceInstalled("internet-radio")
-                                        text: root.sourceInstalled("internet-radio")
-                                              ? (root.sourceEnabled("internet-radio") ? qsTr("Lista") : qsTr("Activar"))
-                                              : qsTr("Instalar")
-                                        enabled: !root.store.pluginInstalling
-                                        onClicked: {
-                                            if (!root.sourceInstalled("internet-radio")) {
-                                                root.store.installBundledPlugin("internet-radio");
-                                            } else if (typeof root.store.setPluginEnabled === "function") {
-                                                root.store.setPluginEnabled("internet-radio", true);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            Text {
-                                width: parent.width
-                                text: qsTr("Puedes añadir más fuentes o instalar plugins desde Fuentes cuando quieras.")
-                                color: Theme.muted
-                                font.family: Theme.font
-                                font.pixelSize: 11
-                                wrapMode: Text.WordWrap
-                            }
-                        }
                     }
 
-                    // ===== Step 5: Summary =====
+                    // ===== Step 6: Summary =====
                     Column {
                         width: parent.width
                         visible: root.step === root.lastStep
@@ -1314,7 +1226,7 @@ Rectangle {
                 anchors.bottom: parent.bottom
                 anchors.rightMargin: 18
                 anchors.bottomMargin: 14
-                visible: root.step !== 5
+                visible: root.step !== root.lastStep
                 text: qsTr("Vista previa en vivo")
                 color: Theme.muted
                 font.family: Theme.editorial
@@ -1893,10 +1805,10 @@ Rectangle {
                 }
             }
 
-            // ===== Stage 5: App teaser =====
+            // ===== Stage 6: App teaser =====
             Item {
                 anchors.fill: parent
-                visible: root.step === 5
+                visible: root.step === root.lastStep
 
                 Column {
                     anchors.centerIn: parent
@@ -2065,6 +1977,584 @@ Rectangle {
         }
     }
 
+    component OnboardingField: Rectangle {
+        id: field
+        property alias text: fieldInput.text
+        property string placeholder: ""
+        property var edited: null
+        signal accepted()
+        function clear() { fieldInput.text = ""; }
+        height: 32
+        radius: Theme.radiusSm
+        color: Theme.searchBg
+        border.width: 1
+        border.color: fieldInput.activeFocus ? Theme.accentRing : Theme.borderStrong
+
+        TextInput {
+            id: fieldInput
+            anchors.fill: parent
+            anchors.leftMargin: 9
+            anchors.rightMargin: 9
+            verticalAlignment: TextInput.AlignVCenter
+            clip: true
+            color: Theme.text
+            font.family: Theme.mono
+            font.pixelSize: 11
+            selectByMouse: true
+            onTextEdited: if (field.edited) field.edited(text)
+            Keys.onReturnPressed: function (event) {
+                field.accepted();
+                event.accepted = true;
+            }
+        }
+        Text {
+            anchors.fill: parent
+            anchors.leftMargin: 9
+            anchors.rightMargin: 9
+            verticalAlignment: Text.AlignVCenter
+            text: field.placeholder
+            color: Theme.faint
+            font.family: Theme.font
+            font.pixelSize: 11
+            elide: Text.ElideRight
+            visible: fieldInput.text.length === 0
+        }
+    }
+
+    component PluginCard: Rectangle {
+        id: cardSurface
+        required property var card
+
+        readonly property var info: root.installedInfo(card.id)
+        readonly property bool installed: !!info
+        readonly property bool active: installed && info.enabled === true
+        readonly property bool installing: root.isCardInstalling(card)
+        readonly property var manifest: info?.manifest || card
+        property bool consent: false
+
+        width: root.pluginCardWidth
+        height: cardColumn.implicitHeight + 32
+        radius: Theme.radiusLg
+        color: Theme.glassCard
+        border.width: 1
+        border.color: active ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.42)
+                            : Theme.glassBorder
+
+        Column {
+            id: cardColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 16
+            spacing: 10
+
+            Item {
+                width: parent.width
+                height: Math.max(iconBox.height, titleCol.height, stateLabel.height)
+
+                Rectangle {
+                    id: iconBox
+                    width: 44
+                    height: 44
+                    radius: 10
+                    color: Theme.hover
+                    border.width: 1
+                    border.color: Theme.border
+                    AppIcon {
+                        anchors.centerIn: parent
+                        width: 20
+                        height: 20
+                        name: root.pluginIcon(cardSurface.manifest)
+                        color: cardSurface.active ? Theme.accent : Theme.textSecondary
+                    }
+                }
+
+                Column {
+                    id: titleCol
+                    anchors.left: iconBox.right
+                    anchors.leftMargin: 11
+                    anchors.right: stateLabel.left
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 2
+
+                    Text {
+                        width: parent.width
+                        text: cardSurface.manifest.name
+                        color: Theme.text
+                        font.family: Theme.display
+                        font.pixelSize: 16
+                        font.weight: 700
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        width: parent.width
+                        text: ["v" + cardSurface.manifest.version,
+                               root.pluginOriginLabel(cardSurface.card),
+                               cardSurface.card.author].filter(function (part) {
+                                   return part && part.length > 0;
+                               }).join(" · ")
+                        color: Theme.muted
+                        font.family: Theme.font
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Text {
+                    id: stateLabel
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    text: cardSurface.installed
+                          ? (cardSurface.active ? qsTr("Activa") : qsTr("Instalada"))
+                          : (cardSurface.installing ? qsTr("Instalando…") : qsTr("Disponible"))
+                    color: cardSurface.active ? Theme.success
+                           : cardSurface.installing ? Theme.accent : Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: 700
+                    font.letterSpacing: 0.4
+                }
+            }
+
+            Text {
+                visible: (cardSurface.manifest.description || "").length > 0
+                width: parent.width
+                text: cardSurface.manifest.description || ""
+                color: Theme.textSecondary
+                font.family: Theme.font
+                font.pixelSize: 12
+                lineHeight: 1.25
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+
+            Flow {
+                width: parent.width
+                spacing: 6
+
+                Repeater {
+                    model: root.pluginCapabilities(cardSurface.manifest)
+
+                    Rectangle {
+                        id: capBadge
+                        required property var modelData
+                        width: capText.implicitWidth + 14
+                        height: 20
+                        radius: 4
+                        color: Theme.hover
+                        border.width: 1
+                        border.color: Theme.border
+                        Text {
+                            id: capText
+                            anchors.centerIn: parent
+                            text: capBadge.modelData
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 10
+                            font.weight: 600
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: cardSurface.manifest.sessionOnly === true
+                    width: sessionText.implicitWidth + 14
+                    height: 20
+                    radius: 4
+                    color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.14)
+                    border.width: 1
+                    border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.35)
+                    Text {
+                        id: sessionText
+                        anchors.centerIn: parent
+                        text: qsTr("Solo esta sesión")
+                        color: Theme.warning
+                        font.family: Theme.font
+                        font.pixelSize: 10
+                        font.weight: 600
+                    }
+                }
+            }
+
+            Text {
+                width: parent.width
+                text: root.pluginDomains(cardSurface.manifest)
+                color: Theme.muted
+                font.family: Theme.font
+                font.pixelSize: 10
+                elide: Text.ElideRight
+            }
+
+            Row {
+                visible: cardSurface.manifest.sessionOnly === true && !cardSurface.installed
+                width: parent.width
+                spacing: 8
+
+                ToggleSwitch {
+                    id: consentToggle
+                    objectName: "onboardingPluginConsent-" + cardSurface.card.id
+                    anchors.verticalCenter: parent.verticalCenter
+                    checked: cardSurface.consent
+                    label: qsTr("Confirmo instalar %1").arg(cardSurface.manifest.name)
+                    onToggled: function (value) { cardSurface.consent = value; }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - consentToggle.width - 8
+                    text: qsTr("El complemento queda instalado. Las pistas de esta fuente son solo de sesión y no se guardan en listas.")
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            ActionButton {
+                objectName: "onboardingPluginAction-" + cardSurface.card.id
+                visible: !cardSurface.installed
+                text: cardSurface.installing ? qsTr("Instalando…") : qsTr("Instalar")
+                icon: cardSurface.installing ? "" : "plus"
+                primary: true
+                small: true
+                enabled: !root.store.pluginInstalling
+                         && (cardSurface.card.origin === "bundled"
+                             || cardSurface.card.downloadUrl.length > 0)
+                         && (cardSurface.card.sessionOnly !== true || cardSurface.consent)
+                onClicked: {
+                    const confirmed = cardSurface.consent;
+                    cardSurface.consent = false;
+                    root.installCard(cardSurface.card, confirmed);
+                }
+            }
+
+            Column {
+                visible: cardSurface.installed
+                width: parent.width
+                spacing: 3
+
+                Row {
+                    spacing: 8
+                    ToggleSwitch {
+                        id: enableToggle
+                        objectName: "onboardingPluginToggle-" + cardSurface.card.id
+                        anchors.verticalCenter: parent.verticalCenter
+                        checked: cardSurface.active
+                        label: cardSurface.active ? qsTr("Desactivar plugin") : qsTr("Activar plugin")
+                        onToggled: function (value) {
+                            if (root.store && typeof root.store.setPluginEnabled === "function")
+                                root.store.setPluginEnabled(cardSurface.card.id, value);
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: cardSurface.active ? qsTr("Activada") : qsTr("Desactivada")
+                        color: cardSurface.active ? Theme.success : Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        font.weight: 600
+                    }
+                }
+                Text {
+                    visible: text.length > 0
+                    width: parent.width
+                    text: root.pluginStateHint(cardSurface.manifest, cardSurface.info)
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
+            }
+        }
+    }
+
+    // ----- Step 5: Plugin and repository browser -----
+    Rectangle {
+        id: pluginPane
+        objectName: "onboardingPlugins"
+        visible: root.step === 5
+        x: header.x
+        y: header.y + header.height + 12
+        width: header.width
+        height: Math.max(240, root.height - y - 78)
+        radius: 20
+        color: Theme.glassCard
+        border.width: 1
+        border.color: Theme.glassBorder
+        clip: true
+
+        Flickable {
+            id: pluginScroll
+            anchors.fill: parent
+            contentWidth: width
+            contentHeight: pluginBody.implicitHeight + 44
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            Column {
+                id: pluginBody
+                x: 24
+                y: 22
+                width: pluginScroll.width - 48
+                spacing: 18
+
+                Item {
+                    width: parent.width
+                    height: Math.max(pluginHeading.height, pluginCountCol.height)
+
+                    Column {
+                        id: pluginHeading
+                        width: parent.width - pluginCountCol.width - 24
+                        spacing: 5
+
+                        Text {
+                            text: qsTr("PLUGINS Y REPOSITORIOS")
+                            color: Theme.accent
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            font.weight: 700
+                            font.letterSpacing: 1.4
+                        }
+                        Text {
+                            width: parent.width
+                            text: qsTr("Más música, desde tus fuentes.")
+                            color: Theme.text
+                            font.family: Theme.display
+                            font.pixelSize: 30
+                            font.weight: 800
+                            font.letterSpacing: -0.8
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            width: parent.width
+                            text: qsTr("Estos plugins vienen de los repositorios que añadas y del catálogo incluido. Instálalos y actívalos aquí: las fuentes activas suenan de forma nativa en Ciacco y las que declaran Inicio aparecen en tu Home.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 13
+                            lineHeight: 1.35
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+
+                    Column {
+                        id: pluginCountCol
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        spacing: 2
+
+                        Text {
+                            anchors.right: parent.right
+                            text: qsTr("EN EL CATÁLOGO")
+                            color: Theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: 10
+                            font.weight: 600
+                            font.letterSpacing: 1.1
+                        }
+                        Text {
+                            anchors.right: parent.right
+                            text: String(root.pluginCards.length)
+                            color: Theme.text
+                            font.family: Theme.editorial
+                            font.italic: true
+                            font.pixelSize: 22
+                        }
+                        Text {
+                            anchors.right: parent.right
+                            text: root.activePluginCount === 1
+                                  ? qsTr("1 activa")
+                                  : qsTr("%1 activas").arg(root.activePluginCount)
+                            color: root.activePluginCount > 0 ? Theme.success : Theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+
+                Flow {
+                    id: pluginGrid
+                    objectName: "onboardingPluginGrid"
+                    width: parent.width
+                    spacing: 14
+
+                    Repeater {
+                        model: root.pluginCards
+
+                        PluginCard {
+                            required property var modelData
+                            card: modelData
+                            objectName: "onboardingPluginCard-" + modelData.id
+                        }
+                    }
+                }
+
+                Text {
+                    visible: root.pluginCards.length === 0
+                    width: parent.width
+                    text: qsTr("Todavía no hay plugins disponibles. Añade un repositorio para descubrirlos.")
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    width: parent.width
+                    text: qsTr("Los permisos de cada plugin están a la vista; puedes revisarlos o quitar fuentes desde Fuentes cuando quieras.")
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+
+                Rectangle {
+                    objectName: "onboardingPluginRepos"
+                    width: parent.width
+                    implicitHeight: repoCol.implicitHeight + 26
+                    radius: Theme.radiusMd
+                    color: Theme.glassInput
+                    border.width: 1
+                    border.color: Theme.border
+
+                    Column {
+                        id: repoCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 14
+                        spacing: 8
+
+                        Row {
+                            spacing: 8
+                            Text {
+                                text: qsTr("Repositorios de plugins")
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 13
+                                font.weight: 600
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.registries.length === 0
+                                      ? qsTr("Sin repositorios")
+                                      : (root.registries.length === 1
+                                         ? qsTr("1 repositorio")
+                                         : qsTr("%1 repositorios").arg(root.registries.length))
+                                color: Theme.muted
+                                font.family: Theme.font
+                                font.pixelSize: 11
+                            }
+                        }
+
+                        Text {
+                            width: parent.width
+                            text: qsTr("Ciacco consulta la URL de cada catálogo (registry.json) para listar los plugins publicados por la comunidad.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+
+                        Repeater {
+                            model: root.registries
+
+                            Rectangle {
+                                required property var modelData
+                                width: parent.width
+                                height: 32
+                                radius: Theme.radiusSm
+                                color: Theme.hover
+                                border.width: 1
+                                border.color: Theme.border
+
+                                Row {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 4
+                                    spacing: 8
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - removeRegistry.width - 12
+                                        text: modelData
+                                        color: Theme.textSecondary
+                                        font.family: Theme.mono
+                                        font.pixelSize: 11
+                                        elide: Text.ElideMiddle
+                                    }
+                                    ActionButton {
+                                        id: removeRegistry
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        small: true
+                                        objectName: "onboardingRemoveRegistry-" + modelData
+                                        text: qsTr("Quitar")
+                                        destructive: true
+                                        onClicked: root.store.removePluginRegistry(modelData)
+                                    }
+                                }
+                            }
+                        }
+
+                        Row {
+                            width: parent.width
+                            spacing: 8
+
+                            OnboardingField {
+                                id: registryField
+                                objectName: "onboardingRegistryField"
+                                width: Math.max(140, parent.width - addRegistryButton.width
+                                                - refreshRegistryButton.width - 16)
+                                placeholder: qsTr("https://…/registry.json")
+                                edited: function (value) { root.registryDraft = value; }
+                                onAccepted: root.addRegistry()
+                            }
+                            ActionButton {
+                                id: addRegistryButton
+                                objectName: "onboardingAddRegistry"
+                                small: true
+                                text: qsTr("Añadir")
+                                enabled: root.registryDraft.trim().length > 0
+                                onClicked: root.addRegistry()
+                            }
+                            ActionButton {
+                                id: refreshRegistryButton
+                                objectName: "onboardingRefreshRegistries"
+                                small: true
+                                icon: "refresh"
+                                text: root.marketplaceLoading ? qsTr("Cargando…") : qsTr("Actualizar")
+                                enabled: !root.marketplaceLoading
+                                onClicked: root.refreshPlugins()
+                            }
+                        }
+
+                        Text {
+                            visible: root.marketplaceLoading
+                            width: parent.width
+                            text: qsTr("Buscando plugins en tus repositorios…")
+                            color: Theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                        }
+
+                        Text {
+                            visible: !root.marketplaceLoading
+                                     && ((root.store && root.store.marketplaceError) || "").length > 0
+                            width: parent.width
+                            objectName: "onboardingRepositoryError"
+                            text: (root.store && root.store.marketplaceError) || ""
+                            color: Theme.danger
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ----- Footer: meta + actions -----
     Item {
         id: footer
@@ -2086,7 +2576,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             text: root.step === root.lastStep
                   ? qsTr("Puedes cambiar todo desde Ajustes")
-                  : qsTr("5 pasos, alrededor de 2 minutos")
+                  : qsTr("Añadir, quitar o actualizar puede consultar tus repositorios.")
             color: Theme.muted
             font.family: Theme.font
             font.pixelSize: 12
@@ -2099,15 +2589,15 @@ Rectangle {
             spacing: 8
 
             ActionButton {
-                objectName: "onboardingBack"
-                visible: root.step > 0
-                text: qsTr("Atrás")
+                objectName: "onboardingCatalogClose"
+                enabled: !root.store.pluginInstalling
+                text: qsTr("Volver a la guía")
                 icon: "chevron-left"
                 onClicked: root.back()
             }
 
             ActionButton {
-                objectName: "onboardingNext"
+                visible: false
                 text: {
                     if (root.step === 0) return qsTr("Empezar");
                     if (root.step === root.lastStep) return qsTr("Entrar a Ciacco");

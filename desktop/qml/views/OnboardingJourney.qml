@@ -29,7 +29,8 @@ Rectangle {
     readonly property var workshopMemory: ({})
     readonly property bool exploring: workshopPage !== ""
     property var workshopOrigin: null
-    readonly property bool hasCatalog: (browser.item?.lastStep || 0) > 5
+    readonly property bool hasCatalog: !!sourceBrowser
+    property Item catalogOrigin: null
     color: Theme.bg
     focus: true
 
@@ -139,14 +140,15 @@ Rectangle {
         goStep(target);
     }
     function openCatalog() {
-        if (!hasCatalog) return;
+        if (!hasCatalog || browsing) return;
+        catalogOrigin = Window.window?.activeFocusItem || null;
         browsing = true;
-        browser.item.goStep(5);
-        browser.item.forceActiveFocus(Qt.OtherFocusReason);
     }
     function closeCatalog() {
+        const target = catalogOrigin;
         browsing = false;
-        page.forceActiveFocus(Qt.OtherFocusReason);
+        catalogOrigin = null;
+        (target && target.visible ? target : workshop.item || page).forceActiveFocus(Qt.OtherFocusReason);
     }
     function openMarker(index) {
         if (index < 0 || index > map.last) return;
@@ -622,7 +624,7 @@ Rectangle {
 
     Guided.OnboardingMap {
         id: map
-        visible: root.guided
+        visible: root.guided && !root.browsing
         z: 2
         x: header.x
         y: root.compact ? root.height - 110 : header.y + header.height + 32
@@ -1412,6 +1414,8 @@ Rectangle {
         id: workshop
         anchors.fill: parent
         active: root.exploring
+        visible: !root.browsing
+        enabled: !root.browsing
         sourceComponent: Component {
             Guided.OnboardingWorkshop {
                 compact: root.compact
@@ -1447,6 +1451,8 @@ Rectangle {
                         && (key !== "medium" || root.align.mediumSupported)) root.save("localSyncPlan", key);
                 }
                 saveWarning: root.warning
+                hasCatalog: root.hasCatalog
+                onCatalogRequested: root.openCatalog()
                 onFolderRequested: root.store.requestMusicFolder()
                 onPreferencePicked: (key, value) => root.pickPreference(key, value)
                 onReviewRequested: root.reviewJourney()
@@ -1460,7 +1466,9 @@ Rectangle {
     Loader {
         id: browser
         anchors.fill: parent
-        active: root.step === 6 && !!root.sourceBrowser
+        active: root.browsing && root.hasCatalog
+        z: 3
+        onLoaded: item.forceActiveFocus(Qt.OtherFocusReason)
         visible: root.browsing
         sourceComponent: root.sourceBrowser
     }

@@ -67,9 +67,27 @@ FolderCase {
         for (let expected = 2; expected <= tour.lastStep; ++expected) {
             mouseClick(itemNamed("onboardingNext"))
             tryCompare(tour, "step", expected)
+            if (expected === 6 && tour.hasCatalog) {
+                press("Catalog")
+                tryCompare(tour, "browsing", true)
+                verify(itemNamed("onboardingPlugins") !== null)
+                verify(itemNamed("onboardingPluginCard-internet-radio") !== null)
+                press("CatalogClose")
+                tryCompare(tour, "browsing", false)
+            }
         }
         verify(withText("Todo listo para sonar.") !== null)
         compare(itemNamed("onboardingNext").text, "Entrar a Ciacco")
+
+        // The sources row edits the dedicated plugin step, not the lyrics step.
+        waitForPolish(tour)
+        wait(120)
+        mouseClick(itemNamed("onboardingEdit-sources"))
+        tryCompare(tour, "step", 6)
+        compare(tour.editingFromSummary, true)
+        mouseClick(itemNamed("onboardingNext"))
+        tryCompare(tour, "step", tour.lastStep)
+        compare(tour.editingFromSummary, false)
 
         // Editing a summary row jumps to that step and returns to the summary.
         waitForPolish(tour)
@@ -243,7 +261,7 @@ FolderCase {
             press("Catalog")
             tryCompare(tour, "browsing", true)
             verify(itemNamed("onboardingPluginRepos") !== null)
-            press("Back")
+            press("CatalogClose")
             tryCompare(tour, "browsing", false)
         } else if (tour.radioBundled && !tour.stations?.enabled) {
             press("Radio")

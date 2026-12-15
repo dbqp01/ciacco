@@ -39,6 +39,8 @@ Item {
     signal folderRequested()
     signal preferencePicked(string key, var value)
     signal modelPicked(string key)
+    signal catalogRequested()
+    property bool hasCatalog: false
 
     readonly property string track: "La luz aprende a cantar"
     readonly property string artist: "Lía Nácar"
@@ -261,6 +263,13 @@ Item {
                     text: lab.entry?.title || ""
                 }
                 Copy { text: lab.entry?.body || "" }
+                Pick {
+                    objectName: "workshopOpenCatalog"
+                    visible: lab.activeChapter === 4 && lab.hasCatalog
+                    text: qsTr("Gestionar plugins y repositorios")
+                    glyph: "plus"
+                    onClicked: lab.catalogRequested()
+                }
                 Flow {
                     width: parent.width
                     spacing: 7
