@@ -141,12 +141,38 @@ TestCase {
         compare(cycle.cue.to,mid)
     }
 
-    function test_ink_palette_never_follows_cover_brightness() {
-        const rgb = l => Syn.buildInkColors([{h:333,s:.12,l,w:1}])
-        compare(rgb(.995), rgb(.05))
-        const neutral=Syn.buildInkColors([{h:0,s:0,l:1,w:1}])
-        verify(neutral.every(c=>Math.max.apply(null,c)<.50))
-        verify(rgb(.995).some(c=>c[0]>c[1]))
+    function test_ink_climax_ignores_sustained_bass() {
+        const newPass = () => ({director:Syn.createInkDynamics(), score:{air:.14}})
+        const held={low:.16, mid:.048, high:.020, sideLevel:.013, transient:.05}
+        const bassOnly={low:.81, mid:.048, high:.020, sideLevel:.013, transient:.05}
+        const wideMix={low:.16,mid:.116,high:.046,sideLevel:.09,transient:.45}
+        const a=newPass(), b=newPass()
+        const go=(case_,packet,n)=> {
+            for(let i=0;i<n;++i) case_.director.step(.017,packet,case_.score)
+            return case_.director.motion
+        }
+        go(a,held,650)
+        go(b,held,650)
+        const sustain = go(a,bassOnly,250)
+        const climax = go(b,wideMix,250)
+        verify(sustain.breadth < .035 && sustain.weight > climax.weight + .35)
+        verify(climax.breadth>.60)
+        verify(sustain.grain < .1)
+        verify(go(b,held,320).breadth < .15)
+        const s=scene("rorschach")
+        play(s,held,0,540)
+        const baseline=s.frame.lenses[1][2]
+        play(s,wideMix,540,660)
+        verify(s.frame.inkMotion.breadth>.45)
+        verify(s.frame.lenses[1][2]>baseline*1.08)
+    }
+
+    function test_ink_sleeve_keeps_cool_atmosphere_over_ochre() {
+        const colors=Syn.inkAtmosphere([{h:58,s:.91,l:.75,w:.51},
+              {h:9,s:.94,l:.37,w:.28},{h:273,s:.56,l:.15,w:.21}],false)
+        verify(colors[0][2] > colors[0][0] + .07)
+        verify(colors[1][2] > colors[1][1] + .17)
+        verify(colors[3][0] > colors[3][1])
     }
 
     function test_ink_local_attack() {

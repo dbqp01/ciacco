@@ -9,6 +9,7 @@ Item {
 
     required property var store
     property real intensity: 1.0
+    property vector2d inkReadingOrigin: Qt.vector2d(-1, -1)
     property bool synOn: true
     property string style: store ? (store.settings.bloomStyle || "bokeh") : "bokeh"
     property var meterSource: core
@@ -59,6 +60,7 @@ Item {
         playing: !!root.store && root.store.playing
         lava: root.isLava
         rorschach: root.isRorschach
+        inkReadingOrigin: root.inkReadingOrigin
         lite: !!root.store && root.store.settings.liteMode === true
         reduced: !Theme.motion || (!!root.store && root.store.settings.reducedMotion === true)
         subtle: !!root.store && root.store.settings.bloomIntensity === "subtle"

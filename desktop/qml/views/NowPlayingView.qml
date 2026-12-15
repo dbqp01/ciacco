@@ -218,6 +218,10 @@ Item {
             anchors.fill: parent
             store: root.store
             intensity: 0.82
+            inkReadingOrigin: root.tab === 0 && lyricView.visible && lyricView.hasText
+                              ? Qt.vector2d((body.x + pane.x + lyricView.x) / Math.max(1, width),
+                                            (body.y + pane.y + tabs.height) / Math.max(1, height))
+                              : Qt.vector2d(-1, -1)
             synOn: root.visible
         }
 

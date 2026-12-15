@@ -24,6 +24,8 @@ layout(std140, binding = 0) uniform buf {
     vec4 uLens4;
     vec4 uLens5;
     vec4 uSlit;
+    float uInkGrain;
+    vec2 uInkReading;
 };
 
 float lens(vec2 uv, vec4 l) {
@@ -36,6 +38,11 @@ void main() {
     vec2 uv = qt_TexCoord0;
     float t = uPhase;
     bool ink = uInk > 0.5;
+    // Readable strip starts at the real lyric pane; a feathered transition
+    // changes only the optical detail, never the body of the folded shape.
+    float reading = uInkReading.x < 0.0 ? 0.0 :
+                    smoothstep(uInkReading.x - 0.042, uInkReading.x + 0.19, uv.x) *
+                    smoothstep(uInkReading.y - 0.025, uInkReading.y + 0.135, uv.y);
     if (ink) {
         // Fold BEFORE the distortion so even moving filaments stay mirrored.
         uv.x = abs(uv.x - 0.5);
@@ -44,7 +51,8 @@ void main() {
               + 0.013 * sin(s * 41.0 - t + 6.0 * uv.x);
         uv.y += 0.036 * cos(uv.x * 20.0 + 9.0 * s + t * 0.7)
               + 0.013 * sin(uv.x * 54.0 - 8.0 * s);
-        uv += (0.003 + uBody.w * 0.006) * sin(uv.yx * 134.0 + cos(uv * 55.0) * 3.0);
+        uv += (0.003 + uInkGrain * 0.008) * (1.0 - 0.69 * reading)
+            * sin(uv.yx * 134.0 + cos(uv * 55.0) * 3.0);
     } else {
         // Convection is slow. Heat (uBody.y) carries the larger bulbs up
         // while a short pressure front (uBody.x) ripples across the surface.
@@ -79,17 +87,22 @@ void main() {
     float strata = pow(0.5 + 0.5 * cos(density * (ink ? 42.0 : 25.0) + current * 0.45), 5.0);
     float veins = strata * (ink ? 0.32 : 0.19) * pool * (0.45 + 0.55 * pearl);
     if (ink) {
-        // Dark pigment, not illuminated fog. Solid dye carries the silhouette;
-        // light occupies only folded ridges and the meniscus.
         float side = 2.0 * smoothstep(0.41, 0.59, qt_TexCoord0.x) - 1.0;
-        float angle = 1.0 - 0.36 * (abs(uSpace.y) - side * uSpace.y);
-        float glint = clamp(rim * (0.20 + 0.32 * pearl) + veins * 1.36, 0.0, 0.61) * angle;
-        vec3 dye = vec3(0.027, 0.031, 0.044) + pigment * 0.15;
-        vec3 sheen = mix(dye, pigment, 0.67);
-        vec3 tint = min(vec3(0.238), mix(dye, sheen, glint));
-        float strength = (uInk > 1.5 ? 0.40 : 0.82) * uGain * (0.71 + 0.29 * uSpace.w);
-        float coverage = strength * clamp(0.91 * pool + 0.46 * rim + 0.035 * glow, 0.0, 1.0);
-        fragColor = qt_Opacity * vec4(tint * coverage, coverage);
+        float lean = 1.0 - 0.30 * (abs(uSpace.y) - side * uSpace.y);
+        vec3 body = pigment * (0.23 * glow + (0.35 + 0.17 * pearl) * pool + 0.11 * density);
+        vec3 light = mix(pigment, uPearl.rgb, 0.34) * (rim * (0.22 + 0.52 * pearl) + veins);
+        float gain = uGain * (0.49 + uSpace.w * 0.37);
+        body *= lean * gain;
+        light *= lean * gain;
+        float sheen = dot((body + light),vec3(0.2126,0.7152,0.0722));
+        float rivalry = smoothstep(0.075,0.23,sheen);
+        light *= 1.0 - reading * (0.56 + 0.30 * rivalry);
+        body *= 1.0 - 0.32 * reading * rivalry;
+        vec3 hue = body + light;
+        float glare = sqrt(dot(hue*hue,vec3(0.2126,0.7152,0.0722)));
+        hue *= min(1.0, mix(0.265, 0.207, reading * rivalry) / max(0.001,glare));
+        float alpha = min(1.0, max(hue.r,max(hue.g,hue.b))*1.18);
+        fragColor = qt_Opacity * vec4(min(hue,vec3(alpha)),alpha);
         return;
     }
     float highlight = rim * (0.22 + 0.52 * pearl) + veins;

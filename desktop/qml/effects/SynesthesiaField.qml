@@ -16,6 +16,7 @@ Item {
     required property bool reduced
     required property bool lava
     property bool rorschach: false
+    property vector2d inkReadingOrigin: Qt.vector2d(-1, -1)
     required property string entryKey
     required property string coverPath
     property var tuning: ({ kickBoost: 1, flowSpeed: 1, vibrance: 1, separation: 0.85 })
@@ -98,7 +99,7 @@ Item {
             const s = f.score;
             const colors = f.auroraCur;
             fluid.uInk = f.rorschach ? (field.light ? 2 : 1) : 0;
-            fluid.uPhase = s.phase;
+            fluid.uPhase = f.rorschach ? f.inkMotion.phase : s.phase;
             fluid.uGain = f.auroraOpacity;
             fluid.uBody = Qt.vector4d(s.pulse, s.lift, s.phrase, s.air);
             fluid.uSpace = Qt.vector4d(s.width, s.pan, s.tone, s.energy);
@@ -112,7 +113,10 @@ Item {
             fluid.uLens3 = vector(f.lenses[3]);
             fluid.uLens4 = vector(f.lenses[4]);
             fluid.uLens5 = vector(f.lenses[5]);
-            if (f.rorschach) fluid.uSlit = vector(f.inkSlit);
+            if (f.rorschach) {
+                fluid.uSlit = vector(f.inkSlit);
+                fluid.uInkGrain = f.inkMotion.grain;
+            }
             return;
         }
         const dynBokeh = (f.optBlur || 1.9) * (1.0 + (f.bassDuck || 0) * 0.14);
@@ -167,6 +171,8 @@ Item {
         }
         return false;
     }
+
+    onInkReadingOriginChanged: if (rorschach && !useGpu) surface.requestPaint()
 
     Component.onCompleted: {
         scene = Syn.createScene(instrumentPalette());
@@ -333,6 +339,8 @@ Item {
         property vector4d uLens4
         property vector4d uLens5
         property vector4d uSlit
+        property real uInkGrain: 0
+        property vector2d uInkReading: field.inkReadingOrigin
         fragmentShader: "shaders/syn_ink.frag.qsb"
     }
     ShaderEffectSource {
@@ -357,9 +365,8 @@ Item {
             xScale: field.width / surface.width
             yScale: field.height / surface.height
         }
-        opacity: (field.rorschach && field.light ? 0.39 : 1)
-                 * (!field.lite ? 1 : (field.light ? (field.immersive ? 0.24 : 0.16)
-                                                  : (field.immersive ? 0.56 : 0.34)))
+        opacity: !field.lite ? 1 : (field.light ? (field.immersive ? 0.24 : 0.16)
+                                                : (field.immersive ? 0.56 : 0.34))
         onAvailableChanged: if (available) recompose.start()
         onPaint: {
             if (!field.sceneEnabled || !field.scene) return;
@@ -367,7 +374,7 @@ Item {
             if (field.lite && !field.rorschach) {
                 Syn.paintWash(ctx, width, height, field.lowColor, field.midColor, field.highColor);
             } else if (field.scene.frame.light !== undefined) {
-                Syn.paint(ctx, width, height, field.scene.frame);
+                Syn.paint(ctx, width, height, field.scene.frame, field.inkReadingOrigin);
             }
         }
     }

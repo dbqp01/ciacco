@@ -263,16 +263,22 @@ function buildAuroraColors(pal, isLight) {
     ];
 }
 
-// Cover chroma and warmth tint the pigment; cover brightness is explicitly
-// excluded. Low-chroma art remains slate with warm or cool undertones.
-function buildInkColors(pal) {
-    const ranges = [.235,.282,.337,.393];
-    const anchor = pal[0] || {h:245,s:0};
-    return ranges.map((l,i) => {
-        const role = pal[i] || anchor;
-        const sat = unit(role.s);
-        const h = sat < .017 ? [246,252,217,305][i] : role.h;
-        return hslToRgb01(h, .115 + .51 * sat, l);
+// Yellow/red highlights in a dark sleeve can outweigh its real atmosphere
+// in palette extraction. Warmth may accent the ink, not colour its whole body.
+function inkAtmosphere(pal,light) {
+    const chosen=pal.filter(c=>c.s>.17);
+    const warm=c=>c.h<83 || c.h>345;
+    const violet=chosen.filter(c=>c.h>=228&&c.h<=325)
+                       .sort((a,b)=>(a.l+.18*(1-a.w))-(b.l+.18*(1-b.w)))[0];
+    const clash=violet && chosen.some(c=>c.h>=36&&c.h<83) && chosen.some(c=>c.h<28||c.h>345);
+    if (!clash && !(violet && chosen[0] && warm(chosen[0]))) return buildAuroraColors(pal,light);
+    const h=Math.max(250,Math.min(303,violet.h));
+    const body=[[h,.37,.285],[h+12,.49,.43],[h-19,.34,.46],[h+25,.43,.52]];
+    return body.map((c,i)=> {
+        const rgb=hslToRgb01(c[0],c[1],c[2]);
+        if (i!==3) return rgb;
+        const accent=hslToRgb01(23,.46,.54);
+        return rgb.map((v,k)=>.83*v+.17*accent[k]);
     });
 }
 
@@ -370,6 +376,39 @@ function createInkCycle() {
     reset();
     return { cue, step, reset };
 }
+// Expressive aperture is separate from shape memory and ignores sustained
+// sub-bass loudness. Compare the running non-bass ensemble to its own floor.
+function createInkDynamics() {
+    const motion = { breadth:0, weight:0, phase:0, grain:0 };
+    let floor=0, airFloor=0, fast=0, heard=0;
+    function reset() { Object.assign(motion,{breadth:0,weight:0,phase:0,grain:0}); floor=airFloor=fast=heard=0; }
+    function step(dt,p,s) {
+        const mid=unit(p.mid), treble=unit(p.high), side=unit(p.sideLevel);
+        const transient=unit(p.transient);
+        if (mid+treble+side<.009 && unit(p.low)<.009) {
+            motion.breadth=follow(motion.breadth,0,dt,.3,.95);
+            return;
+        }
+        // Stronger arrangement contribution from active stereo separation,
+        // not M/S share alone (quiet antiphase noise can't create a climax).
+        const ensemble=.49*mid+.22*treble+.38*side+.027*transient*Math.min(1,(mid+treble)*4);
+        if (floor===0 && ensemble>.004) floor=ensemble;
+        heard+=dt;
+        fast=follow(fast,ensemble,dt,.38,.70);
+        const relative=(fast+0.018)/(floor+0.018);
+        const support=unit((mid+side+treble-.024)*8);
+        const opening=unit((relative-1.045)*3.7)*support*unit((heard-1.1)/1.6);
+        floor=follow(floor,fast,dt,heard<2.6?.65:12.0,6.5);
+        motion.breadth=follow(motion.breadth,opening,dt,.68,1.50);
+        motion.weight=follow(motion.weight,Math.sqrt(unit(p.low)),dt,1.4,2.6);
+        airFloor=follow(airFloor,treble,dt,1.30,.75);
+        const air=unit((treble-airFloor)*7.5+.27*s.air);
+        motion.grain=follow(motion.grain,air*support,dt,.075,.40);
+        motion.phase+=dt*(.11+.34*support+.55*motion.breadth+.46*motion.grain);
+    }
+    return { motion, step, reset };
+}
+
 function inkFamilyCount() { return inkPoses.length; }
 
 function arrangeLenses(f) {
@@ -390,12 +429,26 @@ function arrangeLenses(f) {
         // crown (treble), outer filaments (stereo width). Pan only lights a side.
         a[0][3] += .084 * s.phrase;
         a[1][1] -= .047 * s.phrase;
-        a[2][3] += .062 * s.lift;
+        const m=f.inkMotion;
+        a[2][1] += .044 * m.weight;
+        a[2][3] += .024 * m.weight;
         a[3][2] += .065 * s.pulse;
         a[4][1] -= .147 * s.air;
         a[4][3] += .083 * s.air;
         a[5][0] += .054 * s.width;
         a[5][2] += .062 * s.width;
+        // Room opens across the whole print as orchestration opens, even
+        // when the bass is unchanged. Negative space opens along with it.
+        for(let i=0;i<6;++i) {
+            a[i][0] *= 1 + .22*m.breadth;
+            a[i][1] = .5+(a[i][1]-.5)*(1+.135*m.breadth);
+            a[i][2] *= 1+.28*m.breadth;
+            a[i][3] *= 1+.19*m.breadth;
+        }
+        f.inkSlit[0] *= 1 + .22*m.breadth;
+        f.inkSlit[1] = .5+(f.inkSlit[1]-.5)*(1+.135*m.breadth);
+        f.inkSlit[2] *= 1+.15*m.breadth;
+        f.inkSlit[3] *= 1+.10*m.breadth;
     } else {
         // Phased closed paths, all starting in a reservoir. The same bulbs
         // ascend, cool, and return. The implicit field welds nearby edges.
@@ -421,7 +474,8 @@ function createScene(palette, randomSource) {
     const conductor = createConductor();
     const score = conductor.score;
     const inkCycle = createInkCycle();
-    const frame = { orbs, score, lenses: [], settled: true, inkCue: inkCycle.cue };
+    const inkDynamics = createInkDynamics();
+    const frame = { orbs, score, lenses: [], settled: true, inkCue: inkCycle.cue, inkMotion: inkDynamics.motion };
     let phraseOrb = null;
     let reflectionOrb = null;
     let lastGlintHigh = 0, glintCooldown = 0;
@@ -555,6 +609,7 @@ function createScene(palette, randomSource) {
         // A new track starts with its own headroom and no lingering accents.
         orbs.length = 0;
         clearExpression();
+        inkDynamics.reset();
         bandCeiling[0] = 0.1;
         bandCeiling[1] = 0.09;
         bandCeiling[2] = 0.06;
@@ -569,10 +624,9 @@ function createScene(palette, randomSource) {
         const nextStyle = mode.rorschach ? "rorschach" : mode.lava ? "aurora" : "bokeh";
         if (style !== nextStyle) {
             resetEntry(); inkCycle.reset();
-            if (nextStyle === "rorschach") auroraCur = buildInkColors(palette);
         }
         style = nextStyle;
-        auroraTarget = style === "rorschach" ? buildInkColors(palette) : buildAuroraColors(palette, isLight);
+        auroraTarget = style === "rorschach" ? inkAtmosphere(palette,isLight) : buildAuroraColors(palette,isLight);
         // A settled scene has no next tick to consume an updated palette.
         if (seenPaletteVersion !== paletteVersion && !mode.reduced) tintOrbs();
         if (orbs.length === 0 || !isPlaying || !full) seedAmbientOrbs();
@@ -629,7 +683,7 @@ function createScene(palette, randomSource) {
             lastReducedPaletteVersion = paletteVersion;
             for (const orb of orbs) orb.color = pickSynestheticColor(palette, orb.band, 0);
         }
-        auroraCur = style === "rorschach" ? buildInkColors(palette) : buildAuroraColors(palette, isLight);
+        auroraCur = style === "rorschach" ? inkAtmosphere(palette,isLight) : buildAuroraColors(palette,isLight);
         drawScene(0, 0, isPlaying ? 0.85 : (full ? .82 : .78), 0, 0, 0, 0, 0, tuning.vibrance, tuning.separation);
         frame.settled = true;
     }
@@ -1214,14 +1268,17 @@ function createScene(palette, randomSource) {
         lastTs = now;
         if (seenPaletteVersion !== paletteVersion) {
             seenPaletteVersion = paletteVersion;
-            auroraTarget = style === "rorschach" ? buildInkColors(palette) : buildAuroraColors(palette, isLight);
+            auroraTarget = style === "rorschach" ? inkAtmosphere(palette,isLight) : buildAuroraColors(palette,isLight);
             tintOrbs();
         }
         packet = isPlaying && packet ? packet : {};
         const rawKick = unit(packet.kick);
         updateBands(dt, packet, rawKick);
         const onset = conductor.step(dt, packet, liveNorm, tuning.flowSpeed);
-        if (style === "rorschach" && isPlaying) inkCycle.step(dt, score);
+        if (style === "rorschach" && isPlaying) {
+            inkCycle.step(dt,score);
+            inkDynamics.step(dt,packet,score);
+        }
         const pan = score.pan;
         // A bed remains in the collection and at rest, even after the clock stops.
         const targetAmbient = !isPlaying ? (full ? 0.82 : 0.78) : full ? 0.0 : 0.68;
@@ -1316,42 +1373,49 @@ function paintOrb(ctx, cx, cy, radius, color, alpha, focus) {
 
 // The software path keeps the same six lenses, gravitation, fold and colour
 // roles. Fixed-size gradient primitives avoid pixel loops and image readback.
-function paintInk(ctx, width, height, frame) {
-    const s = frame.score;
-    const fold = frame.rorschach;
-    const gain = frame.auroraOpacity * (fold ? (.34 + .37 * s.energy) : (.43 + .43 * s.energy + .10 * s.pulse + .08 * s.phrase));
-    const stops = [0, 1, 2, 0, 3, 2];
-    for (let n = 0; n < frame.lenses.length; n++) {
-        const [x, y, rx, ry] = frame.lenses[n];
-        const [r, g, b] = frame.auroraCur[stops[n]];
-        const limit = Math.min(1, .53 / Math.max(.001, Math.sqrt(.2126*r*r + .7152*g*g + .0722*b*b)));
-        const pigment = a => Qt.rgba(r, g, b, a * gain * limit);
-        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-        if (fold) {
-            const coverage = (frame.light ? .41 : .69) * (.71 + .29 * s.energy);
-            const dark = Qt.rgba(.040 + r*.17,.04 + g*.17,.05 + b*.17,coverage);
-            grad.addColorStop(0, dark);
-            grad.addColorStop(.40, dark);
-            grad.addColorStop(.52, pigment(.44));
-            grad.addColorStop(.62, pigment(.075));
-            grad.addColorStop(1, pigment(0));
-        } else {
-            grad.addColorStop(0, pigment(.68));
-            grad.addColorStop(.4, pigment(.47));
-            grad.addColorStop(.52, pigment(.73));
-            grad.addColorStop(.57, pigment(.27));
-            grad.addColorStop(1, pigment(0));
+function paintInk(ctx, width, height, frame, reading) {
+    const s=frame.score, fold=frame.rorschach;
+    const gain=frame.auroraOpacity*(.43+.43*s.energy+.10*s.pulse+.08*s.phrase);
+    const roles=[0,1,2,0,3,2];
+    const ramp=(a,b,x)=>{const u=unit((x-a)/(b-a));return u*u*(3-2*u);};
+    for (let n=0;n<frame.lenses.length;++n) {
+        const [x,y,rx,ry]=frame.lenses[n];
+        const [r,g,b]=frame.auroraCur[roles[n]];
+        const limit=Math.min(1,.53/Math.max(.001,Math.sqrt(.2126*r*r+.7152*g*g+.0722*b*b)));
+        const angle=.29*Math.sin((fold?frame.inkMotion.phase:s.phase)*.72+n*1.8)+(fold?.35:0);
+        const original = fold ? null : ctx.createRadialGradient(0,0,0,0,0,1);
+        const pigment=a=>Qt.rgba(r,g,b,a*gain*limit);
+        if (original) {
+            original.addColorStop(0,pigment(.68));
+            original.addColorStop(.4,pigment(.47));
+            original.addColorStop(.52,pigment(.73));
+            original.addColorStop(.57,pigment(.27));
+            original.addColorStop(1,pigment(0));
         }
-        const angle = .29 * Math.sin(s.phase * .72 + n * 1.8) + (fold ? .35 : 0);
-        for (let side = fold ? -1 : 1; side <= 1; side += 2) {
+        for(let side=fold?-1:1;side<=1;side+=2) {
+            const px=fold?.5+side*x:x;
+            const inLyric=fold&&reading&&reading.x>=0
+                         ?ramp(reading.x-.042,reading.x+.19,px)*ramp(reading.y-.025,reading.y+.135,y):0;
+            const glare=ramp(.31,.69,.2126*r+.7152*g+.0722*b);
+            let grad=original;
+            if(fold) {
+                grad=ctx.createRadialGradient(0,0,0,0,0,1);
+                const base=frame.light?.52:.66;
+                const shade=1-inLyric*glare*.34;
+                grad.addColorStop(0,pigment(base*shade));
+                grad.addColorStop(.4,pigment(.42*shade));
+                grad.addColorStop(.52,pigment(.69*(1-inLyric*(.50+.31*glare))));
+                grad.addColorStop(.60,pigment(.22*(1-inLyric*.45)));
+                grad.addColorStop(1,pigment(0));
+            }
             ctx.save();
-            if (fold) ctx.globalAlpha = 1 - .30 * (Math.abs(s.pan) - side * s.pan);
-            ctx.translate((fold ? .5 + side * x : x) * width, y * height);
-            ctx.rotate(angle * side);
-            ctx.scale(rx * width * 1.87, ry * height * 1.87);
-            ctx.fillStyle = grad;
+            if(fold) ctx.globalAlpha=1-.30*(Math.abs(s.pan)-side*s.pan);
+            ctx.translate(px*width,y*height);
+            ctx.rotate(angle*side);
+            ctx.scale(rx*width*1.87,ry*height*1.87);
+            ctx.fillStyle=grad;
             ctx.beginPath();
-            ctx.arc(0, 0, 1, 0, Math.PI * 2);
+            ctx.arc(0,0,1,0,Math.PI*2);
             ctx.fill();
             ctx.restore();
         }
@@ -1377,12 +1441,12 @@ function paintInk(ctx, width, height, frame) {
 }
 
 // Native Canvas.Image fallback; coordinates are in the same small FBO space.
-function paint(ctx, width, height, frame) {
+function paint(ctx, width, height, frame, reading) {
     ctx.globalCompositeOperation = "source-over";
     ctx.clearRect(0, 0, width, height);
     ctx.globalCompositeOperation = frame.light ? "source-over" : "lighter";
     if (frame.lava || frame.rorschach) {
-        paintInk(ctx, width, height, frame);
+        paintInk(ctx, width, height, frame, reading);
         return;
     }
     const r = Math.min(width, height);
