@@ -653,15 +653,18 @@ Item {
 
         IconButton {
             id: sleepButton
+            objectName: "dockSleep"
             icon: "timer"
             motion: "timer"
             visible: root.store.hasControl("sleep")
             anchors.verticalCenter: parent.verticalCenter
-            tooltip: root.store.sleepMode.kind === "off" ? qsTr("Temporizador de sueño")
-                                                         : (root.store.sleepRemainingSec > 0
-                                                            ? qsTr("Temporizador · ") + root.store.formatTime(root.store.sleepRemainingSec * 1000)
-                                                            : qsTr("Parar al terminar la pista"))
-            active: root.store.sleepMode.kind !== "off"
+            readonly property string sleepKind: root.store.sleepMode?.kind || "off"
+            tooltip: sleepKind === "minutes" ? qsTr("Temporizador · ")
+                                              + root.store.formatTime((root.store.sleepRemainingSec || 0) * 1000)
+                    : sleepKind === "end_of_track" ? qsTr("Parar al terminar la pista")
+                                                   : qsTr("Temporizador de sueño")
+            active: sleepKind !== "off"
+            timerMenuOpen: sleepMenu.opened
             buttonSize: 36
             width: right.buttonWidth
             iconSize: 17
@@ -671,37 +674,35 @@ Item {
 
             Menu {
                 id: sleepMenu
+                objectName: "dockSleepMenu"
                 width: 200
 
-                MenuItem {
-                    text: qsTr("Desactivado")
+                component SleepChoice: MenuItem {
+                    id: choice
+                    required property string mode
+                    property int minutes: 0
+                    readonly property bool selected: ((root.store.sleepMode?.kind || "off") === mode)
+                                                     && (mode !== "minutes" || root.store.sleepMode.minutes === minutes)
                     checkable: true
-                    checked: root.store.sleepMode.kind === "off"
-                    onTriggered: root.store.sleepOff()
+                    checked: selected
+                    onTriggered: {
+                        if (mode === "off") root.store.sleepOff();
+                        else if (mode === "end_of_track") root.store.sleepEndOfTrack();
+                        else root.store.sleepMinutes(minutes);
+                        // A checked Qt item toggles on click even when the same duration
+                        // was selected again. Show the canonical choice after dispatch.
+                        checked = Qt.binding(() => choice.selected);
+                        if (choice.selected) sleepButton.confirmTimerChoice();
+                    }
                 }
-                MenuItem {
-                    text: qsTr("Al terminar la pista")
-                    checkable: true
-                    checked: root.store.sleepMode.kind === "end_of_track"
-                    onTriggered: root.store.sleepEndOfTrack()
-                }
+
+                SleepChoice { text: qsTr("Desactivado"); mode: "off" }
+                SleepChoice { text: qsTr("Al terminar la pista"); mode: "end_of_track" }
                 MenuSeparator {}
-                MenuItem {
-                    text: qsTr("15 minutos")
-                    onTriggered: root.store.sleepMinutes(15)
-                }
-                MenuItem {
-                    text: qsTr("30 minutos")
-                    onTriggered: root.store.sleepMinutes(30)
-                }
-                MenuItem {
-                    text: qsTr("45 minutos")
-                    onTriggered: root.store.sleepMinutes(45)
-                }
-                MenuItem {
-                    text: qsTr("60 minutos")
-                    onTriggered: root.store.sleepMinutes(60)
-                }
+                SleepChoice { text: qsTr("15 minutos"); mode: "minutes"; minutes: 15 }
+                SleepChoice { text: qsTr("30 minutos"); mode: "minutes"; minutes: 30 }
+                SleepChoice { text: qsTr("45 minutos"); mode: "minutes"; minutes: 45 }
+                SleepChoice { text: qsTr("60 minutos"); mode: "minutes"; minutes: 60 }
             }
         }
 

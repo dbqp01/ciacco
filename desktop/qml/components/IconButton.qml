@@ -17,6 +17,8 @@ Item {
     property color baseColor: Theme.textSecondary
     // Characteristic click motion: "pop" | "heart" | "nudge-left" | "nudge-right" | "shuffle" | "repeat" | "timer" | "eq" | "queue" | "moon" | "volume"
     property string motion: "pop"
+    property bool timerMenuOpen: false
+    readonly property bool timerCanAnimate: motion === "timer" && Theme.motion && enabled && visible
 
     signal clicked()
 
@@ -28,6 +30,7 @@ Item {
     opacity: enabled ? 1 : 0.38
     Accessible.role: Accessible.Button
     Accessible.name: tooltip.length > 0 ? tooltip : icon
+    Accessible.expanded: motion === "timer" && timerMenuOpen
     Accessible.onPressAction: root.triggerAction()
 
     function triggerAction() {
@@ -58,7 +61,7 @@ Item {
             repeatAnim.restart();
             break;
         case "timer":
-            timerAnim.restart();
+            // React to a menu that actually opened, not just to the trigger.
             break;
         case "eq":
             eqAnim.restart();
@@ -75,6 +78,30 @@ Item {
         default:
             popAnim.restart();
             break;
+        }
+    }
+
+    function resetTimerMotion() {
+        timerOpenAnim.stop();
+        timerChoiceAnim.stop();
+        iconWrap.rot = 0;
+        iconWrap.offsetY = 0;
+    }
+
+    function confirmTimerChoice() {
+        if (!timerCanAnimate) return;
+        resetTimerMotion();
+        timerChoiceAnim.start();
+    }
+
+    onTimerCanAnimateChanged: if (motion === "timer" && !timerCanAnimate) resetTimerMotion()
+
+    onTimerMenuOpenChanged: {
+        if (timerMenuOpen && timerCanAnimate) {
+            resetTimerMotion();
+            timerOpenAnim.start();
+        } else if (timerOpenAnim.running) {
+            resetTimerMotion();
         }
     }
 
@@ -112,6 +139,7 @@ Item {
 
     Item {
         id: iconWrap
+        objectName: root.motion === "timer" ? "sleepTimerGlyph" : ""
         width: root.iconSize
         height: root.iconSize
         anchors.centerIn: parent
@@ -238,12 +266,26 @@ Item {
         PropertyAction { target: iconWrap; property: "rot"; value: 0 }
     }
 
+    // One upward clock tick makes room for the menu. A choice uses a
+    // separate short down/up click; neither substitutes for the active state.
     SequentialAnimation {
-        id: timerAnim
-        NumberAnimation { target: iconWrap; property: "rot"; from: 0; to: -16; duration: 75; easing.type: Easing.OutQuad }
-        NumberAnimation { target: iconWrap; property: "rot"; to: 14; duration: 95; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "rot"; to: -7; duration: 85; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "rot"; to: 0; duration: 90; easing.type: Easing.OutQuad }
+        id: timerOpenAnim
+        objectName: root.motion === "timer" ? "sleepMenuMotion" : ""
+        ParallelAnimation {
+            NumberAnimation { target: iconWrap; property: "rot"; to: -12; duration: 70; easing.type: Easing.OutCubic }
+            NumberAnimation { target: iconWrap; property: "offsetY"; to: -1.5; duration: 70; easing.type: Easing.OutCubic }
+        }
+        ParallelAnimation {
+            NumberAnimation { target: iconWrap; property: "rot"; to: 0; duration: 110; easing.type: Easing.OutCubic }
+            NumberAnimation { target: iconWrap; property: "offsetY"; to: 0; duration: 110; easing.type: Easing.OutCubic }
+        }
+    }
+
+    SequentialAnimation {
+        id: timerChoiceAnim
+        objectName: root.motion === "timer" ? "sleepChoiceMotion" : ""
+        NumberAnimation { target: iconWrap; property: "offsetY"; to: 1.6; duration: 55; easing.type: Easing.OutCubic }
+        NumberAnimation { target: iconWrap; property: "offsetY"; to: 0; duration: 125; easing.type: Easing.OutCubic }
     }
 
     SequentialAnimation {
@@ -288,7 +330,7 @@ Item {
 
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            root.triggerAction();
+            if (root.motion !== "timer" || !event.isAutoRepeat) root.triggerAction();
             event.accepted = true;
         }
     }
