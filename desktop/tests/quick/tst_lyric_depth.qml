@@ -151,6 +151,60 @@ Item {
                       "seek anchor: " + row.viewportY + " vs " + v.focusBand + " @" + list.contentY);
         }
 
+        Component {
+            id: opticalMatte
+            Rectangle { width: 444; height: 670; color: "#442719" }
+        }
+
+        function test_rendered_blur_has_no_needle_at_its_center() {
+            const strokes = Array.from({length: 24}, (_, i) => ({timeMs: 1000 * i, text: "|"}));
+            const matte = createTemporaryObject(opticalMatte, scene);
+            verify(matte);
+            const v = createTemporaryObject(lens, matte, {positionMs: 4270,
+                lyrics: {isSynced: true, lines: strokes}});
+            verify(v);
+            tryCompare(v, "activeLineIndex", 4);
+            if (!v.depthEnabled) skip("Only a hardware shader can defocus ink");
+            mouseMove(scene, 830, 16);
+            wait(575);
+
+            const list = findChild(v, "syncedViewport");
+            const image = grabImage(matte);
+            const scale = image.width / v.width;
+            function coreFraction(index) {
+                const row = list.itemAtIndex(index);
+                verify(row && row.inViewport && row.viewportY > 12
+                       && row.viewportY + row.height < v.height - 30);
+                const sy = Math.round((row.viewportY + row.height / 2) * scale);
+                const profile = [];
+                const luma = (x, y) => (image.red(x, y) * 54 + image.green(x, y) * 183
+                                       + image.blue(x, y) * 19) / 256;
+                const margin = Math.round(92 * scale);
+                let sum = 0, weighted = 0;
+                for (let x = Math.round(2 * scale); x < Math.round(90 * scale); ++x) {
+                    let ink = 0;
+                    for (let y = sy - 5; y <= sy + 5; ++y)
+                        ink += Math.abs(luma(x, y) - luma(margin, y));
+                    profile.push([x, ink]);
+                    sum += ink;
+                    weighted += x * ink;
+                }
+                verify(sum > 30, "a blurred stroke still renders at row " + index + ": " + sum);
+                const mean = weighted / sum;
+                const core = profile.filter(sample => Math.abs(sample[0] - mean) <= 2.5 * scale)
+                    .reduce((ink, sample) => ink + sample[1], 0) / sum;
+                const variance = profile.reduce((spread, sample) =>
+                    spread + sample[1] * Math.pow((sample[0] - mean) / scale, 2), 0) / sum;
+                return {core, spread: Math.sqrt(variance)};
+            }
+            const focal = coreFraction(4);
+            const near = coreFraction(5);
+            const far = coreFraction(8);
+            verify(focal.core > 0.74, "active pixels should not be blurred: " + focal.core);
+            verify(near.core < 0.60 && far.core < 0.60, "inactive strokes may not keep a sharp source core: " + near.core + " / " + far.core);
+            verify(far.spread > near.spread + 0.2, "the falloff should keep broadening at a distance: " + far.spread + " / " + near.spread);
+        }
+
         function test_full_wrapped_focus_does_not_change_word_ink() {
             const ctx = layerAndInteraction();
             const v = ctx.view;
