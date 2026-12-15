@@ -7,18 +7,20 @@ FolderCase {
 
     function openEditor() {
         tryVerify(() => itemNamed("lyricsStudio") === null)
-        tryVerify(() => itemNamed("lyricsMenuTrigger") !== null)
-        mouseClick(itemNamed("lyricsMenuTrigger"))
-        const edit = findChild(win, "openCurrentLyricsStudio")
-        verify(edit !== null && edit.enabled)
-        tryCompare(findChild(win, "lyricsMenu"), "opened", true)
+        tryVerify(() => itemNamed("lyricsAssistantTrigger") !== null)
+        mouseClick(itemNamed("lyricsAssistantTrigger"))
+        const assistantPanel = findChild(win, "lyricsAssistantPanel")
+        tryCompare(assistantPanel, "opened", true)
+        tryVerify(() => !!findChild(assistantPanel.contentItem, "lyricsAssistantAction-studio"))
+        const edit = findChild(assistantPanel.contentItem, "lyricsAssistantAction-studio")
+        verify(edit.enabled)
         tryCompare(edit, "visible", true)
-        const repair = findChild(win, "repairCurrentLyrics")
+        const repair = findChild(assistantPanel.contentItem, "lyricsAssistantAction-repair")
         verify(repair && repair.y >= edit.y + edit.height, "Repair must not overlap Edit on open")
         // Exercise this action without making a misdirected click capable
         // of starting alignment. Mouse/keyboard targets use a separate stub.
-        edit.triggered()
-        findChild(win, "lyricsMenu").close()
+        edit.clicked()
+        assistantPanel.close()
         tryVerify(() => itemNamed("lyricsStudio") !== null)
         const panel = itemNamed("lyricsStudio")
         tryCompare(panel, "activeFocus", true)

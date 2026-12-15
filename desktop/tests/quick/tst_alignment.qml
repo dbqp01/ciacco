@@ -5,12 +5,14 @@ FolderCase {
     name: "LyricsAlignmentJourney"
 
     function clickAlignment() {
-        tryVerify(() => itemNamed("lyricsMenuTrigger") !== null, 1500)
-        const trigger = itemNamed("lyricsMenuTrigger")
+        tryVerify(() => itemNamed("lyricsAssistantTrigger") !== null, 1500)
+        const trigger = itemNamed("lyricsAssistantTrigger")
         verify(trigger.visible && trigger.enabled)
         mouseClick(trigger)
-        const action = findChild(win, "alignCurrentLyrics")
-        verify(action !== null)
+        const assistantPanel = findChild(win, "lyricsAssistantPanel")
+        tryCompare(assistantPanel, "opened", true)
+        tryVerify(() => !!findChild(assistantPanel.contentItem, "lyricsAssistantAction-sync"))
+        const action = findChild(assistantPanel.contentItem, "lyricsAssistantAction-sync")
         tryCompare(action, "visible", true)
         verify(action.enabled)
         capture("lyrics-menu")
@@ -37,7 +39,10 @@ FolderCase {
         tryCompare(store, "lyricsAlignmentState", "failed")
         verify(store.lyricsAlignmentError.includes("Lite necesita"))
         capture("lyrics-needs-reference")
+        mouseClick(itemNamed("lyricsAssistantTrigger"))
         tryVerify(() => withText(store.lyricsAlignmentStatus) !== null, 1500)
+        keyClick(Qt.Key_Escape)
+        verify(store.nowPlayingOpen)
 
         // A response without a matching job must not replace the visible error
         // or install bogus lyric data after the real request has completed.
@@ -58,7 +63,9 @@ FolderCase {
         store.requestAlignment()
         tryCompare(store, "lyricsAlignmentState", "succeeded")
         compare(store.lyricLines[0].words[1].timeMs, 700)
+        const assistant = itemNamed("nowLyricsAssistant")
+        tryCompare(assistant, "successVisible", true)
+        tryCompare(itemNamed("lyricsAssistantTrigger"), "text", "Letra sincronizada")
         capture("lyrics-word-timed")
-        tryVerify(() => withText(store.lyricsAlignmentStatus) !== null, 1500)
     }
 }

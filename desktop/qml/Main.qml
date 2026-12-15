@@ -1233,7 +1233,9 @@ Window {
         onActivated: {
             if (app.similarOpen) app.similarOpen = false;
             else if (app.eqOpen || app.queueOpen) app.closeOverlays();
-            else if (app.nowPlayingOpen) win.leavePlayer();
+            else if (app.nowPlayingOpen) {
+                if (!nowPlayingLoader.item?.dismissLyricsAssistant()) win.leavePlayer();
+            }
             else if (app.searchOpen) win.closeSearchAndRestoreFocus();
             else if (app.section === "settings") app.toggleSettings();
         }
