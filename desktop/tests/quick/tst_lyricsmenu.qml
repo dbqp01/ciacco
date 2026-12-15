@@ -131,14 +131,15 @@ Item {
         }
 
         function test_status_keeps_verse_fixed_data() {
-            return [{tag: "amplio", width: 1400, height: 926, motion: true},
-                    {tag: "compacto-reducido", width: 960, height: 620, motion: false}]
+            return [{tag: "amplio", width: 1400, height: 926, motion: true, light: true},
+                    {tag: "compacto-reducido", width: 960, height: 620, motion: false, light: false}]
         }
 
         function test_status_keeps_verse_fixed(example) {
             player.width = example.width
             player.height = example.height
             Theme.motion = example.motion
+            Theme.light = example.light
             mock.lyricsData = words
             const lyrics = findChild(player, "nowLyrics")
             const pane = findChild(player, "nowPane")
@@ -163,6 +164,9 @@ Item {
             mock.lyricsAlignmentState = "running"
             tryCompare(trigger, "text", trigger.width <= 164 ? "En curso" : "Procesando letra…")
             compare(clock.running, false)
+            if (!example.motion) compare(Theme.controlFade, 0)
+            mouseMove(trigger, trigger.width / 2, trigger.height / 2)
+            tryCompare(trigger, "hovered", true)
             stable()
             openPopup(true)
             tryCompare(clock, "running", true)
@@ -187,6 +191,7 @@ Item {
             keyClick(Qt.Key_Escape)
             tryCompare(menu, "opened", false)
             tryCompare(clock, "running", false)
+            tryCompare(trigger, "activeFocus", true)
             stable()
 
             mock.lyricsAligning = false
@@ -278,6 +283,7 @@ Item {
 
         function cleanup() {
             if (menu.visible) menu.close()
+            Theme.light = false
             const credits = findChild(player, "nowCreditsMenu")
             if (credits.visible) credits.close()
             mock.lyricsAligning = false
