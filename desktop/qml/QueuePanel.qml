@@ -67,8 +67,9 @@ FocusScope {
     Rectangle { width: 1; height: parent.height; color: Theme.border }
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: event => event.accepted = true }
 
-    component TextAction: Button {
+    component TextAction: GestureButton {
         id: action
+        textCue: false
         required property string glyph
         required property string tooltip
         implicitWidth: row.implicitWidth + 10
@@ -90,6 +91,7 @@ FocusScope {
                 AppIcon {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 13; height: 13; name: action.glyph
+                    gesture: action.gesture
                     color: root.secondary
                 }
                 Text {
@@ -136,6 +138,7 @@ FocusScope {
 
             TextAction {
                 id: saveToggle
+                panelOpen: root.savingPlaylist
                 objectName: "queueSaveToggle"
                 anchors.verticalCenter: parent.verticalCenter
                 visible: root.store.queue.length > 0
@@ -198,7 +201,7 @@ FocusScope {
             onAccepted: root.saveQueue()
         }
 
-        Button {
+        GestureButton {
             id: submit
             objectName: "queueSaveSubmit"
             anchors.right: parent.right
@@ -242,6 +245,11 @@ FocusScope {
 
         delegate: Rectangle {
             id: queueRow
+            ButtonGesture {
+                id: rowScore
+                hovered: hover.hovered
+                held: rowTap.pressed
+            }
             objectName: "queueTrack-" + index
             required property var modelData
             required property int index
@@ -268,12 +276,13 @@ FocusScope {
 
             HoverHandler { id: hover }
             MouseArea {
+                id: rowTap
                 anchors.left: parent.left
                 anchors.right: queueActions.left
                 height: parent.height
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
-                    queueRow.forceActiveFocus();
+                    rowScore.activate();
                     root.store.playQueueIndex(queueRow.index);
                 }
             }
@@ -281,6 +290,7 @@ FocusScope {
             CoverArt {
                 id: cover
                 objectName: "queueCover-" + queueRow.index
+                scale: 1 + .09 * rowScore.approach - .13 * rowScore.press
                 x: 8; width: 36; height: 36; radius: 5; masked: true
                 anchors.verticalCenter: parent.verticalCenter
                 title: queueRow.modelData.album || ""
@@ -293,6 +303,7 @@ FocusScope {
                 AppIcon {
                     anchors.centerIn: parent
                     width: 16; height: 16; name: "album"; strokeWidth: 1.35
+                    gesture: rowScore
                     color: root.subdued
                 }
             }

@@ -185,7 +185,7 @@ Item {
         }
     }
 
-    component ArtistButton: Button {
+    component ArtistButton: GestureButton {
         hoverEnabled: true
         padding: 0; horizontalPadding: 0
         focusPolicy: Qt.StrongFocus
@@ -219,13 +219,14 @@ Item {
         required property string glyph
         height: 44
         width: Math.max(main ? 145 : 132, caption.implicitWidth + 70)
-        scale: Theme.motion && down ? 0.96 : 1
-        Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutQuart } }
+        textCue: false
         contentItem: Item {
+            scale: 1 - 0.04 * control.gesture.press
             Row {
                 anchors.centerIn: parent; spacing: 8
                 AppIcon {
                     name: control.glyph
+                    gesture: control.gesture
                     width: control.main ? 18 : 17; height: width
                     anchors.verticalCenter: parent.verticalCenter
                     filled: control.main; color: caption.color
@@ -382,8 +383,23 @@ Item {
                         ctx.fillRect(0, 0, width, height);
                     }
                 }
+                // The record settles before the name rises. No individual
+                // animation or texture is attached to the directory entries.
+                StageMotion {
+                    id: portraitArrival
+                    objectName: "artistPortraitArrival"
+                    enabled: root.visible
+                    enterMs: 410
+                    curve: Easing.OutCubic
+                    readonly property real crest: Math.sin(Math.PI * progress)
+                }
                 ArtistPortrait {
                     id: portrait
+                    scale: 1 - .13 * portraitArrival.remaining + .03 * portraitArrival.crest
+                    transform: Translate {
+                        x: -14 * portraitArrival.remaining
+                        y: 6 * portraitArrival.remaining - 4 * portraitArrival.crest
+                    }
                     objectName: "artistHeroPortrait"
                     hero: true
                     store: root.store; artist: root.artist; accent: root.accent
@@ -399,6 +415,7 @@ Item {
                     width: Math.max(1, hero.width - x - hero.inset)
                     spacing: 12
                     function appear() {
+                        portraitArrival.replay();
                         kickerRise.start(); titleRise.start(); summaryRise.start(); actionsRise.start();
                     }
                     Connections {
@@ -624,7 +641,8 @@ Item {
                             radius: width / 2; color: mini.hovered ? Theme.hover : directory.selected
                             border.color: mini.visualFocus ? Theme.focusRing : "transparent"
                         }
-                        contentItem: AppIcon { name: "play"; filled: true; color: root.ink }
+                        textCue: false
+                        contentItem: AppIcon { gesture: mini.gesture; name: "play"; filled: true; color: root.ink }
                         onClicked: root.store.playTracksList(line.modelData.list, 0)
                     }
                 }

@@ -550,6 +550,7 @@ Window {
                 height: 24
                 HoverHandler { id: minHover }
                 AppIcon {
+                    gesture: ButtonGesture { hovered: minHover.hovered; held: minPointer.pressed }
                     anchors.centerIn: parent
                     width: 11
                     height: 11
@@ -557,6 +558,7 @@ Window {
                     color: minHover.hovered ? Theme.text : Theme.textSecondary
                 }
                 MouseArea {
+                    id: minPointer
                     anchors.fill: parent
                     onClicked: shell.minimize()
                 }
@@ -567,6 +569,7 @@ Window {
                 height: 24
                 HoverHandler { id: maxHover }
                 AppIcon {
+                    gesture: ButtonGesture { hovered: maxHover.hovered; held: maxPointer.pressed }
                     anchors.centerIn: parent
                     width: 10
                     height: 10
@@ -574,6 +577,7 @@ Window {
                     color: maxHover.hovered ? Theme.text : Theme.textSecondary
                 }
                 MouseArea {
+                    id: maxPointer
                     anchors.fill: parent
                     onClicked: shell.toggleMaximize()
                 }
@@ -584,6 +588,7 @@ Window {
                 height: 24
                 HoverHandler { id: closeHover }
                 AppIcon {
+                    gesture: ButtonGesture { hovered: closeHover.hovered; held: closePointer.pressed }
                     anchors.centerIn: parent
                     width: 11
                     height: 11
@@ -591,6 +596,7 @@ Window {
                     color: closeHover.hovered ? (Theme.dark ? "#ff6b6b" : "#c42b1c") : Theme.textSecondary
                 }
                 MouseArea {
+                    id: closePointer
                     anchors.fill: parent
                     onClicked: shell.quit()
                 }
@@ -635,6 +641,7 @@ Window {
 
     Loader {
         id: viewLoader
+        objectName: "collectionStage"
         parent: glassScene
         x: sidebar.width + Math.max(0, (win.width - sidebar.width - 1600) / 2)
         y: sidebar.searchInset > 0 ? Theme.titlebarHeight + sidebar.searchInset : 0
@@ -643,7 +650,48 @@ Window {
         z: 1
         asynchronous: false
 
-        transform: Translate { id: viewShift }
+        // The rail stays still. Search opens down from its field, Settings
+        // comes from the side and browsing follows the order of the rail.
+        readonly property string route: app.searchOpen ? "search"
+                                        : app.section === "library" ? app.libraryTab : app.section
+        property string lastRoute: ""
+        property real offsetX: 0
+        property real offsetY: 0
+        opacity: 1 - 0.32 * pageMotion.remaining
+        transform: Translate {
+            x: viewLoader.offsetX * pageMotion.remaining
+            y: viewLoader.offsetY * pageMotion.remaining
+        }
+
+        StageMotion {
+            id: pageMotion
+            objectName: "sectionArrival"
+            enabled: !app.onboardingOpen && !app.nowPlayingOpen && !app.studioOpen
+        }
+        onRouteChanged: {
+            const previous = lastRoute;
+            lastRoute = route;
+            if (!previous || previous === route) return;
+            const shelves = ["albums", "songs", "folders", "playlists", "favorites"];
+            // LibraryView keeps its own loader and scroll state between shelves.
+            if (shelves.includes(previous) && shelves.includes(route)) {
+                pageMotion.finish();
+                return;
+            }
+            const order = ["home", "highlights", "albums", "artists", "songs", "genres",
+                           "folders", "playlists", "lyrics", "favorites", "sources"];
+            const direction = order.indexOf(route) >= order.indexOf(previous) ? 1 : -1;
+            const search = route === "search" || previous === "search";
+            const settings = route === "settings" || previous === "settings";
+            // Highlights already stages its own podium. Sources and settings
+            // follow the horizontal detail axis instead of lifting a long list.
+            offsetX = search ? 0 : settings ? (route === "settings" ? 24 : -16)
+                      : route === "sources" ? 19 : 0;
+            offsetY = search ? (route === "search" ? -11 : 8)
+                      : offsetX || route === "highlights" ? 0 : direction * 15;
+            pageMotion.enterMs = search ? 155 : settings ? 215 : 195;
+            pageMotion.replay();
+        }
 
         sourceComponent: {
             if (app.searchOpen || app.section === "search") {
@@ -661,31 +709,6 @@ Window {
             }
         }
 
-        ParallelAnimation {
-            id: viewIntro
-            NumberAnimation {
-                target: viewLoader
-                property: "opacity"
-                from: 0
-                to: 1
-                duration: Theme.durMed
-                easing.type: Easing.OutCubic
-            }
-            NumberAnimation {
-                target: viewShift
-                property: "y"
-                from: 18
-                to: 0
-                duration: Theme.durMed
-                easing.type: Easing.OutCubic
-            }
-        }
-
-        Connections {
-            target: app
-            function onSectionChanged() { viewIntro.restart(); }
-            function onSearchOpenChanged() { viewIntro.restart(); }
-        }
     }
 
     // ----- Footer -----
@@ -698,11 +721,15 @@ Window {
         store: app
         backdropSource: glassScene
         z: 10
-        opacity: (app.nowPlayingOpen || app.studioOpen) ? 0 : 1
-        visible: opacity > 0.01
-
-        Behavior on opacity {
-            NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
+        // The dock gives up its cover, not a second fading copy of it.
+        opacity: 1 - Math.min(1, Math.max(nowPlayingLoader.item?.arrival ?? 0,
+                                         studioLoader.item?.arrival ?? 0) * 1.6)
+        visible: (!app.nowPlayingOpen && !app.studioOpen) || opacity > 0.001
+        Binding {
+            target: footer.coverAnchor
+            property: "opacity"
+            value: 0
+            when: nowPlayingLoader.item?.coverInFlight === true
         }
     }
 
@@ -726,23 +753,25 @@ Window {
         id: queuePanel
         property Item previousFocus: null
         property string originSection: ""
-        property real slide: app.queueOpen || !Theme.motion ? 0 : 36
+        StageMotion {
+            id: queueTravel
+            objectName: "queueTravel"
+            open: app.queueOpen
+            enterMs: 235
+            exitMs: 175
+            curve: Easing.InOutCubic
+        }
+        // Bring the queue in from the right edge, retracing the same path on Escape.
+        readonly property real slide: Theme.motion ? queueTravel.remaining * 36 : 0
         x: win.width - width + slide
         y: 0
         width: implicitWidth
         height: win.height - y - (app.nowPlayingOpen ? 0 : Theme.footerHeight)
-        opacity: app.queueOpen ? 1 : 0
-        visible: app.queueOpen || opacity > 0.001
+        opacity: Math.min(1, queueTravel.progress * 1.5)
+        visible: app.queueOpen || queueTravel.progress > 0
         enabled: app.queueOpen
         store: app
         z: app.nowPlayingOpen ? 52 : 40
-
-        Behavior on slide {
-            NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutCubic }
-        }
-        Behavior on opacity {
-            NumberAnimation { duration: Theme.motion ? 200 : 0; easing.type: Easing.OutCubic }
-        }
     }
 
     // Give each layer the keyboard while it is open. Otherwise letters can
@@ -759,7 +788,8 @@ Window {
         layer.previousFocus = null;
         // Disabling the drawer releases its focus to the root before this
         // signal. Do not steal it from a control just clicked outside.
-        if (!layer.activeFocus && !(layer === queuePanel && activeFocusItem === win.contentItem)) return;
+        if (!layer.activeFocus && !((layer === queuePanel || layer === nowPlayingLoader || layer === equalizerLoader)
+                && activeFocusItem === win.contentItem)) return;
         if (app.section === layer.originSection && previous && previous !== win.contentItem
                 && previous.visible && previous.enabled) {
             previous.forceActiveFocus(Qt.ShortcutFocusReason);
@@ -779,19 +809,23 @@ Window {
 
     // EqualizerModal in 4.6.2 covers the collection and the player, with
     // the panel centered above the 88 px transport. Outside clicks dismiss.
+    StageMotion {
+        id: eqTravel
+        objectName: "eqTravel"
+        open: app.eqOpen
+        enterMs: 195
+        exitMs: 135
+    }
+
     Rectangle {
         id: eqScrim
         objectName: "eqShade"
         anchors.fill: parent
         color: Theme.bg
-        opacity: app.eqOpen ? 0.60 : 0
-        visible: app.eqOpen
+        opacity: 0.60 * eqTravel.progress
+        visible: app.eqOpen || eqTravel.progress > 0
+        enabled: app.eqOpen
         z: app.nowPlayingOpen ? 51 : 44
-
-        Behavior on opacity {
-            enabled: app.eqOpen && Theme.motion
-            NumberAnimation { duration: 170; easing.type: Easing.OutQuart }
-        }
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.AllButtons
@@ -815,20 +849,15 @@ Window {
         height: Math.min(item?.implicitHeight || 0, Math.max(0, Math.floor(limit)))
         x: Math.round((win.width - width) / 2)
         y: win.height - height - bottomGap
-        visible: app.eqOpen
+        visible: app.eqOpen || eqTravel.progress > 0
+        enabled: app.eqOpen
         z: app.nowPlayingOpen ? 52 : 46
         sourceComponent: equalizerViewComponent
-        opacity: visible ? 1 : 0
-        scale: visible ? 1 : 0.97
-
-        Behavior on opacity {
-            enabled: app.eqOpen && Theme.motion
-            NumberAnimation { duration: 170; easing.type: Easing.OutQuart }
-        }
-        Behavior on scale {
-            enabled: app.eqOpen && Theme.motion
-            NumberAnimation { duration: 170; easing.type: Easing.OutQuart }
-        }
+        // The mixer rises out of the transport, anchored at the bottom edge.
+        opacity: eqTravel.progress
+        transform: Translate { y: eqTravel.remaining * (equalizerLoader.sheet ? 46 : 22) }
+        transformOrigin: Item.Bottom
+        scale: 1 - eqTravel.remaining * 0.028
 
         property Item previousFocus: null
         property string originSection: ""
@@ -879,7 +908,13 @@ Window {
     }
 
     // ----- Now playing -----
-    Component { id: nowPlayingViewComponent; NowPlayingView { store: app } }
+    Component {
+        id: nowPlayingViewComponent
+        NowPlayingView {
+            store: app
+            dockCover: footer.coverAnchor
+        }
+    }
 
     Loader {
         id: nowPlayingLoader
@@ -888,15 +923,10 @@ Window {
         property string originSection: ""
         anchors.fill: parent
         z: 50
-        opacity: app.nowPlayingOpen ? 1 : 0
-        scale: app.nowPlayingOpen ? 1 : 0.965
-        Behavior on scale { NumberAnimation { duration: Theme.durSlow; easing.type: Easing.OutCubic } }
-        visible: opacity > 0.001
+        // The actual cover travels above the backdrop. Scaling this loader
+        // would bend the origin and also scale the lyrics and hit targets.
+        visible: app.nowPlayingOpen || (item?.arrival ?? 0) > 0
         sourceComponent: nowPlayingViewComponent
-
-        Behavior on opacity {
-            NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
-        }
     }
 
     // ----- Lyrics Studio -----
@@ -906,22 +936,26 @@ Window {
         id: studioLoader
         anchors.fill: parent
         z: 55
-        opacity: app.studioOpen ? 1 : 0
-        scale: app.studioOpen ? 1 : 0.965
-        Behavior on scale { NumberAnimation { duration: Theme.durSlow; easing.type: Easing.OutCubic } }
-        visible: opacity > 0.001
+        visible: app.studioOpen || (item?.arrival ?? 0) > 0
+        enabled: app.studioOpen
         sourceComponent: lyricsStudioComponent
-
-        Behavior on opacity {
-            NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
-        }
     }
 
     // ----- Similar tracks -----
     Item {
         anchors.fill: parent
-        visible: app.similarOpen
+        visible: app.similarOpen || recommendations.progress > 0
+        enabled: app.similarOpen
+        opacity: recommendations.progress
         z: 60
+
+        StageMotion {
+            id: recommendations
+            objectName: "similarTravel"
+            open: app.similarOpen
+            enterMs: 210
+            exitMs: 145
+        }
 
         Rectangle {
             anchors.fill: parent
@@ -936,6 +970,9 @@ Window {
 
         GlassSurface {
             anchors.centerIn: parent
+            transformOrigin: Item.Bottom
+            scale: 1 - .045 * recommendations.remaining
+            transform: Translate { y: 14 * recommendations.remaining }
             width: Math.min(480, win.width - 80)
             height: Math.min(520, win.height - 140)
             radius: Theme.radiusLg

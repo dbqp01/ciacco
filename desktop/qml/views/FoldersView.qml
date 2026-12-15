@@ -158,7 +158,7 @@ Item {
         font.italic: true; font.pixelSize: 14
         color: root.muted
     }
-    component Action: Button {
+    component Action: GestureButton {
         padding: 0; horizontalPadding: 0
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
@@ -176,6 +176,7 @@ Item {
     }
     component Solid: Action {
         id: solid
+        textCue: false
         required property string glyph
         property bool rounded: true
         property int size: 12
@@ -187,6 +188,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: solid.size; height: solid.size
                     name: solid.glyph; filled: name === "play"
+                    gesture: solid.gesture
                     color: caption.color
                 }
                 LabelText {
@@ -260,6 +262,7 @@ Item {
             y: 30; spacing: 4
             Tool {
                 id: filterButton
+                panelOpen: root.filterOpen
                 objectName: "folderFilterButton"
                 icon: root.filterOpen ? "close" : "search"; baseColor: root.muted
                 tooltip: root.filterOpen ? qsTr("Quitar filtro") : qsTr("Filtrar canciones de la carpeta")
@@ -274,6 +277,7 @@ Item {
             }
             Tool {
                 id: more
+                panelOpen: menu.opened
                 objectName: "folderOptions"
                 buttonSize: 28; iconSize: 16
                 icon: "more"; baseColor: root.muted
@@ -297,7 +301,7 @@ Item {
             width: 196; padding: 4
             height: 2 * padding + 4 * 34
             background: Rectangle { radius: Theme.radiusSm; color: Theme.elevated; border.color: Theme.borderStrong }
-            component Command: MenuItem {
+            component Command: GestureMenuItem {
                 id: action
                 height: 34
                 Accessible.name: text
@@ -455,6 +459,7 @@ Item {
             Item { height: 24; width: 1 } // v4 EmptyState bottom inset before the link
             Action {
                 id: manualToggle
+                panelOpen: root.manualOpen
                 objectName: "folderManualToggle"
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: link.implicitWidth + 8; height: 22
@@ -498,6 +503,7 @@ Item {
 
                 Action {
                     id: choice
+                    textCue: false
                     objectName: "libraryFolder-" + line.folder?.id
                     anchors.fill: parent
                     text: line.folder?.path || ""
@@ -516,6 +522,7 @@ Item {
                         AppIcon {
                             x: 8; anchors.verticalCenter: parent.verticalCenter
                             height: 15; width: 15; name: "folder"
+                            gesture: choice.gesture
                             color: line.selected ? root.ink : root.muted
                         }
                         LabelText {
@@ -584,6 +591,7 @@ Item {
             ScrollBar.vertical: ScrollBar {}
             header: Action {
                 id: up
+                textCue: false
                 objectName: "folderUp"
                 width: childrenList.width
                 visible: !!root.currentSubPath
@@ -593,6 +601,7 @@ Item {
                     AppIcon {
                         x: 8; anchors.verticalCenter: parent.verticalCenter
                         height: 14; width: 14; name: "chevron-left"; color: root.muted
+                        gesture: up.gesture
                     }
                     LabelText {
                         x: 31; height: parent.height
@@ -603,6 +612,7 @@ Item {
             }
             delegate: Action {
                 id: sub
+                textCue: false
                 required property int index
                 readonly property var child: root.subfolders[index]
                 objectName: "subfolder-" + index
@@ -614,6 +624,7 @@ Item {
                     AppIcon {
                         x: 8; anchors.verticalCenter: parent.verticalCenter
                         height: 15; width: 15; name: "folder"; color: Theme.textSecondary
+                        gesture: sub.gesture
                     }
                     LabelText {
                         x: 31; width: count.x - x - 8; height: parent.height
@@ -728,6 +739,7 @@ Item {
                             AppIcon {
                                 anchors.centerIn: parent
                                 width: 11; height: 11; name: "check"; strokeWidth: 3
+                                gesture: nested.gesture
                                 visible: root.includeSubfolders; color: Theme.readableInk(root.ink)
                             }
                         }

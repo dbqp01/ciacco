@@ -71,6 +71,16 @@ Column {
     // track in that shelf, never a complete album or an arbitrary queue.
     component TrackTarget: Item {
         id: target
+        property bool playCue: false
+        readonly property alias gesture: playScore
+        ButtonGesture {
+            id: playScore
+            anchors.fill: parent
+            cue: target.playCue
+            hovered: touch.containsMouse
+            held: touch.pressed
+            panelOpen: actions.owner === target && actions.opened
+        }
         required property int index
         required property var tracks
         readonly property var track: tracks[index] || null
@@ -82,12 +92,15 @@ Column {
         Accessible.name: (track?.title || track?.fileName || "") + " · " + root.artistLabel(track, false)
         Accessible.onPressAction: play()
         function play() {
+        playScore.activate();
             if (track) root.store.playTracksList(tracks, index);
         }
         function openMenu(x, y) {
             if (!track) return;
             actions.list = tracks;
             actions.at = index;
+            actions.owner = target;
+            playScore.activate();
             actions.popup(target, x, y);
         }
         Keys.onPressed: function(event) {
@@ -115,24 +128,25 @@ Column {
     // independent of delegate reuse or a changing playback position.
     Menu {
         id: actions
+        property Item owner: null
         objectName: "homeTrackMenu"
         width: 224
         property var list: []
         property int at: -1
         readonly property var track: list[at] || null
         onClosed: Qt.callLater(function() {
-            if (actions && !actions.visible) actions.list = [];
+            if (actions && !actions.visible) { actions.list = []; actions.owner = null; }
         })
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Reproducir ahora")
             onTriggered: if (actions.track) root.store.playTracksList(actions.list, actions.at)
         }
-        MenuItem {
+        GestureMenuItem {
             objectName: "homeEnqueue"
             text: qsTr("Agregar a la cola")
             onTriggered: root.store.enqueueTrack(actions.track)
         }
-        MenuItem {
+        GestureMenuItem {
             text: actions.track?.love > 0 ? qsTr("Quitar de Me gusta") : qsTr("Me gusta")
             onTriggered: root.store.toggleLove(actions.track)
         }
@@ -142,7 +156,7 @@ Column {
             enabled: root.store.customPlaylists.length > 0
             Repeater {
                 model: root.store.customPlaylists
-                MenuItem {
+                GestureMenuItem {
                     required property var modelData
                     text: modelData.name
                     onTriggered: root.store.addToPlaylist(modelData.id, actions.track)
@@ -154,7 +168,7 @@ Column {
             title: qsTr("Calificación")
             Repeater {
                 model: 6
-                MenuItem {
+                GestureMenuItem {
                     required property int index
                     text: index ? "★".repeat(index) : qsTr("Sin valorar")
                     onTriggered: root.store.setTrackRating(actions.track, index)
@@ -162,17 +176,17 @@ Column {
             }
         }
         MenuSeparator {}
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Ir al artista")
             enabled: !!actions.track?.artists?.length
             onTriggered: root.store.openArtist(actions.track.artists[0])
         }
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Ir al álbum")
             enabled: !!actions.track?.albumKey
             onTriggered: root.store.openAlbum(actions.track.albumKey)
         }
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Mostrar en el Explorador")
             enabled: !!actions.track?.path
             onTriggered: root.store.revealPath(actions.track.path)
@@ -207,8 +221,9 @@ Column {
                 opacity: hover.hovered || prevArrow.visualFocus || nextArrow.visualFocus ? 1 : 0
                 spacing: 6
                 Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
-                component Arrow: Button {
+                component Arrow: GestureButton {
                     id: arrow
+                    textCue: false
                     required property string glyph
                     width: 32
                     height: 32
@@ -222,6 +237,7 @@ Column {
                     }
                     contentItem: AppIcon {
                         name: arrow.glyph
+                        gesture: arrow.gesture
                         color: Theme.text
                     }
                 }
@@ -345,6 +361,7 @@ Column {
                                     width: 16
                                     height: width
                                     name: "play"
+                                    gesture: tile.gesture
                                     filled: true
                                     color: Theme.accentText
                                 }
@@ -384,6 +401,7 @@ Column {
 
     component SongRow: TrackTarget {
         id: song
+        playCue: true
         property bool chart: false
         height: chart ? 63 : 52
 
@@ -523,8 +541,9 @@ Column {
         Heading {
             number: "03"
             title: qsTr("Me gusta")
-            Button {
+            GestureButton {
                 id: playLoved
+                textCue: false
                 anchors.right: parent.right
                 objectName: "homePlayAll"
                 visible: root.loved.length > 0
@@ -543,7 +562,7 @@ Column {
                     Row {
                         anchors.centerIn: parent
                         spacing: 6
-                        AppIcon { anchors.verticalCenter: parent.verticalCenter; name: "play"; width: 12; height: 12; filled: true }
+                        AppIcon { gesture: playLoved.gesture; anchors.verticalCenter: parent.verticalCenter; name: "play"; width: 12; height: 12; filled: true }
                         Text { text: playLoved.text; color: Theme.text; font.family: "Segoe UI"; font.pixelSize: 14; font.weight: 500 }
                     }
                 }

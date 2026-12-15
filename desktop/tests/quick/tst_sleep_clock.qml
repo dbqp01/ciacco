@@ -140,6 +140,39 @@ Item {
             tryCompare(target.menu, "opened", false);
         }
 
+        function test_clock_dismissal_data() {
+            return [
+                {tag: "dock-Escape", full: false, outside: false},
+                {tag: "dock-outside", full: false, outside: true},
+                {tag: "stage-Escape", full: true, outside: false},
+                {tag: "stage-outside", full: true, outside: true}
+            ];
+        }
+
+        function test_clock_dismissal(row) {
+            Theme.motion = true;
+            const target = componentSet(row.full);
+            const score = target.button.gesture;
+            open(target, !row.outside);
+            compare(score.action, "press");
+            if (row.outside) mouseClick(scene, 6, 6);
+            else keyClick(Qt.Key_Escape);
+            tryCompare(target.menu, "opened", false);
+            compare(score.action, "close");
+            compare(target.choiceSpy.count, 0);
+            compare(model.updates, 0);
+            tryVerify(() => score.release > .25);
+            // Reopening halfway through a dismissal replaces the rewind.
+            open(target, !row.outside);
+            compare(score.action, "press");
+            select(target, 4, !row.outside);
+            compare(score.action, "choice");
+            compare(target.choiceSpy.count, 1);
+            compare(model.updates, 1);
+            tryCompare(score, "running", false);
+            compare(score.wave, 0);
+        }
+
         function test_choice_data() {
             const choices = [];
             for (const full of [false, true]) {
@@ -379,6 +412,23 @@ Item {
             compare(model.queueOpen, false);
             compare(spy.count, 1);
             compare(glyph.offsetY, 0);
+        }
+
+        function test_queue_release_tracks_panel_not_button() {
+            Theme.motion = true;
+            const button = findChild(dock, "dockQueue");
+            mouseMove(button, button.width / 2, button.height / 2);
+            tryCompare(button.gesture, "action", "hover");
+            mouseClick(button);
+            compare(model.queueOpen, true);
+            compare(button.gesture.action, "press");
+            model.queueOpen = false; // Escape, close button or another panel.
+            compare(button.gesture.action, "close");
+            tryVerify(() => button.gesture.release > .25);
+            compare(button.Accessible.expanded, false);
+            Theme.motion = false;
+            compare(button.gesture.running, false);
+            compare(button.gesture.release, 0);
         }
 
         function test_favorite_confirmation_data() {

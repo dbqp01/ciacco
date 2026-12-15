@@ -24,7 +24,7 @@ Item {
     readonly property bool detailRow: albumDetail || artistDetail
     readonly property bool collectionRow: detailRow || songList
     property color currentBackground: Theme.accentSoft
-    readonly property bool revealActions: rowPointer.containsMouse || activeFocus
+    readonly property bool revealActions: rowPointer.containsMouse || activeFocus || rowMenu.visible || playlistPicker.visible
         || ((artistDetail || songList) && (actionHover.hovered || loveAction.activeFocus
                                            || moreAction.activeFocus || addAction.activeFocus
                                            || removeAction.activeFocus))
@@ -61,8 +61,16 @@ Item {
         : track ? (track.title + " — " + (track.artists || []).join(", ")) : ""
     Accessible.onPressAction: play()
 
+    ButtonGesture {
+        id: rowGesture
+        hovered: rowPointer.containsMouse
+        held: rowPointer.pressed
+        panelOpen: rowMenu.opened
+    }
+
     function play() {
         if (!enabled || !track) return;
+        rowGesture.activate();
         if (externalPlayback) {
             playRequested();
         } else if (store) {
@@ -101,6 +109,7 @@ Item {
 
     Item {
         id: marker
+        transform: Translate { x: 1.8 * rowGesture.approach - 2.5 * rowGesture.press + 1.5 * rowGesture.release }
         anchors.left: parent.left
         anchors.leftMargin: root.songList ? 12 : root.artistDetail ? 8 : 10
         anchors.verticalCenter: parent.verticalCenter
@@ -124,6 +133,7 @@ Item {
             width: 13
             height: 13
             name: "play"
+            gesture: rowGesture
             filled: true
             color: Theme.text
             visible: !root.songList && rowPointer.containsMouse && !root.current
@@ -191,6 +201,7 @@ Item {
         AppIcon {
             anchors.centerIn: parent
             width: 16; height: 16; name: "play"; filled: true; color: Theme.text
+            gesture: rowGesture
         }
     }
 
@@ -323,11 +334,14 @@ Item {
                             width: 9
                             height: 9
                             name: "star"
+                            gesture: ButtonGesture { hovered: ratePointer.containsMouse; held: ratePointer.pressed }
                             filled: index < root.ratingStars
                             color: index < root.ratingStars ? Theme.textSecondary : Theme.faint
                         }
 
                         MouseArea {
+                            id: ratePointer
+                            hoverEnabled: true
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: if (root.store && root.track) {
@@ -349,6 +363,7 @@ Item {
 
         IconButton {
             id: loveAction
+            favoriteKey: root.track?.id > 0 ? String(root.track.id) : ""
             objectName: root.songList ? "songLove" : ""
             circular: root.songList
             icon: "heart"
@@ -371,12 +386,13 @@ Item {
             visible: active
             sourceComponent: IconButton {
                 objectName: "songAdd"
+                panelOpen: playlistPicker.opened
                 circular: true
                 icon: "plus"
                 tooltip: qsTr("Agregar a una lista")
                 buttonSize: 30
                 iconSize: 16
-                opacity: root.revealActions ? 1 : 0
+                opacity: root.revealActions || gesture.returning ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
                 onClicked: playlistPicker.open()
             }
@@ -384,13 +400,14 @@ Item {
 
         IconButton {
             id: moreAction
+            panelOpen: rowMenu.opened
             objectName: root.songList ? "songMore" : ""
             circular: root.songList
             icon: "more"
             tooltip: qsTr("Acciones de la pista")
             buttonSize: root.songList ? 30 : 28
             iconSize: 16
-            opacity: root.revealActions ? 1 : root.artistDetail || root.songList ? 0 : 0.35
+            opacity: root.revealActions || gesture.returning ? 1 : root.artistDetail || root.songList ? 0 : 0.35
             Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
             onClicked: rowMenu.popup()
         }
@@ -439,17 +456,17 @@ Item {
             : root.songList ? "songTrackMenu" : ""
         width: 226
 
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Reproducir")
             onTriggered: root.play()
         }
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Añadir a la cola")
             onTriggered: if (root.store && root.track) {
                 root.store.enqueueTrack(root.track);
             }
         }
-        MenuItem {
+        GestureMenuItem {
             text: root.loved ? qsTr("Quitar de favoritas") : qsTr("Marcar como favorita")
             onTriggered: if (root.store && root.track) {
                 root.store.toggleLove(root.track);
@@ -458,37 +475,37 @@ Item {
 
         Menu {
             title: qsTr("Calificación")
-            MenuItem {
+            GestureMenuItem {
                 text: qsTr("Sin valorar")
                 onTriggered: if (root.store && root.track) {
                     root.store.setTrackRating(root.track, 0);
                 }
             }
-            MenuItem {
+            GestureMenuItem {
                 text: qsTr("1 estrella")
                 onTriggered: if (root.store && root.track) {
                     root.store.setTrackRating(root.track, 1);
                 }
             }
-            MenuItem {
+            GestureMenuItem {
                 text: qsTr("2 estrellas")
                 onTriggered: if (root.store && root.track) {
                     root.store.setTrackRating(root.track, 2);
                 }
             }
-            MenuItem {
+            GestureMenuItem {
                 text: qsTr("3 estrellas")
                 onTriggered: if (root.store && root.track) {
                     root.store.setTrackRating(root.track, 3);
                 }
             }
-            MenuItem {
+            GestureMenuItem {
                 text: qsTr("4 estrellas")
                 onTriggered: if (root.store && root.track) {
                     root.store.setTrackRating(root.track, 4);
                 }
             }
-            MenuItem {
+            GestureMenuItem {
                 text: qsTr("5 estrellas")
                 onTriggered: if (root.store && root.track) {
                     root.store.setTrackRating(root.track, 5);
@@ -498,45 +515,45 @@ Item {
 
         MenuSeparator {}
 
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Ir al artista")
             enabled: root.track && root.track.artists && root.track.artists.length > 0
             onTriggered: if (root.store && root.track) {
                 root.store.openArtist(root.track.artists[0]);
             }
         }
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Ir al álbum")
             enabled: root.track && root.track.albumKey && root.track.albumKey.length > 0
             onTriggered: if (root.store && root.track) {
                 root.store.openAlbum(root.track.albumKey);
             }
         }
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Pistas similares")
             onTriggered: if (root.store && root.track) {
                 root.store.showSimilarTracks(root.track);
             }
         }
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Añadir a una lista…")
             onTriggered: playlistPicker.open()
         }
 
         MenuSeparator {}
 
-        MenuItem {
+        GestureMenuItem {
             text: root.current ? qsTr("Abrir reproducción") : qsTr("Reproduce esta pista para ver su letra")
             enabled: root.current
             onTriggered: if (root.current) root.store.openNowPlaying()
         }
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Copiar ruta")
             onTriggered: if (root.track) {
                 core.copyToClipboard(root.track.path);
             }
         }
-        MenuItem {
+        GestureMenuItem {
             text: qsTr("Mostrar en el Explorador")
             onTriggered: if (root.track) {
                 root.store.revealPath(root.track.path);
@@ -588,6 +605,12 @@ Item {
                         elide: Text.ElideRight
                     }
 
+                    ButtonGesture {
+                        anchors.fill: parent
+                        cue: true
+                        hovered: playlistPointer.containsMouse
+                        held: playlistPointer.pressed
+                    }
                     MouseArea {
                         id: playlistPointer
                         anchors.fill: parent
@@ -658,6 +681,13 @@ Item {
                         font.weight: 600
                     }
 
+                    ButtonGesture {
+                        anchors.fill: parent
+                        cue: true
+                        ink: Theme.accentText
+                        hovered: createPointer.containsMouse
+                        held: createPointer.pressed
+                    }
                     MouseArea {
                         id: createPointer
                         anchors.fill: parent

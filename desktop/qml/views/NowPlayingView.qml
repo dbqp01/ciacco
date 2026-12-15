@@ -9,8 +9,113 @@ Item {
     clip: true
     required property var store
     property int tab: 0
+    property Item dockCover: null
+    readonly property real arrival: flight.progress
+    readonly property bool coverInFlight: dockCover !== null && !!track
+                                          && (flight.running || (arrival > 0 && arrival < 1))
+    readonly property real contentReveal: Math.min(1, Math.max(0, (arrival - 0.40) / 0.60))
+    readonly property bool sceneOpen: visible && store.nowPlayingOpen === true && !!track
+
+    // Only the artwork crosses the window. The page itself never scales,
+    // so a lyrics line retains its baseline and controls keep their bounds.
+    StageMotion {
+        id: flight
+        objectName: "coverFlight"
+        open: root.dockCover === null || root.store.nowPlayingOpen === true
+        enabled: root.dockCover !== null && !!root.track && !root.store.settings.liteMode
+                 && hero.contentY < hero.coverSize * 0.4
+        enterMs: 425
+        exitMs: 335
+        curve: Easing.InOutCubic
+    }
+
+    // The cover can breathe into the controls' space after a quiet moment.
+    // These are stable input regions: crossing the rest of the view, or
+    // leaving a pointer-focused volume slider, does not pin the chrome.
+    readonly property Item controlsFocus: {
+        const focus = root.Window.window?.activeFocusItem ?? null;
+        for (let ancestor = focus; ancestor && ancestor !== root; ancestor = ancestor.parent) {
+            if (ancestor === controls || ancestor === meta || ancestor === stage) return focus;
+        }
+        return null;
+    }
+    property Item pointerFocus: null
+    readonly property bool chromeHeld: coverHover.hovered || controlHover.hovered || loveHover.hovered
+                                        || controlPress.active || seekControl.dragging || volumeControl.dragging
+                                        || sleepMenu.visible || store.eqOpen || store.queueOpen || store.studioOpen
+                                        || (controlsFocus !== null && controlsFocus !== pointerFocus)
+    readonly property bool canRest: sceneOpen && dockCover !== null && !coverInFlight && Theme.motion
+                                     && !store.settings.liteMode && hero.contentHeight <= hero.height + 1
+    property bool resting: false
+    onControlsFocusChanged: pointerFocus = controlPress.active || controlsFocus?.pointerFocus === true
+                                            ? controlsFocus : null
+    onRestingChanged: {
+        // Pointer drags may take focus. Never leave arrow keys attached to a
+        // slider that is about to disappear, or pin that slider open forever.
+        if (resting && controlsFocus && controlsFocus === pointerFocus)
+            root.forceActiveFocus(Qt.ShortcutFocusReason);
+    }
+    onChromeHeldChanged: if (chromeHeld) resting = false
+    onCanRestChanged: if (!canRest && !coverInFlight) resting = false
+    onVisibleChanged: if (!visible) resting = false
+    Timer {
+        id: restDelay
+        interval: 1600
+        running: root.canRest && !root.chromeHeld && !root.resting
+        onTriggered: if (root.canRest && !root.chromeHeld) root.resting = true
+    }
+    StageMotion {
+        id: quiet
+        objectName: "coverRest"
+        open: root.resting
+        enterMs: 295
+        exitMs: 210
+        curve: Easing.InOutCubic
+    }
+    property int previousTab: 0
+    property int tabDirection: 1
+    onTabChanged: {
+        tabDirection = tab > previousTab ? 1 : -1;
+        previousTab = tab;
+        paneMotion.replay();
+    }
+    StageMotion {
+        id: paneMotion
+        objectName: "nowTabArrival"
+        enabled: root.sceneOpen && !root.coverInFlight
+        enterMs: root.tab === 2 ? 245 : 185
+    }
 
     readonly property var track: store.currentTrack
+    // A queue advance is not another trip from the dock. The credit moves
+    // with the direction of travel; only a different sleeve also tilts in.
+    // Defer until the track, queue index and artwork are the same snapshot.
+    readonly property string songKey: track ? (store.playbackInteractionKey || String(track.id)) : ""
+    property string previousSong: ""
+    property string previousArt: ""
+    property int previousIndex: -1
+    property int songDirection: 1
+    property bool changedArt: false
+    function cueSong() {
+        const nextArt = String(track?.artworkId || track?.albumKey || "");
+        const nextIndex = store.currentQueueIndex ?? -1;
+        if (previousSong && songKey && songKey !== previousSong) {
+            songDirection = nextIndex >= 0 && nextIndex < previousIndex ? -1 : 1;
+            changedArt = nextArt !== previousArt;
+            trackMotion.replay();
+        }
+        previousArt = nextArt;
+        previousIndex = nextIndex;
+        previousSong = songKey;
+    }
+    onSongKeyChanged: Qt.callLater(cueSong)
+    StageMotion {
+        id: trackMotion
+        objectName: "trackCue"
+        enabled: root.sceneOpen && !root.coverInFlight && !root.store.studioOpen
+        enterMs: root.changedArt ? 325 : 220
+        readonly property real sleeveOffset: root.changedArt ? remaining : 0
+    }
     readonly property string artistName: track && track.artists && track.artists.length > 0
                                          ? track.artists[0] : ""
     // The host projects this bit on queue entries even if the source was
@@ -31,82 +136,94 @@ Item {
         }
     }
 
-    Rectangle {
+    Item {
         anchors.fill: parent
-        color: Theme.bg
-    }
-
-    // Palette ambient wash: gives both themes a colored base even before the
-    // artwork loads or when the library has no covers.
-    RadialWash {
-        anchors.fill: parent
-        visible: !root.store.settings.liteMode
-        tintA: Theme.dark
-               ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b,
-                         Theme.hasAmbientColor ? 0.55 : 0.24)
-               : Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b,
-                         Theme.hasAmbientColor ? 0.75 : 0.35)
-        tintB: Theme.dark
-               ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.28 : 0.12)
-               : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.22 : 0.10)
-        tintC: Theme.dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(1, 1, 1, 0.7)
-        spotA: [0.2, 0.2, 0.75, 0.9]
-        spotB: [0.86, 0.78, 0.64, 0.8]
-        spotC: [0.52, 0.42, 0.5, 0.5]
-    }
-
-    // Blur a small texture once, rather than a window-sized layer every frame.
-    Image {
-        anchors.centerIn: parent
-        width: 144
-        height: 144
-        scale: Math.max(root.width, root.height) / 110
-        sourceSize: Qt.size(144, 144)
-        fillMode: Image.PreserveAspectCrop
-        asynchronous: true
-        source: root.visible && root.track && root.track.artworkId && !root.store.settings.liteMode
-                ? root.store.fileUrl(root.track.artworkId) : ""
-        opacity: status === Image.Ready ? (Theme.dark ? 0.80 : 0.60) : 0
-        Behavior on opacity { NumberAnimation { duration: Theme.durSlow } }
-        layer.enabled: source.toString().length > 0
-        layer.effect: MultiEffect {
-            blurEnabled: true; blur: 1; blurMax: 48
-            saturation: Theme.dark ? 0.55 : 0.65; brightness: -0.04
+        opacity: Math.min(1, root.arrival * 1.65)
+        // Empty space in the full-screen layer must not trigger controls below it.
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onWheel: event => event.accepted = true
         }
-    }
-
-    // 4.6.2 layered scrim: vertical wash plus edge vignette in both themes.
-    Rectangle {
-        anchors.fill: parent
-        gradient: Gradient {
-            GradientStop { position: 0.0; color: Theme.npScrimTop }
-            GradientStop { position: 0.42; color: Theme.npScrimMid }
-            GradientStop { position: 0.62; color: Theme.npScrimMid }
-            GradientStop { position: 1.0; color: Theme.npScrimBot }
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.bg
         }
-    }
-    Rectangle {
-        anchors.fill: parent
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: Theme.npScrimEdge }
-            GradientStop { position: 0.16; color: "transparent" }
-            GradientStop { position: 0.78; color: "transparent" }
-            GradientStop { position: 1.0; color: Theme.npScrimEdge }
-        }
-    }
 
-    EffectCanvas {
-        anchors.fill: parent
-        store: root.store
-        intensity: 0.82
-        synOn: root.visible
+        // Palette ambient wash: gives both themes a colored base even before the
+        // artwork loads or when the library has no covers.
+        RadialWash {
+            anchors.fill: parent
+            visible: !root.store.settings.liteMode
+            tintA: Theme.dark
+                   ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b,
+                             Theme.hasAmbientColor ? 0.55 : 0.24)
+                   : Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b,
+                             Theme.hasAmbientColor ? 0.75 : 0.35)
+            tintB: Theme.dark
+                   ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.28 : 0.12)
+                   : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.22 : 0.10)
+            tintC: Theme.dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(1, 1, 1, 0.7)
+            spotA: [0.2, 0.2, 0.75, 0.9]
+            spotB: [0.86, 0.78, 0.64, 0.8]
+            spotC: [0.52, 0.42, 0.5, 0.5]
+        }
+
+        // Blur a small texture once, rather than a window-sized layer every frame.
+        Image {
+            anchors.centerIn: parent
+            width: 144
+            height: 144
+            scale: Math.max(root.width, root.height) / 110
+            sourceSize: Qt.size(144, 144)
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            source: root.visible && root.track && root.track.artworkId && !root.store.settings.liteMode
+                    ? root.store.fileUrl(root.track.artworkId) : ""
+            opacity: status === Image.Ready ? (Theme.dark ? 0.80 : 0.60) : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.durSlow } }
+            layer.enabled: source.toString().length > 0
+            layer.effect: MultiEffect {
+                blurEnabled: true; blur: 1; blurMax: 48
+                saturation: Theme.dark ? 0.55 : 0.65; brightness: -0.04
+            }
+        }
+
+        // 4.6.2 layered scrim: vertical wash plus edge vignette in both themes.
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: Theme.npScrimTop }
+                GradientStop { position: 0.42; color: Theme.npScrimMid }
+                GradientStop { position: 0.62; color: Theme.npScrimMid }
+                GradientStop { position: 1.0; color: Theme.npScrimBot }
+            }
+        }
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: Theme.npScrimEdge }
+                GradientStop { position: 0.16; color: "transparent" }
+                GradientStop { position: 0.78; color: "transparent" }
+                GradientStop { position: 1.0; color: Theme.npScrimEdge }
+            }
+        }
+
+        EffectCanvas {
+            anchors.fill: parent
+            store: root.store
+            intensity: 0.82
+            synOn: root.visible
+        }
+
     }
 
     // Main owns the native titlebar. Keep Back in the left gutter below its
     // drag surface without reserving another full toolbar across the window.
     IconButton {
         objectName: "nowBack"
+        opacity: root.contentReveal
         anchors.top: parent.top
         anchors.topMargin: Theme.titlebarHeight
         x: Math.max(2, (body.gutter - width) / 2)
@@ -196,7 +313,9 @@ Item {
             objectName: "nowHero"
             width: Math.max(0, (parent.width - body.gap) / 2.1)
             height: parent.height
-            readonly property real coverSize: Math.max(200, Math.min(400, root.width * 0.28, root.height * 0.38))
+            readonly property real coverSize: Math.max(128, Math.floor(Math.min(
+                492, width - 28, height - 304, root.height * .47)))
+            readonly property real restGain: Math.max(0, Math.min(width - 28 - coverSize, coverSize * .18, 68))
             contentWidth: width
             contentHeight: Math.max(height, heroInner.height + 16)
             boundsBehavior: Flickable.StopAtBounds
@@ -212,8 +331,17 @@ Item {
                 spacing: 14
 
                 Item {
+                    id: coverSeat
                     width: parent.width
-                    height: hero.coverSize * 1.1
+                    height: hero.coverSize + 12
+
+                    Item {
+                        objectName: "nowCoverHit"
+                        width: hero.coverSize + hero.restGain
+                        height: width + 5
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        HoverHandler { id: coverHover; enabled: root.sceneOpen }
+                    }
 
                     // Light spilled under the artwork, like 4.6.2's cover reflection.
                     RadialWash {
@@ -222,27 +350,34 @@ Item {
                         width: stage.width * 1.16
                         height: stage.height * 0.3
                         visible: !!root.track && !root.store.settings.liteMode
-                        opacity: root.store.playing ? 1 : 0.55
+                        opacity: root.contentReveal * (root.store.playing ? 1 : 0.55)
                         tintA: Theme.dark
                                ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b, 0.42)
                                : Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b, 0.30)
                         tintB: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.dark ? 0.22 : 0.14)
                         spotA: [0.5, 0.12, 0.52, 0.9]
                         spotB: [0.5, 0.08, 0.36, 0.7]
-                        Behavior on opacity { NumberAnimation { duration: Theme.motion ? 360 : 0 } }
                     }
 
                     Item {
                         id: stage
                         objectName: "nowCover"
                         anchors.horizontalCenter: parent.horizontalCenter
-                        y: root.store.playing ? 0 : 5
                         width: hero.coverSize
                         height: width
-                        // The web view nested a 95% stage and 96% cover on pause.
-                        scale: root.store.playing ? 1 : 0.95 * 0.96
-                        Behavior on scale { NumberAnimation { duration: Theme.motion ? 360 : 0; easing.type: Easing.OutCubic } }
-                        Behavior on y { NumberAnimation { duration: Theme.motion ? 360 : 0; easing.type: Easing.OutCubic } }
+                        // Keep the pause scale independent of flight geometry.
+                        StageMotion {
+                            id: playback
+                            open: root.store.playing
+                            enabled: root.sceneOpen && !root.coverInFlight
+                            enterMs: 330
+                            exitMs: 250
+                        }
+                        transformOrigin: Item.Top
+                        y: playback.remaining * 5 + 3 * quiet.progress
+                        rotation: root.songDirection * trackMotion.sleeveOffset * 1.6
+                        scale: (1 - .088 * playback.remaining) * (1 + quiet.progress * hero.restGain / width)
+                               * (1 - .055 * trackMotion.sleeveOffset)
                         activeFocusOnTab: true
                         Accessible.role: Accessible.Button
                         Accessible.name: root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
@@ -250,83 +385,112 @@ Item {
                         Keys.onReturnPressed: root.store.togglePlay()
                         Keys.onSpacePressed: root.store.togglePlay()
 
-                        SoftShadow {
-                            anchors.fill: parent
-                            radius: 14
-                            color: Theme.shadowColor
-                            fillColor: Theme.dark ? "#161618" : "#ffffff"
-                            blur: 0.8
-                            verticalOffset: 22
-                            blurMax: 56
-                        }
-
-                        Rectangle {
-                            anchors.fill: parent
-                            visible: !cover.visible
-                            radius: 14
-                            color: Theme.dark ? "#121212" : Theme.coverBg
-                            AppIcon {
-                                anchors.centerIn: parent
-                                width: 36
-                                height: width
-                                name: "album"
-                                color: Theme.muted
-                                strokeWidth: 1.35
+                        // Reparent only this visual, not its hit area. This frees
+                        // the actual artwork from the scroller's clip in transit;
+                        // there is no snapshot, second texture, or per-frame decode.
+                        Item {
+                            id: sleeve
+                            objectName: "coverSleeve"
+                            parent: root.coverInFlight ? root : stage
+                            z: root.coverInFlight ? 4 : 0
+                            width: stage.width
+                            height: width
+                            transformOrigin: Item.TopLeft
+                            readonly property rect travel: {
+                                if (!root.coverInFlight) return Qt.rect(0, 0, width, width);
+                                const start = root.dockCover;
+                                const t = root.arrival;
+                                const from = start.mapToItem(root, 0, 0, start.width, start.height);
+                                const to = stage.mapToItem(root, 0, 0, stage.width, stage.height);
+                                const side = from.width + (to.width - from.width) * t;
+                                const arc = Math.min(32, Math.max(0, from.y - to.y) * 0.06);
+                                return Qt.rect(from.x + (to.x - from.x) * t,
+                                               from.y + (to.y - from.y) * t - Math.sin(Math.PI * t) * arc,
+                                               side, side);
                             }
-                        }
-                        CoverArt {
-                            id: cover
-                            anchors.fill: parent
-                            visible: !!root.track && !!root.track.artworkId
-                            animateReveal: true
-                            radius: 14
-                            masked: true
-                            title: root.track ? root.track.title : ""
-                            source: root.track && root.track.artworkId ? root.store.fileUrl(root.track.artworkId) : ""
-                            scale: 1 + (Theme.motion && root.store.playing ? 0.012 * Math.min(1, root.store.meters.low * 2) : 0)
-                        }
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: 14
-                            color: Qt.rgba(0, 0, 0, 0.56)
-                            opacity: root.store.playing ? 0 : 1
-                            Behavior on opacity { NumberAnimation { duration: Theme.motion ? 140 : 0 } }
+                            x: travel.x
+                            y: travel.y
+                            scale: travel.width / Math.max(1, width)
+
+                            SoftShadow {
+                                anchors.fill: parent
+                                radius: 14
+                                color: Theme.shadowColor
+                                fillColor: Theme.dark ? "#161618" : "#ffffff"
+                                blur: 0.8
+                                verticalOffset: 22
+                                blurMax: 56
+                                opacity: root.contentReveal
+                            }
+
                             Rectangle {
-                                anchors.centerIn: parent
-                                width: 62
-                                height: width
-                                radius: width / 2
-                                color: Theme.accent
-                                scale: root.store.playing ? 0.7 : 1
-                                Behavior on scale { NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutBack } }
-                                PlayGlyph {
+                                anchors.fill: parent
+                                visible: !cover.visible
+                                radius: 14
+                                color: Theme.dark ? "#121212" : Theme.coverBg
+                                AppIcon {
                                     anchors.centerIn: parent
-                                    size: 28
-                                    color: Theme.accentText
+                                    width: 36
+                                    height: width
+                                    name: "album"
+                                    color: Theme.muted
+                                    strokeWidth: 1.35
                                 }
                             }
-                        }
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: 14
-                            color: "transparent"
-                            border.width: stage.activeFocus ? 2 : 1
-                            border.color: stage.activeFocus ? Theme.focusRing : Theme.border
-                        }
-                        // Inset rim highlight along the cover's top edge.
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.leftMargin: 18
-                            anchors.rightMargin: 18
-                            height: 1
-                            color: Theme.sheenTop
-                            opacity: 0.75
+                            CoverArt {
+                                id: cover
+                                anchors.fill: parent
+                                visible: !!root.track && !!root.track.artworkId
+                                animateReveal: !root.coverInFlight && !trackMotion.running
+                                radius: 14
+                                masked: true
+                                title: root.track ? root.track.title : ""
+                                source: root.track && root.track.artworkId ? root.store.fileUrl(root.track.artworkId) : ""
+                                scale: 1 + (Theme.motion && root.store.playing ? 0.012 * Math.min(1, root.store.meters.low * 2) : 0)
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 14
+                                color: Qt.rgba(0, 0, 0, 0.56)
+                                opacity: playback.remaining * root.contentReveal
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 62
+                                    height: width
+                                    radius: width / 2
+                                    color: Theme.accent
+                                    scale: root.store.playing ? 0.7 : 1
+                                    Behavior on scale { NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutBack } }
+                                    PlayGlyph {
+                                        anchors.centerIn: parent
+                                        size: 28
+                                        color: Theme.accentText
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 14
+                                color: "transparent"
+                                border.width: stage.activeFocus ? 2 : 1
+                                border.color: stage.activeFocus ? Theme.focusRing : Theme.border
+                            }
+                            // Inset rim highlight along the cover's top edge.
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                height: 1
+                                color: Theme.sheenTop
+                                opacity: 0.75
+                            }
                         }
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
+                            enabled: !root.coverInFlight
                             onClicked: root.store.togglePlay()
                         }
                     }
@@ -334,12 +498,20 @@ Item {
 
                 Item {
                     id: meta
+                    z: 1
+                    readonly property real descent: quiet.progress * (hero.restGain + 3)
+                    opacity: root.contentReveal
+                    transform: Translate {
+                        y: meta.descent + 9 * (1 - root.contentReveal)
+                    }
                     objectName: "nowMetadata"
                     width: parent.width
                     height: Math.max(hero.height < 560 ? 110 : 120, details.implicitHeight)
 
                     Column {
                         id: details
+                        transform: Translate { x: root.songDirection * 10 * trackMotion.remaining }
+                        opacity: 1 - .23 * trackMotion.remaining
                         width: Math.max(0, parent.width - love.width - 10)
                         spacing: 6
                         Text {
@@ -457,6 +629,7 @@ Item {
                     }
                     IconButton {
                         id: love
+                        HoverHandler { id: loveHover }
                         objectName: "nowLove"
                         anchors.right: parent.right
                         buttonSize: 48
@@ -474,9 +647,36 @@ Item {
 
                 Item {
                     id: controls
+                    objectName: "nowControls"
                     width: Math.min(360, parent.width)
                     anchors.horizontalCenter: parent.horizontalCenter
                     height: 135
+                    opacity: Math.max(0, 1 - quiet.progress * 1.75) * root.contentReveal
+                    // As the sleeve expands, the credits can overlap the
+                    // former transport. They must not become a hidden button.
+                    readonly property real covered: Math.max(0, meta.descent - heroInner.spacing)
+                    Item {
+                        z: 3
+                        anchors.fill: parent
+                        anchors.topMargin: controls.covered
+                        HoverHandler { id: controlHover; enabled: root.sceneOpen; blocking: false }
+                    }
+                    PointHandler {
+                        id: controlPress
+                        enabled: root.sceneOpen
+                        onActiveChanged: if (active) root.pointerFocus = root.controlsFocus
+                    }
+                    // A first tap on hidden transport only reveals it. Keyboard
+                    // focus remains available and wakes the same fixed region.
+                    MouseArea {
+                        z: 2
+                        anchors.fill: parent
+                        enabled: controls.opacity < .2 || pressed
+                        preventStealing: true
+                        onPressed: mouse => {
+                            if (mouse.y >= controls.covered) root.resting = false;
+                        }
+                    }
                     readonly property real volume: root.store.player?.volume ?? 0.75
                     Row {
                         id: transport
@@ -516,9 +716,9 @@ Item {
                             Accessible.onPressAction: root.store.togglePlay()
                             Keys.onReturnPressed: root.store.togglePlay()
                             Keys.onSpacePressed: root.store.togglePlay()
-                            scale: !Theme.motion ? 1 : playArea.pressed ? 0.9 : playArea.containsMouse ? 1.08 : 1
-                            Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
                             Rectangle {
+                                scale: !Theme.motion ? 1 : playArea.pressed ? 0.9 : playArea.containsMouse ? 1.08 : 1
+                                Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
                                 anchors.fill: parent
                                 radius: width / 2
                                 color: Theme.accent
@@ -528,6 +728,8 @@ Item {
                             PlayGlyph {
                                 anchors.centerIn: parent
                                 size: 31
+                                hovered: playArea.containsMouse
+                                pressed: playArea.pressed
                                 playing: root.store.playing
                                 color: Theme.accentText
                             }
@@ -579,6 +781,8 @@ Item {
                             font.pixelSize: 11
                         }
                         SeekBar {
+                            id: seekControl
+                            onDraggingChanged: if (dragging) root.pointerFocus = seekControl
                             objectName: "nowSeek"
                             anchors.left: elapsed.right
                             anchors.leftMargin: 8
@@ -589,7 +793,7 @@ Item {
                             interactionKey: root.store.playbackInteractionKey
                             stepFraction: root.store.durationMs > 0 ? 5000 / root.store.durationMs : 0.02
                             wavy: true
-                            playing: root.store.playing
+                            playing: root.store.playing && controls.opacity > 0
                             level: root.store.meters.level
                             onSeeked: function(fraction) { root.store.seekFraction(fraction); }
                         }
@@ -629,7 +833,7 @@ Item {
                                 objectName: "nowSleepMenu"
                                 width: 200
 
-                                component SleepChoice: MenuItem {
+                                component SleepChoice: GestureMenuItem {
                                     id: choice
                                     required property string mode
                                     property int minutes: 0
@@ -659,6 +863,7 @@ Item {
                         }
                         IconButton {
                             objectName: "nowEq"
+                            panelOpen: root.store.eqOpen
                             icon: "eq"
                             buttonSize: 36
                             iconSize: 17
@@ -702,6 +907,8 @@ Item {
                                 onClicked: root.store.toggleMute()
                             }
                             SeekBar {
+                                id: volumeControl
+                                onDraggingChanged: if (dragging) root.pointerFocus = volumeControl
                                 objectName: "nowVolume"
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
@@ -724,6 +931,8 @@ Item {
         Item {
             id: pane
             objectName: "nowPane"
+            opacity: root.contentReveal
+            transform: Translate { x: 17 * (1 - root.contentReveal) }
             anchors.left: hero.right
             anchors.leftMargin: body.gap + body.inset + 1
             anchors.right: parent.right
@@ -749,7 +958,7 @@ Item {
                     id: tabRepeater
                     model: [qsTr("Letra"), qsTr("A continuación"), qsTr("Artista")]
 
-                    delegate: Button {
+                    delegate: GestureButton {
                         id: panelTab
                         required property int index
                         required property string modelData
@@ -821,6 +1030,7 @@ Item {
             IconButton {
                 id: nowFloat
                 objectName: "nowFloat"
+                panelOpen: root.store.floatingOpen === true
                 anchors.right: parent.right
                 anchors.rightMargin: root.tab === 0 ? 86 : root.tab === 1 ? 38 : 0
                 anchors.verticalCenter: tabs.verticalCenter
@@ -839,6 +1049,7 @@ Item {
             IconButton {
                 visible: root.tab === 1
                 objectName: "nowFullQueue"
+                panelOpen: root.store.queueOpen
                 anchors.right: parent.right
                 anchors.verticalCenter: tabs.verticalCenter
                 icon: "queue"
@@ -864,8 +1075,10 @@ Item {
                 // 4.6.2 keeps the actions behind one compact "Letras" trigger.
                 // Progress and errors live outside the popup so closing it
                 // (or having an existing lyric) never hides the result.
-                Button {
+                GestureButton {
                     id: lyricsMenuTrigger
+                    textCue: false
+                    panelOpen: lyricsMenu.opened
                     objectName: "lyricsMenuTrigger"
                     visible: !root.store.remoteLyricsUnavailable
                     anchors.right: parent.right
@@ -893,6 +1106,7 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 visible: !root.store.lyricsAligning
                                 name: "lyrics"
+                                gesture: lyricsMenuTrigger.gesture
                                 color: Theme.textSecondary
                             }
                             BusyIndicator {
@@ -954,7 +1168,7 @@ Item {
                             border.color: Theme.borderStrong
                         }
 
-                        component LyricsOption: MenuItem {
+                        component LyricsOption: GestureMenuItem {
                             id: option
                             property string symbol: "lyrics"
                             property bool offered: true
@@ -975,6 +1189,7 @@ Item {
                                     height: 14
                                     anchors.verticalCenter: parent.verticalCenter
                                     name: option.symbol
+                                    gesture: option.gesture
                                     color: Theme.textSecondary
                                 }
                                 Text {
@@ -1061,6 +1276,7 @@ Item {
 
                 SyncedLyrics {
                     id: lyricView
+                    transform: Translate { y: paneMotion.remaining * 8 }
                     visible: !root.store.remoteLyricsUnavailable && (!root.store.lyricsAligning || hasText)
                     anchors.left: parent.left
                     anchors.right: parent.right
@@ -1081,6 +1297,8 @@ Item {
             // Upcoming queue
             ListView {
                 id: upcomingList
+                transform: Translate { x: root.tabDirection * paneMotion.remaining * 14 }
+                opacity: 1 - .28 * paneMotion.remaining
                 visible: root.tab === 1
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -1164,6 +1382,8 @@ Item {
             // Artist
             Flickable {
                 id: artistTab
+                transform: Translate { y: paneMotion.remaining * 15 }
+                opacity: 1 - .32 * paneMotion.remaining
                 visible: root.tab === 2
                 anchors.left: parent.left
                 anchors.right: parent.right

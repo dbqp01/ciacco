@@ -10,6 +10,17 @@ FocusScope {
     objectName: "lyricsStudio"
     required property var store
 
+    // The scrim stays fitted to the window. Only the editor unfolds from
+    // the lyrics side, leaving draft, playhead and keyboard focus intact.
+    readonly property real arrival: studioTravel.progress
+    StageMotion {
+        id: studioTravel
+        objectName: "studioTravel"
+        open: root.store.studioOpen
+        enterMs: 260
+        exitMs: 170
+    }
+
     readonly property var track: store.currentTrack
     readonly property string trackKey: track && track.id > 0 ? track.id + ":" + (track.path || "") : ""
     readonly property bool loaded: !!trackKey && track.id === store.lyricsTrackId
@@ -323,8 +334,9 @@ FocusScope {
         elide: Text.ElideRight
     }
 
-    component Tool: Button {
+    component Tool: GestureButton {
         id: control
+        textCue: symbol.length === 0
         property bool primary: false
         property bool subtle: false
         property string symbol: ""
@@ -356,6 +368,7 @@ FocusScope {
                 width: 14
                 height: width
                 name: control.symbol
+                gesture: control.gesture
                 color: label.color
             }
             Caption {
@@ -369,8 +382,9 @@ FocusScope {
         }
     }
 
-    component SkipButton: Button {
+    component SkipButton: GestureButton {
         id: jump
+        textCue: false
         required property bool back
         width: 36
         height: 38
@@ -396,6 +410,7 @@ FocusScope {
                     x: 7 + index * 6
                     anchors.verticalCenter: parent.verticalCenter
                     name: jump.back ? "chevron-left" : "chevron-right"
+                    gesture: jump.gesture
                     color: jump.hovered ? Theme.text : root.secondary
                 }
             }
@@ -404,7 +419,7 @@ FocusScope {
 
     Rectangle {
         anchors.fill: parent
-        color: Qt.rgba(0, 0, 0, 0.66)
+        color: Qt.rgba(0, 0, 0, 0.66 * root.arrival)
         MouseArea {
             anchors.fill: parent
             onClicked: root.requestClose()
@@ -415,6 +430,13 @@ FocusScope {
     Rectangle {
         id: panel
         anchors.centerIn: parent
+        transformOrigin: root.store.nowPlayingOpen ? Item.TopRight : Item.Center
+        scale: 1 - .035 * studioTravel.remaining
+        opacity: Math.min(1, root.arrival * 1.25)
+        transform: Translate {
+            x: root.store.nowPlayingOpen ? 14 * studioTravel.remaining : 0
+            y: root.store.nowPlayingOpen ? -6 * studioTravel.remaining : 14 * studioTravel.remaining
+        }
         width: Math.min(1040, Math.round(parent.width * 0.94))
         height: Math.min(760, Math.round(parent.height * 0.86))
         color: Theme.dark ? "#141414" : Theme.elevated
@@ -456,6 +478,7 @@ FocusScope {
                 IconButton {
                     id: more
                     objectName: "studioMore"
+                    panelOpen: options.opened
                     icon: "more"
                     tooltip: qsTr("Opciones de edición")
                     buttonSize: 34
@@ -471,6 +494,7 @@ FocusScope {
                 }
                 IconButton {
                     objectName: "studioClose"
+                    panelOpen: confirmDiscard.opened
                     icon: "close"
                     tooltip: qsTr("Cerrar")
                     buttonSize: 34
@@ -505,6 +529,13 @@ FocusScope {
                 id: entry
                 required property int index
                 objectName: "studioLine" + index
+                hoverEnabled: true
+                ButtonGesture {
+                    anchors.fill: parent
+                    cue: true
+                    hovered: entry.hovered
+                    held: entry.down
+                }
                 readonly property var row: root.draft[index]
                 readonly property bool selected: index === root.selectedLine
                 width: lineList.width
@@ -618,8 +649,9 @@ FocusScope {
                         height: 38
                         spacing: 6
                         SkipButton { objectName: "studioRewind"; back: true }
-                        Button {
+                        GestureButton {
                             id: play
+                            textCue: false
                             objectName: "studioPlay"
                             width: 38
                             height: 38
@@ -633,12 +665,12 @@ FocusScope {
                                 border.color: Theme.accentRing
                             }
                             contentItem: Item {
-                                AppIcon {
+                                PlayGlyph {
                                     anchors.centerIn: parent
-                                    width: 19
-                                    height: width
-                                    name: root.store.playing ? "pause" : "play"
-                                    filled: true
+                                    size: 19
+                                    hovered: play.hovered
+                                    pressed: play.down
+                                    playing: root.store.playing
                                     color: Theme.readableInk(root.accent)
                                 }
                             }

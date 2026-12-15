@@ -356,12 +356,32 @@ Rectangle {
 
         Text {
             id: skipButton
+            activeFocusOnTab: visible
+            Accessible.role: Accessible.Button
+            Accessible.name: text
+            Accessible.onPressAction: skip()
+            Keys.onReturnPressed: skip()
+            Keys.onEnterPressed: skip()
+            Keys.onSpacePressed: skip()
+            function skip() {
+                if (!visible || !enabled) return;
+                skipScore.activate();
+                root.store.completeOnboarding();
+            }
+            ButtonGesture {
+                id: skipScore
+                anchors.fill: parent
+                anchors.bottomMargin: -6
+                cue: true
+                hovered: skipPointer.containsMouse
+                held: skipPointer.pressed
+            }
             objectName: "onboardingSkip"
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             visible: root.step < root.lastStep
             text: qsTr("Saltar")
-            color: skipPointer.containsMouse ? Theme.text : Theme.muted
+            color: skipPointer.containsMouse || activeFocus ? Theme.text : Theme.muted
             font.family: Theme.font
             font.pixelSize: 12
             font.weight: 500
@@ -372,7 +392,7 @@ Rectangle {
                 anchors.margins: -8
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.store.completeOnboarding()
+                onClicked: skipButton.skip()
             }
         }
     }
@@ -582,6 +602,33 @@ Rectangle {
                                     Rectangle {
                                         required property var modelData
                                         readonly property bool selected: root.accentHex() === modelData.hex
+                                        id: swatch
+                                        activeFocusOnTab: true
+                                        Accessible.onPressAction: chooseAccent()
+                                        Keys.onReturnPressed: chooseAccent()
+                                        Keys.onEnterPressed: chooseAccent()
+                                        Keys.onSpacePressed: chooseAccent()
+                                        function chooseAccent() {
+                                            accentScore.activate();
+                                            root.save("accentColor", modelData.hex);
+                                            root.applyThemeNow();
+                                        }
+                                        ButtonGesture {
+                                            id: accentScore
+                                            hovered: accentPointer.containsMouse
+                                            held: accentPointer.pressed
+                                        }
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: parent.width + 6
+                                            height: width
+                                            radius: width / 2
+                                            color: "transparent"
+                                            border.width: 1.5
+                                            border.color: swatch.activeFocus ? Theme.focusRing : swatch.color
+                                            opacity: swatch.activeFocus ? 1 : accentScore.wave
+                                            scale: 1 + .06 * accentScore.approach - .24 * accentScore.press
+                                        }
                                         width: 26
                                         height: 26
                                         radius: 13
@@ -594,12 +641,11 @@ Rectangle {
                                         Accessible.checked: selected
 
                                         MouseArea {
+                                            id: accentPointer
                                             anchors.fill: parent
+                                            hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                root.save("accentColor", modelData.hex);
-                                                root.applyThemeNow();
-                                            }
+                                            onClicked: swatch.chooseAccent()
                                         }
                                     }
                                 }
@@ -964,12 +1010,28 @@ Rectangle {
                                         required property var modelData
                                         readonly property bool active: root.activePlan === modelData.id
                                         readonly property bool locked: root.planLocked(modelData.id)
+                                        id: engineChoice
+                                        activeFocusOnTab: !locked && root.alignSupported
+                                        Accessible.onPressAction: pick()
+                                        Keys.onReturnPressed: pick()
+                                        Keys.onEnterPressed: pick()
+                                        Keys.onSpacePressed: pick()
+                                        function pick() {
+                                            if (locked || !root.alignSupported) return;
+                                            engineGesture.activate();
+                                            root.selectEngine(modelData.id);
+                                        }
+                                        ButtonGesture {
+                                            id: engineGesture
+                                            hovered: enginePointer.containsMouse && enginePointer.enabled
+                                            held: enginePointer.pressed
+                                        }
                                         width: Math.floor((parent.width - 8) / 2)
                                         height: 64
                                         radius: Theme.radiusMd
                                         color: active ? Theme.accentSoft : Theme.glassCard
                                         border.width: 1
-                                        border.color: active ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.5)
+                                        border.color: activeFocus ? Theme.focusRing : active ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.5)
                                                              : Theme.glassBorder
                                         opacity: locked || !root.alignSupported ? 0.55 : 1
                                         Accessible.role: Accessible.RadioButton
@@ -1012,6 +1074,7 @@ Rectangle {
 
                                         Text {
                                             id: stateTag
+                                            transform: Translate { y: 2 * engineGesture.press - 3 * engineGesture.approach }
                                             anchors.right: parent.right
                                             anchors.rightMargin: 8
                                             anchors.top: parent.top
@@ -1025,9 +1088,11 @@ Rectangle {
 
                                         MouseArea {
                                             anchors.fill: parent
+                                            id: enginePointer
                                             enabled: !locked && root.alignSupported
+                                            hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.selectEngine(modelData.id)
+                                            onClicked: engineChoice.pick()
                                         }
                                     }
                                 }

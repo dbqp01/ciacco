@@ -156,7 +156,7 @@ Item {
         font.italic: true; font.pixelSize: 14
         color: root.muted
     }
-    component Action: Button {
+    component Action: GestureButton {
         id: control
         padding: 0; horizontalPadding: 0
         hoverEnabled: true
@@ -197,6 +197,7 @@ Item {
     }
     component Pill: Action {
         id: pill
+        textCue: false
         property bool play: false
         property bool small: false
         height: small ? 25 : play ? 28 : 29
@@ -208,6 +209,7 @@ Item {
                     width: pill.small ? 12 : 13; height: width
                     anchors.verticalCenter: parent.verticalCenter
                     name: pill.play ? "play" : "plus"; filled: pill.play; color: caption.color
+                    gesture: pill.gesture
                 }
                 LabelText {
                     id: caption
@@ -273,6 +275,7 @@ Item {
         }
         Action {
             id: createButton
+            textCue: false
             objectName: "playlistCreate"
             x: pane.width - 46; y: input.y; width: 32; height: 32
             text: qsTr("Crear lista")
@@ -283,6 +286,7 @@ Item {
                     anchors.centerIn: parent
                     width: 15; height: 15
                     name: "plus"; color: Theme.readableInk(root.accent)
+                    gesture: createButton.gesture
                 }
             }
             background: Rectangle {
@@ -323,6 +327,7 @@ Item {
                 }
                 Action {
                     id: choice
+                    textCue: false
                     objectName: "playlistEntry-" + entry.index
                     anchors.fill: parent
                     visible: !!entry.dataRow?.list
@@ -340,6 +345,7 @@ Item {
                         AppIcon {
                             x: 10; anchors.verticalCenter: parent.verticalCenter
                             name: "list"; width: 15; height: 15
+                            gesture: choice.gesture
                             color: entry.selected ? root.ink : Theme.textSecondary
                         }
                         LabelText {
@@ -382,6 +388,7 @@ Item {
                 }
                 Tool {
                     id: erase
+                    panelOpen: confirmDelete.opened && root.deleteTarget === entry.dataRow?.list
                     objectName: "playlistDelete-" + entry.index
                     anchors.right: parent.right; anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
@@ -464,6 +471,7 @@ Item {
                 spacing: 8
                 Tool {
                     id: renameButton
+                    panelOpen: !!root.renameTarget
                     objectName: "playlistRename"
                     visible: !!root.custom
                     icon: "edit"; tooltip: qsTr("Renombrar lista")
@@ -472,6 +480,7 @@ Item {
                 }
                 Pill {
                     id: toggle
+                    panelOpen: root.picking
                     objectName: "playlistPickerToggle"
                     visible: !!root.custom
                     text: root.picking ? qsTr("Listo") : qsTr("Agregar canciones")
@@ -594,6 +603,7 @@ Item {
                     id: removeControl
                     Action {
                         id: remove
+                        textCue: false
                         objectName: "playlistRemove-" + line.index
                         width: 24; height: 24
                         text: qsTr("Quitar de la lista")
@@ -604,6 +614,7 @@ Item {
                             AppIcon {
                                 anchors.centerIn: parent
                                 width: 13; height: 13; name: "close"
+                                gesture: remove.gesture
                                 color: remove.hovered ? Theme.danger : root.muted
                             }
                         }

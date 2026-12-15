@@ -131,7 +131,7 @@ Item {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap
     }
-    component Action: Button {
+    component Action: GestureButton {
         padding: 0; horizontalPadding: 0
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
@@ -149,6 +149,7 @@ Item {
     }
     component Solid: Action {
         id: solid
+        textCue: false
         required property string glyph
         property bool iconOnly: false
         property int size: 12
@@ -160,6 +161,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: solid.size; height: solid.size
                     name: solid.glyph; filled: name === "play"
+                    gesture: solid.gesture
                     color: caption.color
                 }
                 LabelText {
@@ -220,6 +222,7 @@ Item {
         }
         IconButton {
             id: filterButton
+            panelOpen: root.filterOpen
             objectName: "genreFilterButton"
             anchors.right: parent.right; anchors.rightMargin: 12
             y: 28

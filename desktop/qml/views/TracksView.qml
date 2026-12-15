@@ -127,7 +127,7 @@ Item {
         onEnabledChanged: if (!enabled && animation) { animation.stop(); progress = 1; }
     }
 
-    component TrackButton: Button {
+    component TrackButton: GestureButton {
         hoverEnabled: true
         padding: 0; horizontalPadding: 0
         focusPolicy: Qt.StrongFocus
@@ -252,16 +252,16 @@ Item {
 
             TrackButton {
                 id: play
+                textCue: false
                 objectName: "songPlay"
                 visible: root.songs.length > 0
                 text: qsTr("Reproducir todo")
                 width: 52; height: 52
-                scale: !Theme.motion ? 1 : down ? 0.96 : hovered ? 1.05 : 1
-                Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutQuart } }
                 contentItem: Item {
                     AppIcon {
                         anchors.centerIn: parent; anchors.horizontalCenterOffset: 1
                         name: "play"; width: 20; height: 20; filled: true
+                        gesture: play.gesture
                         color: Theme.readableInk(root.accent)
                     }
                 }
@@ -276,6 +276,7 @@ Item {
             }
             TrackButton {
                 id: shuffle
+                textCue: false
                 objectName: "songShuffle"
                 visible: play.visible
                 text: qsTr("Aleatorio")
@@ -294,6 +295,7 @@ Item {
                         AppIcon {
                             anchors.verticalCenter: parent.verticalCenter
                             name: "shuffle"; width: 16; height: 16; color: Theme.text
+                            gesture: shuffle.gesture
                         }
                         LabelText {
                             id: shuffleText
@@ -413,6 +415,7 @@ Item {
             visible: root.source.length > 0 || root.filterOpen
             IconButton {
                 id: filterButton
+                panelOpen: root.filterOpen
                 objectName: "songFilterButton"
                 buttonSize: 30; iconSize: 14; circular: true
                 icon: "search"; baseColor: root.muted
@@ -429,6 +432,7 @@ Item {
             }
             IconButton {
                 id: extra
+                panelOpen: extraOrders.opened
                 objectName: "songSortExtra"
                 buttonSize: 30; iconSize: 16; circular: true
                 icon: "more"; baseColor: root.muted
@@ -447,7 +451,7 @@ Item {
             padding: 4
             height: 2 * padding + byDate.height + byPlays.height + byYear.height
             background: Rectangle { radius: Theme.radiusSm; color: Theme.elevated; border.color: Theme.borderStrong }
-            component OrderItem: MenuItem {
+            component OrderItem: GestureMenuItem {
                 id: choice
                 required property string mode
                 height: 34
@@ -466,6 +470,7 @@ Item {
                         anchors.right: parent.right; anchors.rightMargin: 6
                         anchors.verticalCenter: parent.verticalCenter
                         width: 14; height: 14; color: columns.accentInk; name: "check"
+                        gesture: choice.gesture
                     }
                 }
             }
@@ -551,6 +556,7 @@ Item {
         }
         TrackButton {
             id: addFolder
+            textCue: false
             objectName: !root.query && !root.folder ? "songAddFolder" : "songClearFilter"
             visible: !!root.query || !!root.folder || !root.store.scanning
             anchors.horizontalCenter: parent.horizontalCenter
@@ -564,6 +570,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 14; height: 14
                         name: root.query || root.folder ? "close" : "folder"
+                        gesture: addFolder.gesture
                         color: addLabel.color
                     }
                     LabelText {

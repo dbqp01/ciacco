@@ -112,7 +112,7 @@ Item {
                     }
                 }
             }
-            Button {
+            GestureButton {
                 id: more
                 objectName: root.objectName + "-more"
                 visible: root.albums.length > root.limit

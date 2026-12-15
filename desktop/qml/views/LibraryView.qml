@@ -9,6 +9,26 @@ Item {
 
     readonly property var favoriteContext: store.libraryTab === "favorites" ? store.favoriteTracks : []
 
+    // Move one shelf, not thousands of delegates. The rail order is not
+    // the same as the compact tab strip (albums precede songs there).
+    readonly property int shelfIndex: ["albums", "songs", "folders", "playlists", "favorites"].indexOf(store.libraryTab)
+    property int lastShelf: -1
+    property int shelfDirection: 1
+    Component.onCompleted: lastShelf = shelfIndex
+    onShelfIndexChanged: {
+        if (lastShelf >= 0 && shelfIndex >= 0) {
+            shelfDirection = shelfIndex < lastShelf ? -1 : 1;
+            shelfMotion.replay();
+        }
+        lastShelf = shelfIndex;
+    }
+    StageMotion {
+        id: shelfMotion
+        objectName: "libraryShelfMotion"
+        enabled: root.visible
+        enterMs: root.store.libraryTab === "albums" ? 230 : 185
+    }
+
     readonly property var tabModel: [
         { id: "songs", label: qsTr("Canciones") },
         { id: "albums", label: qsTr("Álbumes") },
@@ -93,7 +113,17 @@ Item {
                     Accessible.role: Accessible.PageTab
                     Accessible.name: modelData.label
                     Accessible.selected: root.store.libraryTab === modelData.id
-                    Accessible.onPressAction: root.store.setLibraryTab(modelData.id)
+                    Accessible.onPressAction: selectTab()
+                    function selectTab() {
+                        tabScore.activate();
+                        root.store.setLibraryTab(modelData.id);
+                    }
+
+                    ButtonGesture {
+                        id: tabScore
+                        hovered: tabMouse.containsMouse
+                        held: tabMouse.pressed
+                    }
 
                     Rectangle {
                         anchors.fill: parent
@@ -105,6 +135,7 @@ Item {
 
                     Text {
                         id: tabLabel
+                        transform: Translate { y: 1.5 * tabScore.press - 1.8 * tabScore.approach }
                         anchors.centerIn: parent
                         text: modelData.label
                         color: root.store.libraryTab === modelData.id ? Theme.text : Theme.textSecondary
@@ -139,14 +170,13 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            tabButton.forceActiveFocus();
-                            root.store.setLibraryTab(modelData.id);
+                            tabButton.selectTab();
                         }
                     }
 
                     Keys.onPressed: function (event) {
                         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            root.store.setLibraryTab(modelData.id);
+                            tabButton.selectTab();
                             event.accepted = true;
                         }
                     }
@@ -167,6 +197,16 @@ Item {
 
     Item {
         id: content
+        objectName: "libraryShelf"
+        // Folder routes come from the side; the other shelves follow the
+        // rail vertically. Leave the active heading and scroll model alone.
+        readonly property bool nested: root.store.libraryTab === "folders"
+                                       || root.store.selectedFolderPath?.length > 0
+        transform: Translate {
+            x: content.nested ? root.shelfDirection * shelfMotion.remaining * 18 : 0
+            y: content.nested ? 0 : root.shelfDirection * shelfMotion.remaining * 14
+        }
+        opacity: 1 - .24 * shelfMotion.remaining
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.visible ? header.bottom : parent.top
@@ -192,6 +232,7 @@ Item {
 
                 ActionButton {
                     id: sortButton
+                    panelOpen: sortMenu.opened
                     text: {
                         switch (root.store.trackSort) {
                         case "artist": return qsTr("Artista");
@@ -229,37 +270,37 @@ Item {
                 id: sortMenu
                 width: 180
 
-                MenuItem {
+                GestureMenuItem {
                     text: qsTr("Título")
                     checkable: true
                     checked: root.store.trackSort === "title"
                     onTriggered: root.store.trackSort = "title"
                 }
-                MenuItem {
+                GestureMenuItem {
                     text: qsTr("Artista")
                     checkable: true
                     checked: root.store.trackSort === "artist"
                     onTriggered: root.store.trackSort = "artist"
                 }
-                MenuItem {
+                GestureMenuItem {
                     text: qsTr("Álbum")
                     checkable: true
                     checked: root.store.trackSort === "album"
                     onTriggered: root.store.trackSort = "album"
                 }
-                MenuItem {
+                GestureMenuItem {
                     text: qsTr("Añadido")
                     checkable: true
                     checked: root.store.trackSort === "added"
                     onTriggered: root.store.trackSort = "added"
                 }
-                MenuItem {
+                GestureMenuItem {
                     text: qsTr("Duración")
                     checkable: true
                     checked: root.store.trackSort === "duration"
                     onTriggered: root.store.trackSort = "duration"
                 }
-                MenuItem {
+                GestureMenuItem {
                     text: qsTr("Reproducciones")
                     checkable: true
                     checked: root.store.trackSort === "plays"
@@ -336,9 +377,6 @@ Item {
 
             ListView {
                 id: trackList
-                populate: Transition {
-                    NumberAnimation { properties: "opacity"; from: 0; to: 1; duration: Theme.durMed; easing.type: Easing.OutCubic }
-                }
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: trackHeader.bottom

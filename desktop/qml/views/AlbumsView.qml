@@ -42,6 +42,19 @@ Item {
     readonly property var tracks: !album ? [] : album === store.selectedAlbum
                                   ? store.selectedAlbumTracks : store.albumTracks(album.albumKey)
     readonly property string selectedKey: album?.albumKey || ""
+    // A sleeve pulled out of the stack, then laid flat. Drive the two
+    // backing layers, artwork and tracklist from one clock per inspector.
+    StageMotion {
+        id: sleeveTurn
+        objectName: "albumSleeveTurn"
+        enabled: root.visible && !!root.album
+        enterMs: 355
+        curve: Easing.OutCubic
+        readonly property real spread: Math.sin(Math.PI * progress)
+    }
+    Component.onCompleted: sleeveTurn.replay()
+    onSelectedKeyChanged: if (sleeveTurn) sleeveTurn.replay()
+
     readonly property string by: artist(album)
     readonly property color accentInk: (Theme.luminance(Theme.accent) > 0.2) === Theme.dark
                                        ? Theme.accent : Theme.text
@@ -59,7 +72,8 @@ Item {
         verticalAlignment: Text.AlignVCenter
     }
 
-    component AlbumAction: Button {
+    component AlbumAction: GestureButton {
+        textCue: false
         id: action
         required property string glyph
         property bool primary: false
@@ -86,6 +100,7 @@ Item {
                 AppIcon {
                     anchors.verticalCenter: parent.verticalCenter
                     name: action.glyph
+                    gesture: action.gesture
                     filled: action.primary
                     width: 13
                     height: 13
@@ -201,6 +216,12 @@ Item {
                 highlighted: sort.highlightedIndex === index
                 hoverEnabled: true
                 Accessible.selected: current
+                ButtonGesture {
+                    anchors.fill: parent
+                    cue: true
+                    hovered: choice.hovered || choice.highlighted
+                    held: choice.down
+                }
                 contentItem: LabelText {
                     text: choice.text
                     font.pixelSize: 12
@@ -242,6 +263,11 @@ Item {
             leftPadding: 12; rightPadding: 30
             contentItem: LabelText { text: sort.displayText; font.pixelSize: 12 }
             indicator: AppIcon {
+                gesture: ButtonGesture {
+                    hovered: sort.hovered
+                    held: sort.pressed
+                    panelOpen: sort.popup.opened
+                }
                 name: "chevron-down"
                 anchors.right: parent.right
                 anchors.rightMargin: 12
@@ -378,21 +404,25 @@ Item {
                 objectName: "albumSleeve"
                 x: 18; y: 24
                 width: 96; height: 96
+                transformOrigin: Item.BottomLeft
+                rotation: -4.2 * sleeveTurn.remaining + 1.5 * sleeveTurn.spread
+                scale: 1 - .11 * sleeveTurn.remaining + .025 * sleeveTurn.spread
+                transform: Translate { y: 7 * sleeveTurn.remaining - 5 * sleeveTurn.spread }
                 Rectangle {
                     x: 6; y: 7; width: parent.width; height: parent.height
-                    radius: 5; rotation: 1.8
+                    radius: 5; rotation: 1.8 + 6 * sleeveTurn.spread
                     color: Theme.accentGlow
                 }
                 Rectangle {
                     x: -4; y: 9; width: parent.width; height: parent.height
-                    radius: 5; rotation: -1.4
+                    radius: 5; rotation: -1.4 - 5 * sleeveTurn.spread
                     color: "transparent"; border.color: Theme.borderStrong
                 }
                 CoverArt {
                     anchors.fill: parent
                     radius: 5
                     masked: true
-                    animateReveal: true
+                    animateReveal: !sleeveTurn.running
                     visible: !!source.toString()
                     source: root.album?.artworkId ? root.store.fileUrl(root.album.artworkId) : ""
                 }
@@ -410,6 +440,8 @@ Item {
                 height: parent.height
                 LabelText {
                     objectName: "albumTitle"
+                    transform: Translate { x: -8 * sleeveTurn.remaining }
+                    opacity: 1 - .32 * sleeveTurn.remaining
                     y: 19
                     width: parent.width; height: 24
                     text: root.album?.title || qsTr("Álbum desconocido")
@@ -466,6 +498,8 @@ Item {
         ListView {
             id: songs
             objectName: "albumTrackList"
+            transform: Translate { y: 8 * sleeveTurn.remaining }
+            opacity: 1 - .14 * sleeveTurn.remaining
             x: 10; y: hero.height + 8
             width: parent.width - 20
             height: parent.height - y

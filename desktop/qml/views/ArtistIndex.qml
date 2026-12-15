@@ -63,7 +63,7 @@ Rectangle {
         verticalAlignment: Text.AlignVCenter
     }
 
-    component EntryButton: Button {
+    component EntryButton: GestureButton {
         id: action
         property bool current: false
         padding: 0; horizontalPadding: 0
@@ -145,6 +145,7 @@ Rectangle {
                 model: root.directory.jumps
                 EntryButton {
                     id: jump
+                    textCue: false
                     required property var modelData
                     objectName: "artistJump-" + text
                     width: 26; height: 26
@@ -160,6 +161,7 @@ Rectangle {
                     }
                     contentItem: LabelText {
                         text: jump.text
+                        transform: Translate { y: 2 * jump.gesture.press - 2.6 * jump.gesture.approach }
                         font.pixelSize: 12; font.weight: Font.Bold
                         color: jump.current ? root.ink : jump.hovered ? Theme.text : root.muted
                         horizontalAlignment: Text.AlignHCenter
@@ -210,6 +212,7 @@ Rectangle {
             }
             EntryButton {
                 id: selectArtist
+                textCue: false
                 objectName: row.entry ? "artistRow-" + row.index : row.index === 0 ? "artistAll" : ""
                 visible: !!row.record && !row.record.heading
                 anchors.fill: parent
@@ -225,6 +228,7 @@ Rectangle {
                     ArtistPortrait {
                         x: 10; y: 7
                         artist: row.artist
+                        scale: 1 + .09 * selectArtist.gesture.approach - .14 * selectArtist.gesture.press
                         accent: root.accent
                         store: root.store
                     }

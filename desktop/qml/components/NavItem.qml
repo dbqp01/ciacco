@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
 
-Button {
+GestureButton {
     id: root
 
     required property string glyph
@@ -21,8 +21,7 @@ Button {
     ToolTip.visible: (compact || caption.truncated) && (hovered || visualFocus)
     ToolTip.text: Accessible.name
     ToolTip.delay: 420
-    scale: Theme.motion && down ? 0.97 : 1
-    Behavior on scale { NumberAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutBack } }
+    textCue: !glyphVisible
 
     // Space on a focused destination belongs to the button, not global playback.
     Keys.onShortcutOverride: function(event) {
@@ -62,7 +61,9 @@ Button {
     }
 
     contentItem: Item {
+        scale: 1 - .03 * root.gesture.press
         AppIcon {
+            gesture: root.gesture
             visible: root.glyphVisible
             width: 18
             height: 18

@@ -123,7 +123,25 @@ Item {
         }
     }
 
+    property int lastGroup: -1
+    property int groupDirection: 1
+    StageMotion {
+        id: panelIn
+        objectName: "settingsPanelMotion"
+        enabled: root.visible && !root.settings.liteMode
+        enterMs: 205
+        curve: Easing.OutQuart
+    }
+    onActiveGroupChanged: {
+        if (lastGroup >= 0) {
+            groupDirection = activeGroup < lastGroup ? -1 : 1;
+            panelIn.replay();
+        }
+        lastGroup = activeGroup;
+    }
+
     Component.onCompleted: {
+        lastGroup = activeGroup;
         portDraft = String(settings.syncPort || 47823);
         Qt.callLater(root.revealDestination);
         if (sync.running) {
@@ -138,7 +156,6 @@ Item {
         }
         function onSettingsTabChanged() {
             Qt.callLater(root.revealDestination);
-            if (Theme.motion && !root.settings.liteMode) panelIn.restart();
         }
     }
 
@@ -278,21 +295,25 @@ Item {
                         required property int index
                         required property var modelData
                         readonly property bool selected: root.activeGroup === index
-                        readonly property color ink: !selected ? (hovered.hovered ? Theme.text : Theme.textSecondary)
+                        readonly property color ink: !selected ? (tabHover.hovered ? Theme.text : Theme.textSecondary)
                                                    : root.stacked ? Theme.accentText : Theme.text
                         objectName: "settingsTab-" + index
                         width: root.stacked ? Math.min(tabs.width, Math.ceil(measure.advanceWidth) + 56) : tabs.width
                         height: root.stacked ? 40 : 38
                         radius: Theme.radiusSm
                         color: selected ? (root.stacked ? Theme.accent : Theme.accentSoft)
-                                        : hovered.hovered ? Theme.hover : "transparent"
+                                        : tabHover.hovered ? Theme.hover : "transparent"
                         border.width: activeFocus ? 2 : (root.stacked ? 1 : 0)
                         border.color: activeFocus ? Theme.focusRing : selected ? Theme.accent : Theme.glassBorderStrong
                         activeFocusOnTab: selected
                         Accessible.role: Accessible.PageTab
                         Accessible.selected: selected
                         Accessible.name: modelData.label
-                        Accessible.onPressAction: root.openGroup(index)
+                        Accessible.onPressAction: openTab()
+                        function openTab() {
+                            tabScore.activate();
+                            root.openGroup(index);
+                        }
                         Behavior on color { ColorAnimation { duration: Theme.durFast } }
 
                         Rectangle {
@@ -314,6 +335,11 @@ Item {
                             width: 16
                             height: 16
                             name: tab.modelData.icon
+                            gesture: ButtonGesture {
+                                id: tabScore
+                                hovered: tabHover.hovered
+                                held: tabTap.pressed
+                            }
                             color: tab.ink
                             opacity: tab.selected ? 1 : 0.85
                         }
@@ -334,8 +360,8 @@ Item {
                             font.weight: 500
                             elide: Text.ElideRight
                         }
-                        HoverHandler { id: hovered; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: root.openGroup(tab.index) }
+                        HoverHandler { id: tabHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { id: tabTap; onTapped: tab.openTab() }
                         Keys.onPressed: event => {
                             const count = sectionTabs.count;
                             let next = index;
@@ -345,7 +371,9 @@ Item {
                             case Qt.Key_Right: case Qt.Key_Down: next = (index + 1) % count; break;
                             case Qt.Key_Home: next = 0; break;
                             case Qt.Key_End: next = count - 1; break;
-                            case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Space: break;
+                            case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Space:
+                                if (!event.isAutoRepeat) tabScore.activate();
+                                break;
                             default: return;
                             }
                             event.accepted = true;
@@ -388,11 +416,15 @@ Item {
         color: "transparent"
         border.width: selected ? 2 : 1
         border.color: selected ? Theme.accent
-                    : hovered.hovered ? Theme.glassBorderStrong : Theme.glassBorder
-        scale: tap.pressed ? 0.97 : 1
-        Behavior on scale { NumberAnimation { duration: Theme.motion ? 140 : 0; easing.type: Easing.OutQuart } }
+                    : bloomHover.hovered ? Theme.glassBorderStrong : Theme.glassBorder
+        ButtonGesture {
+            id: bloomScore
+            hovered: bloomHover.hovered
+            held: tap.pressed
+        }
 
         function choose() {
+            bloomScore.activate();
             root.save("bloomStyle", styleId);
         }
 
@@ -400,6 +432,7 @@ Item {
             x: 5
             y: 5
             width: parent.width - 10
+            scale: 1 + .035 * bloomScore.approach - .08 * bloomScore.press
             height: 54
             radius: 8
             color: "#08080b"
@@ -484,7 +517,7 @@ Item {
             border.color: Theme.focusRing
         }
 
-        HoverHandler { id: hovered; cursorShape: Qt.PointingHandCursor }
+        HoverHandler { id: bloomHover; cursorShape: Qt.PointingHandCursor }
         TapHandler { id: tap; onTapped: bloomCard.choose() }
         Keys.onReturnPressed: choose()
         Keys.onSpacePressed: choose()
@@ -519,11 +552,12 @@ Item {
             y: root.stacked ? rail.y + rail.height + 18 : 2
             width: content.width - (root.stacked ? 0 : 4)
             spacing: 26
-            transform: Translate { id: panelOffset }
-            ParallelAnimation {
-                id: panelIn
-                NumberAnimation { target: panelOffset; property: "y"; from: 4; to: 0; duration: 180; easing.type: Easing.OutQuint }
-                NumberAnimation { target: panels; property: "opacity"; from: 0; to: 1; duration: 180 }
+            // Follow the orientation of the settings rail. Deep links
+            // inside a group only scroll; they do not replay the entrance.
+            opacity: 1 - .2 * panelIn.remaining
+            transform: Translate {
+                x: root.stacked ? 15 * root.groupDirection * panelIn.remaining : 0
+                y: root.stacked ? 0 : 12 * root.groupDirection * panelIn.remaining
             }
 
             // ===== 0. Biblioteca =====
@@ -803,6 +837,7 @@ Item {
                             text: qsTr("Abrir editor avanzado")
                             icon: "eq"
                             primary: true
+                            panelOpen: root.store.eqOpen
                             onClicked: root.store.eqOpen = true
                         }
 
@@ -835,6 +870,7 @@ Item {
                             ActionButton {
                                 text: qsTr("Elegir…")
                                 icon: "list"
+                                panelOpen: outputMenu.opened
                                 onClicked: outputMenu.popup()
 
                                 Menu {
@@ -843,7 +879,7 @@ Item {
                                     // Enumeration blocks the GUI thread; do it only when the picker opens.
                                     onAboutToShow: root.store.refreshOutputDevices()
 
-                                    MenuItem {
+                                    GestureMenuItem {
                                         text: qsTr("Predeterminado del sistema")
                                         checkable: true
                                         checked: !root.settings.outputDevice
@@ -855,7 +891,7 @@ Item {
                                     Repeater {
                                         model: root.store.outputDevicesList
 
-                                        MenuItem {
+                                        GestureMenuItem {
                                             text: modelData
                                             checkable: true
                                             checked: root.settings.outputDevice === modelData

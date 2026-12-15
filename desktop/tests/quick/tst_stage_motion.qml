@@ -1,0 +1,238 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtTest
+import Ciacco.Desktop
+
+// Exercise the production dock, live loaders and keyboard route. No private
+// player profile, network artwork or assumptions about the elapsed frame rate.
+FolderCase {
+    id: test
+    name: "StageMotionFlow"
+    property var tracks: []
+
+    function initTestCase() {
+        const store = win.store
+        verify(store.isReady, store.bootError)
+        store.finishOnboarding()
+        verify(store.setSetting("downloadArtistInformation", false))
+        verify(store.setSetting("downloadLyricsOnline", false))
+        win.requestActivate()
+        tryCompare(store, "onboardingOpen", false)
+        const folder = fixture.createHighlightsFixture()
+        verify(String(folder).length > 0 && store.addFolder(folder))
+        tryCompare(store, "trackCount", 2, 10000)
+        tryVerify(() => store.scanJob?.state === "done", 10000)
+        tracks = store.albumTracks(store.albums[0].albumKey)
+    }
+
+    function init() {
+        const store = win.store
+        verify(store.setSetting("reducedMotion", true))
+        verify(store.setSetting("liteMode", false))
+        store.eqOpen = store.queueOpen = store.studioOpen = store.nowPlayingOpen = false
+        win.width = 1280
+        win.height = 800
+        store.go("home")
+        store.playTracksList(tracks, 0)
+        tryCompare(store, "currentId", tracks[0].id)
+        store.pause()
+        tryCompare(store, "playing", false)
+        verify(store.setSetting("reducedMotion", false))
+        waitForPolish(win)
+        tryVerify(() => !!itemNamed("dockCover"))
+        verify(Theme.motion)
+    }
+
+    function rect(item) {
+        return item.mapToItem(win.contentItem, 0, 0, item.width, item.height)
+    }
+
+    function openFromDock() {
+        const dock = itemNamed("dockCover")
+        verify(!!dock)
+        mouseClick(dock)
+        tryCompare(win.store, "nowPlayingOpen", true)
+        tryVerify(() => !!itemNamed("nowLayer"))
+        return itemNamed("nowLayer").item
+    }
+
+    function test_collection_surfaces() {
+        const page = itemNamed("collectionStage")
+        const route = findChild(page, "sectionArrival")
+        verify(!!route)
+        const before = win.store.currentId
+        mouseClick(itemNamed("rail-albums"))
+        compare(page.route, "albums")
+        const library = page.item
+        const turn = findChild(library, "albumSleeveTurn")
+        const shelf = findChild(library, "libraryShelfMotion")
+        verify(!!turn && !!shelf)
+        tryCompare(turn, "progress", 1)
+        mouseClick(itemNamed("rail-songs"))
+        compare(page.route, "songs")
+        compare(page.item, library)
+        verify(shelf.running)
+        compare(route.running, false)
+        mouseClick(itemNamed("rail-albums"))
+        compare(page.item, library)
+        tryCompare(shelf, "progress", 1)
+        mouseClick(itemNamed("rail-artists"))
+        compare(page.route, "artists")
+        verify(page.offsetY > 0)
+        const photo = findChild(page.item, "artistPortraitArrival")
+        verify(!!photo)
+        tryCompare(photo, "progress", 1)
+        mouseClick(itemNamed("rail-settings"))
+        compare(page.route, "settings")
+        verify(page.offsetX > 0 && !page.offsetY)
+        tryCompare(route, "progress", 1)
+        const panels = findChild(page.item, "settingsPanelMotion")
+        verify(!!panels)
+        mouseClick(itemNamed("settingsTab-1"))
+        verify(panels.running)
+        verify(win.store.setSetting("reducedMotion", true))
+        compare(panels.running, false)
+        compare(panels.progress, 1)
+        keyClick(Qt.Key_K, Qt.ControlModifier)
+        tryCompare(page, "route", "search")
+        compare(route.running, false)
+        keyClick(Qt.Key_Escape)
+        tryCompare(win.store, "searchOpen", false)
+        compare(win.store.currentId, before)
+        compare(win.store.playing, false)
+    }
+
+    function test_rise_reverse_and_resize() {
+        const dock = itemNamed("dockCover")
+        const from = rect(dock)
+        dock.forceActiveFocus(Qt.TabFocusReason)
+        const scene = openFromDock()
+        const sleeve = itemNamed("coverSleeve")
+        verify(!!sleeve)
+        tryVerify(() => scene.arrival > .04 && scene.arrival < 1)
+        const middle = rect(sleeve)
+        verify(middle.y < from.y && middle.width > from.width, JSON.stringify(middle))
+        compare(sleeve.parent, scene)
+        compare(scene.dockCover.opacity, 0)
+        win.width = 960
+        win.height = 620
+        keyClick(Qt.Key_Escape)
+        compare(win.store.nowPlayingOpen, false)
+        const reverse = scene.arrival
+        win.store.openNowPlaying()
+        verify(scene.arrival >= reverse && scene.arrival < 1)
+        tryCompare(scene, "arrival", 1)
+        tryCompare(scene, "coverInFlight", false)
+        compare(sleeve.parent, itemNamed("nowCover"))
+        const finalCover = rect(sleeve)
+        verify(finalCover.y >= 0 && finalCover.width > from.width * 2)
+        verify(finalCover.x + finalCover.width < win.width)
+        verify(finalCover.y + finalCover.height < win.height)
+        compare(win.store.currentId, tracks[0].id)
+        keyClick(Qt.Key_Escape)
+        tryCompare(scene, "arrival", 0)
+        tryVerify(() => !itemNamed("nowLayer") && !!itemNamed("dockCover"))
+        compare(scene.dockCover.opacity, 1)
+        tryCompare(dock, "activeFocus", true)
+    }
+
+    function test_rest_and_actual_hit_regions() {
+        const scene = openFromDock()
+        tryCompare(scene, "arrival", 1)
+        tryCompare(scene, "canRest", true)
+        const controls = itemNamed("nowControls")
+        const art = itemNamed("nowCover")
+        const restingWidth = rect(art).width
+        mouseMove(win.contentItem, 6, 210)
+        tryCompare(scene, "resting", true, 2600)
+        tryCompare(controls, "opacity", 0)
+        tryVerify(() => rect(art).width > restingWidth)
+        mouseMove(itemNamed("nowPane"), 100, 220)
+        compare(scene.resting, true)
+        mouseMove(art, art.width / 2, art.height / 2)
+        tryCompare(scene, "resting", false)
+        tryCompare(controls, "opacity", 1)
+        const volume = itemNamed("nowVolume")
+        mouseMove(volume, 8, 8)
+        tryCompare(scene, "chromeHeld", true)
+        mouseClick(volume, 8, 8)
+        mouseMove(win.contentItem, 5, 160)
+        tryCompare(scene, "chromeHeld", false)
+        tryCompare(scene, "resting", true, 2600)
+        volume.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(scene, "resting", false)
+        tryCompare(controls, "opacity", 1)
+    }
+
+    function test_tabs_and_modal_order() {
+        const scene = openFromDock()
+        tryCompare(scene, "arrival", 1)
+        mouseClick(itemNamed("nowTab1"))
+        compare(scene.tab, 1)
+        mouseClick(itemNamed("nowFullQueue"))
+        tryCompare(win.store, "queueOpen", true)
+        keyClick(Qt.Key_Escape)
+        compare(win.store.queueOpen, false)
+        compare(win.store.nowPlayingOpen, true)
+        mouseClick(itemNamed("nowTab2"))
+        compare(scene.tab, 2)
+        mouseClick(itemNamed("nowTab0"))
+        compare(scene.tab, 0)
+        mouseClick(itemNamed("nowEq"))
+        tryCompare(win.store, "eqOpen", true)
+        keyClick(Qt.Key_Escape)
+        compare(win.store.eqOpen, false)
+        compare(win.store.nowPlayingOpen, true)
+        keyClick(Qt.Key_Escape)
+        tryCompare(scene, "arrival", 0)
+        compare(win.store.currentId, tracks[0].id)
+    }
+
+    function test_song_switch_does_not_restart_flight() {
+        const scene = openFromDock()
+        tryCompare(scene, "arrival", 1)
+        const cue = findChild(scene, "trackCue")
+        const sleeve = itemNamed("coverSleeve")
+        const cover = itemNamed("nowCover")
+        const held = itemNamed("nowNext")
+        mouseClick(held)
+        tryCompare(win.store, "currentId", tracks[1].id)
+        tryVerify(() => cue.running)
+        compare(scene.arrival, 1)
+        compare(scene.coverInFlight, false)
+        compare(itemNamed("coverSleeve"), sleeve)
+        compare(sleeve.parent, cover)
+        compare(scene.changedArt, false)
+        tryCompare(cue, "progress", 1)
+        win.store.pause()
+        compare(scene.songDirection, 1)
+        win.store.playQueueIndex(0)
+        tryCompare(win.store, "currentId", tracks[0].id)
+        tryCompare(scene, "songDirection", -1)
+        win.store.pause()
+        keyClick(Qt.Key_Escape)
+        tryCompare(scene, "arrival", 0)
+    }
+
+    function test_track_change_and_reduce_in_flight() {
+        const scene = openFromDock()
+        tryCompare(scene, "coverInFlight", true)
+        win.store.next()
+        tryCompare(win.store, "currentId", tracks[1].id)
+        win.store.pause()
+        verify(win.store.setSetting("reducedMotion", true))
+        compare(scene.coverInFlight, false)
+        compare(scene.arrival, 1)
+        compare(itemNamed("coverSleeve").parent, itemNamed("nowCover"))
+        compare(scene.canRest, false)
+        keyClick(Qt.Key_Escape)
+        compare(scene.arrival, 0)
+        verify(!itemNamed("nowLayer"))
+        compare(itemNamed("dockCover").parent.opacity, 1)
+        verify(win.store.setSetting("liteMode", true))
+        verify(win.store.setSetting("reducedMotion", false))
+        compare(openFromDock().arrival, 1)
+        verify(!scene.coverInFlight)
+        compare(scene.canRest, false)
+    }
+}

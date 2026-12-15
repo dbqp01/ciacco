@@ -500,6 +500,7 @@ Item {
                 ActionButton {
                     visible: card.installed && card.configSchema.length > 0
                     text: card.editingConfig ? qsTr("Cerrar") : qsTr("Configurar")
+                    panelOpen: card.editingConfig
                     small: true
                     onClicked: {
                         if (!card.editingConfig) card.resetDrafts();
@@ -875,6 +876,7 @@ Item {
                             small: true
                             enabled: !root.store.pluginInstalling
                             onClicked: pluginFileDialog.open()
+                            panelOpen: pluginFileDialog.visible
                         }
 
                         Text {

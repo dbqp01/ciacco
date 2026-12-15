@@ -1,7 +1,8 @@
 import QtQuick
+import QtQuick.Controls
 import Ciacco.Desktop
 
-Item {
+Control {
     id: root
 
     property bool checked: false
@@ -22,8 +23,15 @@ Item {
         if (!enabled) {
             return;
         }
+        score.activate();
         root.checked = !root.checked;
         root.toggled(root.checked);
+    }
+
+    ButtonGesture {
+        id: score
+        held: pointer.pressed
+        hovered: pointer.containsMouse
     }
 
     Rectangle {
@@ -33,25 +41,29 @@ Item {
                ? Theme.accent
                : (pointer.containsMouse ? Theme.active : Theme.searchBg)
         border.width: 1
-        border.color: root.activeFocus
+        border.color: root.visualFocus
                       ? Theme.accentRing
                       : (root.checked ? "transparent" : Theme.borderStrong)
 
         Behavior on color {
-            ColorAnimation { duration: Theme.durFast }
+            ColorAnimation { duration: Theme.motion ? Theme.durFast : 0 }
         }
     }
 
     Rectangle {
-        width: 14
-        height: 14
-        radius: 2
-        y: 4
-        x: root.checked ? root.width - width - 4 : 4
+        // The thumb stretches towards the available travel, then releases
+        // into the selected endpoint. The track itself never changes size.
+        readonly property real stretch: 3.2 * score.approach + 5.5 * score.press
+        property real position: root.checked ? 1 : 0
+        width: 14 + stretch
+        height: 14 - .35 * stretch
+        radius: 2 + .45 * stretch
+        y: (root.height - height) / 2
+        x: 4 + position * (root.width - width - 8)
         color: root.checked ? Theme.accentText : Theme.textSecondary
 
-        Behavior on x {
-            NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
+        Behavior on position {
+            NumberAnimation { duration: Theme.motion ? Theme.durMed : 0; easing.type: Easing.OutCubic }
         }
     }
 
@@ -61,14 +73,14 @@ Item {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: {
-            root.forceActiveFocus();
+            root.forceActiveFocus(Qt.MouseFocusReason);
             root.activate();
         }
     }
 
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            root.activate();
+            if (!event.isAutoRepeat) root.activate();
             event.accepted = true;
         }
     }

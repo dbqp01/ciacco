@@ -112,8 +112,9 @@ Flickable {
         }
     }
 
-    component AlbumButton: Button {
+    component AlbumButton: GestureButton {
         id: button
+        textCue: false
         required property int rank
         objectName: "highlight-" + rank
         readonly property var entry: root.entries[rank - 1]
@@ -370,6 +371,7 @@ Flickable {
                                         anchors.centerIn: parent
                                         name: "play"
                                         color: "#0b0d10"
+                                        gesture: tile.gesture
                                     }
                                 }
                             }
@@ -514,6 +516,7 @@ Flickable {
                                 height: 13
                                 name: "play"
                                 color: row.down ? Theme.accentText : root.accentInk
+                                gesture: row.gesture
                             }
                         }
                     }

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Shapes
+import "GlyphScore.js" as GlyphScore
 import Ciacco.Desktop
 
 Item {
@@ -9,17 +10,24 @@ Item {
     property color color: Theme.text
     property real strokeWidth: 1.8
     property bool filled: false
+    property ButtonGesture gesture: null
 
     implicitWidth: 20
     implicitHeight: 20
 
-    readonly property string pathData: iconPath(name)
+    // Static icons never run a timer or allocate a motion object. Only
+    // the hovered / activated button asks the atlas for additional frames.
+    readonly property string restPath: iconPath(name)
+    readonly property bool moving: gesture?.running ?? false
+    readonly property string pathData: moving ? GlyphScore.draw(name, restPath, gesture) : restPath
+    readonly property real turnAngle: moving ? GlyphScore.turn(name, gesture) : 0
 
     Shape {
         width: 24
         height: 24
         anchors.centerIn: parent
         scale: root.width / 24
+        rotation: root.turnAngle
         preferredRendererType: Shape.CurveRenderer
 
         ShapePath {

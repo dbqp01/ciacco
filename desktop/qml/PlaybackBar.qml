@@ -8,6 +8,7 @@ Item {
 
     required property var store
     property Item backdropSource: null
+    readonly property alias coverAnchor: cover
     height: Theme.footerHeight
 
     readonly property bool compactDock: width <= 1080
@@ -110,6 +111,14 @@ Item {
 
     // Metadata links are keyboard targets; Space must not also toggle transport.
     component DockLink: MouseArea {
+    id: linkPointer
+    ButtonGesture {
+        id: linkScore
+        anchors.fill: parent
+        cue: true
+        hovered: linkPointer.containsMouse
+        held: linkPointer.pressed
+    }
         required property string label
         signal follow()
         anchors.fill: parent
@@ -118,7 +127,7 @@ Item {
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
         Accessible.name: label
-        Accessible.onPressAction: follow()
+        Accessible.onPressAction: { linkScore.activate(); follow(); }
         onClicked: follow()
         Keys.onShortcutOverride: function(event) {
             if (event.key === Qt.Key_Space) event.accepted = true;
@@ -126,7 +135,7 @@ Item {
         Keys.onPressed: function(event) {
             if (event.key !== Qt.Key_Space && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return;
             event.accepted = true;
-            if (!event.isAutoRepeat) follow();
+            if (!event.isAutoRepeat) { linkScore.activate(); follow(); }
         }
 
         Rectangle {
@@ -410,6 +419,7 @@ Item {
 
             IconButton {
                 icon: "shuffle"
+                objectName: "dockShuffle"
                 motion: "shuffle"
                 circular: true
                 visible: root.store.hasControl("shuffle")
@@ -426,6 +436,7 @@ Item {
 
             IconButton {
                 icon: "prev"
+                objectName: "dockPrevious"
                 motion: "nudge-left"
                 circular: true
                 filledIcon: true
@@ -468,7 +479,7 @@ Item {
                     }
                 }
 
-                // Expanding pulse ring while playing (.play-btn.playing::after)
+                // A single record groove expands on confirmed play, then rests.
                 Rectangle {
                     id: playPulseRing
                     z: -1
@@ -483,14 +494,21 @@ Item {
                     scale: 1.0
                     visible: root.store.playing && Theme.motion
 
-                    SequentialAnimation {
-                        running: playPulseRing.visible
-                        loops: Animation.Infinite
-                        ParallelAnimation {
-                            NumberAnimation { target: playPulseRing; property: "scale"; from: 1.0; to: 1.38; duration: 1900; easing.type: Easing.OutCubic }
-                            NumberAnimation { target: playPulseRing; property: "opacity"; from: 0.42; to: 0.0; duration: 1900; easing.type: Easing.OutQuad }
+                    Connections {
+                        target: root.store
+                        function onPlayingChanged() {
+                            if (root.store.playing && root.visible && Theme.motion) groove.restart();
                         }
-                        PauseAnimation { duration: 950 }
+                    }
+                    onVisibleChanged: if (!visible) {
+                        groove.stop();
+                        opacity = 0;
+                    }
+                    ParallelAnimation {
+                        id: groove
+                        objectName: "confirmedPlayGroove"
+                        NumberAnimation { target: playPulseRing; property: "scale"; from: 1.0; to: 1.38; duration: 520; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: playPulseRing; property: "opacity"; from: 0.52; to: 0.0; duration: 520; easing.type: Easing.OutQuad }
                     }
                 }
 
@@ -513,22 +531,26 @@ Item {
                     activeFocusOnTab: true
                     Accessible.role: Accessible.Button
                     Accessible.name: root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
-                    Accessible.onPressAction: root.store.togglePlay()
-                    Keys.onReturnPressed: root.store.togglePlay()
-                    Keys.onSpacePressed: root.store.togglePlay()
+                    function activate() {
+                        if (!enabled) return;
+                        playGlyph.gesture.activate();
+                        root.store.togglePlay();
+                    }
+                    Accessible.onPressAction: activate()
+                    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) activate(); }
+                    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) activate(); }
+                    Keys.onSpacePressed: event => { if (!event.isAutoRepeat) activate(); }
                     border.width: activeFocus ? 2 : 1
                     border.color: activeFocus ? Theme.text : Qt.rgba(1, 1, 1, 0.20)
                     gradient: Gradient {
                         GradientStop { position: 0.0; color: playPointer.containsMouse ? Qt.lighter(Theme.accent, 1.10) : Qt.lighter(Theme.accent, 1.04) }
                         GradientStop { position: 1.0; color: playPointer.containsMouse ? Theme.accent : Qt.darker(Theme.accent, 1.06) }
                     }
-                    scale: !Theme.motion ? 1 : (playPointer.pressed ? 0.91 : (playPointer.containsMouse ? 1.06 : 1))
-
-                    Behavior on scale {
-                        NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutBack }
-                    }
 
                     PlayGlyph {
+                        id: playGlyph
+                        hovered: playPointer.containsMouse
+                        pressed: playPointer.pressed
                         anchors.centerIn: parent
                         size: 18
                         playing: root.store.playing
@@ -541,7 +563,7 @@ Item {
                         enabled: playButton.enabled
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.store.togglePlay()
+                        onClicked: playButton.activate()
                     }
 
                     ToolTip.visible: playPointer.containsMouse
@@ -552,6 +574,7 @@ Item {
 
             IconButton {
                 icon: "next"
+                objectName: "dockNext"
                 motion: "nudge-right"
                 circular: true
                 filledIcon: true
@@ -570,6 +593,7 @@ Item {
             IconButton {
                 icon: root.store.loopMode === "one" ? "repeat-one" : "repeat"
                 motion: "repeat"
+                objectName: "dockRepeat"
                 circular: true
                 visible: root.store.hasControl("loop")
                 tooltip: root.store.loopMode === "off" ? qsTr("Repetir: no")
@@ -678,7 +702,7 @@ Item {
                 objectName: "dockSleepMenu"
                 width: 200
 
-                component SleepChoice: MenuItem {
+                component SleepChoice: GestureMenuItem {
                     id: choice
                     required property string mode
                     property int minutes: 0
@@ -709,11 +733,13 @@ Item {
 
         IconButton {
             id: eqButton
+            objectName: "dockEq"
             icon: "eq"
             motion: "eq"
             visible: root.store.hasControl("eq")
             anchors.verticalCenter: parent.verticalCenter
             tooltip: qsTr("Ecualizador (E)")
+            panelOpen: root.store.eqOpen
             active: root.store.eqOpen || root.store.settings.eqEnabled === true
             buttonSize: 36
             width: right.buttonWidth
@@ -734,6 +760,7 @@ Item {
             visible: root.store.hasControl("queue")
             anchors.verticalCenter: parent.verticalCenter
             tooltip: qsTr("A continuación")
+            panelOpen: root.store.queueOpen
             active: root.store.queueOpen
             buttonSize: 36
             width: right.buttonWidth
@@ -748,6 +775,7 @@ Item {
 
         IconButton {
             icon: "moon"
+            objectName: "dockAmbient"
             motion: "moon"
             anchors.verticalCenter: parent.verticalCenter
             tooltip: root.store.settings.ambientMode === true

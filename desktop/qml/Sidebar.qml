@@ -110,8 +110,10 @@ Item {
         }
     }
 
-    Button {
+    GestureButton {
         id: searchLauncher
+        textCue: false
+        panelOpen: root.store.searchOpen
         objectName: "railSearchButton"
         x: root.navInset
         y: brand.height + 4
@@ -143,6 +145,7 @@ Item {
                 width: 18
                 height: 18
                 color: searchLauncher.hovered ? Theme.text : Theme.textSecondary
+                gesture: searchLauncher.gesture
             }
         }
     }
@@ -236,8 +239,9 @@ Item {
             }
         }
 
-        Button {
+        GestureButton {
             id: clearButton
+            textCue: false
             objectName: "railClearSearch"
             anchors.right: parent.right
             anchors.rightMargin: root.compact ? 0 : 6
@@ -264,13 +268,14 @@ Item {
                     width: root.compact ? 16 : 12
                     height: width
                     name: "close"
+                    gesture: clearButton.gesture
                     color: Theme.textSecondary
                 }
             }
         }
     }
 
-    Button {
+    GestureButton {
         id: cancel
         objectName: "railCancelSearch"
         visible: root.searchInset > 0

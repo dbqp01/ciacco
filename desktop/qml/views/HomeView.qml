@@ -53,7 +53,7 @@ Item {
 
     // Keep the original collection destinations, including when returning
     // from a drilled-down album, playlist or artist.
-    component MetricBlock: Button {
+    component MetricBlock: GestureButton {
         id: metric
         required property string value
         required property string label
@@ -105,7 +105,7 @@ Item {
         }
     }
 
-    component LeadButton: Button {
+    component LeadButton: GestureButton {
         id: button
         required property string glyph
         property string caption: ""
@@ -119,8 +119,7 @@ Item {
         width: caption ? content.implicitWidth + 34 : primary ? 48 : 40
         Accessible.name: text
         Keys.onReturnPressed: if (enabled) clicked()
-        scale: !Theme.motion ? 1 : down ? 0.94 : hovered ? (primary ? 1.07 : 1.03) : 1
-        Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+        textCue: false
         background: Item {
             Rectangle {
                 anchors.centerIn: parent
@@ -144,6 +143,7 @@ Item {
                     width: button.caption ? 15 : 18
                     height: width
                     name: button.glyph
+                    gesture: button.gesture
                     filled: button.filled
                     color: button.ink
                 }
@@ -165,6 +165,14 @@ Item {
 
     component LeadLink: Text {
         id: link
+        ButtonGesture {
+            id: captionGesture
+            anchors.fill: parent
+            cue: true
+            hovered: hover.containsMouse
+            held: hover.pressed
+        }
+        onActivated: captionGesture.activate()
         signal activated()
         height: 23
         textFormat: Text.PlainText
@@ -401,7 +409,7 @@ Item {
                     Flow {
                         width: parent.width
                         spacing: 10
-                        Button {
+                        GestureButton {
                             id: chooseFolder
                             objectName: "homeAddFolder"
                             text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Agregar carpeta de música")
@@ -412,8 +420,7 @@ Item {
                             padding: 0
                             horizontalPadding: 28
                             opacity: enabled ? 1 : 0.6
-                            scale: !Theme.motion ? 1 : down ? 0.94 : hovered ? 1.03 : 1
-                            Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutBack } }
+                            textCue: false
                             Keys.onReturnPressed: clicked()
                             Keys.onEnterPressed: clicked()
                             Keys.onShortcutOverride: function(event) {
@@ -431,6 +438,7 @@ Item {
                                 AppIcon {
                                     anchors.verticalCenter: parent.verticalCenter
                                     name: "folder"
+                                    gesture: chooseFolder.gesture
                                     width: 16
                                     height: 16
                                     color: Theme.accentText

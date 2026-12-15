@@ -177,31 +177,33 @@ Window {
                 onClicked: root.store.previous()
             }
 
-            Item {
-                width: 34
-                height: 34
+            GestureButton {
+                id: play
+                width: 34; height: 34
                 anchors.verticalCenter: parent.verticalCenter
-
-                Rectangle {
-                    anchors.fill: parent
+                textCue: false
+                padding: 0
+                Accessible.name: root.store.playing ? qsTr("Pausar") : qsTr("Reproducir")
+                background: Rectangle {
                     radius: Theme.radiusSm
                     color: Theme.accent
+                    border.width: play.visualFocus ? 2 : 0
+                    border.color: Theme.focusRing
                 }
-
-                AppIcon {
-                    anchors.centerIn: parent
-                    width: 14
-                    height: 14
-                    name: root.store.playing ? "pause" : "play"
-                    filled: true
-                    color: Theme.accentText
+                contentItem: Item {
+                    PlayGlyph {
+                        anchors.centerIn: parent
+                        size: 14
+                        hovered: play.hovered
+                        pressed: play.down
+                        playing: root.store.playing
+                        color: Theme.accentText
+                    }
                 }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.store.togglePlay()
-                }
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
+                onClicked: root.store.togglePlay()
             }
 
             IconButton {

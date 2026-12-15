@@ -115,6 +115,16 @@ Item {
 
     component EqSwitch: AbstractButton {
         id: control
+        hoverEnabled: true
+        ButtonGesture {
+            id: lever
+            hovered: control.hovered
+            held: control.down
+        }
+        Connections {
+            target: control
+            function onClicked() { lever.activate(); }
+        }
         required property bool isOn
         implicitWidth: caption.implicitWidth + 8 + track.width
         implicitHeight: root.sheet ? 44 : 28
@@ -148,7 +158,7 @@ Item {
                     ColorAnimation { duration: Theme.motion ? 180 : 0; easing.type: Easing.OutQuart }
                 }
                 Rectangle {
-                    width: parent.height - 6; height: width; radius: width / 2
+                    height: parent.height - 6; width: height + 4 * lever.approach + 6 * lever.press; radius: height / 2
                     y: 3
                     x: control.isOn ? parent.width - width - 3 : 3
                     color: control.isOn ? Theme.accentText : Theme.textSecondary
@@ -610,6 +620,7 @@ Item {
 
                     IconButton {
                         objectName: "eqAutoSearch"
+                        panelOpen: root.searchOpen
                         icon: "search"
                         active: root.searchOpen
                         tooltip: qsTr("Buscar perfiles AutoEQ")
@@ -625,6 +636,7 @@ Item {
 
                     IconButton {
                         objectName: "eqAutoImport"
+                        panelOpen: importPicker.visible
                         icon: "upload"
                         tooltip: qsTr("Importar archivo AutoEQ")
                         buttonSize: root.sheet ? 44 : 28
@@ -779,6 +791,7 @@ Item {
                         model: root.searchOpen ? root.store.autoEqModels.slice(0, 8) : []
                         ItemDelegate {
                             id: modelRow
+                            ButtonGesture { anchors.fill: parent; cue: true; hovered: modelRow.hovered; held: modelRow.down }
                             required property var modelData
                             width: parent.width
                             height: 30
@@ -876,6 +889,7 @@ Item {
                         font.family: "Segoe UI"; font.pixelSize: 12
                     }
                     indicator: AppIcon {
+                    gesture: ButtonGesture { hovered: preset.hovered; held: preset.pressed; panelOpen: preset.popup.opened }
                         name: "chevron-down"
                         anchors.right: parent.right; anchors.rightMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
@@ -888,6 +902,13 @@ Item {
                     }
                     delegate: ItemDelegate {
                         id: choice
+                        ButtonGesture {
+                            id: presetScore
+                            anchors.fill: parent
+                            cue: true
+                            hovered: choice.hovered || choice.highlighted
+                            held: choice.down
+                        }
                         required property int index
                         required property var model
                         objectName: "eqPresetOption-" + index
@@ -907,6 +928,7 @@ Item {
                         }
                         AppIcon {
                             name: "check"
+                            gesture: presetScore
                             anchors.right: parent.right; anchors.rightMargin: 10
                             anchors.verticalCenter: parent.verticalCenter
                             width: 13; height: 13; color: Theme.text
@@ -939,8 +961,9 @@ Item {
                     }
                 }
 
-                Button {
+                GestureButton {
                     id: reset
+                    textCue: false
                     objectName: "eqResetBands"
                     anchors.right: parent.right
                     width: resetLabel.implicitWidth + 40
@@ -954,6 +977,7 @@ Item {
                         AppIcon {
                             anchors.verticalCenter: parent.verticalCenter
                             name: "refresh"; width: 13; height: 13; color: resetLabel.color
+                            gesture: reset.gesture
                         }
                         Text {
                             id: resetLabel
@@ -1090,8 +1114,10 @@ Item {
                             Accessible.name: qsTr("Compensación de sonoridad")
                             onClicked: root.setEqValue("loudness", !isOn)
                         }
-                        Button {
+                        GestureButton {
                             id: expand
+                            textCue: false
+                            panelOpen: root.advancedOpen
                             objectName: "eqAdvance"
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
@@ -1117,8 +1143,9 @@ Item {
                                 width: 12; height: 12
                                 name: "chevron-down"
                                 color: advancedLabel.color
+                                gesture: expand.gesture
                                 rotation: root.advancedOpen ? 180 : 0
-                                Behavior on rotation { NumberAnimation { duration: Theme.durFast } }
+                                Behavior on rotation { NumberAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
                             }
                             background: Rectangle {
                                 radius: 4
@@ -1381,6 +1408,7 @@ Item {
 
                         ActionButton {
                             id: kindButton
+                            panelOpen: kindMenu.opened
                             width: 86
                             text: {
                                 switch (paramRow.modelData.kind) {
@@ -1398,23 +1426,23 @@ Item {
                                 id: kindMenu
                                 width: 160
 
-                                MenuItem {
+                                GestureMenuItem {
                                     text: qsTr("Campana")
                                     onTriggered: root.updateParametric(paramRow.index, "kind", "peak")
                                 }
-                                MenuItem {
+                                GestureMenuItem {
                                     text: qsTr("Grave LSC")
                                     onTriggered: root.updateParametric(paramRow.index, "kind", "lowShelf")
                                 }
-                                MenuItem {
+                                GestureMenuItem {
                                     text: qsTr("Agudo HSC")
                                     onTriggered: root.updateParametric(paramRow.index, "kind", "highShelf")
                                 }
-                                MenuItem {
+                                GestureMenuItem {
                                     text: qsTr("Paso bajo")
                                     onTriggered: root.updateParametric(paramRow.index, "kind", "lowPass")
                                 }
-                                MenuItem {
+                                GestureMenuItem {
                                     text: qsTr("Paso alto")
                                     onTriggered: root.updateParametric(paramRow.index, "kind", "highPass")
                                 }

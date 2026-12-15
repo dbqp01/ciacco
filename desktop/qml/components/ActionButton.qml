@@ -1,7 +1,8 @@
 import QtQuick
+import QtQuick.Controls
 import Ciacco.Desktop
 
-Item {
+Control {
     id: root
 
     property string text: ""
@@ -9,6 +10,8 @@ Item {
     property bool primary: false
     property bool destructive: false
     property bool small: false
+    property bool panelOpen: false
+    readonly property alias gesture: score
 
     signal clicked()
 
@@ -17,15 +20,26 @@ Item {
     width: implicitWidth
     height: implicitHeight
     activeFocusOnTab: true
-    scale: !Theme.motion ? 1 : pointer.pressed ? 0.97 : 1
-    Behavior on scale { NumberAnimation { duration: pointer.pressed ? Theme.durPress : Theme.durFast; easing.type: Easing.OutCubic } }
     opacity: enabled ? 1 : 0.4
     Accessible.role: Accessible.Button
     Accessible.name: text
     Accessible.onPressAction: root.triggerAction()
 
     function triggerAction() {
-        if (root.enabled) root.clicked();
+        if (!root.enabled) return;
+        score.activate();
+        root.clicked();
+    }
+
+    ButtonGesture {
+        id: score
+        anchors.fill: parent
+        z: 1
+        hovered: pointer.containsMouse
+        held: pointer.pressed
+        panelOpen: root.panelOpen
+        cue: !root.icon
+        ink: root.contentInk
     }
 
     readonly property color primarySurface: pointer.containsMouse ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
@@ -57,13 +71,14 @@ Item {
         color: "transparent"
         border.width: 2
         border.color: Theme.focusRing
-        visible: root.activeFocus
+        visible: root.visualFocus
     }
 
     Row {
         id: contentRow
         anchors.centerIn: parent
         spacing: 6
+        scale: 1 - 0.04 * score.press
 
         AppIcon {
             visible: root.icon.length > 0
@@ -71,6 +86,7 @@ Item {
             height: width
             anchors.verticalCenter: parent.verticalCenter
             name: root.icon
+            gesture: score
             color: root.contentInk
         }
 
@@ -91,14 +107,14 @@ Item {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: {
-            root.forceActiveFocus();
+            root.forceActiveFocus(Qt.MouseFocusReason);
             root.triggerAction();
         }
     }
 
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            root.triggerAction();
+            if (!event.isAutoRepeat) root.triggerAction();
             event.accepted = true;
         }
     }

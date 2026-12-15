@@ -346,6 +346,25 @@ Item {
 
                         Rectangle {
                             id: engineCard
+                            ButtonGesture {
+                                id: engineScore
+                                hovered: cardMouse.containsMouse && !engineCard.disabled
+                                held: cardMouse.pressed && !engineCard.disabled
+                            }
+                            activeFocusOnTab: !disabled
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.checkable: true
+                            Accessible.checked: selected
+                            Accessible.name: modelData.name || modelData.id
+                            Accessible.onPressAction: chooseEngine()
+                            Keys.onSpacePressed: chooseEngine()
+                            Keys.onReturnPressed: chooseEngine()
+                            Keys.onEnterPressed: chooseEngine()
+                            function chooseEngine() {
+                                if (disabled) return;
+                                engineScore.activate();
+                                root.selectEngine(modelData.id);
+                            }
                             required property var modelData
                             readonly property bool selected: root.activePlan === modelData.id
                             readonly property bool locked: modelData.id === "medium" && !root.mediumReady
@@ -357,13 +376,11 @@ Item {
                             opacity: root.supported && !engineCard.locked ? 1 : 0.64
                             color: selected ? Theme.accentSoft : (cardMouse.containsMouse && !disabled ? Theme.glassCardHover : Theme.glassCard)
                             border.width: selected ? 1.5 : 1
-                            border.color: selected ? Theme.accent
+                            border.color: activeFocus ? Theme.focusRing : selected ? Theme.accent
                                                   : (cardMouse.containsMouse && !disabled ? Theme.glassBorderStrong : Theme.glassBorder)
-                            scale: cardMouse.pressed && !disabled ? 0.99 : 1.0
 
                             Behavior on color { ColorAnimation { duration: Theme.durFast } }
                             Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
-                            Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
 
                             Item {
                                 anchors.fill: parent
@@ -371,6 +388,7 @@ Item {
 
                                 Text {
                                     id: numLabel
+                                    transform: Translate { y: -3 * engineScore.approach + 2 * engineScore.press }
                                     text: modelData.num
                                     color: selected ? Theme.accent : Theme.muted
                                     font.family: Theme.editorial
@@ -389,6 +407,7 @@ Item {
                                         height: 14
                                         anchors.verticalCenter: parent.verticalCenter
                                         name: "check"
+                                        gesture: engineScore
                                         color: Theme.accent
                                     }
 
@@ -475,7 +494,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: engineCard.disabled ? Qt.ArrowCursor : Qt.PointingHandCursor
-                                onClicked: root.selectEngine(modelData.id)
+                                onClicked: engineCard.chooseEngine()
                             }
                         }
                     }
@@ -703,6 +722,27 @@ Item {
 
                                 Rectangle {
                                     id: modelRow
+                                    activeFocusOnTab: interactive
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.checkable: true
+                                    Accessible.checked: active
+                                    Accessible.name: modelData.label || modelData.id
+                                    Accessible.onPressAction: chooseModel()
+                                    Keys.onSpacePressed: chooseModel()
+                                    Keys.onReturnPressed: chooseModel()
+                                    Keys.onEnterPressed: chooseModel()
+                                    function chooseModel() {
+                                        if (!interactive) return;
+                                        modelScore.activate();
+                                        root.selectModel(modelData.id);
+                                    }
+                                    ButtonGesture {
+                                        id: modelScore
+                                        anchors.fill: parent
+                                        cue: true
+                                        hovered: modelMouse.containsMouse && modelRow.interactive
+                                        held: modelMouse.pressed && modelRow.interactive
+                                    }
                                     required property var modelData
                                     readonly property bool active: modelData.selected === true
                                     readonly property bool blocked: modelData.allowed !== true
@@ -714,7 +754,7 @@ Item {
                                     color: active ? Theme.accentSoft
                                                   : (modelMouse.containsMouse && interactive ? Theme.glassCardHover : Theme.glassInput)
                                     border.width: 1
-                                    border.color: active ? Theme.accent : Theme.glassBorder
+                                    border.color: activeFocus ? Theme.focusRing : active ? Theme.accent : Theme.glassBorder
                                     opacity: blocked ? 0.55 : 1
 
                                     Rectangle {
@@ -790,7 +830,7 @@ Item {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: modelRow.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                        onClicked: root.selectModel(modelRow.modelData.id)
+                                        onClicked: modelRow.chooseModel()
                                     }
                                 }
                             }

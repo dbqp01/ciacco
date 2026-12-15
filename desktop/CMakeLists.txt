@@ -39,6 +39,11 @@ set(CIACCO_QML_FILES
         qml/PlaybackBar.qml
         qml/QueuePanel.qml
         qml/components/AppIcon.qml
+        qml/components/GlyphScore.js
+        qml/components/ButtonGesture.qml
+        qml/components/GestureButton.qml
+        qml/components/GestureMenuItem.qml
+        qml/components/StageMotion.qml
         qml/components/BrandMark.qml
         qml/components/PlayGlyph.qml
         qml/components/IconButton.qml

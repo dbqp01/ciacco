@@ -21,8 +21,11 @@ Item {
     width: cardWidth
     height: cardWidth + (albumBrowser ? 48 : 54)
     activeFocusOnTab: true
-    scale: !Theme.motion ? 1 : pointer.pressed ? 0.985 : 1
-    Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
+    ButtonGesture {
+        id: sleeve
+        hovered: hover.hovered
+        held: pointer.pressed
+    }
     Accessible.role: Accessible.Button
     Accessible.name: album ? (album.title + " — " + credit) : ""
     Accessible.onPressAction: activate()
@@ -34,6 +37,7 @@ Item {
     }
 
     function activate() {
+    sleeve.activate();
         if (openOnClick) {
             root.activated();
         } else {
@@ -68,11 +72,7 @@ Item {
         visible: !root.blankSleeve
         radius: root.albumBrowser ? 5 : Theme.coverRadius
         masked: root.rounded
-        scale: Theme.motion && hover.hovered ? 1.015 : 1
-
-        Behavior on scale {
-            NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }
-        }
+        scale: 1 + .018 * sleeve.approach - .035 * sleeve.press
 
         // Optional editorial italic numeral badge (01, 02, ...)
         Rectangle {
@@ -106,6 +106,7 @@ Item {
         AppIcon {
             anchors.centerIn: parent
             name: "album"
+            gesture: sleeve
             width: 30
             height: 30
             strokeWidth: 1.35
@@ -184,7 +185,6 @@ Item {
         id: pointer
         anchors.fill: parent
         onClicked: {
-            root.forceActiveFocus();
             root.activate();
         }
         // A play-only card already played on the first click.
@@ -193,8 +193,9 @@ Item {
 
     // Keep Play above the card's hit area. Selecting a sleeve must not
     // restart playback; playing from the button must not change selection.
-    Button {
+    GestureButton {
         id: playButton
+        textCue: false
         objectName: "albumPlay"
         anchors.right: cover.right
         anchors.bottom: cover.bottom
@@ -223,6 +224,7 @@ Item {
         contentItem: AppIcon {
             scale: playButton.visualScale
             name: "play"
+            gesture: playButton.gesture
             filled: true
             color: Theme.accentText
         }

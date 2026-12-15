@@ -113,6 +113,12 @@ Column {
                 beside: true
                 Switch {
                     id: album
+                    hoverEnabled: true
+                    ButtonGesture {
+                        id: albumScore
+                        hovered: album.hovered
+                        held: album.down
+                    }
                     objectName: "themeFollowAlbum"
                     Accessible.name: qsTr("Color del álbum")
                     Accessible.role: Accessible.CheckBox
@@ -134,13 +140,14 @@ Column {
                         border.width: album.visualFocus ? 2 : 1
                         border.color: album.visualFocus ? Theme.focusRing : Theme.border
                         Rectangle {
-                            x: 3 + 18 * album.visualPosition
+                            readonly property real stretch: 3 * albumScore.approach + 5 * albumScore.press
+                            x: 3 + (18 - stretch) * album.visualPosition
                             y: 3
-                            width: 20
+                            width: 20 + stretch
                             height: 20
                             radius: 10
                             color: album.checked ? Theme.accentText : Theme.textSecondary
-                            Behavior on x { enabled: !album.down; NumberAnimation { duration: Theme.durFast } }
+                            Behavior on x { enabled: !album.down && Theme.motion; NumberAnimation { duration: Theme.durFast } }
                         }
                     }
                 }
@@ -157,8 +164,10 @@ Column {
                 }
             }
 
-            Button {
+            GestureButton {
                 id: more
+                textCue: false
+                panelOpen: colors.customOpen
                 objectName: "themeCustom"
                 width: rows.width
                 height: 48
@@ -187,9 +196,10 @@ Column {
                         width: 16
                         height: 16
                         name: "chevron-down"
+                        gesture: more.gesture
                         rotation: colors.customOpen ? 180 : 0
                         color: Theme.textSecondary
-                        Behavior on rotation { NumberAnimation { duration: Theme.durFast } }
+                        Behavior on rotation { NumberAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
                     }
                 }
             }
@@ -295,8 +305,11 @@ Column {
                 border.color: group.swatches ? Theme.text
                             : selected ? Theme.accent
                             : hover.hovered ? Theme.glassBorderStrong : Theme.glassBorder
-                scale: tap.pressed ? 0.95 : 1
-                Behavior on scale { NumberAnimation { duration: Theme.motion ? 140 : 0; easing.type: Easing.OutQuart } }
+                ButtonGesture {
+                    id: colorScore
+                    hovered: hover.hovered
+                    held: tap.pressed
+                }
                 Behavior on border.color { ColorAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
 
                 Rectangle {
@@ -312,6 +325,7 @@ Column {
                 function choose(to) {
                     const targetItem = buttons.itemAt(to);
                     if (!targetItem) return;
+                    if (to === index) colorScore.activate();
                     targetItem.forceActiveFocus(Qt.TabFocusReason);
                     group.chosen(targetItem.modelData.value);
                 }
@@ -322,6 +336,7 @@ Column {
                     height: width
                     radius: width / 2
                     color: option.modelData.chip || "transparent"
+                    scale: 1 + .16 * colorScore.approach - .13 * colorScore.press
                     border.color: Theme.borderStrong
                 }
 
@@ -333,6 +348,7 @@ Column {
                     y: 4
                     width: parent.width - 8
                     height: 38
+                    scale: 1 + .04 * colorScore.approach - .08 * colorScore.press
 
                     Rectangle {
                         anchors.fill: parent

@@ -16,12 +16,14 @@ Control {
     property real iconSize: 18
     property real iconStrokeWidth: 2.15
     property color baseColor: Theme.textSecondary
-    // Characteristic click motion: "pop" | "heart" | "nudge-left" | "nudge-right" | "shuffle" | "repeat" | "timer" | "eq" | "queue" | "moon" | "volume"
-    property string motion: "pop"
+    // Semantic overrides are retained for existing callers. The remaining
+    // controls draw their own internal gesture straight from the glyph name.
+    property string motion: icon
     property bool timerMenuOpen: false
+    property bool panelOpen: timerMenuOpen
     property string favoriteKey: ""
-    readonly property bool glyphOnly: motion === "timer" || motion === "heart" || motion === "queue"
-    readonly property bool hovering: glyphOnly ? glyphHover.hovered : pointer.containsMouse
+    readonly property alias gesture: score
+    readonly property bool hovering: glyphHover.hovered
     readonly property bool gestureMotion: Theme.motion && enabled && visible
     readonly property bool timerCanAnimate: motion === "timer" && gestureMotion
     property string pendingFavoriteKey: ""
@@ -39,12 +41,10 @@ Control {
     implicitWidth: buttonSize
     implicitHeight: buttonSize
     activeFocusOnTab: true
-    scale: glyphOnly || !Theme.motion ? 1 : pointer.pressed ? 0.91 : root.hovering ? 1.04 : 1
-    Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
     opacity: enabled ? 1 : 0.38
     Accessible.role: Accessible.Button
     Accessible.name: tooltip.length > 0 ? tooltip : icon
-    Accessible.expanded: (motion === "timer" && timerMenuOpen) || (motion === "queue" && active)
+    Accessible.expanded: panelOpen
     Accessible.checkable: motion === "heart"
     Accessible.checked: motion === "heart" && filledIcon
     Accessible.onPressAction: root.triggerAction()
@@ -61,41 +61,22 @@ Control {
     }
 
     function playMotion() {
-        if (!Theme.motion) return;
-        switch (motion) {
-        case "heart":
-            // A declined or stale request never emits a confirmation.
-            break;
-        case "nudge-left":
-            nudgeLeftAnim.restart();
-            break;
-        case "nudge-right":
-            nudgeRightAnim.restart();
-            break;
-        case "shuffle":
-            shuffleAnim.restart();
-            break;
-        case "repeat":
-            repeatAnim.restart();
-            break;
-        case "timer":
-            // React to a menu that actually opened, not just to the trigger.
-            break;
-        case "eq":
-            eqAnim.restart();
-            break;
-        case "queue":
-            queueAnim.restart();
-            break;
-        case "moon":
-            moonAnim.restart();
-            break;
-        case "volume":
-            volumeAnim.restart();
-            break;
-        default:
-            popAnim.restart();
-            break;
+        if (!gestureMotion || motion === "timer" || panelOpen) return;
+        score.activate();
+        if (motion === "queue") queueAnim.restart();
+    }
+
+    ButtonGesture {
+        id: score
+        objectName: "buttonGesture"
+        hovered: root.hovering && root.motion !== "timer"
+        held: pointer.pressed && root.motion !== "timer"
+        panelOpen: root.panelOpen
+        onStarted: kind => {
+            if (root.motion === "queue" && kind === "close") {
+                queueAnim.stop();
+                iconWrap.offsetY = 0;
+            }
         }
     }
 
@@ -109,6 +90,7 @@ Control {
     function confirmTimerChoice() {
         if (!timerCanAnimate) return;
         resetTimerMotion();
+        score.acceptChoice();
         timerChoiceAnim.start();
     }
 
@@ -121,6 +103,7 @@ Control {
 
     onFavoriteKeyChanged: if (motion === "heart") {
         pendingFavoriteKey = "";
+        score.settle();
         stopFavoriteMotion();
     }
     onFilledIconChanged: {
@@ -166,6 +149,7 @@ Control {
         if (timerMenuOpen && timerCanAnimate) {
             timerSplash.item?.settle();
             resetTimerMotion();
+            score.play("press");
             timerOpenAnim.start();
         } else if (timerOpenAnim.running) {
             resetTimerMotion();
@@ -173,24 +157,13 @@ Control {
     }
 
     Rectangle {
-        objectName: root.glyphOnly ? "glyphHitHint" : ""
+        objectName: "glyphHitHint"
+        border.width: 0
         anchors.fill: parent
         radius: root.circular ? width / 2 : Theme.radiusSm
-        color: root.glyphOnly
-               ? (root.hovering ? (Theme.dark ? Qt.rgba(.68, .68, .68, .065)
-                                                      : Qt.rgba(.36, .36, .36, .065)) : "transparent")
-               : (root.active && root.activeStyle === "pill") ? Theme.accentSoft
-                                                             : (root.hovering ? Theme.glassCardHover : "transparent")
-        border.width: root.glyphOnly ? 0
-                     : root.activeFocus ? 2 : ((root.active && root.activeStyle === "pill") || root.hovering ? 1 : 0)
-        border.color: root.activeFocus
-                      ? Theme.focusRing
-                      : ((root.active && root.activeStyle === "pill") ? Theme.navActiveBorder
-                                                                     : (root.hovering ? Theme.glassBorder : "transparent"))
-
-        Behavior on color {
-            ColorAnimation { duration: root.glyphOnly && !root.gestureMotion ? 0 : Theme.durFast }
-        }
+        color: root.hovering ? (Theme.dark ? Qt.rgba(.68, .68, .68, .065)
+                                           : Qt.rgba(.36, .36, .36, .065)) : "transparent"
+        Behavior on color { ColorAnimation { duration: root.gestureMotion ? Theme.durFast : 0 } }
     }
 
     // Two short sparks on the confirmation edge, not a permanent badge.
@@ -219,27 +192,26 @@ Control {
 
     Item {
         id: iconWrap
-        objectName: root.motion === "timer" ? "sleepTimerGlyph" : root.glyphOnly ? "transportGlyph" : ""
+        objectName: root.motion === "timer" ? "sleepTimerGlyph" : "transportGlyph"
         width: root.iconSize
         height: root.iconSize
         anchors.centerIn: parent
         transformOrigin: Item.Center
 
-        property real offsetX: 0
         property real offsetY: 0
         property real sx: 1
         property real sy: 1
         property real rot: 0
         property real hoverLift: root.motion === "timer" && root.gestureMotion && root.hovering ? -1.6 : 0
-        scale: !root.glyphOnly || !root.gestureMotion ? 1
+        scale: !root.gestureMotion ? 1
                : pointer.pressed ? .94 : root.hovering ? (root.motion === "timer" ? 1.11 : 1.055) : 1
         Behavior on scale { NumberAnimation { duration: root.gestureMotion ? 140 : 0; easing.type: Easing.OutCubic } }
         Behavior on hoverLift { NumberAnimation { duration: root.gestureMotion ? 155 : 0; easing.type: Easing.OutBack } }
 
         transform: [
             Translate {
-                x: iconWrap.offsetX
                 y: iconWrap.offsetY + iconWrap.hoverLift + (timerSplash.item?.jumpY ?? 0)
+                   - (root.motion === "queue" ? 3.4 * score.release : 0)
             },
             Scale { origin.x: iconWrap.width / 2; origin.y: iconWrap.height / 2; xScale: iconWrap.sx; yScale: iconWrap.sy },
             Rotation {
@@ -252,18 +224,56 @@ Control {
         AppIcon {
             anchors.fill: parent
             name: root.icon
+            gesture: score
             filled: root.motion !== "heart" && root.filledIcon
             strokeWidth: root.iconStrokeWidth
             color: root.active ? Theme.accent : root.filledIcon && root.motion === "heart" ? Theme.love
                                                : (root.hovering ? Theme.text : root.baseColor)
-            Behavior on color { ColorAnimation { duration: root.glyphOnly && !root.gestureMotion ? 0 : Theme.durFast } }
+            Behavior on color { ColorAnimation { duration: root.gestureMotion ? Theme.durFast : 0 } }
         }
         Loader {
             active: root.motion === "heart"
             anchors.fill: parent
             opacity: root.favoriteFill
             visible: opacity > 0
-            sourceComponent: AppIcon { name: root.icon; filled: true; color: Theme.love }
+            sourceComponent: AppIcon { name: root.icon; gesture: score; filled: true; color: Theme.love }
+        }
+
+        // The pen is a silent ECG, not another success marker. A single
+        // travelling trace is visible on hover, even on a filled heart.
+        Loader {
+            active: root.motion === "heart" && score.approach > .01
+            anchors.centerIn: parent
+            width: 24; height: 24
+            scale: root.iconSize / 24
+            opacity: Math.min(1, 2.4 * score.approach)
+            sourceComponent: Shape {
+                objectName: "heartTrace"
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeWidth: 1.6
+                    strokeColor: root.filledIcon ? Theme.readableInk(Theme.love) : Theme.love
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    joinStyle: ShapePath.RoundJoin
+                    PathSvg {
+                        path: "M" + (1 + 7*score.phase) + " 13H9l2 -3 2 6 2 -3H" + (16 + 7*score.phase)
+                    }
+                }
+            }
+        }
+
+        // Three tiny rays over the dark edge of the crescent. No extra item
+        // or timer while this control is idle.
+        Loader {
+            active: root.icon === "moon" && score.running
+            width: root.iconSize * .52
+            height: width
+            x: parent.width * (.53 - .2*score.press)
+            y: -height * (.35 * score.approach + .1)
+            scale: score.wave
+            rotation: score.phase * 88
+            sourceComponent: AppIcon { name: "sparkle"; color: Theme.text; filled: true }
         }
     }
 
@@ -357,21 +367,15 @@ Control {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -2
-        objectName: root.glyphOnly ? "glyphKeyFocus" : ""
+        objectName: "glyphKeyFocus"
         radius: root.circular ? width / 2 : Theme.radiusSm + 2
         color: "transparent"
         border.width: 1
         border.color: Theme.focusRing
-        visible: root.glyphOnly ? root.showGlyphKeyFocus : root.activeFocus
+        visible: root.showGlyphKeyFocus
     }
 
     // ----- Characteristic animations -----
-    SequentialAnimation {
-        id: popAnim
-        NumberAnimation { target: iconWrap; property: "sx"; from: 1; to: 1.16; duration: 90; easing.type: Easing.OutQuad }
-        NumberAnimation { target: iconWrap; property: "sx"; to: 1; duration: 150; easing.type: Easing.OutBack }
-    }
-
     SequentialAnimation {
         id: heartAnim
         objectName: root.motion === "heart" ? "favoriteConfirmationMotion" : ""
@@ -398,42 +402,6 @@ Control {
         }
     }
 
-    SequentialAnimation {
-        id: nudgeLeftAnim
-        NumberAnimation { target: iconWrap; property: "offsetX"; from: 0; to: -4.5; duration: 95; easing.type: Easing.OutCubic }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: 1.0; duration: 95; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: 0; duration: 110; easing.type: Easing.OutQuad }
-    }
-
-    SequentialAnimation {
-        id: nudgeRightAnim
-        NumberAnimation { target: iconWrap; property: "offsetX"; from: 0; to: 4.5; duration: 95; easing.type: Easing.OutCubic }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: -1.0; duration: 95; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: 0; duration: 110; easing.type: Easing.OutQuad }
-    }
-
-    SequentialAnimation {
-        id: shuffleAnim
-        ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 0.74; duration: 90; easing.type: Easing.OutQuad }
-            NumberAnimation { target: iconWrap; property: "rot"; to: -10; duration: 90; easing.type: Easing.OutQuad }
-        }
-        ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 1.12; duration: 110; easing.type: Easing.OutQuad }
-            NumberAnimation { target: iconWrap; property: "rot"; to: 6; duration: 110; easing.type: Easing.OutQuad }
-        }
-        ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 1.0; duration: 120; easing.type: Easing.OutCubic }
-            NumberAnimation { target: iconWrap; property: "rot"; to: 0; duration: 120; easing.type: Easing.OutCubic }
-        }
-    }
-
-    SequentialAnimation {
-        id: repeatAnim
-        NumberAnimation { target: iconWrap; property: "rot"; from: 0; to: 180; duration: 280; easing.type: Easing.OutBack }
-        PropertyAction { target: iconWrap; property: "rot"; value: 0 }
-    }
-
     // One upward clock tick makes room for the menu. A choice uses a
     // separate short down/up click; neither substitutes for the active state.
     SequentialAnimation {
@@ -457,37 +425,15 @@ Control {
     }
 
     SequentialAnimation {
-        id: eqAnim
-        NumberAnimation { target: iconWrap; property: "sy"; from: 1; to: 0.70; duration: 85; easing.type: Easing.OutQuad }
-        NumberAnimation { target: iconWrap; property: "sy"; to: 1.18; duration: 110; easing.type: Easing.OutCubic }
-        NumberAnimation { target: iconWrap; property: "sy"; to: 1.0; duration: 120; easing.type: Easing.OutBack }
-    }
-
-    SequentialAnimation {
         id: queueAnim
         objectName: root.motion === "queue" ? "queueGlyphMotion" : ""
         NumberAnimation { target: iconWrap; property: "offsetY"; to: 3.6; duration: 95; easing.type: Easing.OutCubic }
         NumberAnimation { target: iconWrap; property: "offsetY"; to: 0; duration: 155; easing.type: Easing.OutBack }
     }
 
-    SequentialAnimation {
-        id: moonAnim
-        NumberAnimation { target: iconWrap; property: "rot"; from: 0; to: -24; duration: 130; easing.type: Easing.OutCubic }
-        NumberAnimation { target: iconWrap; property: "rot"; to: 6; duration: 110; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "rot"; to: 0; duration: 120; easing.type: Easing.OutQuad }
-    }
-
-    SequentialAnimation {
-        id: volumeAnim
-        NumberAnimation { target: iconWrap; property: "offsetX"; from: 0; to: -2.5; duration: 55; easing.type: Easing.OutQuad }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: 2.5; duration: 65; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: -1.2; duration: 55; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: iconWrap; property: "offsetX"; to: 0; duration: 60; easing.type: Easing.OutQuad }
-    }
-
     HoverHandler {
         id: glyphHover
-        enabled: root.glyphOnly && root.enabled
+        enabled: root.enabled
         cursorShape: Qt.PointingHandCursor
     }
 
@@ -495,25 +441,21 @@ Control {
         id: pointer
         anchors.fill: parent
         enabled: root.enabled
-        hoverEnabled: !root.glyphOnly
+        hoverEnabled: false
         cursorShape: Qt.PointingHandCursor
         onClicked: {
-            root.forceActiveFocus(root.glyphOnly ? Qt.MouseFocusReason : Qt.OtherFocusReason);
-            if (root.glyphOnly) {
-                root.pointerFocus = true;
-                root.keyboardFocus = false;
-            }
+            root.forceActiveFocus(Qt.MouseFocusReason);
+            root.pointerFocus = true;
+            root.keyboardFocus = false;
             root.triggerAction();
         }
     }
 
     Keys.onPressed: function (event) {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            if (!root.glyphOnly || !event.isAutoRepeat) {
-                if (root.glyphOnly) {
-                    root.pointerFocus = false;
-                    root.keyboardFocus = true;
-                }
+            if (!event.isAutoRepeat) {
+                root.pointerFocus = false;
+                root.keyboardFocus = true;
                 root.triggerAction();
             }
             event.accepted = true;

@@ -65,7 +65,7 @@ Item {
             font.letterSpacing: 1.25
             anchors.verticalCenter: parent.verticalCenter
         }
-        Button {
+        GestureButton {
             id: all
             objectName: group.key
             anchors.right: parent.right
@@ -89,8 +89,9 @@ Item {
         }
     }
 
-    component ContextRow: Button {
+    component ContextRow: GestureButton {
         id: entry
+        textCue: !artist
         required property int index
         required property var modelData
         property bool artist: false
@@ -185,6 +186,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: entry.artist
                 name: "chevron-right"
+                gesture: entry.gesture
                 width: 14
                 height: 14
                 opacity: entry.hovered ? 1 : 0.6
@@ -222,8 +224,9 @@ Item {
                 }
             }
         }
-        Button {
+        GestureButton {
             id: card
+            textCue: false
             objectName: "homeLyrics"
             width: parent.width
             height: details.implicitHeight + 30
@@ -286,6 +289,7 @@ Item {
                     }
                     AppIcon {
                         name: "lyrics"
+                        gesture: card.gesture
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         width: 15
