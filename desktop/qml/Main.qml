@@ -1261,7 +1261,23 @@ Window {
         sequence: "Space"
         autoRepeat: false
         enabled: win.playbackKeys && !win.controlFocused
-        onActivated: app.togglePlay()
+        onActivated: {
+            const scene = app.nowPlayingOpen ? nowPlayingLoader.item : null;
+            if (scene && !scene.chromeShown) scene.wakeChrome();
+            else app.togglePlay();
+        }
+    }
+    Shortcut {
+        sequence: "Tab"
+        enabled: win.shortcutsReady && app.nowPlayingOpen && !app.eqOpen && !app.queueOpen
+                 && nowPlayingLoader.item && !nowPlayingLoader.item.chromeShown
+        onActivated: nowPlayingLoader.item.focusControls(false)
+    }
+    Shortcut {
+        sequence: "Shift+Tab"
+        enabled: win.shortcutsReady && app.nowPlayingOpen && !app.eqOpen && !app.queueOpen
+                 && nowPlayingLoader.item && !nowPlayingLoader.item.chromeShown
+        onActivated: nowPlayingLoader.item.focusControls(true)
     }
     Shortcut {
         sequence: "Escape"
