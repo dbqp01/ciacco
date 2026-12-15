@@ -37,9 +37,10 @@ Item {
 
     readonly property bool sceneOpen: visible && store.nowPlayingOpen && !!track
     readonly property bool mayRest: sceneOpen && Theme.controlMotion
-    readonly property bool chromeHeld: controlsHover.hovered || metaHover.hovered || scenePress.active
-                                        || inChromeFocus || sleepMenu.visible || store.eqOpen
-                                        || store.similarOpen || store.studioOpen
+    readonly property bool chromeHeld: coverHover.hovered || controlsHover.hovered || controlsPress.active
+                                        || albumHover.hovered || loveHover.hovered || inChromeFocus
+                                        || focusRequest !== 0 || sleepMenu.visible || lyricsMenu.visible
+                                        || creditsMenu.visible || store.eqOpen || store.similarOpen || store.studioOpen
     readonly property bool inChromeFocus: {
         for (let item = root.Window.window?.activeFocusItem; item; item = item.parent) {
             if (item === controls || item === meta) return true;
@@ -48,9 +49,10 @@ Item {
         return false;
     }
     property bool resting: false
+    property int focusRequest: 0
     readonly property bool chromeShown: !resting || !mayRest
     readonly property bool restPending: restDelay.running
-    readonly property bool chromeAnimating: coverMotion.running || chromeFade.running
+    readonly property bool chromeAnimating: coverMotion.running || coverLift.running || chromeFade.running
 
     // One deadline, never a recurring composition loop. Paused playback does
     // not hold the controls open, focused inputs and in-flight gestures do.
@@ -59,18 +61,22 @@ Item {
         resting = false;
         if (mayRest && !chromeHeld) restDelay.restart();
     }
+    function deliverControlFocus() {
+        if (!sceneOpen || !controls.enabled || focusRequest === 0) return;
+        const reverse = focusRequest < 0;
+        focusRequest = 0;
+        (reverse ? muteButton : playButton).forceActiveFocus(
+            reverse ? Qt.BacktabFocusReason : Qt.TabFocusReason);
+    }
     function focusControls(reverse) {
+        focusRequest = reverse ? -1 : 1;
         wakeChrome();
-        // Wait for enabled to resolve before focus. A keyboard request is
-        // explicit, so it must not depend on the pointer waking the scene.
-        Qt.callLater(function() {
-            if (sceneOpen) (reverse ? muteButton : playButton).forceActiveFocus(
-                reverse ? Qt.BacktabFocusReason : Qt.TabFocusReason);
-        });
+        Qt.callLater(deliverControlFocus);
     }
     onSceneOpenChanged: {
         restDelay.stop();
         resting = false;
+        focusRequest = 0;
         if (sceneOpen) wakeChrome();
     }
     onMayRestChanged: {
@@ -88,24 +94,6 @@ Item {
         id: restDelay
         interval: 1600
         onTriggered: if (root.mayRest && !root.chromeHeld) root.resting = true
-    }
-
-    HoverHandler {
-        id: scenePointer
-        enabled: root.sceneOpen
-        property point lastWake: Qt.point(-100, -100)
-        onPointChanged: {
-            const here = point.position;
-            if (!hovered || Math.abs(here.x - lastWake.x) + Math.abs(here.y - lastWake.y) < 3) return;
-            lastWake = here;
-            root.wakeChrome();
-        }
-        onHoveredChanged: if (!hovered) lastWake = Qt.point(-100, -100)
-    }
-    PointHandler {
-        id: scenePress
-        enabled: root.sceneOpen
-        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
     }
 
     readonly property var track: store.currentTrack
@@ -276,8 +264,8 @@ Item {
         id: body
         visible: !!root.track
         readonly property real gutter: Math.max(28, Math.min(72, root.width * 0.04))
-        readonly property real gap: Math.max(32, gutter)
-        readonly property real inset: Math.max(20, Math.min(40, root.width * 0.025))
+        readonly property real gap: Math.max(24, Math.min(52, root.width * 0.030))
+        readonly property real inset: Math.max(12, Math.min(24, root.width * 0.013))
         anchors.fill: parent
         anchors.topMargin: Math.max(46, Theme.titlebarHeight) + 4
         anchors.bottomMargin: 28
@@ -291,9 +279,11 @@ Item {
             height: parent.height
             // Budget against the available height as well as the column.
             // Resting scales only the artwork/metadata, not the pane or controls.
-            readonly property real coverSize: Math.max(128, Math.floor(Math.min(480,
-                width - 26, height * 0.57, root.height * 0.46)))
-            readonly property real restSize: Math.min(width - 22, coverSize * 1.22)
+            readonly property real coverSize: Math.max(128, Math.floor(Math.min(492,
+                width - 26, height - 272, root.height * 0.47)))
+            readonly property real restSize: Math.min(width - 22, coverSize * 1.20)
+            readonly property real coverTravel: Math.min(12, (restSize - coverSize) * 0.16)
+            readonly property real metadataTravel: restSize - coverSize - coverTravel
             contentWidth: width
             contentHeight: Math.max(height, heroInner.height + 16)
             boundsBehavior: Flickable.StopAtBounds
@@ -304,13 +294,13 @@ Item {
             Column {
                 id: heroInner
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: Math.max(8, (hero.height - height) / 2)
+                y: Math.max(6, (hero.height - height) / 2)
                 width: Math.min(hero.width, Math.max(320, hero.coverSize))
-                spacing: 10
+                spacing: 5
 
                 Item {
                     width: parent.width
-                    height: hero.coverSize + 12
+                    height: hero.coverSize + hero.coverTravel + 9
 
                     // Light spilled under the artwork, like 4.6.2's cover reflection.
                     RadialWash {
@@ -336,6 +326,10 @@ Item {
                         width: hero.coverSize
                         height: width
                         transformOrigin: Item.Top
+                        y: root.chromeShown ? hero.coverTravel : 0
+                        Behavior on y {
+                            NumberAnimation { id: coverLift; duration: Theme.controlMotion ? 230 : 0; easing.type: Easing.OutCubic }
+                        }
                         scale: root.chromeShown ? 1 : hero.restSize / hero.coverSize
                         Behavior on scale {
                             NumberAnimation { id: coverMotion; duration: Theme.controlMotion ? 230 : 0; easing.type: Easing.OutCubic }
@@ -388,18 +382,32 @@ Item {
                             opacity: 0.75
                         }
                     }
+
+                    // Use the union of awake and resting cover bounds. The
+                    // hit area does not travel with the artwork during hover.
+                    Item {
+                        objectName: "nowCoverHit"
+                        width: Math.ceil(hero.restSize)
+                        height: Math.ceil(Math.max(hero.restSize, hero.coverTravel + hero.coverSize))
+                        anchors.horizontalCenter: stage.horizontalCenter
+                        HoverHandler {
+                            id: coverHover
+                            enabled: root.sceneOpen
+                            onHoveredChanged: if (hovered) root.wakeChrome()
+                        }
+                        TapHandler { enabled: root.sceneOpen; onTapped: root.wakeChrome() }
+                    }
                 }
 
                 Item {
                     id: meta
                     objectName: "nowMetadata"
                     width: parent.width
-                    height: Math.max(76, details.implicitHeight)
+                    height: details.implicitHeight
                     transform: Translate {
-                        y: root.chromeShown ? 0 : hero.restSize - hero.coverSize
+                        y: root.chromeShown ? 0 : hero.metadataTravel
                         Behavior on y { NumberAnimation { duration: Theme.controlMotion ? 230 : 0; easing.type: Easing.OutCubic } }
                     }
-                    HoverHandler { id: metaHover; enabled: root.chromeShown }
 
                     Column {
                         id: details
@@ -413,68 +421,134 @@ Item {
                             text: root.track ? root.track.title || root.track.fileName || "" : ""
                             textFormat: Text.PlainText
                             color: Theme.text
-                            font.family: "Segoe UI"
-                            font.pixelSize: 25
+                            font.family: Theme.display
+                            font.pixelSize: root.width < 1080 ? 25 : 29
                             horizontalAlignment: Text.AlignHCenter
                             font.letterSpacing: -0.36
                             font.weight: 600
                             wrapMode: Text.Wrap
                             maximumLineCount: 2
                             lineHeightMode: Text.FixedHeight
-                            lineHeight: 31
+                            lineHeight: 34
                             elide: Text.ElideRight
+                            HoverHandler { id: titleHover }
+                            ToolTip.visible: truncated && titleHover.hovered
+                            ToolTip.text: text
+                            ToolTip.delay: 350
                         }
 
-                        Flow {
+                        Column {
                             id: artistRow
-                            width: Math.min(parent.width, artistRow.implicitWidth)
+                            width: parent.width
                             anchors.horizontalCenter: parent.horizontalCenter
-                            spacing: 4
-                            Row {
-                                visible: root.store.playing
-                                spacing: 2.5
-                                width: 21
-                                height: 20
-                                Repeater {
-                                    model: 3
-                                    delegate: Rectangle {
-                                        required property int index
-                                        width: 3
-                                        radius: 1.5
-                                        anchors.bottom: parent.bottom
-                                        anchors.bottomMargin: 3
-                                        color: Theme.accent
-                                        opacity: root.store.playing ? 0.85 : 0.65
-                                        height: !Theme.motion || !root.store.playing ? 4
-                                                : 4 + 11 * Math.min(1, (root.store.meters[["low", "mid", "high"][index]] || 0) * 2)
-                                        Behavior on height { NumberAnimation { duration: Theme.motion ? 120 : 0 } }
+                            spacing: 1
+                            readonly property var credits: !root.track ? []
+                                : root.track.artists?.length ? root.track.artists : (root.track.albumArtists || [])
+                            readonly property var packed: {
+                                if (!credits.length || width <= 0) return [];
+                                const rows = [[], []];
+                                let line = 0, used = 0;
+                                for (let i = 0; i < credits.length; ++i) {
+                                    const prefix = (i && rows[line].length ? "· " : "");
+                                    const advance = Math.min(width, Math.ceil(creditMetric.advanceWidth(prefix + credits[i])));
+                                    if (rows[line].length && used + advance + 8 + (line === 1 && i < credits.length - 1 ? 48 : 0) > width) {
+                                        if (line === 1) break;
+                                        ++line;
+                                        used = 0;
+                                    }
+                                    const reserve = line === 1 && i < credits.length - 1 ? 48 : 0;
+                                    const size = Math.min(Math.max(28, width - reserve), advance);
+                                    rows[line].push({ text: credits[i], index: i, size: Math.ceil(size) });
+                                    used += size + 8;
+                                }
+                                return rows.filter(row => row.length);
+                            }
+                            readonly property int extra: credits.length - packed.reduce((n, row) => n + row.length, 0)
+                            FontMetrics {
+                                id: creditMetric
+                                font.family: Theme.font
+                                font.pixelSize: 14
+                            }
+                            Repeater {
+                                model: artistRow.packed
+                                delegate: Row {
+                                    id: creditLine
+                                    required property int index
+                                    required property var modelData
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    spacing: 8
+                                    Repeater {
+                                        model: creditLine.modelData
+                                        delegate: MetadataLink {
+                                            required property var modelData
+                                            objectName: "nowArtist" + modelData.index
+                                            navigable: !root.temporarySource
+                                            width: modelData.size
+                                            height: 20
+                                            font: creditMetric.font
+                                            color: Theme.textSecondary
+                                            text: modelData.text
+                                            horizontalAlignment: Text.AlignHCenter
+                                            Accessible.name: modelData.text
+                                            onActivated: root.store.openArtist(modelData.text)
+                                            HoverHandler { id: creditHover }
+                                            ToolTip.visible: (creditHover.hovered || activeFocus) && truncated
+                                            ToolTip.text: text
+                                            ToolTip.delay: 300
+                                        }
+                                    }
+                                    Button {
+                                        id: creditsMore
+                                        objectName: "nowMoreCredits"
+                                        visible: artistRow.extra > 0 && creditLine.index === artistRow.packed.length - 1
+                                        width: visible ? 40 : 0
+                                        height: 20
+                                        text: qsTr("+%1").arg(artistRow.extra)
+                                        Accessible.name: qsTr("Ver todos los artistas")
+                                        onClicked: creditsMenu.popup(creditsMore, 0, creditsMore.height + 5)
+                                        contentItem: Text {
+                                            text: creditsMore.text
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            font: creditMetric.font
+                                            color: Theme.text
+                                        }
+                                        background: Rectangle {
+                                            color: creditsMore.hovered ? Theme.hover : "transparent"
+                                            radius: 4
+                                            border.color: creditsMore.visualFocus ? Theme.focusRing : "transparent"
+                                        }
                                     }
                                 }
                             }
-                            Repeater {
-                                id: artists
-                                model: !root.track ? [] : root.track.artists?.length ? root.track.artists
-                                                       : root.track.albumArtists || []
-                                delegate: MetadataLink {
-                                    required property string modelData
-                                    required property int index
-                                    objectName: "nowArtist" + index
-                                    navigable: !root.temporarySource
-                                    width: Math.min(implicitWidth, details.width)
-                                    height: 20
-                                    font.pixelSize: 15
-                                    color: Theme.text
-                                    opacity: 0.82
-                                    text: modelData + (index + 1 < artists.count ? "," : "")
-                                    onActivated: if (navigable) root.store.openArtist(modelData)
-                                }
-                            }
                             Text {
-                                visible: artists.count === 0
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                visible: !artistRow.credits.length
                                 text: qsTr("Artista desconocido")
-                                color: root.secondary
-                                font.family: "Segoe UI"
-                                font.pixelSize: 15
+                                color: Theme.textSecondary
+                                font: creditMetric.font
+                            }
+                        }
+                        Menu {
+                            id: creditsMenu
+                            objectName: "nowCreditsMenu"
+                            popupType: Popup.Item
+                            width: Math.min(330, hero.width)
+                            Instantiator {
+                                model: artistRow.credits
+                                delegate: MenuItem {
+                                    required property string modelData
+                                    text: modelData
+                                    enabled: !root.temporarySource
+                                    onTriggered: root.store.openArtist(modelData)
+                                    Accessible.name: modelData
+                                }
+                                onObjectAdded: (index, item) => creditsMenu.insertItem(index, item)
+                                onObjectRemoved: (index, item) => creditsMenu.removeItem(item)
+                            }
+                            Connections {
+                                target: root.store
+                                function onPlaybackInteractionKeyChanged() { creditsMenu.close(); }
                             }
                         }
 
@@ -485,6 +559,7 @@ Item {
                             enabled: root.chromeShown
                             Accessible.ignored: !enabled
                             Behavior on opacity { NumberAnimation { duration: Theme.controlFade } }
+                            HoverHandler { id: albumHover; enabled: albumRow.enabled }
                             spacing: 8
                             MetadataLink {
                                 objectName: "nowAlbum"
@@ -544,6 +619,7 @@ Item {
                         motion: "heart"
                         filledIcon: !!root.track && root.track.love > 0
                         tooltip: qsTr("Me gusta")
+                        HoverHandler { id: loveHover; enabled: love.enabled }
                         baseColor: filledIcon ? Theme.love : root.secondary
                         onClicked: if (root.track) root.store.toggleLove(root.track)
                     }
@@ -551,16 +627,27 @@ Item {
 
                 Item {
                     id: controlsSlot
+                    objectName: "nowControlsHit"
                     width: Math.min(heroInner.width, Math.max(320, hero.coverSize))
                     anchors.horizontalCenter: parent.horizontalCenter
                     height: 112
-                    HoverHandler { id: controlsHover; enabled: root.chromeShown }
+                    HoverHandler {
+                        id: controlsHover
+                        enabled: root.sceneOpen
+                        onHoveredChanged: if (hovered) root.wakeChrome()
+                    }
+                    PointHandler {
+                        id: controlsPress
+                        enabled: root.sceneOpen
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                    }
                     Item {
                         id: controls
                         objectName: "nowControls"
                         anchors.fill: parent
                         opacity: root.chromeShown ? 1 : 0
-                        enabled: root.chromeShown && !wakeShield.pressed
+                        enabled: root.chromeShown && opacity >= 0.25 && !wakeShield.pressed
+                        onEnabledChanged: if (enabled) Qt.callLater(root.deliverControlFocus)
                         Accessible.ignored: !enabled
                         Behavior on opacity {
                             NumberAnimation { id: chromeFade; duration: Theme.controlFade; easing.type: Easing.OutCubic }
