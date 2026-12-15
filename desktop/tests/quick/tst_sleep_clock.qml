@@ -468,6 +468,87 @@ Item {
             compare(spy.count, 1);
         }
 
+        function test_favorite_double_beat_requires_save_and_settles() {
+            const button = findChild(dock, "dock-love");
+            const glyph = findChild(button, "transportGlyph");
+            const echo = findChild(button, "savedHeartEcho");
+            const move = findChild(button, "favoriteConfirmationMotion");
+            const box = button.mapToItem(scene, 0, 0, button.width, button.height);
+            let beat = 0;
+            function observe() {
+                if (beat === 0 && glyph.sy > 1.3) beat++;
+                else if (beat === 1 && glyph.sy < 1) beat++;
+                else if (beat === 2 && glyph.sy > 1.14) beat++;
+            }
+            glyph.syChanged.connect(observe);
+            try {
+                mouseClick(button);
+                compare(model.loveRequests, 1);
+                verify(!move.running && !echo.active);
+                model.loved = true;
+                tryCompare(echo, "active", true);
+                tryCompare(move, "running", false);
+                compare(beat, 3);
+                compare(glyph.sx, 1);
+                compare(glyph.sy, 1);
+                verify(!echo.active && !echo.visible);
+                compare(button.mapToItem(scene, 0, 0, button.width, button.height), box);
+                model.loved = false;
+                mouseClick(button);
+                model.loved = true;
+                tryCompare(echo, "active", true);
+                Theme.motion = false;
+                verify(!echo.active && !move.running);
+                compare(glyph.sy, 1);
+            } finally {
+                glyph.syChanged.disconnect(observe);
+            }
+        }
+
+        function test_play_winds_up_pause_hops_and_press_lands_together() {
+            const button = findChild(dock, "dock-play");
+            const glyph = findChild(button, "playGlyphMorph").target;
+            const mark = findChild(button, "transportMark");
+            const box = button.mapToItem(scene, 0, 0, button.width, button.height);
+            // The previous case can leave the mouse over this very button.
+            // Cross another real target so Qt delivers a fresh hover edge.
+            mouseMove(button, button.width / 2, button.height / 2);
+            mouseMove(findChild(dock, "dock-love"), 12, 10);
+            tryCompare(glyph, "hovered", false);
+            tryCompare(glyph, "morphProgress", 0);
+            mouseMove(button, button.width / 2, button.height / 2);
+            tryCompare(glyph.gesture, "action", "hover");
+            glyph.gesture.phase = .15;
+            verify(mark.flight < -1 && mark.wake === 0);
+            glyph.gesture.phase = .5;
+            verify(mark.flight > 5 && mark.wake > .9);
+            compare(glyph.morphProgress, 0);
+            mouseMove(findChild(dock, "dock-love"), 12, 10);
+            tryCompare(glyph, "hovered", false);
+            model.playing = true;
+            tryCompare(glyph, "morphProgress", 1);
+            mouseMove(button, button.width / 2, button.height / 2);
+            tryCompare(glyph.gesture, "action", "hover");
+            glyph.gesture.phase = .36;
+            verify(mark.leftFoot + 5 < mark.rightFoot);
+            glyph.gesture.phase = .74;
+            verify(mark.rightFoot + 5 < mark.leftFoot);
+            compare(mark.wake, 0);
+            mousePress(button, button.width / 2, button.height / 2);
+            compare(glyph.gesture.action, "press");
+            glyph.gesture.phase = .5;
+            compare(mark.leftFoot, mark.rightFoot);
+            verify(mark.leftTop > 7);
+            mouseRelease(button, button.width / 2, button.height / 2);
+            compare(model.playRequests, 1);
+            compare(glyph.morphProgress, 1);
+            compare(button.mapToItem(scene, 0, 0, button.width, button.height), box);
+            Theme.motion = false;
+            compare(mark.leftTop, 3);
+            compare(mark.rightTop, 3);
+            compare(mark.flight, 0);
+        }
+
         function test_play_morph_follows_confirmed_state_and_reduced_motion() {
             const button = findChild(dock, "dock-play");
             const move = findChild(button, "playGlyphMorph");

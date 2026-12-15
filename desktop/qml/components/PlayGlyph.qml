@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Shapes
+import "GlyphScore.js" as GlyphScore
 import Ciacco.Desktop
 
 // The rounded triangle is split across two overlapping contours. The same
@@ -82,22 +83,47 @@ Item {
         scale: root.size / 24
         preferredRendererType: Shape.CurveRenderer
 
-        // A forward pickup trails two speed lines. During playback the pause
-        // bars answer each other like the L/R meters. Only a confirmed change
-        // to playing can morph the icon, never the press itself.
         id: mark
-        readonly property real impulse: score.approach * (1 - root.morphProgress)
-        readonly property real beat: score.approach * root.morphProgress
-        readonly property real forward: impulse * 2.7 - score.press * 1.9
-        readonly property real tilt: beat * Math.cos(score.phase * 2 * Math.PI) * 3.8
-        readonly property real squeeze: score.press * 2
-        transform: Translate { x: mark.forward * root.size / 24 }
+        objectName: "transportMark"
+
+        // All motion stays inside the existing button. The triangle winds
+        // up and dashes forward. Each pause bar hops over its own footprint;
+        // pressing seats both together. Only playing can change the symbol.
+        readonly property bool inviting: score.running && score.action === "hover"
+        readonly property real flight: inviting ? (1 - root.morphProgress) * GlyphScore.takeoff(score.phase) : 0
+        readonly property real wake: Math.max(0, flight / 5.5)
+        readonly property real leftHop: inviting ? GlyphScore.hop(score.phase, 0) : 0
+        readonly property real rightHop: inviting ? GlyphScore.hop(score.phase, .38) : 0
+        readonly property real leftTop: 3 - 5 * leftHop + 6 * score.press
+        readonly property real rightTop: 3 - 5 * rightHop + 6 * score.press
+        readonly property real leftFoot: 21 - 6.5 * leftHop
+        readonly property real rightFoot: 21 - 6.5 * rightHop
+        transform: Translate {
+            x: (mark.flight - 3 * score.press * (1 - root.morphProgress)) * root.size / 24
+        }
         ShapePath {
-            strokeWidth: 1.7
-            strokeColor: Qt.rgba(root.color.r, root.color.g, root.color.b, mark.impulse)
+            strokeWidth: 2.05
+            strokeColor: Qt.rgba(root.color.r, root.color.g, root.color.b, mark.wake)
             capStyle: ShapePath.RoundCap
             fillColor: "transparent"
-            PathSvg { path: "M" + (4 - 4 * mark.impulse) + " 10H4M" + (4 - 2.8 * mark.impulse) + " 14H4" }
+            PathSvg {
+                path: "M" + (4 - 7*mark.wake) + " 8H4M" + (4 - 11*mark.wake)
+                    + " 12H4M" + (4 - 7*mark.wake) + " 16H4"
+            }
+        }
+        ShapePath {
+            strokeWidth: 1.8
+            strokeColor: Qt.rgba(root.color.r, root.color.g, root.color.b,
+                                .75 * Math.max(0, mark.leftHop) * root.morphProgress)
+            capStyle: ShapePath.RoundCap
+            PathSvg { path: "M6.5 21.5H10.5" }
+        }
+        ShapePath {
+            strokeWidth: 1.8
+            strokeColor: Qt.rgba(root.color.r, root.color.g, root.color.b,
+                                .75 * Math.max(0, mark.rightHop) * root.morphProgress)
+            capStyle: ShapePath.RoundCap
+            PathSvg { path: "M13.5 21.5H17.5" }
         }
 
         ShapePath {
@@ -105,8 +131,8 @@ Item {
             fillColor: root.color
             PathSvg {
                 path: root.outline([[7.5, 3.8], [14.1, 7.7], [14.1, 16.3], [7.5, 20.2]],
-                                   [[6, 3 + mark.tilt + mark.squeeze], [11, 3 + mark.tilt + mark.squeeze],
-                                    [11, 21 - mark.squeeze], [6, 21 - mark.squeeze]], root.morphProgress)
+                                   [[6, mark.leftTop], [11, mark.leftTop],
+                                    [11, mark.leftFoot], [6, mark.leftFoot]], root.morphProgress)
             }
         }
         ShapePath {
@@ -114,8 +140,8 @@ Item {
             fillColor: root.color
             PathSvg {
                 path: root.outline([[12.6, 7.0], [21.0, 11.8], [21.0, 12.2], [12.6, 17.0]],
-                                   [[13, 3 - mark.tilt + mark.squeeze], [18, 3 - mark.tilt + mark.squeeze],
-                                    [18, 21 - mark.squeeze], [13, 21 - mark.squeeze]], root.morphProgress)
+                                   [[13, mark.rightTop], [18, mark.rightTop],
+                                    [18, mark.rightFoot], [13, mark.rightFoot]], root.morphProgress)
             }
         }
     }

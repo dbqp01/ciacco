@@ -8,6 +8,20 @@ function pulse(t, delay) {
     return Math.sin(Math.PI * x);
 }
 
+// A short wind-up, a dash and a longer coast. Pause has a different rhythm:
+// each stem crouches, leaves a small footmark and lands before the other.
+function takeoff(t) {
+    if (t < .18) return -2.25 * Math.sin(Math.PI * t / .36);
+    if (t < .51) return 1.625 - 3.875 * Math.cos(Math.PI * (t - .18) / .33);
+    return 2.75 * (1 + Math.cos(Math.PI * (t - .51) / .49));
+}
+
+function hop(t, delay) {
+    const x = Math.max(0, Math.min(1, (t - delay) / .62));
+    return x < .18 ? -.34 * Math.sin(Math.PI * x / .18)
+                   : Math.sin(Math.PI * (x - .18) / .82);
+}
+
 function n(value) {
     return Math.round(100 * value) / 100;
 }
@@ -81,29 +95,43 @@ function draw(icon, base, score) {
              + "C" + point(5-breath, 6-1.2*breath) + " 10 5 12 8C14 5 " + point(19+breath, 6-1.2*breath)
              + " " + point(19+breath, 10.9) + "Q" + point(19+breath,16.1) + " 12 " + n(20+breath) + "Z";
     }
-    case "queue":
-    case "list": {
-        // One piece at all times: the playhead scans a column of beats,
-        // then the lines fan or fold as the panel enters or goes away.
+    case "queue": {
+        // The bullet column stays registered. Three connected gestures:
+        // riffle the pages, open like a fan, then cinch the whole stack.
+        const hinge = 6 - 1.6*h - 2.1*p - 2.5*r;
+        const spread = 6 + 5*h + 5.6*p - 2.6*r;
         let lines = "";
-        for (let i=0; i<3; ++i) {
-            const wave = score.action === "hover" ? pulse(t, .15 * i) : 0;
-            const y = 12 + (i-1) * (6 + p - 2.6*r);
-            if (icon === "queue") {
-                lines += "M" + point(4, y - 1.7*wave) + "l" + point(1.5 - 1.45*wave, 3.4*wave);
-            }
-            lines += "M" + point(icon === "queue" ? 10 - 2.6*wave : 4, y)
-                     + "H" + n(21 - (icon === "list" ? 1 + 4*wave : 0) - 3*r);
+        for (let i = 0; i < 3; ++i) {
+            const beat = score.action === "hover" ? pulse(t, .15*i) : 0;
+            const y = 12 + (i - 1)*hinge;
+            const end = 12 + (i - 1)*spread;
+            const tip = 21 + (i === 1 ? 3 : .5)*h + 2.3*p - 4*r;
+            lines += "M" + point(4 - p, y) + "h" + n(1.5 + 1.6*beat)
+                   + "M" + point(10 + .9*beat - 1.5*p - r, y)
+                   + "Q" + point(14 + p, y) + " " + point(tip, end);
         }
         return lines;
     }
-    case "play":
-        return shift(base, 7.5 + 2.3*h - 2*p + r, 4.8)
-             + (h > .15 ? "M" + point(6-4*h,9) + "H6v1.6H" + n(6-4*h)
-                + "ZM" + point(6-2.8*h,13) + "H6v1.6H" + n(6-2.8*h) + "Z" : "");
+    case "list": {
+        let lines = "";
+        for (let i = 0; i < 3; ++i) {
+            const wave = score.action === "hover" ? pulse(t, .15*i) : 0;
+            lines += "M" + point(4, 12 + (i-1) * (6 + p - 2.6*r)) + "H" + n(20 - 4*wave - 3*r);
+        }
+        return lines;
+    }
+    case "play": {
+        const flight = score.action === "hover" ? takeoff(t) : 0;
+        const speed = Math.max(0, flight) / 5.5;
+        return shift(base, 7.5 + flight - 3*p + r, 4.8)
+             + (speed > .01 ? "M" + point(4-5*speed,9) + "H" + n(4+flight) + "v1.7H" + n(4-5*speed)
+                + "ZM" + point(4-2.6*speed,13) + "H" + n(4+flight) + "v1.7H" + n(4-2.6*speed) + "Z" : "");
+    }
     case "pause": {
-        const beat = Math.cos(2*Math.PI*t) * h * 4;
-        return boxBar(6, 3 + beat + 3*p, 5, 18-beat-5*p) + boxBar(13, 3 - beat + 3*p, 5, 18+beat-5*p);
+        const a = score.action === "hover" ? hop(t, 0) : 0;
+        const b = score.action === "hover" ? hop(t, .38) : 0;
+        return boxBar(6, 3 - 5*a + 6*p, 5, 18 - 1.5*a - 6*p)
+             + boxBar(13, 3 - 5*b + 6*p, 5, 18 - 1.5*b - 6*p);
     }
     case "prev":
     case "next": {

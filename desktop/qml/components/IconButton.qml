@@ -110,6 +110,7 @@ Control {
         if (motion === "heart" && filledIcon && favoriteKey !== "" && pendingFavoriteKey === favoriteKey) {
             pendingFavoriteKey = "";
             if (gestureMotion) {
+                score.settle();
                 heartAnim.restart();
                 heartBurstAnim.restart();
             }
@@ -166,27 +167,23 @@ Control {
         Behavior on color { ColorAnimation { duration: root.gestureMotion ? Theme.durFast : 0 } }
     }
 
-    // Two short sparks on the confirmation edge, not a permanent badge.
-    Item {
+    // A second heart is ink, not a focus ring. It exists only during the
+    // acknowledged save, and leaves the bounds of the glyph, not the button.
+    Loader {
         id: heartBurst
+        objectName: root.motion === "heart" ? "savedHeartEcho" : ""
         anchors.centerIn: parent
         width: root.iconSize
         height: root.iconSize
         property real reach: 0
         opacity: 0
         visible: opacity > 0
-        Repeater {
-            model: root.motion === "heart" ? 2 : 0
-            Rectangle {
-                required property int index
-                width: index === 0 ? 1.6 : 1.3
-                height: index === 0 ? 4 : 2.7
-                radius: width / 2
-                color: Theme.love
-                x: heartBurst.width * .77 + heartBurst.reach * (index === 0 ? .64 : 1.05)
-                y: heartBurst.height * (index === 0 ? .14 : .42) - heartBurst.reach * (index === 0 ? .85 : .25)
-                rotation: index === 0 ? 39 : 65
-            }
+        active: heartBurstAnim.running
+        sourceComponent: AppIcon {
+            name: "heart"
+            strokeWidth: 1.65 - .95 * heartBurst.reach
+            color: Theme.love
+            scale: 1.15 + 1.47 * heartBurst.reach
         }
     }
 
@@ -376,29 +373,34 @@ Control {
     }
 
     // ----- Characteristic animations -----
+    // Lub-dub: a tall first beat, a soft compression, a broader reply.
     SequentialAnimation {
         id: heartAnim
         objectName: root.motion === "heart" ? "favoriteConfirmationMotion" : ""
         ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 1.18; duration: 110; easing.type: Easing.OutCubic }
-            NumberAnimation { target: iconWrap; property: "sy"; to: 1.18; duration: 110; easing.type: Easing.OutCubic }
+            NumberAnimation { target: iconWrap; property: "sx"; to: 1.39; duration: 95; easing.type: Easing.OutCubic }
+            NumberAnimation { target: iconWrap; property: "sy"; to: 1.55; duration: 95; easing.type: Easing.OutCubic }
         }
         ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: .97; duration: 70; easing.type: Easing.InOutQuad }
-            NumberAnimation { target: iconWrap; property: "sy"; to: .97; duration: 70; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: iconWrap; property: "sx"; to: .97; duration: 95; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: iconWrap; property: "sy"; to: .82; duration: 95; easing.type: Easing.InOutQuad }
         }
         ParallelAnimation {
-            NumberAnimation { target: iconWrap; property: "sx"; to: 1.0; duration: 140; easing.type: Easing.OutBack }
-            NumberAnimation { target: iconWrap; property: "sy"; to: 1.0; duration: 140; easing.type: Easing.OutBack }
+            NumberAnimation { target: iconWrap; property: "sx"; to: 1.31; duration: 100; easing.type: Easing.OutCubic }
+            NumberAnimation { target: iconWrap; property: "sy"; to: 1.23; duration: 100; easing.type: Easing.OutCubic }
+        }
+        ParallelAnimation {
+            NumberAnimation { target: iconWrap; property: "sx"; to: 1; duration: 180; easing.type: Easing.OutBack }
+            NumberAnimation { target: iconWrap; property: "sy"; to: 1; duration: 180; easing.type: Easing.OutBack }
         }
     }
 
     ParallelAnimation {
         id: heartBurstAnim
-        NumberAnimation { target: heartBurst; property: "reach"; from: 0; to: 5; duration: 250; easing.type: Easing.OutCubic }
+        NumberAnimation { target: heartBurst; property: "reach"; from: 0; to: 1; duration: 420; easing.type: Easing.OutCubic }
         SequentialAnimation {
-            NumberAnimation { target: heartBurst; property: "opacity"; from: 0; to: .88; duration: 55 }
-            NumberAnimation { target: heartBurst; property: "opacity"; to: 0; duration: 195; easing.type: Easing.OutQuad }
+            NumberAnimation { target: heartBurst; property: "opacity"; from: 0; to: .86; duration: 85 }
+            NumberAnimation { target: heartBurst; property: "opacity"; to: 0; duration: 335; easing.type: Easing.OutQuad }
         }
     }
 

@@ -148,6 +148,32 @@ Item {
             compare(textButton.gesture.action, "press");
         }
 
+        function test_queue_fan_keeps_bullets_ordered_and_folds_as_one() {
+            atlas.name = "queue";
+            const rest = atlas.restPath;
+            for (const action of ["hover", "press", "close"]) {
+                atlas.gesture.play(action);
+                atlas.gesture.phase = .5;
+                // One bullet and one continuous stroke per row, even at the
+                // extremes: no disappearing or crossed strokes in the fan.
+                const coords = atlas.pathData.match(/-?[\d.]+/g).map(Number);
+                compare(coords.length, 27);
+                const hinge = [coords[1], coords[10], coords[19]];
+                const end = [coords[8], coords[17], coords[26]];
+                verify(hinge[0] < hinge[1] && hinge[1] < hinge[2]);
+                compare(hinge[1], 12);
+                compare(end[1], 12);
+                if (action === "close") {
+                    verify(end[0] > 8 && end[2] < 16);
+                } else {
+                    verify(end[0] < 2 && end[2] > 22);
+                    verify(end[0] < hinge[0] && end[2] > hinge[2]);
+                }
+            }
+            atlas.gesture.settle();
+            compare(atlas.pathData, rest);
+        }
+
         function test_semantic_atlas_data() {
             const names = [
             "home", "library", "artists", "genres", "arrow-left", "palette", "sliders-horizontal",
