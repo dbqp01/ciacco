@@ -133,13 +133,112 @@ FolderCase {
         const p = point(seek)
         mouseMove(win.contentItem, p.x, p.y)
         mousePress(win.contentItem, p.x, p.y)
-        mouseMove(win.contentItem, p.x + 36, p.y)
+        const outside = point(itemNamed("nowPane"))
+        mouseMove(win.contentItem, outside.x, outside.y)
+        verify(seek.dragging)
         wait(1680)
         verify(scene.chromeShown)
         compare(app.positionMs, 1280)
+        mouseMove(win.contentItem, p.x + 36, p.y)
         mouseRelease(win.contentItem, p.x + 36, p.y)
         tryVerify(() => app.positionMs > 1500)
         compare(itemNamed("nowSynesthesia"), field)
+    }
+
+    function test_input_modality_data() {
+        return [{tag: "compacto", w:960, h:620, theme:"dark"},
+                {tag: "amplio", w:1400, h:926, theme:"light"}]
+    }
+
+    function test_input_modality(data) {
+        win.width = data.w
+        win.height = data.h
+        verify(app.setSetting("theme", data.theme))
+        const scene = itemNamed("nowScene")
+        const cover = itemNamed("nowCover")
+        const controls = itemNamed("nowControls")
+        const repeat = itemNamed("nowRepeat")
+        const volume = itemNamed("nowVolume")
+        const play = itemNamed("nowPlay")
+        const pane = itemNamed("nowPane")
+        tryCompare(win, "width", data.w)
+        tryCompare(win, "height", data.h)
+        verify(waitForPolish(scene))
+        const hover = item => {
+            const p = point(item);
+            mouseMove(win.contentItem, p.x, p.y);
+        }
+        const initialMode = app.loopMode
+        const initialVolume = app.player.volume
+
+        hover(volume)
+        tryCompare(controls, "enabled", true)
+        mouseClick(volume)
+        tryCompare(volume, "activeFocus", true)
+        compare(volume.focusReason, Qt.MouseFocusReason)
+        tryVerify(() => Math.abs(app.player.volume - 0.5) < 0.04)
+        const afterClick = app.player.volume
+        mouseWheel(volume, volume.width / 2, volume.height / 2, 0, 120)
+        tryVerify(() => app.player.volume >= afterClick + 0.015)
+        hover(pane)
+        tryCompare(scene, "resting", true, 3200)
+        tryVerify(() => cover.scale > 1.18 && !scene.chromeAnimating)
+        compare(volume.keyboardFocus, false)
+        compare(findChild(volume, "keyboardCue").visible, false)
+        capture("pointer-returns-" + data.tag)
+
+        hover(repeat)
+        tryCompare(controls, "enabled", true)
+        mouseClick(repeat)
+        tryCompare(repeat, "activeFocus", true)
+        compare(repeat.focusReason, Qt.MouseFocusReason)
+        tryVerify(() => app.loopMode !== initialMode, 1000, "visible Repetir absorbed the first click")
+        compare(repeat.keyboardFocus, false)
+        hover(pane)
+        tryCompare(scene, "resting", true, 3200)
+
+        // Reach the controls and volume through real Tab traversal. Merely
+        // moving the pointer to the lyrics must not lose keyboard ownership.
+        scene.forceActiveFocus(Qt.ShortcutFocusReason)
+        keyClick(Qt.Key_Tab)
+        tryCompare(play, "keyboardFocus", true)
+        for (let i = 0; i < 15 && !volume.activeFocus; ++i) keyClick(Qt.Key_Tab)
+        tryCompare(volume, "keyboardFocus", true)
+        compare(volume.focusReason, Qt.TabFocusReason)
+        const keyboardReason = volume.focusReason
+        const cue = findChild(volume, "keyboardCue")
+        verify(cue?.visible && cue.height >= 2 && cue.width <= 14)
+        const keyboardVolume = app.player.volume
+        keyClick(Qt.Key_Right)
+        tryVerify(() => app.player.volume >= keyboardVolume + 0.04)
+        hover(pane)
+        compare(scene.restPending, false)
+        compare(scene.chromeShown, true)
+        capture("keyboard-cue-" + data.tag)
+
+        // The wheel may take precedence without changing focus item. Use the
+        // same keyboard-focused slider and verify that the cue and pin release.
+        hover(volume)
+        const beforeWheel = app.player.volume
+        mouseWheel(volume, volume.width / 2, volume.height / 2, 0, -120)
+        tryVerify(() => app.player.volume <= beforeWheel - 0.015)
+        compare(volume.activeFocus, true)
+        compare(volume.focusReason, keyboardReason)
+        compare(volume.keyboardFocus, false)
+        compare(cue.visible, false)
+        hover(pane)
+        tryCompare(scene, "resting", true, 3200)
+
+        if (app.loopMode !== initialMode) {
+            for (let i = 0; i < 3 && app.loopMode !== initialMode; ++i) app.cycleLoop()
+        }
+        app.setVolume(initialVolume)
+        verify(app.setSetting("reducedMotion", true))
+        tryCompare(scene, "mayRest", false)
+        compare(scene.chromeShown, true)
+        compare(scene.restPending, false)
+        keyClick(Qt.Key_Escape)
+        tryCompare(app, "nowPlayingOpen", false)
     }
 
     function test_shared_pane() {
