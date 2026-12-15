@@ -388,6 +388,53 @@ FolderCase {
         wait(0)
     }
 
+    function test_membership_requires_confirmed_host_snapshot() {
+        const app = createTemporaryObject(offline, null)
+        app.core.library = {artists: [{name: "Rupatrupa", albumCount: 1, trackCount: 2}]}
+        app.core.player = {trackId: 11}
+        const pane = createTemporaryObject(profilePanel, win.contentItem, {app})
+        const page = part(pane, "testProfile")
+        const visit = part(page, "profileLink")
+        const follow = findChild(page, "profileMembership")
+        verify(visit.visible && !follow.visible)
+        const requests = []
+        page.membershipRequested.connect((provider, id, intent) => requests.push([provider, id, intent]))
+        const action = {capability: "artist.subscribe", available: true, artist: "Rupatrupa",
+            providerId: "mock", artistId: "123", trackKey: app.playbackInteractionKey,
+            subscribed: false, busy: false}
+        for (const invalid of [{available: false}, {capability: "home"}, {trackKey: "old"},
+                {artist: "Otro"}, {subscribed: null}, {artistId: ""}]) {
+            page.sourceAction = Object.assign({}, action, invalid)
+            verify(!follow.visible && !follow.enabled)
+            follow.triggerAction()
+        }
+        compare(requests.length, 0)
+        page.sourceAction = action
+        verify(follow.visible && follow.enabled && visit.visible)
+        compare(follow.text, "Suscribirme")
+        follow.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(requests.length, 1)
+        compare(requests[0].join(":"), "mock:123:subscribe")
+        compare(follow.text, "Suscribirme")
+        page.sourceAction = Object.assign({}, action, {busy: true})
+        verify(!follow.enabled)
+        follow.triggerAction()
+        compare(requests.length, 1)
+        page.sourceAction = Object.assign({}, action, {subscribed: true})
+        compare(follow.text, "Suscrito")
+        pane.width = 380
+        waitForPolish(win)
+        verify(follow.mapToItem(pane, follow.width, 0).x <= pane.width)
+        mouseClick(follow)
+        compare(requests[1].join(":"), "mock:123:manage")
+        app.core.player = {trackId: 12}
+        verify(!follow.visible && visit.visible)
+        compare(app.core.requests.length, 0)
+        pane.destroy()
+        wait(0)
+    }
+
     function test_switch_while_loading() {
         const page = pageWith(["Sol", "Luna"])
         const api = page.store.core

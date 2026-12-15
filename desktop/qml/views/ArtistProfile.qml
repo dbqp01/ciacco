@@ -15,6 +15,23 @@ Column {
     property bool restricted: false
     signal choose(string name)
 
+    // Optional host-owned action, never a plugin Component, URL or callback.
+    // The app supplies a fresh snapshot for this credit only after it verifies
+    // capability, session and account. "manage" opens a review, not an unsubscribe.
+    // Only an updated snapshot from the host can confirm a subscription.
+    property var sourceAction: null
+    signal membershipRequested(string providerId, string artistId, string intent)
+    readonly property var membership: {
+        const a = sourceAction;
+        if (!nowPlaying || !visible || !allowed || a?.capability !== "artist.subscribe"
+            || a.available !== true || a.artist !== artist || !a.trackKey
+            || a.trackKey !== store.playbackInteractionKey
+            || typeof a.providerId !== "string" || !a.providerId.trim()
+            || typeof a.artistId !== "string" || !a.artistId.trim()
+            || typeof a.subscribed !== "boolean" || typeof a.busy !== "boolean") return null;
+        return a;
+    }
+
     readonly property bool compact: width < 520
     readonly property bool tall: width < 338
     readonly property int face: compact ? 96 : Math.min(148, Math.round(width * .19))
@@ -222,6 +239,38 @@ Column {
                         }
                     }
                 }
+                Touch {
+                    id: follow
+                    objectName: "profileMembership"
+                    visible: !!root.membership
+                    enabled: !!root.membership && !root.membership.busy
+                    text: root.membership?.busy ? qsTr("Actualizando…")
+                        : root.membership?.subscribed ? qsTr("Suscrito") : qsTr("Suscribirme")
+                    Accessible.name: qsTr("%1 en %2").arg(text).arg(root.membership?.providerId || "")
+                    width: followLabel.implicitWidth + 28
+                    height: refresh.height
+                    background: Rectangle {
+                        radius: height / 2
+                        color: follow.hovered ? Theme.glassCardHover : Theme.glassCard
+                        border.color: follow.visualFocus ? Theme.focusRing : Theme.glassBorderStrong
+                    }
+                    contentItem: Copy {
+                        id: followLabel
+                        text: follow.text
+                        wrapMode: Text.NoWrap
+                        font.pixelSize: root.compact ? 13 : 15
+                        font.weight: Font.DemiBold
+                        color: follow.enabled ? Theme.text : root.quiet
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        scale: 1 + .04 * follow.gesture.approach - .06 * follow.gesture.press
+                    }
+                    onClicked: {
+                        const a = root.membership;
+                        if (a && !a.busy) root.membershipRequested(a.providerId, a.artistId,
+                            a.subscribed ? "manage" : "subscribe");
+                    }
+                }
             }
         }
     }
@@ -274,7 +323,8 @@ Column {
         readonly property int capacity: Math.max(1, Math.min(albums ? 3 : 6, Math.floor((width + 8) / (albums ? 108 : 98))))
         readonly property int columns: entries.length === 6 && capacity < 6 ? Math.min(3, capacity) : capacity
         readonly property int cell: Math.max(1, Math.floor((width + 8) / columns) - 8)
-        readonly property int diameter: Math.min(albums ? 140 : 94, Math.round(cell * .81))
+        readonly property int diameter: albums ? Math.min(140, Math.round(cell * .81))
+            : Math.min(root.compact ? 100 : 108, Math.round(cell * .9))
         visible: entries.length > 0
         width: Math.min(root.width, albums ? 500 : 800)
         spacing: root.compact ? 12 : 18
