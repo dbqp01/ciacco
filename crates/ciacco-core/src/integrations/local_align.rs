@@ -26,6 +26,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::audio::decoder::SymphoniaDecoder;
 use crate::audio::resampler::Resampler;
+use crate::contracts::LyricsAlignmentPhase;
 use crate::db::Database;
 use crate::integrations::lyrics::{fold_ascii, parse_lrc, save_generated_lrc};
 use crate::models::{
@@ -1280,10 +1281,12 @@ async fn run_local_plan(
     plan: LocalSyncPlan,
     selected_model: &str,
     repair: bool,
+    observer: Option<&AlignmentObserver>,
 ) -> Result<AlignOutput, String> {
     let wants_whisper = plan != LocalSyncPlan::Lite
         && (reference.trim().is_empty() || whisper_available(app_data, plan, selected_model));
     let whisper = if wants_whisper {
+        report(observer, LyricsAlignmentPhase::PreparingEngine);
         Some(ensure_whisper(app_data, plan, selected_model).await?)
     } else {
         None
@@ -1293,6 +1296,7 @@ async fn run_local_plan(
     let timed_lines = timed_lines.to_vec();
     let root = root.to_path_buf();
     let model_file = effective_model_file_for_plan(plan, selected_model, whisper.as_deref());
+    let observer = observer.cloned();
     tokio::task::spawn_blocking(move || {
         align_track(
             &track,
@@ -1303,10 +1307,19 @@ async fn run_local_plan(
             &model_file,
             plan,
             repair,
+            observer.as_ref(),
         )
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+pub type AlignmentObserver = std::sync::Arc<dyn Fn(LyricsAlignmentPhase) + Send + Sync>;
+
+fn report(observer: Option<&AlignmentObserver>, phase: LyricsAlignmentPhase) {
+    if let Some(observer) = observer {
+        observer(phase);
+    }
 }
 
 /// Clean async entry point for Windows local lyric alignment with explicit `app_data`
@@ -1323,7 +1336,7 @@ pub async fn align_track_local(
     repair: bool,
     selected_whisper_model: &str,
 ) -> Result<LyricsResult, String> {
-    align_with_lrc(
+    align_track_local_with_progress(
         app_data,
         db,
         track,
@@ -1333,6 +1346,36 @@ pub async fn align_track_local(
         plan,
         repair,
         selected_whisper_model,
+        None,
+    )
+    .await
+}
+
+/// Variant for hosts that report work phases for a particular request.
+#[allow(clippy::too_many_arguments)]
+pub async fn align_track_local_with_progress(
+    app_data: &Path,
+    db: &Database,
+    track: Track,
+    lyrics_text: String,
+    lyrics_lines: Vec<LyricsLine>,
+    save_lrc: bool,
+    plan: LocalSyncPlan,
+    repair: bool,
+    selected_whisper_model: &str,
+    observer: Option<AlignmentObserver>,
+) -> Result<LyricsResult, String> {
+    align_with_lrc_observed(
+        app_data,
+        db,
+        track,
+        lyrics_text,
+        lyrics_lines,
+        save_lrc,
+        plan,
+        repair,
+        selected_whisper_model,
+        observer,
     )
     .await
     .map(|(result, _)| result)
@@ -1350,8 +1393,38 @@ pub(crate) async fn align_with_lrc(
     repair: bool,
     selected_whisper_model: &str,
 ) -> Result<(LyricsResult, String), String> {
+    align_with_lrc_observed(
+        app_data,
+        db,
+        track,
+        lyrics_text,
+        lyrics_lines,
+        save_lrc,
+        plan,
+        repair,
+        selected_whisper_model,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn align_with_lrc_observed(
+    app_data: &Path,
+    db: &Database,
+    track: Track,
+    lyrics_text: String,
+    lyrics_lines: Vec<LyricsLine>,
+    save_lrc: bool,
+    plan: LocalSyncPlan,
+    repair: bool,
+    selected_whisper_model: &str,
+    observer: Option<AlignmentObserver>,
+) -> Result<(LyricsResult, String), String> {
     let _analysis = begin_analysis();
+    report(observer.as_ref(), LyricsAlignmentPhase::WaitingForEngine);
     let _slot = lock_alignment().await;
+    report(observer.as_ref(), LyricsAlignmentPhase::PreparingEngine);
     let root = ensure_runtime(app_data).await?;
     let repair = repair || plan == LocalSyncPlan::Auto;
     let (used_plan, output) = if plan == LocalSyncPlan::Auto {
@@ -1365,6 +1438,7 @@ pub(crate) async fn align_with_lrc(
                 LocalSyncPlan::Medium,
                 selected_whisper_model,
                 true,
+                observer.as_ref(),
             )
             .await
             {
@@ -1380,6 +1454,7 @@ pub(crate) async fn align_with_lrc(
                         LocalSyncPlan::Basic,
                         selected_whisper_model,
                         true,
+                        observer.as_ref(),
                     )
                     .await?,
                 ),
@@ -1398,6 +1473,7 @@ pub(crate) async fn align_with_lrc(
                 align_plan,
                 selected_whisper_model,
                 true,
+                observer.as_ref(),
             )
             .await?;
             (align_plan, output)
@@ -1414,11 +1490,13 @@ pub(crate) async fn align_with_lrc(
                 plan,
                 selected_whisper_model,
                 repair,
+                observer.as_ref(),
             )
             .await?,
         )
     };
 
+    report(observer.as_ref(), LyricsAlignmentPhase::Finalizing);
     let saved_lrc_path = save_generated_lrc(&track, &output.lrc, save_lrc, Some(db));
     let lines = parse_lrc(&output.lrc);
     let text = lines
@@ -1443,7 +1521,7 @@ pub(crate) async fn align_with_lrc(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn align_track(
+fn align_track(
     track: &Track,
     reference: &str,
     timed_lines: &[LyricsLine],
@@ -1452,6 +1530,7 @@ pub fn align_track(
     whisper_model: &str,
     plan: LocalSyncPlan,
     repair: bool,
+    observer: Option<&AlignmentObserver>,
 ) -> Result<AlignOutput, String> {
     let _active = AnalysisGuard::new();
     CANCEL.store(false, Ordering::SeqCst);
@@ -1471,7 +1550,7 @@ pub fn align_track(
         }
         let whisper_root =
             whisper_root.ok_or("El motor Whisper no está instalado. Descárgalo en Letras.")?;
-        let samples = alignment_samples(track, root, Some(whisper_root))?;
+        let samples = alignment_samples(track, root, Some(whisper_root), observer)?;
         if is_cancelled() {
             return Err("Sincronización cancelada.".to_string());
         }
@@ -1487,6 +1566,7 @@ pub fn align_track(
             WHISPER_PROMPT,
             (plan == LocalSyncPlan::Medium).then_some(5),
             true,
+            observer,
         )?;
         let tokens: Vec<String> = lines
             .iter()
@@ -1495,7 +1575,7 @@ pub fn align_track(
         if is_cancelled() {
             return Err("Sincronización cancelada.".to_string());
         }
-        let mut anchors = wav2vec2::align(root, &samples, &lines)?;
+        let mut anchors = wav2vec2::align(root, &samples, &lines, observer)?;
         let whispered = anchor(&tokens, &whisper_words);
         trust_whisper_line_starts(&lines, &mut anchors, &whispered);
         merge_anchors(&mut anchors, whispered);
@@ -1516,13 +1596,14 @@ pub fn align_track(
     }
 
     let started = std::time::Instant::now();
+    report(observer, LyricsAlignmentPhase::PreparingAudio);
     let mix = decode_16k_mono(&track.path)?;
     log::info!("[align] decode mix {:.2}s", started.elapsed().as_secs_f32());
     if is_cancelled() {
         return Err("Sincronización cancelada.".to_string());
     }
     let started = std::time::Instant::now();
-    let mut anchors = wav2vec2::align(root, &mix, &lines)?;
+    let mut anchors = wav2vec2::align(root, &mix, &lines, observer)?;
     log::info!(
         "[align] wav2vec2 mix {:.2}s",
         started.elapsed().as_secs_f32()
@@ -1535,13 +1616,13 @@ pub fn align_track(
         && needs_full_reference_pass(quality, has_alignment_hole(&anchors, &lines));
     let samples = if full {
         let started = std::time::Instant::now();
-        let samples = alignment_samples(track, root, whisper_root)?;
+        let samples = alignment_samples(track, root, whisper_root, observer)?;
         log::info!("[align] separator {:.2}s", started.elapsed().as_secs_f32());
         if is_cancelled() {
             return Err("Sincronización cancelada.".to_string());
         }
         let started = std::time::Instant::now();
-        anchors = wav2vec2::align(root, &samples, &lines)?;
+        anchors = wav2vec2::align(root, &samples, &lines, observer)?;
         log::info!(
             "[align] wav2vec2 stem {:.2}s",
             started.elapsed().as_secs_f32()
@@ -1561,7 +1642,9 @@ pub fn align_track(
                 start_ms: None,
             })
             .collect();
-        if let Ok(mut extra) = wav2vec2::align(root, samples.as_deref().unwrap_or(&mix), &untimed) {
+        if let Ok(mut extra) =
+            wav2vec2::align(root, samples.as_deref().unwrap_or(&mix), &untimed, observer)
+        {
             drop_collapsed_anchors(&mut extra);
             merge_anchors(&mut anchors, extra);
         }
@@ -1580,6 +1663,7 @@ pub fn align_track(
             WHISPER_PROMPT,
             None,
             false,
+            observer,
         );
         log::info!("[align] whisper {:.2}s", started.elapsed().as_secs_f32());
         if let Ok((_, heard)) = heard {
@@ -1658,16 +1742,22 @@ fn alignment_samples(
     track: &Track,
     ort_root: &Path,
     whisper_root: Option<&Path>,
+    observer: Option<&AlignmentObserver>,
 ) -> Result<Vec<f32>, String> {
+    report(observer, LyricsAlignmentPhase::PreparingAudio);
     if let Some(model) = whisper_root
         .map(|root| root.join(SEPARATOR_MODEL_FILE))
         .filter(|path| path.is_file())
     {
         match decode_44k_stereo(&track.path) {
-            Ok(stereo) => match separator::separate_vocals(ort_root, &model, &stereo) {
-                Ok(vocals) => return Ok(resample_16k_mono(&vocals)),
-                Err(error) => log::warn!("No se pudo separar la voz: {error}"),
-            },
+            Ok(stereo) => {
+                report(observer, LyricsAlignmentPhase::SeparatingVocals);
+                match separator::separate_vocals(ort_root, &model, &stereo) {
+                    Ok(vocals) => return Ok(resample_16k_mono(&vocals)),
+                    Err(error) => log::warn!("No se pudo separar la voz: {error}"),
+                }
+                report(observer, LyricsAlignmentPhase::PreparingAudio);
+            }
             Err(error) => log::warn!("No se pudo decodificar para separar la voz: {error}"),
         }
     }
@@ -1718,6 +1808,7 @@ fn transcribe_whisper(
     prompt: &str,
     beam_size: Option<u32>,
     detect_language: bool,
+    observer: Option<&AlignmentObserver>,
 ) -> Result<(Vec<RefLine>, Vec<TimedWord>), String> {
     let model = root.join(model_file);
     if !root.join("whisper-cli.exe").is_file() || !model.is_file() {
@@ -1733,6 +1824,12 @@ fn transcribe_whisper(
 
     let cli = root.join("whisper-cli.exe");
     let threads = analysis_threads().to_string();
+    // The CLI buffers output until it returns. Loading and inference cannot
+    // be distinguished here, including optional language detection and retry.
+    report(
+        observer,
+        LyricsAlignmentPhase::WhisperLoadingAndTranscribing,
+    );
     let language = if detect_language {
         let detected = whisper_command(&cli)
             .arg("-m")

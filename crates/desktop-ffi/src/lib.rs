@@ -10,10 +10,10 @@ mod updater;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ciacco_core::contracts::QueueItem;
+use ciacco_core::contracts::{LyricsAlignmentPhase, QueueItem};
 use ciacco_core::models::{AppSettings, EqSettings, Track};
 use ciacco_core::player::PluginPlayCancellation;
 use ciacco_core::plugins::PluginCapability;
@@ -1257,9 +1257,21 @@ fn spawn_async<F>(core: &DesktopCore, kind: &'static str, future: F) -> Result<u
 where
     F: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
 {
+    spawn_async_with_id(core, kind, |_| future)
+}
+
+fn spawn_async_with_id<F>(
+    core: &DesktopCore,
+    kind: &'static str,
+    make_future: impl FnOnce(u64) -> F,
+) -> Result<u64, String>
+where
+    F: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+{
     let id = core.requests.fetch_add(1, Ordering::Relaxed) + 1;
     let responses = Arc::clone(&core.responses);
     let runtime = core.inner.ensure_runtime().map_err(|err| err.to_string())?;
+    let future = make_future(id);
     runtime.spawn(async move {
         let response = match future.await {
             Ok(data) => AsyncResponse {
@@ -1372,6 +1384,22 @@ where
     serde_json::to_value(aligned).map_err(|err| err.to_string())
 }
 
+fn alignment_observer(
+    events: Arc<BufferedEventSink>,
+    request_id: u64,
+    track_id: i64,
+) -> Arc<dyn Fn(LyricsAlignmentPhase) + Send + Sync> {
+    let seq = AtomicU32::new(0);
+    Arc::new(move |phase| {
+        events.emit(CoreEvent::LyricsAlignmentPhase {
+            request_id,
+            track_id,
+            seq: seq.fetch_add(1, Ordering::Relaxed) + 1,
+            phase,
+        });
+    })
+}
+
 pub fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &str) -> String {
     if options_json.len() > MAX_LRC_BYTES * 4 {
         return err_json("La letra de referencia supera el tamaño máximo");
@@ -1389,7 +1417,9 @@ pub fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &st
     let integrations = Arc::clone(&core.inner.integrations);
     let db = Arc::clone(&core.inner.db);
     let app_data = core.inner.paths.app_data.clone();
-    let result = spawn_async(core, "align", async move {
+    let events = Arc::clone(&core.events);
+    let result = spawn_async_with_id(core, "align", move |request_id| async move {
+        let observe = alignment_observer(events, request_id, track_id);
         let reference = if options.regenerate {
             None
         } else if options
@@ -1401,6 +1431,7 @@ pub fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &st
         } else {
             // Use the same source policy as the normal lyrics request, but
             // leave persistence to the aligned output.
+            observe(LyricsAlignmentPhase::CheckingReference);
             match integrations
                 .get_lyrics(
                     &track,
@@ -1426,18 +1457,37 @@ pub fn align_lyrics_request(core: &DesktopCore, track_id: i64, options_json: &st
             options.repair_timing,
             options.regenerate,
             |text, lines| async move {
-                ciacco_core::integrations::align_track_local(
-                    &app_data,
-                    &db,
-                    track,
-                    text,
-                    lines,
-                    settings.save_lyrics_to_lrc,
-                    plan,
-                    settings.local_lyrics_repair,
-                    &settings.whisper_model_id,
-                )
-                .await
+                #[cfg(target_os = "windows")]
+                {
+                    ciacco_core::integrations::local_align::align_track_local_with_progress(
+                        &app_data,
+                        &db,
+                        track,
+                        text,
+                        lines,
+                        settings.save_lyrics_to_lrc,
+                        plan,
+                        settings.local_lyrics_repair,
+                        &settings.whisper_model_id,
+                        Some(observe),
+                    )
+                    .await
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    ciacco_core::integrations::align_track_local(
+                        &app_data,
+                        &db,
+                        track,
+                        text,
+                        lines,
+                        settings.save_lyrics_to_lrc,
+                        plan,
+                        settings.local_lyrics_repair,
+                        &settings.whisper_model_id,
+                    )
+                    .await
+                }
             },
         )
         .await
@@ -2440,6 +2490,52 @@ mod tests {
     }
 
     #[test]
+    fn desktop_alignment_phase_events_are_ordered_per_request_and_lyric_free() {
+        let events = Arc::new(BufferedEventSink::default());
+        let first = alignment_observer(Arc::clone(&events), 12, 7);
+        let second = alignment_observer(Arc::clone(&events), 13, 9);
+        use LyricsAlignmentPhase::*;
+        first(CheckingReference);
+        second(WaitingForEngine);
+        first(PreparingEngine);
+        first(PreparingAudio);
+        first(SeparatingVocals);
+        first(WhisperLoadingAndTranscribing);
+        first(LoadingAlignmentModel);
+        first(Aligning);
+        first(Finalizing);
+
+        let values: Vec<_> = events
+            .drain()
+            .into_iter()
+            .filter_map(serialize_core_event)
+            .collect();
+        let wire = |request_id, track_id, seq, phase| {
+            serde_json::json!({
+                "event": "lyrics_alignment_phase",
+                "requestId": request_id,
+                "trackId": track_id,
+                "seq": seq,
+                "phase": phase,
+            })
+        };
+        assert_eq!(
+            values,
+            vec![
+                wire(12, 7, 1, "checkingReference"),
+                wire(13, 9, 1, "waitingForEngine"),
+                wire(12, 7, 2, "preparingEngine"),
+                wire(12, 7, 3, "preparingAudio"),
+                wire(12, 7, 4, "separatingVocals"),
+                wire(12, 7, 5, "whisperLoadingAndTranscribing"),
+                wire(12, 7, 6, "loadingAlignmentModel"),
+                wire(12, 7, 7, "aligning"),
+                wire(12, 7, 8, "finalizing"),
+            ]
+        );
+    }
+
+    #[test]
     fn desktop_alignment_ffi_preserves_request_id_and_never_needs_models_for_lite_preflight() {
         let root = temp_root("align-preflight");
         let music = root.join("music");
@@ -2472,7 +2568,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
 
-        let response_for = |options: &str| {
+        let response_for = |options: &str, expects_lookup: bool| {
             let started = ok_envelope(&align_lyrics_request(&core, track.id, options));
             assert_eq!(started["kind"], "align");
             let request_id = started["requestId"].as_u64().unwrap();
@@ -2485,6 +2581,29 @@ mod tests {
                     .find(|reply| reply["id"].as_u64() == Some(request_id))
                 {
                     assert_eq!(reply["kind"], "align");
+                    let events: Vec<serde_json::Value> =
+                        serde_json::from_str(&poll_events_json(&core)).unwrap();
+                    let phases: Vec<_> = events
+                        .into_iter()
+                        .filter(|event| event["event"] == "lyrics_alignment_phase")
+                        .collect();
+                    if expects_lookup {
+                        assert_eq!(
+                            phases,
+                            vec![serde_json::json!({
+                                "event": "lyrics_alignment_phase",
+                                "requestId": request_id,
+                                "trackId": track.id,
+                                "seq": 1,
+                                "phase": "checkingReference",
+                            })]
+                        );
+                    } else {
+                        assert!(
+                            phases.is_empty(),
+                            "already-timed lyrics must bypass the engine"
+                        );
+                    }
                     break reply;
                 }
                 assert!(
@@ -2495,11 +2614,11 @@ mod tests {
             }
         };
 
-        let failure = response_for("{}");
+        let failure = response_for("{}", true);
         assert!(failure["data"].is_null());
         assert!(failure["error"].as_str().unwrap().contains("Lite necesita"));
         let options = serde_json::json!({"reference": alignment_fixture()}).to_string();
-        let ready = response_for(&options);
+        let ready = response_for(&options, false);
         assert!(ready["error"].is_null());
         assert_eq!(ready["data"]["hasWordTiming"], true);
         assert_eq!(ready["data"]["lines"][0]["words"][1]["timeMs"], 700);

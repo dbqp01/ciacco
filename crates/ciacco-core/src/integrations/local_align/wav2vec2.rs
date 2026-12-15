@@ -14,7 +14,7 @@ use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::TensorRef;
 
-use super::{Anchor, RefLine};
+use super::{report, AlignmentObserver, Anchor, LyricsAlignmentPhase, RefLine};
 
 const SAMPLE_RATE: f32 = 16_000.0;
 const FRAME_SECONDS: f32 = 0.02;
@@ -43,6 +43,7 @@ pub(super) fn align(
     root: &Path,
     samples: &[f32],
     lines: &[RefLine],
+    observer: Option<&AlignmentObserver>,
 ) -> Result<Vec<Option<Anchor>>, String> {
     if samples.is_empty() {
         return Err("El audio de la canción está vacío.".to_string());
@@ -66,8 +67,10 @@ pub(super) fn align(
 
     let dll = root.join("onnxruntime.dll");
     let model = root.join("model_int8.onnx");
+    report(observer, LyricsAlignmentPhase::LoadingAlignmentModel);
     let env = environment(&dll)?;
     let mut session = session(env, &model, "el modelo de alineación")?;
+    report(observer, LyricsAlignmentPhase::Aligning);
 
     let mut anchors = vec![None; token_ids.len()];
     let duration_s = samples.len() as f32 / SAMPLE_RATE;

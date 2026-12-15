@@ -253,6 +253,21 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// An observed boundary, not a unit of completed work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LyricsAlignmentPhase {
+    CheckingReference,
+    WaitingForEngine,
+    PreparingEngine,
+    PreparingAudio,
+    SeparatingVocals,
+    LoadingAlignmentModel,
+    Aligning,
+    WhisperLoadingAndTranscribing,
+    Finalizing,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum CoreEvent {
@@ -272,6 +287,13 @@ pub enum CoreEvent {
         job_id: String,
         state: String,
         progress: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    LyricsAlignmentPhase {
+        request_id: u64,
+        track_id: i64,
+        seq: u32,
+        phase: LyricsAlignmentPhase,
     },
     MediaControlAction(String),
 }

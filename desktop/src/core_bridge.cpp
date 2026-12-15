@@ -452,6 +452,18 @@ void CoreBridge::handleEvent(const QVariantMap &event)
         refreshLibrary();
     } else if (name == QStringLiteral("track_statistics_changed")) {
         updateTrackInLibrary(event.value(QStringLiteral("track")).toMap());
+    } else if (name == QStringLiteral("lyrics_alignment_phase")) {
+        const auto requestId = event.value(QStringLiteral("requestId")).toLongLong();
+        const auto trackId = event.value(QStringLiteral("trackId")).toLongLong();
+        const int seq = event.value(QStringLiteral("seq")).toInt();
+        const auto phase = event.value(QStringLiteral("phase")).toString();
+        auto pending = m_pending.find(requestId);
+        if (pending != m_pending.end() && pending->kind == QStringLiteral("align")
+            && pending->trackId == trackId && seq > pending->lastPhaseSeq
+            && !phase.isEmpty()) {
+            pending->lastPhaseSeq = seq;
+            emit lyricsAlignmentPhase(requestId, trackId, seq, phase);
+        }
     } else if (name == QStringLiteral("job_progress")) {
         refreshJobs();
     } else if (name == QStringLiteral("sync_progress")) {

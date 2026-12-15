@@ -177,6 +177,7 @@ signals:
     void errorOccurred(const QString &message);
     void lyricsResponse(qint64 requestId, qint64 trackId, const QString &kind,
                         const QVariantMap &lyrics, const QString &error);
+    void lyricsAlignmentPhase(qint64 requestId, qint64 trackId, int seq, const QString &phase);
     void lyricsSaved(qint64 trackId, const QString &savedPath);
     void artistInfoReady(const QString &artist, const QVariantMap &info);
     void artistInfoFailed(const QString &artist, const QString &error);
@@ -210,6 +211,7 @@ private:
         QString kind;
         qint64 trackId = -1;
         QString subject;
+        int lastPhaseSeq = 0;
     };
 
     void boot();
