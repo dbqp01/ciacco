@@ -68,6 +68,43 @@ Item {
         sortBy = key;
     }
 
+    // The global search temporarily unloads this view. Keep the visible
+    // track identity, not just a pixel or row number that could now be wrong.
+    function rememberBrowsing() {
+        const index = list.indexAt(list.contentX + list.width / 2, list.contentY + 1);
+        const first = index >= 0 ? list.itemAtIndex(index) : null;
+        return {
+            folder: folder,
+            sortBy: sortBy,
+            ascending: ascending,
+            filterOpen: filterOpen,
+            filter: filter.text,
+            trackId: first ? songs[index]?.id : null,
+            relativeY: first ? Math.max(0, list.contentY - first.y) : 0
+        };
+    }
+
+    function resumeBrowsing(location) {
+        if (!location || location.folder !== folder) return;
+        sortBy = location.sortBy;
+        ascending = location.ascending;
+        filterOpen = location.filterOpen;
+        filter.text = location.filter;
+        const index = location.trackId != null ? songs.findIndex(song => song.id === location.trackId) : -1;
+        list.forceLayout();
+        if (index < 0) {
+            list.positionViewAtBeginning();
+            return;
+        }
+        list.positionViewAtIndex(index, ListView.Beginning);
+        const first = list.itemAtIndex(index);
+        if (first) {
+            const top = list.originY;
+            const bottom = top + Math.max(0, list.contentHeight - list.height);
+            list.contentY = Math.max(top, Math.min(bottom, first.y + Math.min(location.relativeY, first.height - 1)));
+        }
+    }
+
     function closeFilter() {
         filter.clear();
         filterOpen = false;

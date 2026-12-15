@@ -217,6 +217,46 @@ FolderCase {
         verify(row.track.id !== 246)
     }
 
+    function test_restore_browsing_by_track_identity() {
+        const tracks = []
+        for (let i = 0; i < 60; ++i) {
+            const suite = i % 2 ? "Selected" : "Other";
+            tracks.push({id: i, title: suite + " " + i, artists: [suite], albumTitle: suite, durationMs: (i+1)*1000})
+        }
+        const page = pageWith(tracks, 1001)
+        page.sortBy = "duration"
+        page.ascending = false
+        page.filterOpen = true
+        part(page, "songFilter").text = "selected"
+        const oldList = part(page, "songList")
+        oldList.positionViewAtIndex(14, ListView.Beginning)
+        oldList.contentY += 7
+        const location = page.rememberBrowsing()
+        compare(location.trackId, 31)
+        fuzzyCompare(location.relativeY, 7, 1)
+
+        const added = {id: 77, title: "Selected new", artists: ["Selected"], durationMs: 100000}
+        const returned = pageWith([added, ...tracks], 1001)
+        returned.resumeBrowsing(location)
+        const restored = returned.rememberBrowsing()
+        compare(restored.trackId, location.trackId) // It moved one row after indexing.
+        fuzzyCompare(restored.relativeY, location.relativeY, 1)
+        compare(restored.sortBy, "duration")
+        compare(restored.ascending, false)
+        compare(restored.filterOpen, true)
+        compare(restored.filter, "selected")
+
+        // A removed track must not leave a position tied to its old row.
+        returned.store.tracks = [added, ...tracks.filter(t => t.id !== location.trackId)]
+        returned.resumeBrowsing(location)
+        const view = part(returned, "songList")
+        fuzzyCompare(view.contentY, view.originY, 1)
+        compare(returned.rememberBrowsing().trackId, 77)
+
+        returned.resumeBrowsing(Object.assign({}, location, {folder: "different"}))
+        compare(returned.rememberBrowsing().trackId, 77)
+    }
+
     function test_requested_track_and_queue() {
         const store = win.store
         win.width = 960

@@ -22,14 +22,18 @@ Window {
     property int smokeIndex: -1
     property bool smokeDone: false
     property Item focusBeforeSearch: null
+    property var collectionBeforeSearch: null
 
     readonly property bool searchAvailable: !app.onboardingOpen && !app.studioOpen
                                             && !app.eqOpen && !app.queueOpen && !app.similarOpen
 
     function focusSearch() {
         if (!searchAvailable) return;
-        if (!app.searchOpen)
+        if (!app.searchOpen) {
             focusBeforeSearch = app.nowPlayingOpen || sidebar.searchFocused ? null : activeFocusItem;
+            const page = viewLoader.item;
+            collectionBeforeSearch = typeof page?.rememberBrowsing === "function" ? page.rememberBrowsing() : null;
+        }
         // Search lives in the collection; never give focus to a field under the player.
         if (app.nowPlayingOpen) app.nowPlayingOpen = false;
         if (!app.searchOpen) app.openSearch();
@@ -39,10 +43,15 @@ Window {
     function closeSearchAndRestoreFocus() {
         if (!app.searchOpen || !searchAvailable || app.nowPlayingOpen) return;
         const previous = focusBeforeSearch;
+        const location = collectionBeforeSearch;
         focusBeforeSearch = null;
+        collectionBeforeSearch = null;
         app.closeSearch();
         Qt.callLater(function () {
             if (app.searchOpen || !win.searchAvailable || app.nowPlayingOpen) return;
+            const page = viewLoader.item;
+            if (location && typeof page?.resumeBrowsing === "function")
+                page.resumeBrowsing(location);
             if (previous && previous.visible && previous.enabled) {
                 previous.forceActiveFocus(Qt.TabFocusReason);
             } else if (sidebar.activeEntry && sidebar.activeEntry.active) {
@@ -672,6 +681,9 @@ Window {
             const previous = lastRoute;
             lastRoute = route;
             if (!previous || previous === route) return;
+            // Picking a different destination instead of dismissing Buscar
+            // must not restore a stale browsing position on a later visit.
+            if (previous === "search") win.collectionBeforeSearch = null;
             const shelves = ["albums", "songs", "folders", "playlists", "favorites"];
             // LibraryView keeps its own loader and scroll state between shelves.
             if (shelves.includes(previous) && shelves.includes(route)) {

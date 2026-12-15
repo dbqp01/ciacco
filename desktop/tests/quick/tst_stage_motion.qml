@@ -102,6 +102,29 @@ FolderCase {
         compare(win.store.playing, false)
     }
 
+    function test_global_search_returns_to_local_song_filter() {
+        mouseClick(itemNamed("rail-songs"))
+        mouseClick(itemNamed("songFilterButton"))
+        itemNamed("songFilter").text = tracks[0].title
+        mouseClick(itemNamed("songOrder-duration"))
+        keyClick(Qt.Key_K, Qt.ControlModifier)
+        tryCompare(win.store, "searchOpen", true)
+        keyClick(Qt.Key_Escape)
+        tryCompare(win.store, "searchOpen", false)
+        tryVerify(() => !!itemNamed("songFilter"))
+        compare(itemNamed("songFilter").text, tracks[0].title)
+        compare(itemNamed("tracksView").sortBy, "duration")
+        compare(itemNamed("tracksView").songs.length, 1)
+
+        keyClick(Qt.Key_K, Qt.ControlModifier)
+        tryCompare(win.store, "searchOpen", true)
+        mouseClick(itemNamed("rail-home"))
+        tryCompare(win.store, "searchOpen", false)
+        mouseClick(itemNamed("rail-songs"))
+        compare(itemNamed("tracksView").sortBy, "title")
+        compare(itemNamed("tracksView").filterOpen, false)
+    }
+
     function test_queue_restores_focus_without_a_mouse_outline() {
         const opener = itemNamed("dockQueue")
         const ring = findChild(opener, "glyphKeyFocus")
@@ -175,6 +198,11 @@ FolderCase {
         mouseMove(art, art.width / 2, art.height / 2)
         tryCompare(scene, "resting", false)
         tryCompare(controls, "opacity", 1)
+        const clock = itemNamed("nowSleep")
+        mouseMove(clock, clock.width / 2, clock.height / 2)
+        tryCompare(clock, "hovering", true)
+        tryCompare(scene, "chromeHeld", true)
+        tryCompare(scene, "resting", false)
         const volume = itemNamed("nowVolume")
         mouseMove(volume, 8, 8)
         tryCompare(scene, "chromeHeld", true)

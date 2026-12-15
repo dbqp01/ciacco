@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls
 import QtTest
 import Ciacco.Desktop
 
@@ -53,7 +54,8 @@ FolderCase {
         tryCompare(win, "height", 620)
         tryCompare(rail, "width", compact ? 64 : 216)
         tryCompare(rail, "height", 532)
-        tryCompare(itemNamed("railScroll"), "height", compact ? 422 : 414)
+        const viewport = itemNamed("railScroll")
+        tryCompare(viewport, "height", compact ? 364 : 362)
         waitForPolish(win)
         compare(rail.compact, compact)
         compare(!!itemNamed("railSearchButton"), compact)
@@ -67,10 +69,15 @@ FolderCase {
         fuzzyCompare(point(home).y, compact ? 112 : 143.4, 1)
         fuzzyCompare(point(highlights).y, point(home).y + home.height + 2, 0.5)
         verify(point(album).y > point(highlights).y + highlights.height)
-        verify(point(lyrics).y + lyrics.height <= rail.height + 0.5)
-        verify(lyrics.glyphVisible)
-        // At minimum height, Ajustes is below the fold, not over the footer art.
-        tryCompare(itemNamed("rail-settings"), "glyphVisible", false)
+        const settings = itemNamed("rail-settings")
+        const pinnedY = point(settings).y
+        verify(settings.glyphVisible)
+        verify(pinnedY >= point(viewport).y + viewport.height && pinnedY + settings.height <= rail.height)
+        compare(itemNamed("railScrollbar").policy, ScrollBar.AlwaysOn)
+        rail.reveal(itemNamed("rail-sources"))
+        verify(viewport.contentY > 0 && lyrics.glyphVisible)
+        fuzzyCompare(point(settings).y, pinnedY, 0.1)
+        viewport.contentY = 0
         const marker = itemNamed("railIndicator")
         tryVerify(() => Math.abs(point(marker).y - point(home).y) < 0.5)
         verify(itemNamed("homeAddFolder").visible)

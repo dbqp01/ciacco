@@ -7,6 +7,14 @@ Item {
 
     required property var store
 
+    function rememberBrowsing() {
+        return songsLoader.item?.rememberBrowsing() ?? null;
+    }
+
+    function resumeBrowsing(location) {
+        songsLoader.item?.resumeBrowsing(location);
+    }
+
     readonly property var favoriteContext: store.libraryTab === "favorites" ? store.favoriteTracks : []
 
     // Move one shelf, not thousands of delegates. The rail order is not
@@ -213,6 +221,7 @@ Item {
         anchors.bottom: parent.bottom
 
         Loader {
+            id: songsLoader
             anchors.fill: parent
             active: root.store.libraryTab === "songs"
             sourceComponent: TracksView { store: root.store }

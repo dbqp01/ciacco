@@ -40,7 +40,8 @@ Item {
         return null;
     }
     property Item pointerFocus: null
-    readonly property bool chromeHeld: coverHover.hovered || controlHover.hovered || loveHover.hovered
+    readonly property bool chromeHeld: coverHover.hovered || loveHover.hovered
+                                        || (controlHover.hovered && controlHover.point.position.y >= controls.covered)
                                         || controlPress.active || seekControl.dragging || volumeControl.dragging
                                         || sleepMenu.visible || store.eqOpen || store.queueOpen || store.studioOpen
                                         || (controlsFocus !== null && controlsFocus !== pointerFocus)
@@ -655,12 +656,9 @@ Item {
                     // As the sleeve expands, the credits can overlap the
                     // former transport. They must not become a hidden button.
                     readonly property real covered: Math.max(0, meta.descent - heroInner.spacing)
-                    Item {
-                        z: 3
-                        anchors.fill: parent
-                        anchors.topMargin: controls.covered
-                        HoverHandler { id: controlHover; enabled: root.sceneOpen; blocking: false }
-                    }
+                    // Observe the transport itself. A transparent sibling
+                    // above it blocks individual controls' hover delivery.
+                    HoverHandler { id: controlHover; enabled: root.sceneOpen; blocking: false }
                     PointHandler {
                         id: controlPress
                         enabled: root.sceneOpen

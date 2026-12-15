@@ -36,7 +36,7 @@ Item {
     }
 
     function reveal(entry) {
-        if (!entry || !entry.visible) return;
+        if (!entry || !entry.visible || entry.pinned) return;
         const y = entry.mapToItem(viewport.contentItem, 0, 0).y;
         if (y < viewport.contentY) viewport.contentY = y;
         else if (y + entry.height > viewport.contentY + viewport.height)
@@ -318,68 +318,49 @@ Item {
     component Destination: NavItem {
         id: entry
         property string route: ""
+        property bool pinned: false
         objectName: "rail-" + route
         width: root.navWidth
         compact: root.compact
         // Qt's software Shape path can paint outside a Flickable at 100% DPI.
         // Cull the glyph only, so Tab still reaches an offscreen destination.
-        readonly property real glyphY: (entry === settingsNav ? 0 : navigation.y)
-                                       + y + (height - 18) / 2 - viewport.contentY
-        glyphVisible: glyphY >= 0 && glyphY + 18 <= viewport.height
+        readonly property real glyphY: navigation.y + y + (height - 18) / 2 - viewport.contentY
+        glyphVisible: pinned || (glyphY >= 0 && glyphY + 18 <= viewport.height)
         active: route !== "" && route === root.currentRoute
         onActiveChanged: if (active) root.activeEntry = entry
         Component.onCompleted: if (active) root.activeEntry = entry
         onActiveFocusChanged: if (activeFocus) root.reveal(entry)
     }
 
-    Flickable {
-        id: viewport
-        objectName: "railScroll"
-        x: 0
-        y: root.compact ? searchLauncher.y + searchLauncher.height + 4 : searchBox.y + searchBox.height + 16
-        width: parent.width
-        height: Math.max(0, parent.height - y)
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        contentWidth: width
-        contentHeight: settingsNav.y + settingsNav.height + 10
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+    // The same marker follows collection routes and sits behind pinned Ajustes.
+    // Only the marker for the active destination is ever visible.
+    component RouteMarker: Item {
+        id: marker
+        required property bool selected
+        readonly property real curve: 8
+        objectName: "railIndicator"
+        enabled: false
+        visible: selected
+        width: root.navWidth
+        height: root.compact ? 44 : 38
+        opacity: selected ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.motion ? 150 : 0 } }
 
-        // Only one highlight moves; scrolling carries it with the selected row.
         SoftShadow {
-            x: pill.x
-            y: pill.y
-            width: pill.width
-            height: pill.height
-            radius: pill.radius
-            visible: pill.selected
-            active: pill.selected
-            opacity: pill.opacity
+            anchors.fill: parent
+            radius: marker.curve
+            active: marker.selected
             color: Theme.dark ? Theme.shadowGlow : Qt.rgba(0.07, 0.08, 0.13, 0.12)
             fillColor: Theme.dark ? "#0b0b0d" : Theme.navPill
             blur: 0.75
             verticalOffset: 3
             blurMax: 16
         }
-
         Rectangle {
-            id: pill
-            objectName: "railIndicator"
-            readonly property bool selected: !!root.activeEntry && root.activeEntry.active
-            x: root.navInset
-            y: root.activeEntry ? root.activeEntry.y + (root.activeEntry === settingsNav ? 0 : navigation.y) : 0
-            width: root.navWidth
-            height: root.compact ? 44 : 38
-            radius: 8
-            opacity: selected ? 1 : 0
+            anchors.fill: parent
+            radius: marker.curve
             color: Theme.navPill
             border.color: Theme.navPillBorder
-
-            Behavior on y {
-                enabled: Theme.motion && pill.selected
-                NumberAnimation { duration: 380; easing.type: Easing.OutQuart }
-            }
-            Behavior on opacity { NumberAnimation { duration: Theme.motion ? 160 : 0 } }
 
             Rectangle {
                 x: 4
@@ -388,6 +369,50 @@ Item {
                 height: parent.height - 18
                 color: Theme.accent
                 radius: 1.25
+            }
+        }
+    }
+
+    Flickable {
+        id: viewport
+        objectName: "railScroll"
+        x: 0
+        y: root.compact ? searchLauncher.y + searchLauncher.height + 4 : searchBox.y + searchBox.height + 16
+        width: parent.width
+        height: Math.max(0, fixedFooter.y - y)
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        contentWidth: width
+        contentHeight: navigation.y + navigation.height + 8
+        ScrollBar.vertical: ScrollBar {
+            id: railScrollbar
+            objectName: "railScrollbar"
+            width: 8
+            topPadding: 4
+            bottomPadding: 4
+            leftPadding: 3
+            rightPadding: 3
+            minimumSize: 0.08
+            policy: viewport.contentHeight > viewport.height + 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            background: null
+            contentItem: Rectangle {
+                radius: 1
+                color: Theme.textSecondary
+                opacity: railScrollbar.hovered || railScrollbar.pressed || viewport.moving ? .74 : .33
+                Behavior on opacity { NumberAnimation { duration: Theme.motion ? 130 : 0 } }
+            }
+        }
+
+        RouteMarker {
+            id: pill
+            selected: !!root.activeEntry && root.activeEntry.active && !root.activeEntry.pinned
+            x: root.navInset
+            // When the pinned destination is active, don't send the marker
+            // racing down the whole scrollable collection.
+            y: root.activeEntry && !root.activeEntry.pinned ? root.activeEntry.y + navigation.y : navigation.y
+            Behavior on y {
+                enabled: Theme.motion && pill.selected
+                NumberAnimation { duration: 300; easing.type: Easing.OutQuart }
             }
         }
 
@@ -526,11 +551,35 @@ Item {
             }
         }
 
+    }
+
+    // Settings belong to the application, not to the scrolling collection.
+    Item {
+        id: fixedFooter
+        objectName: "railFixedFooter"
+        anchors.bottom: parent.bottom
+        width: parent.width
+        height: settingsNav.height + 14
+
+        Rectangle {
+            x: root.navInset + 4
+            width: root.navWidth - 8
+            height: 1
+            color: Theme.glassBorder
+        }
+
+        RouteMarker {
+            selected: settingsNav.active
+            x: settingsNav.x
+            y: settingsNav.y
+        }
+
         Destination {
             id: settingsNav
             x: root.navInset
-            y: Math.max(navigation.y + navigation.height + 10, viewport.height - height - 10)
+            y: 6
             route: "settings"
+            pinned: true
             text: qsTr("Ajustes")
             glyph: "settings"
             showDot: !!root.store.syncInfo.running
