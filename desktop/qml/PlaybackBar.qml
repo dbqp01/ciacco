@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Effects
+import QtQuick.Shapes
 import Ciacco.Desktop
 
 Item {
@@ -107,6 +108,188 @@ Item {
             drawEllipticalGlow(ctx, width * 0.86, height * 0.60, width * 0.36, height * 1.80, cHigh, 0.65);
             drawEllipticalGlow(ctx, width * 0.32, height * 0.50, width * 0.50, height * 1.50, cAmb2, 0.58);
         }
+    }
+
+    // Dock-only decoration. Virtualized rows continue to use bare IconButton.
+    component DockGestureButton: IconButton {
+        id: dock
+        property string microGesture: "" // "sleep" | "queue"
+        readonly property real openEcho: engine?.echo ?? 0
+        readonly property real microPhase: engine?.phase ?? 1
+        readonly property real microBlend: engine?.strength ?? 0
+        readonly property bool microBusy: engine?.busy ?? false
+        readonly property real liftoff: microGesture === "sleep"
+            ? softPulse(microPhase, 0.13, 0.40, 0.83) * microBlend : 0
+        readonly property real windup: microGesture === "sleep"
+            ? softPulse(microPhase, 0, 0.11, 0.23) * microBlend : 0
+        function softPulse(t, start, crest, end) {
+            if (t <= start || t >= end) return 0;
+            if (t < crest) return 1 - Math.pow((crest - t) / (crest - start), 2);
+            const tail = (end - t) / (end - crest);
+            return tail * tail * (3 - 2 * tail);
+        }
+        function confirmSurfaceOpened() {
+            if (surfaceOpen && pointerActivation && Theme.controlMotion)
+                engine?.confirm();
+        }
+        onSurfaceOpenChanged: if (!surfaceOpen) engine?.clearEcho()
+        onMicroGestureChanged: engine?.reset()
+        Item {
+            id: engine
+            property real phase: 1
+            property real strength: 0
+            property real echo: 0
+            readonly property bool busy: phaseClock.running || fadeClock.running || echoFall.running
+            function reset() {
+                phaseClock.stop();
+                fadeClock.stop();
+                phase = 1;
+                strength = 0;
+                clearEcho();
+            }
+            function clearEcho() { echoFall.stop(); echo = 0; }
+            function confirm() { echoFall.stop(); echo = 1; echoFall.start(); }
+            function veil(value, ms) {
+                fadeClock.stop();
+                if (Math.abs(strength - value) < 0.001) return;
+                fadeClock.duration = ms;
+                fadeClock.to = value;
+                fadeClock.start();
+            }
+            function flirt() {
+                if (phaseClock.running && phase < 0.88) {
+                    // Re-enter into the current pose, avoiding a visible jump.
+                    veil(1, 45);
+                    return;
+                }
+                fadeClock.stop();
+                strength = 1;
+                phaseClock.restart();
+            }
+            function leave(ms) { if (phaseClock.running) veil(0, ms); }
+            NumberAnimation {
+                id: phaseClock
+                target: engine; property: "phase"; from: 0; to: 1
+                duration: dock.microGesture === "queue" ? 230 : 270
+                onFinished: { fadeClock.stop(); engine.strength = 0; }
+            }
+            NumberAnimation {
+                id: fadeClock
+                target: engine; property: "strength"; to: 0
+                easing.type: Easing.OutCubic; duration: 75
+                onFinished: if (engine.strength < 0.001) {
+                    phaseClock.stop();
+                    engine.phase = 1;
+                }
+            }
+            NumberAnimation {
+                id: echoFall
+                target: engine; property: "echo"; to: 0; duration: 190
+                easing.type: Easing.OutCubic
+            }
+        }
+
+        nativeClickMotion: false
+        glyphRestVisible: !queueLines.item?.visible
+        glyphLift: 1.6 * windup - 4.1 * liftoff
+        glyphTilt: -9 * liftoff + 4 * windup
+        glyphStretchX: 1 + 0.16 * windup - 0.07 * liftoff
+        glyphStretchY: 1 - 0.19 * windup + 0.12 * liftoff
+        onCanAnimateChanged: if (!canAnimate) engine?.reset()
+        onPointerInsideChanged: {
+            if (pointerInside && canAnimate && !pointerHeld) engine?.flirt();
+            else if (!pointerInside) engine?.leave(75);
+        }
+        onPointerHeldChanged: if (pointerHeld) engine?.leave(62)
+        Loader {
+            id: queueLines
+            active: dock.microGesture === "queue"
+            anchors.centerIn: parent
+            width: dock.iconSize; height: width
+            scale: dock.visualScale
+            sourceComponent: Item {
+                // Segment the actual selected family. Preserve Contorno,
+                // Sólido and Dúo instead of replacing them with generic lines.
+                visible: dock.microPhase < 1 && dock.microBlend > 0.01
+                Repeater {
+                    model: 3
+                    Item {
+                        id: rung
+                        required property int index
+                        readonly property real kick: dock.softPulse(dock.microPhase, index * 0.10,
+                                                                     0.25 + index * 0.10, 0.75 + index * 0.10) * dock.microBlend
+                        y: index * height
+                        width: parent.width; height: parent.height / 3
+                        clip: true
+                        transform: Translate { x: (rung.index % 2 ? -1 : 1) * 3.0 * rung.kick; y: -1.65 * rung.kick }
+                        AppIcon {
+                            y: -rung.y
+                            width: dock.iconSize; height: dock.iconSize
+                            name: dock.icon
+                            filled: dock.filledIcon
+                            strokeWidth: dock.iconStrokeWidth
+                            color: dock.active ? Theme.accent : Theme.text
+                        }
+                    }
+                }
+            }
+        }
+        Loader {
+            // Static vector paint: the only changing properties are transforms
+            // and opacity. These marks draw no input area and play no audio.
+            active: dock.microGesture === "sleep"
+            anchors.centerIn: parent
+            width: dock.iconSize; height: width
+            sourceComponent: Item {
+                visible: dock.microPhase < 1 && dock.microBlend > 0.01
+                Repeater {
+                    model: 3
+                    Shape {
+                        id: accent
+                        required property int index
+                        readonly property real onset: 0.22 + index * 0.048
+                        readonly property real flight: Math.max(0, Math.min(1, (dock.microPhase - onset) / 0.55))
+                        readonly property real go: 1 - Math.pow(1 - flight, 2)
+                        width: 7; height: 9
+                        x: parent.width / 2 + ([8, -8, 4][index] - width / 2)
+                        y: parent.height / 2 + ([-7,-8,-10][index] - height / 2)
+                        opacity: dock.microBlend * Math.min(1, 8 * flight) * (1 - flight * flight)
+                        rotation: [42,-47,-16][index] + 18 * go * (index === 1 ? -1 : 1)
+                        scale: (index === 2 ? 0.65 : 0.88) + 0.14 * go
+                        transform: Translate {
+                            x: [4.5,-4.5,2][accent.index] * accent.go
+                            y: [-5.0,-2.5,-5.7][accent.index] * accent.go + 2.5 * accent.flight * accent.flight
+                        }
+                        ShapePath {
+                            strokeWidth: 0
+                            strokeColor: "transparent"
+                            fillColor: Theme.text
+                            PathSvg { path: "M3.3 1.0 C6.5 3.8 6.5 7.1 4.1 7.4 C1.5 7.8 0.8 5.3 3.3 1.0 Z" }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Confirm the actual menu, not an armed timer. The anchor remains
+        // legible at rest while the menu is open; only the brief weight changes.
+        Loader {
+            active: dock.surfaceOpen
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 2
+            width: 9; height: 1.5
+            sourceComponent: Rectangle {
+                radius: height / 2
+                color: Theme.text
+                opacity: 0.45 + 0.55 * dock.openEcho
+                transform: Scale {
+                    origin.x: 4.5
+                    xScale: 1 + 0.67 * dock.openEcho
+                }
+            }
+        }
+
     }
 
     // Metadata links are keyboard targets; Space must not also toggle transport.
@@ -680,7 +863,7 @@ Item {
         readonly property real buttonWidth: Math.min(36, Math.max(24, Math.floor(budget) - 6))
         spacing: Math.min(6, Math.max(0, Math.floor(budget) - buttonWidth))
 
-        IconButton {
+        DockGestureButton {
             id: sleepButton
             objectName: "dockSleep"
             microGesture: "sleep"
@@ -770,7 +953,7 @@ Item {
             }
         }
 
-        IconButton {
+        DockGestureButton {
             id: queueButton
             objectName: "dockQueue"
             microGesture: "queue"
