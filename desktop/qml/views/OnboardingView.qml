@@ -15,6 +15,10 @@ Rectangle {
     property var store: journey.store
     readonly property bool marketplaceLoading: store?.marketplaceLoading === true
     objectName: "onboardingCatalogHost"
+    Component.onCompleted: Qt.callLater(function () {
+        if (root && root.visible && root.registries.length && typeof root.store?.openPluginCatalog === "function")
+            root.store.openPluginCatalog();
+    })
 
     readonly property int step: 5
     readonly property int lastStep: 6
@@ -246,6 +250,7 @@ Rectangle {
                 license: entry.license || "",
                 capabilities: arrayLike(entry.capabilities),
                 allowedDomains: arrayLike(entry.allowedDomains),
+                allowLocalhost: entry.allowLocalhost === true,
                 sessionOnly: entry.sessionOnly === true,
                 downloadUrl: entry.downloadUrl || "",
                 sha256: entry.sha256 || ""
@@ -307,7 +312,12 @@ Rectangle {
     }
 
     function pluginDomains(card) {
-        const domains = arrayLike(card.allowedDomains);
+        const manifest = installedInfo(card.id)?.manifest || card;
+        const domains = arrayLike(manifest.allowedDomains);
+        if (manifest.allowLocalhost === true) {
+            const local = qsTr("Se conecta mediante un servicio local, que puede usar Internet.");
+            return domains.length ? local + " " + qsTr("Dominios declarados: %1.").arg(domains.join(", ")) : local;
+        }
         if (domains.length === 0) return qsTr("No se conecta a servidores externos.");
         return qsTr("Solo accede a ") + domains.join(", ");
     }
@@ -2466,7 +2476,28 @@ Rectangle {
 
                         Text {
                             width: parent.width
-                            text: qsTr("Ciacco consulta la URL de cada catálogo (registry.json) para listar los plugins publicados por la comunidad.")
+                            text: qsTr("Añade un repositorio público de GitHub o el enlace directo a su registry.json. Consultarlo no instala ni activa plugins.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+
+                        ActionButton {
+                            objectName: "onboardingConsultCiaccoCatalogue"
+                            visible: root.registries.length === 0
+                            enabled: visible && !root.marketplaceLoading
+                            text: qsTr("Consultar catálogo de Ciacco")
+                            icon: "search"
+                            small: true
+                            onClicked: root.store.consultCiaccoCatalogue()
+                        }
+
+                        Text {
+                            visible: !!root.store?.marketplaceNotice
+                            width: parent.width
+                            text: root.store?.marketplaceNotice || ""
+                            textFormat: Text.PlainText
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 11
@@ -2522,7 +2553,7 @@ Rectangle {
                                 objectName: "onboardingRegistryField"
                                 width: Math.max(140, parent.width - addRegistryButton.width
                                                 - refreshRegistryButton.width - 16)
-                                placeholder: qsTr("https://…/registry.json")
+                                placeholder: qsTr("https://github.com/autor/repo o URL del JSON")
                                 edited: function (value) { root.registryDraft = value; }
                                 onAccepted: root.addRegistry()
                             }
@@ -2540,7 +2571,7 @@ Rectangle {
                                 small: true
                                 icon: "refresh"
                                 text: root.marketplaceLoading ? qsTr("Cargando…") : qsTr("Actualizar")
-                                enabled: !root.marketplaceLoading
+                                enabled: root.registries.length > 0 && !root.marketplaceLoading
                                 onClicked: root.refreshPlugins()
                             }
                         }

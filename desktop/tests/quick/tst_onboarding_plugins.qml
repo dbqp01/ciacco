@@ -27,6 +27,7 @@ Item {
         property bool pluginInstalling: false
         property string pluginInstallingId: ""
         property int fetchCalls: 0
+        property int openCalls: 0
         property string action: ""
         property bool marketplaceLoading: false
         property string marketplaceError: ""
@@ -73,6 +74,13 @@ Item {
             return true;
         }
         function fetchMarketplace() { fetchCalls += 1; }
+        function openPluginCatalog() {
+            if (settings.pluginRegistries.length > 0) openCalls += 1;
+        }
+        function consultCiaccoCatalogue() {
+            addPluginRegistry("https://github.com/dbqp01/ciacco-plugin-catalog");
+            fetchMarketplace();
+        }
         function addPluginRegistry(url) {
             action = "add-registry:" + url;
             const next = Object.assign({}, settings);
@@ -125,6 +133,7 @@ Item {
             fixture.pluginInstallingId = "";
             fixture.action = "";
             fixture.fetchCalls = 0;
+            fixture.openCalls = 0;
             fixture.marketplaceLoading = false;
             fixture.marketplaceError = "";
             wait(60);
@@ -133,7 +142,8 @@ Item {
         function test_explicit_open_and_refresh_render_bundled_and_registry_cards() {
             openPlugins();
             verify(findChild(tour, "onboardingPlugins").visible);
-            compare(fixture.fetchCalls, 0, "opening never fetches configured registries");
+            tryCompare(fixture, "openCalls", 1);
+            compare(fixture.fetchCalls, 0, "opening does not trigger a forced network refresh");
             const refresh = findChild(tour, "onboardingRefreshRegistries");
             verify(refresh);
             refresh.clicked();
@@ -267,9 +277,25 @@ Item {
             openPlugins();
             wait(40);
             compare(fixture.fetchCalls, 0);
+            compare(fixture.openCalls, 0);
             const bundledAction = findChild(tour, "onboardingPluginAction-bundled-demo");
             verify(bundledAction && bundledAction.visible);
-            verify(findChild(tour, "onboardingPluginCard-registry-demo") !== null);
+            const suggest = findChild(tour, "onboardingConsultCiaccoCatalogue");
+            tryVerify(() => suggest && suggest.visible);
+            suggest.clicked();
+            const address = "https://github.com/dbqp01/ciacco-plugin-catalog";
+            compare(fixture.action, "add-registry:" + address);
+            compare(fixture.settings.pluginRegistries, [address]);
+            compare(fixture.fetchCalls, 1);
+            tryVerify(() => !suggest.visible);
+            const remove = findChild(tour, "onboardingRemoveRegistry-" + address);
+            remove.clicked();
+            compare(fixture.settings.pluginRegistries.length, 0);
+            tour.closeCatalog();
+            openPlugins();
+            compare(fixture.settings.pluginRegistries.length, 0);
+            compare(fixture.fetchCalls, 1);
+            compare(fixture.openCalls, 0);
         }
 
         function withTextHelper(label) {

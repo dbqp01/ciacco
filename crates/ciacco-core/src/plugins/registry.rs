@@ -1,7 +1,6 @@
 //! Decentralized plugin marketplace (`registry.json`) fetch, ETag disk cache,
 //! SHA-256 verification, and safe zip extraction.
 
-use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
@@ -9,8 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use reqwest::header::{ETAG, IF_NONE_MATCH};
-use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
@@ -20,7 +17,6 @@ use crate::contracts::{CoreError, CoreResult};
 use super::manifest::{PluginCapability, PluginManifest, PluginRuntimeKind};
 use super::{load_manifest, run_plugin_async};
 
-const MAX_REGISTRY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: usize = 20 * 1024 * 1024;
 /// Extraction caps: a 20 MiB package must not expand into an unbounded tree.
 const MAX_UNCOMPRESSED_BYTES: u64 = 100 * 1024 * 1024;
@@ -64,128 +60,6 @@ pub struct RegistryEntry {
     pub sha256: String,
     #[serde(default)]
     pub homepage: Option<String>,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct RegistryMeta {
-    #[serde(default)]
-    etag: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RegistryDocument {
-    List(Vec<RegistryEntry>),
-    Wrapped { plugins: Vec<RegistryEntry> },
-}
-
-/// Fetches configured `registry.json` URLs with ETag conditional requests and
-/// falls back to the last cached response per registry URL when offline.
-pub fn fetch_registries(urls: &[String], cache_dir: &Path) -> CoreResult<Vec<RegistryEntry>> {
-    if urls.is_empty() {
-        return Ok(Vec::new());
-    }
-    fs::create_dir_all(cache_dir)?;
-
-    let mut seen_ids = HashSet::new();
-    let mut combined = Vec::new();
-    for url in urls {
-        let trimmed = url.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        match fetch_single_registry(trimmed, cache_dir) {
-            Ok(entries) => {
-                for entry in entries {
-                    if seen_ids.insert(entry.id.clone()) {
-                        combined.push(entry);
-                    }
-                }
-            }
-            Err(err) => {
-                log::warn!("[Plugins] Failed fetching registry '{trimmed}': {err}");
-            }
-        }
-    }
-    Ok(combined)
-}
-
-fn fetch_single_registry(url: &str, cache_dir: &Path) -> CoreResult<Vec<RegistryEntry>> {
-    validate_http_url(url)?;
-    let key = sha256_hex(url.as_bytes());
-    let data_path = cache_dir.join(format!("{key}.json"));
-    let meta_path = cache_dir.join(format!("{key}.meta.json"));
-
-    let cached_meta: RegistryMeta = fs::read_to_string(&meta_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-
-    let url_owned = url.to_string();
-    let etag = cached_meta.etag.clone();
-    let network_res = run_plugin_async(async move {
-        let client = registry_http_client()?;
-        let mut req = client.get(&url_owned);
-        if let Some(tag) = etag {
-            req = req.header(IF_NONE_MATCH, tag);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|err| CoreError::Internal(format!("Registry HTTP error: {err}")))?;
-        let status = resp.status();
-        if status == StatusCode::NOT_MODIFIED {
-            return Ok(None);
-        }
-        if !status.is_success() {
-            return Err(CoreError::Internal(format!(
-                "Registry returned HTTP {}",
-                status.as_u16()
-            )));
-        }
-        let new_etag = resp
-            .headers()
-            .get(ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(ToOwned::to_owned);
-        let bytes = crate::http_util::body_limited(resp, MAX_REGISTRY_BYTES)
-            .await
-            .ok_or_else(|| {
-                CoreError::Internal("Registry JSON exceeds 2 MiB or failed to read".into())
-            })?;
-        Ok(Some((bytes, new_etag)))
-    });
-
-    match network_res {
-        Ok(Some((bytes, new_etag))) => {
-            let entries = parse_registry_bytes(&bytes)?;
-            let _ = fs::write(&data_path, &bytes);
-            let meta_bytes =
-                serde_json::to_vec(&RegistryMeta { etag: new_etag }).unwrap_or_default();
-            let _ = fs::write(&meta_path, meta_bytes);
-            Ok(entries)
-        }
-        Ok(None) => {
-            let cached = fs::read(&data_path)?;
-            parse_registry_bytes(&cached)
-        }
-        Err(err) => {
-            if let Ok(cached) = fs::read(&data_path) {
-                parse_registry_bytes(&cached)
-            } else {
-                Err(err)
-            }
-        }
-    }
-}
-
-fn parse_registry_bytes(bytes: &[u8]) -> CoreResult<Vec<RegistryEntry>> {
-    let doc: RegistryDocument = serde_json::from_slice(bytes)
-        .map_err(|err| CoreError::InvalidArgument(format!("Invalid registry JSON: {err}")))?;
-    Ok(match doc {
-        RegistryDocument::List(items) => items,
-        RegistryDocument::Wrapped { plugins } => plugins,
-    })
 }
 
 /// Downloads a plugin `.zip` package, checks `expected_sha256` (if provided),

@@ -943,6 +943,116 @@ fn js_home_feed_requires_declared_capability() {
 }
 
 #[test]
+fn opened_catalogue_checks_only_consented_stale_sources_and_keeps_valid_cache() {
+    use super::RegistryRefresh;
+
+    let env = TestEnv::new("catalog_consent");
+    let a_calls = Arc::new(AtomicU64::new(0));
+    let b_calls = Arc::new(AtomicU64::new(0));
+    let first = Arc::clone(&a_calls);
+    let a = spawn_test_server(move |target, _, _| {
+        assert_eq!(target, "/registry.json");
+        let hit = first.fetch_add(1, Ordering::Relaxed);
+        if hit == 0 {
+            return (
+                200,
+                vec![],
+                serde_json::to_vec(&json!({
+                    "plugins":[{"id":"first", "name":"First", "version":"1",
+                               "downloadUrl":"https://invalid.test/never-downloaded.zip"}]
+                }))
+                .unwrap(),
+            );
+        }
+        (503, vec![], b"offline".to_vec())
+    });
+    let second = Arc::clone(&b_calls);
+    let b = spawn_test_server(move |target, _, _| {
+        assert_eq!(target, "/registry.json");
+        second.fetch_add(1, Ordering::Relaxed);
+        (200, vec![], b"[]".to_vec())
+    });
+    let urls = vec![
+        format!("{}/registry.json", a.base_url),
+        format!("{}/registry.json", b.base_url),
+    ];
+    assert!(env
+        .plugins
+        .fetch_marketplace_catalogue(RegistryRefresh::Open)
+        .unwrap()
+        .entries
+        .is_empty());
+    assert!(env
+        .plugins
+        .fetch_marketplace_catalogue(RegistryRefresh::One(urls[0].clone()))
+        .is_err());
+    assert_eq!(a_calls.load(Ordering::Relaxed), 0);
+    env.settings
+        .patch(SettingsPatch {
+            plugin_registries: Some(urls.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    assert!(env
+        .plugins
+        .fetch_marketplace_catalogue(RegistryRefresh::Cached)
+        .unwrap()
+        .entries
+        .is_empty());
+    let added = env
+        .plugins
+        .fetch_marketplace_catalogue(RegistryRefresh::One(urls[0].clone()))
+        .unwrap();
+    assert_eq!(added.entries[0].id, "first");
+    assert_eq!(a_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(b_calls.load(Ordering::Relaxed), 0);
+
+    let open = env
+        .plugins
+        .fetch_marketplace_catalogue(RegistryRefresh::Open)
+        .unwrap();
+    assert_eq!(open.entries[0].id, "first");
+    assert_eq!(open.repositories.len(), 2);
+    assert_eq!(a_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(b_calls.load(Ordering::Relaxed), 1);
+    let another_open = env
+        .plugins
+        .fetch_marketplace_catalogue(RegistryRefresh::Open)
+        .unwrap();
+    assert_eq!(another_open.entries[0].id, "first");
+    assert_eq!(a_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(b_calls.load(Ordering::Relaxed), 1);
+
+    let refreshed = env
+        .plugins
+        .fetch_marketplace_catalogue(RegistryRefresh::All)
+        .unwrap();
+    assert_eq!(refreshed.entries[0].id, "first");
+    assert!(matches!(
+        refreshed.repositories[0].state,
+        super::registry_catalog::RegistryState::Offline
+    ));
+    assert_eq!(a_calls.load(Ordering::Relaxed), 2);
+    assert_eq!(b_calls.load(Ordering::Relaxed), 2);
+    env.settings
+        .patch(SettingsPatch {
+            plugin_registries: Some(vec![urls[1].clone()]),
+            ..Default::default()
+        })
+        .unwrap();
+    let removed = env
+        .plugins
+        .fetch_marketplace_catalogue(RegistryRefresh::Cached)
+        .unwrap();
+    assert!(removed.entries.is_empty());
+    assert_eq!(removed.repositories.len(), 1);
+    assert_eq!(a_calls.load(Ordering::Relaxed), 2);
+    assert_eq!(b_calls.load(Ordering::Relaxed), 2);
+    assert!(env.plugins.list_plugins().unwrap().is_empty());
+}
+
+#[test]
 fn marketplace_registry_etag_cache_and_sha256_verification() {
     let mut manifest = sample_js_manifest("zip-plugin", vec![], false);
     manifest.session_only = true;

@@ -5,6 +5,7 @@ pub mod downloader;
 pub mod importer;
 pub mod manifest;
 pub mod registry;
+mod registry_catalog;
 pub mod runtime_http;
 pub mod runtime_js;
 
@@ -28,6 +29,7 @@ pub use manifest::{
     PluginManifest, PluginRuntimeKind,
 };
 pub use registry::RegistryEntry;
+pub use registry_catalog::{normalize_registry_address, RegistryCatalogue, RegistryRefresh};
 
 static PLUGIN_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
 static PLUGIN_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -352,6 +354,7 @@ pub struct PluginManager {
     // turn already loaded session-only rows into persistable content.
     session_only: Mutex<HashSet<String>>,
     installation: Mutex<()>,
+    catalogue_refresh: Mutex<()>,
 }
 
 impl PluginManager {
@@ -370,6 +373,7 @@ impl PluginManager {
             // for old queue rows even when its manifest is no longer installed.
             session_only: Mutex::new(HashSet::from(["audius".to_owned()])),
             installation: Mutex::new(()),
+            catalogue_refresh: Mutex::new(()),
         };
         manager.remember_installed_session_only();
         manager
@@ -695,8 +699,28 @@ impl PluginManager {
     }
 
     pub fn fetch_marketplace(&self) -> CoreResult<Vec<RegistryEntry>> {
-        let urls = self.settings.get().plugin_registries;
-        registry::fetch_registries(&urls, &self.registry_cache_dir)
+        self.fetch_marketplace_catalogue(RegistryRefresh::All)
+            .map(|catalog| catalog.entries)
+    }
+
+    pub fn fetch_marketplace_catalogue(
+        &self,
+        refresh: RegistryRefresh,
+    ) -> CoreResult<RegistryCatalogue> {
+        // A cache preview should never wait for the current HTTP request.
+        // Network refreshes are serialized so reopen cannot launch duplicate lookups.
+        let _guard = (!matches!(&refresh, RegistryRefresh::Cached)).then(|| {
+            self.catalogue_refresh
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+        });
+        let urls = self.settings.plugin_registries();
+        registry_catalog::load_catalogue(&urls, &self.registry_cache_dir, refresh, |candidate| {
+            self.settings
+                .plugin_registries()
+                .iter()
+                .any(|url| url == candidate)
+        })
     }
 
     pub fn get_health(&self, plugin_id: &str) -> CoreResult<PluginHealth> {

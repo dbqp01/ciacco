@@ -41,6 +41,10 @@ impl SettingsStore {
         self.lock_settings().clone()
     }
 
+    pub(crate) fn plugin_registries(&self) -> Vec<String> {
+        self.lock_settings().plugin_registries.clone()
+    }
+
     pub fn replace(&self, mut next: AppSettings) -> CoreResult<AppSettings> {
         sanitize_app_settings(&mut next);
         {
@@ -189,18 +193,11 @@ fn sanitize_controls_layout(layout: Vec<String>) -> Vec<String> {
 fn sanitize_plugin_registries(urls: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     for raw in urls {
-        let trimmed = raw.trim();
-        let valid_scheme = trimmed
-            .get(..7)
-            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-            || trimmed
-                .get(..8)
-                .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
-        if !valid_scheme || trimmed.len() <= 8 {
+        let Ok(canonical) = crate::plugins::normalize_registry_address(&raw) else {
             continue;
-        }
-        if !out.iter().any(|existing: &String| existing == trimmed) {
-            out.push(trimmed.to_string());
+        };
+        if !out.contains(&canonical) {
+            out.push(canonical);
         }
         if out.len() >= MAX_PLUGIN_REGISTRIES {
             break;

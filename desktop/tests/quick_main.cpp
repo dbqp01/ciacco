@@ -84,6 +84,17 @@ public:
         return dir.path();
     }
 
+    // Isolated catalog fixture; never accepts a host or path from QML.
+    Q_INVOKABLE QString nativeRegistryAddress(bool unavailable = false) const
+    {
+        bool ok = false;
+        const int port = qEnvironmentVariableIntValue("CIACCO_TEST_REGISTRY_PORT", &ok);
+        if (!m_profiles.isValid() || m_run < 1 || !ok || port < 1 || port > 65535)
+            return {};
+        return QStringLiteral("http://127.0.0.1:%1/%2registry.json")
+            .arg(port).arg(unavailable ? QStringLiteral("missing/") : QString());
+    }
+
     // Test-only manifest for the synthetic HTTP fixture. The port is chosen
     // by a loopback server controlled by the test harness, never by QML.
     Q_INVOKABLE QString createNativeHttpPluginFixture(bool browser = false) const

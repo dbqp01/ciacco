@@ -180,6 +180,26 @@ cuando el medio y el servidor autorizan acceso por rangos.
 - CLI: `ciacco plugin list|marketplace|install|uninstall|search|resolve|download|import-playlist|import-likes`.
 - Esquema SQLite: `PluginState` y `PluginTrackMap`.
 
+## Catálogo de repositorios
+
+El gestor empieza sin catálogos. «Consultar catálogo de Ciacco» añade el
+repositorio público sólo cuando se pulsa; nada se instala ni se activa. También
+puedes pegar la raíz HTTPS de un repositorio propio o el enlace directo al JSON.
+Para una raíz de GitHub, el host consulta `registry.json` mediante su
+[API de contenidos](https://docs.github.com/en/rest/repos/contents#get-repository-content),
+sin `ref`: GitHub elige la rama por defecto real. Para una rama específica usa
+la URL directa del JSON, no la vista `blob`. Se permiten direcciones HTTP de
+loopback literal para pruebas; los catálogos remotos usan HTTPS, sin credenciales,
+consultas, fragmentos ni redirecciones.
+
+Al abrir el gestor se comprueban sólo repositorios ya configurados, como
+máximo una vez cada 20 minutos de forma automática. «Actualizar» pide una
+comprobación explícita; al añadir se consulta sólo ese repositorio. La copia
+anterior queda visible si hay una caída o un índice inválido. Quitar un
+repositorio no lo vuelve a registrar ni consulta a los demás.
+Un repositorio privado o un índice ausente se indica como no disponible:
+no se usan cuentas, cookies ni tokens.
+
 ## UX objetivo para que sea intuitivo
 
 1. **Un solo lugar “Fuentes”** que reúna carpetas, servidores propios, radio y

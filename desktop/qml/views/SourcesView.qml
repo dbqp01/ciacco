@@ -5,13 +5,17 @@ import QtQuick.Dialogs as Dialogs
 import Ciacco.Desktop
 
 // "Fuentes" hub: included sources, installed plugins and advanced installs.
-// Every action here is local; only explicit buttons reach the network.
+// Only catalogues the user has already configured are checked on entry.
 Item {
     id: root
 
     required property var store
     required property string appDataDir
     objectName: "sourcesView"
+    Component.onCompleted: Qt.callLater(function () {
+        if (root && root.visible && root.registries.length && typeof root.store?.openPluginCatalog === "function")
+            root.store.openPluginCatalog();
+    })
 
     // appDataDir is the same profile root passed to the core (AppPaths::downloads_dir).
     readonly property string pluginDownloadsPath: {
@@ -57,6 +61,10 @@ Item {
 
     function domainSummary(manifest) {
         const domains = manifest.allowedDomains || [];
+        if (manifest.allowLocalhost === true) {
+            const local = qsTr("Se conecta mediante un servicio local, que puede usar Internet.");
+            return domains.length ? local + " " + qsTr("Dominios declarados: %1.").arg(domains.join(", ")) : local;
+        }
         if (domains.length === 0) return qsTr("No se conecta a ningún servidor externo.");
         return qsTr("Solo se conecta a ") + domains.join(", ");
     }
@@ -938,8 +946,29 @@ Item {
                         Text {
                             visible: root.registries.length === 0
                             width: parent.width
-                            text: qsTr("No hay catálogos configurados. Añade la URL de un archivo registry.json.")
+                            text: qsTr("Sin catálogos. Puedes consultar el de Ciacco o añadir un repositorio público de GitHub o la URL directa a su registry.json. No se instala nada al consultar.")
                             color: Theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+
+                        ActionButton {
+                            objectName: "sourcesConsultCiaccoCatalogue"
+                            visible: root.registries.length === 0
+                            enabled: visible && !root.store.marketplaceLoading
+                            text: qsTr("Consultar catálogo de Ciacco")
+                            icon: "search"
+                            small: true
+                            onClicked: root.store.consultCiaccoCatalogue()
+                        }
+
+                        Text {
+                            visible: !!root.store.marketplaceNotice
+                            width: parent.width
+                            text: root.store.marketplaceNotice || ""
+                            textFormat: Text.PlainText
+                            color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 11
                             wrapMode: Text.WordWrap
@@ -991,7 +1020,7 @@ Item {
                         FieldInput {
                             id: registryInput
                             width: Math.max(140, parent.width - addRegistryBtn.width - refreshMarketBtn.width - 16)
-                            placeholder: qsTr("https://…/registry.json")
+                            placeholder: qsTr("https://github.com/autor/repo o URL del JSON")
                             edited: function (value) { root.registryDraft = value; }
                             onAccepted: {
                                 if (root.store.addPluginRegistry(root.registryDraft)) {
@@ -1019,7 +1048,7 @@ Item {
                             text: root.store.marketplaceLoading ? qsTr("Cargando…") : qsTr("Actualizar")
                             icon: "refresh"
                             small: true
-                            enabled: !root.store.marketplaceLoading
+                            enabled: root.registries.length > 0 && !root.store.marketplaceLoading
                             onClicked: root.store.fetchMarketplace()
                         }
                     }
@@ -1045,6 +1074,7 @@ Item {
 
                     Text {
                         visible: !root.store.marketplaceLoading && root.store.marketplaceError.length === 0
+                                 && !root.store.marketplaceNotice && root.registries.length > 0
                                  && root.marketplace.length === 0
                         width: parent.width
                         text: qsTr("Sin entradas. Añade un catálogo y pulsa Actualizar.")

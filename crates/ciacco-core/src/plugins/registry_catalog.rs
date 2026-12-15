@@ -1,0 +1,565 @@
+//! Catalog lookup only. Reading a registry does not install any plugin.
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::Read;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use reqwest::header::{ACCEPT, ETAG, IF_NONE_MATCH, USER_AGENT};
+use reqwest::{StatusCode, Url};
+use serde::{Deserialize, Serialize};
+
+use crate::contracts::{CoreError, CoreResult};
+
+use super::registry::{sha256_hex, RegistryEntry};
+use super::run_plugin_async;
+
+const MAX_REGISTRY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_META_BYTES: usize = 4096;
+const OPEN_TTL_SECS: u64 = 20 * 60;
+const MAX_IN_FLIGHT: usize = 4;
+static CACHE_TMP_ID: AtomicU64 = AtomicU64::new(0);
+static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static LOOPBACK_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+#[derive(Clone, Debug)]
+struct RegistryAddress {
+    canonical: String,
+    endpoint: Url,
+    github_contents: bool,
+    loopback: bool,
+}
+
+/// Canonical, credential-free address that may be saved to user settings.
+/// This function only parses the user's input; it never contacts a host.
+pub fn normalize_registry_address(input: &str) -> CoreResult<String> {
+    Ok(RegistryAddress::parse(input)?.canonical)
+}
+
+impl RegistryAddress {
+    fn parse(input: &str) -> CoreResult<Self> {
+        let invalid = || {
+            CoreError::InvalidArgument(
+            "Pega un repositorio HTTPS de GitHub o la URL directa del JSON, sin credenciales ni parámetros".into(),
+        )
+        };
+        let input = input.trim();
+        if input.len() > 2048
+            || input.chars().any(|c| c.is_whitespace() || c.is_control())
+            || input.contains(['\\', '?', '#'])
+        {
+            return Err(invalid());
+        }
+        let (_, rest) = input.split_once("://").ok_or_else(invalid)?;
+        let (authority, raw_path) = rest.split_once('/').unwrap_or((rest, ""));
+        // Inspect raw syntax before Url's normalizer can hide traversal or replace slashes.
+        if authority.is_empty()
+            || authority.contains(['@', '%'])
+            || raw_path.split('/').any(|s| matches!(s, "." | ".."))
+            || raw_path.contains('%')
+        {
+            return Err(invalid());
+        }
+        let parsed = Url::parse(input).map_err(|_| invalid())?;
+        let host = parsed.host_str().ok_or_else(invalid)?;
+        let loopback = matches!(host, "127.0.0.1" | "[::1]")
+            && ["127.0.0.1", "[::1]"].iter().any(|literal| {
+                authority.strip_prefix(literal).is_some_and(|tail| {
+                    tail.is_empty()
+                        || tail
+                            .strip_prefix(':')
+                            .and_then(|port| port.parse::<u16>().ok())
+                            .is_some_and(|n| n > 0)
+                })
+            });
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || host.ends_with('.')
+            || host.ends_with(".localhost")
+            || host.ends_with(".local")
+            || host == "localhost"
+            || (!loopback
+                && (!host.contains('.') || host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok()))
+            || (parsed.scheme() != "https" && !(loopback && parsed.scheme() == "http"))
+        {
+            return Err(invalid());
+        }
+        if host == "github.com" {
+            if parsed.port().is_some() {
+                return Err(invalid());
+            }
+            let pieces: Vec<_> = raw_path.trim_end_matches('/').split('/').collect();
+            let [owner, repo] = pieces.as_slice() else {
+                return Err(invalid());
+            };
+            let repo = repo.to_ascii_lowercase();
+            let repo = repo.strip_suffix(".git").unwrap_or(&repo);
+            if raw_path.ends_with("//") || !valid_owner(owner) || !valid_repo(repo) {
+                return Err(invalid());
+            }
+            let owner = owner.to_ascii_lowercase();
+            let endpoint = Url::parse(&format!(
+                "https://api.github.com/repos/{owner}/{repo}/contents/registry.json"
+            ))
+            .expect("canonical GitHub contents endpoint");
+            return Ok(Self {
+                canonical: format!("https://github.com/{owner}/{repo}"),
+                endpoint,
+                github_contents: true,
+                loopback: false,
+            });
+        }
+        let github_contents = host == "api.github.com";
+        if github_contents {
+            let parts: Vec<_> = raw_path.split('/').collect();
+            if parsed.port().is_some()
+                || !matches!(parts.as_slice(), ["repos", owner, repo, "contents", "registry.json"]
+                    if valid_owner(owner) && valid_repo(repo))
+            {
+                return Err(invalid());
+            }
+            return Self::parse(&format!("https://github.com/{}/{}", parts[1], parts[2]));
+        }
+        if host == "raw.githubusercontent.com" {
+            let parts: Vec<_> = raw_path.split('/').collect();
+            if parsed.port().is_some()
+                || parts.len() < 4
+                || !valid_owner(parts[0])
+                || !valid_repo(parts[1])
+                || parts.iter().any(|s| s.is_empty())
+                || parts.last() != Some(&"registry.json")
+            {
+                return Err(invalid());
+            }
+        }
+        if raw_path.is_empty() || raw_path.ends_with('/') || raw_path.starts_with('/') {
+            return Err(invalid());
+        }
+        Ok(Self {
+            canonical: parsed.as_str().to_owned(),
+            endpoint: parsed,
+            github_contents: false,
+            loopback,
+        })
+    }
+}
+
+fn valid_owner(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 39
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value.as_bytes()[value.len() - 1].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn valid_repo(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 100
+        && !matches!(value, "." | "..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+#[derive(Clone, Debug)]
+pub enum RegistryRefresh {
+    /// Display existing cache only, for preview while checking or after removing a source.
+    Cached,
+    /// Do not repeatedly call a repository just because a page became visible.
+    Open,
+    /// Explicit user refresh.
+    All,
+    /// Explicitly added (or requested again) repository, never the other sources.
+    One(String),
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryCatalogue {
+    pub entries: Vec<RegistryEntry>,
+    pub repositories: Vec<RegistryReport>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryReport {
+    pub address: String,
+    pub title: String,
+    pub state: RegistryState,
+    pub count: usize,
+    pub issue: Option<RegistryIssue>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RegistryState {
+    Updated,
+    Cached,
+    Offline,
+    Unavailable,
+    Saved,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RegistryIssue {
+    NotFound,
+    RateLimited,
+    Forbidden,
+    Redirect,
+    Invalid,
+    Network,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct CacheMeta {
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    checked_at: u64,
+    #[serde(default)]
+    issue: Option<RegistryIssue>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RegistryDocument {
+    List(Vec<RegistryEntry>),
+    Wrapped { plugins: Vec<RegistryEntry> },
+}
+
+pub(super) fn load_catalogue(
+    configured: &[String],
+    cache_dir: &Path,
+    refresh: RegistryRefresh,
+    still_configured: impl Fn(&str) -> bool + Sync,
+) -> CoreResult<RegistryCatalogue> {
+    if let RegistryRefresh::One(address) = &refresh {
+        if !configured.contains(address) {
+            return Err(CoreError::Conflict(
+                "El repositorio no está configurado".into(),
+            ));
+        }
+    }
+    if configured.is_empty() {
+        return Ok(RegistryCatalogue::default());
+    }
+    // Only declared addresses are checked. Use a small bounded parallel batch
+    // so an offline host can't hold up the rest for a series of timeouts.
+    let mut report = RegistryCatalogue::default();
+    let mut seen = HashSet::new();
+    for batch in configured.chunks(MAX_IN_FLIGHT) {
+        let rows = std::thread::scope(|scope| {
+            batch
+                .iter()
+                .map(|address| {
+                    let authorized = &still_configured;
+                    let mode = &refresh;
+                    scope.spawn(move || {
+                        let parsed = RegistryAddress::parse(address).ok()?;
+                        let network = !matches!(mode, RegistryRefresh::Cached)
+                            && !matches!(mode, RegistryRefresh::One(only) if only != address);
+                        let force = matches!(mode, RegistryRefresh::All | RegistryRefresh::One(_));
+                        if !authorized(address) {
+                            return None;
+                        }
+                        Some(load_entry(parsed, cache_dir, network, force))
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|job| job.join().ok().flatten())
+                .collect::<Vec<_>>()
+        });
+        for (repo, entries) in rows {
+            if still_configured(&repo.address) {
+                report.repositories.push(repo);
+                report.entries.extend(
+                    entries
+                        .into_iter()
+                        .filter(|entry| seen.insert(entry.id.clone())),
+                );
+            }
+        }
+    }
+    Ok(report)
+}
+
+fn load_entry(
+    address: RegistryAddress,
+    cache_dir: &Path,
+    network: bool,
+    force: bool,
+) -> (RegistryReport, Vec<RegistryEntry>) {
+    let key = sha256_hex(address.canonical.as_bytes());
+    let data_path = cache_dir.join(format!("{key}.json"));
+    let meta_path = cache_dir.join(format!("{key}.meta.json"));
+    let mut cache =
+        read_small(&data_path, MAX_REGISTRY_BYTES).and_then(|bytes| parse_entries(&bytes).ok());
+    let mut meta: CacheMeta = read_small(&meta_path, MAX_META_BYTES)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+
+    let now = unix_seconds();
+    let recent =
+        meta.checked_at != 0 && now >= meta.checked_at && now - meta.checked_at < OPEN_TTL_SECS;
+    let mut updated = false;
+    if network && (force || !recent) {
+        let etag = if cache.is_some() {
+            meta.etag.clone()
+        } else {
+            None
+        };
+        match fetch_body(&address, etag) {
+            Ok(Some((bytes, etag))) => match parse_entries(&bytes) {
+                Ok(entries) => {
+                    if write_atomic(&data_path, &bytes).is_ok() {
+                        meta.etag = etag;
+                    } else {
+                        meta.etag = None;
+                    }
+                    cache = Some(entries);
+                    meta.issue = None;
+                    updated = true;
+                }
+                Err(issue) => meta.issue = Some(issue),
+            },
+            Ok(None) if cache.is_some() => {
+                updated = true;
+                meta.issue = None;
+            }
+            Ok(None) => meta.issue = Some(RegistryIssue::Invalid),
+            Err(issue) => meta.issue = Some(issue),
+        }
+        meta.checked_at = unix_seconds();
+        if let Ok(raw) = serde_json::to_vec(&meta) {
+            let _ = write_atomic(&meta_path, &raw);
+        }
+    }
+    let state = match (updated, cache.is_some(), meta.issue.is_some()) {
+        (true, _, _) => RegistryState::Updated,
+        (_, true, true) => RegistryState::Offline,
+        (_, true, false) => RegistryState::Cached,
+        (_, false, true) => RegistryState::Unavailable,
+        _ => RegistryState::Saved,
+    };
+    let entries = cache.unwrap_or_default();
+    let title = if address.github_contents {
+        address
+            .canonical
+            .strip_prefix("https://github.com/")
+            .unwrap_or(&address.canonical)
+            .to_owned()
+    } else {
+        address.endpoint.host_str().unwrap_or_default().to_owned()
+    };
+    (
+        RegistryReport {
+            address: address.canonical,
+            title,
+            state,
+            count: entries.len(),
+            issue: meta.issue,
+        },
+        entries,
+    )
+}
+
+fn fetch_body(
+    address: &RegistryAddress,
+    etag: Option<String>,
+) -> Result<Option<(Vec<u8>, Option<String>)>, RegistryIssue> {
+    let address = address.clone();
+    run_plugin_async(async move {
+        let slot = if address.loopback {
+            &LOOPBACK_CLIENT
+        } else {
+            &HTTP_CLIENT
+        };
+        let client = slot
+            .get_or_init(|| {
+                let client = reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(3))
+                    .timeout(Duration::from_secs(6))
+                    .redirect(reqwest::redirect::Policy::none());
+                let client = if address.loopback {
+                    client.no_proxy()
+                } else {
+                    client
+                };
+                client.build().map_err(|err| err.to_string())
+            })
+            .as_ref()
+            .map_err(|_| {
+                CoreError::Internal("No se pudo iniciar la consulta del catálogo".into())
+            })?;
+        // Contents API without a ref is the documented repository default
+        // branch. Never derive or fetch a user/repository beyond this URL.
+        let mut req = client
+            .get(address.endpoint)
+            .header(
+                ACCEPT,
+                if address.github_contents {
+                    "application/vnd.github.raw+json"
+                } else {
+                    "application/json"
+                },
+            )
+            .header(USER_AGENT, concat!("Ciacco/", env!("CARGO_PKG_VERSION")));
+        if let Some(tag) = etag {
+            req = req.header(IF_NONE_MATCH, tag);
+        }
+        let Ok(response) = req.send().await else {
+            return Ok(Err(RegistryIssue::Network));
+        };
+        let status = response.status();
+        let result = match status {
+            StatusCode::NOT_MODIFIED => Ok(None),
+            StatusCode::NOT_FOUND => Err(RegistryIssue::NotFound),
+            StatusCode::TOO_MANY_REQUESTS => Err(RegistryIssue::RateLimited),
+            StatusCode::FORBIDDEN
+                if response
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|h| h == "0") =>
+            {
+                Err(RegistryIssue::RateLimited)
+            }
+            StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => Err(RegistryIssue::Forbidden),
+            code if code.is_redirection() => Err(RegistryIssue::Redirect),
+            code if code.is_success() => {
+                let etag = response
+                    .headers()
+                    .get(ETAG)
+                    .and_then(|h| h.to_str().ok())
+                    .filter(|value| value.len() <= 1024)
+                    .map(ToOwned::to_owned);
+                crate::http_util::body_limited(response, MAX_REGISTRY_BYTES)
+                    .await
+                    .map(|bytes| Some((bytes, etag)))
+                    .ok_or(RegistryIssue::Invalid)
+            }
+            _ => Err(RegistryIssue::Network),
+        };
+        Ok(result)
+    })
+    .unwrap_or(Err(RegistryIssue::Network))
+}
+
+fn parse_entries(bytes: &[u8]) -> Result<Vec<RegistryEntry>, RegistryIssue> {
+    let input = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let doc: RegistryDocument =
+        serde_json::from_slice(input).map_err(|_| RegistryIssue::Invalid)?;
+    Ok(match doc {
+        RegistryDocument::List(items) => items,
+        RegistryDocument::Wrapped { plugins } => plugins,
+    })
+}
+
+fn read_small(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > limit as u64 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    File::open(path)
+        .ok()?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= limit).then_some(bytes)
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("cache directory missing"))?;
+    fs::create_dir_all(parent)?;
+    let seq = CACHE_TMP_ID.fetch_add(1, Ordering::Relaxed);
+    let tmp: PathBuf = parent.join(format!(".catalog-{}-{seq}.tmp", std::process::id()));
+    let res = fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_root_uses_contents_without_guessing_default_branch() {
+        let url = RegistryAddress::parse(" HTTPS://GitHub.COM/Some-Owner/My.Plugin.git/ ").unwrap();
+        assert_eq!(url.canonical, "https://github.com/some-owner/my.plugin");
+        assert_eq!(
+            url.endpoint.as_str(),
+            "https://api.github.com/repos/some-owner/my.plugin/contents/registry.json"
+        );
+        assert!(url.github_contents);
+        assert!(
+            url.endpoint.query().is_none(),
+            "omitting ref selects the default branch"
+        );
+        assert_eq!(
+            normalize_registry_address(
+                "https://api.github.com/repos/Some-Owner/My.Plugin/contents/registry.json"
+            )
+            .unwrap(),
+            url.canonical
+        );
+    }
+
+    #[test]
+    fn exact_index_links_are_preserved_and_credentials_paths_and_private_origins_rejected() {
+        for allowed in [
+            "https://catalog.example.org/music/index.json",
+            "https://raw.githubusercontent.com/Owner/Repo/a-branch/registry.json",
+            "http://127.0.0.1:47895/registry.json",
+            "http://[::1]:47895/registry.json",
+        ] {
+            assert_eq!(normalize_registry_address(allowed).unwrap(), allowed);
+        }
+        for denied in [
+            "http://github.com/owner/repo",
+            "https://github.com:9123/owner/repo",
+            "https://github.com/owner/repo/blob/main/registry.json",
+            "https://github.com/owner",
+            "https://github.com/owner/../repo",
+            "https://github.com/owner/%2e%2e",
+            "https://github.com/owner//repo",
+            "https://github.com/owner/repo//",
+            "https://github.com/owner/repo?x=fake-secret",
+            "https://user@github.com/owner/repo",
+            "https://@catalog.example.org/registry.json",
+            "https://github.com./owner/repo",
+            "https://github.com/owner\\repo",
+            "https://api.github.com/repos/owner/repo",
+            "http://192.168.0.1/registry.json",
+            "https://192.168.0.1/registry.json",
+            "http://localhost:3000/registry.json",
+            "https://server.local/registry.json",
+            "http://0177.0.0.1/registry.json",
+            "http://2130706433/registry.json",
+            "file:///registry.json",
+            "ftp://example.org/registry.json",
+        ] {
+            let err = normalize_registry_address(denied)
+                .expect_err(denied)
+                .to_string();
+            assert!(!err.contains("fake-secret"));
+        }
+    }
+}

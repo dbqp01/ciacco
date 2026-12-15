@@ -28,6 +28,7 @@ class CoreBridge final : public QObject
     Q_PROPERTY(QVariantMap syncInfo READ syncInfo NOTIFY syncInfoChanged)
     Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged)
     Q_PROPERTY(QVariantList marketplacePlugins READ marketplacePlugins NOTIFY marketplacePluginsChanged)
+    Q_PROPERTY(QVariantList marketplaceRepositories READ marketplaceRepositories NOTIFY marketplacePluginsChanged)
     Q_PROPERTY(bool pluginPlayPending READ pluginPlayPending NOTIFY pluginPlayPendingChanged)
     Q_PROPERTY(QString pluginNextSourceId READ pluginNextSourceId NOTIFY pluginPlayPendingChanged)
     Q_PROPERTY(QVariantMap localAlignStatus READ localAlignStatus NOTIFY localAlignStatusChanged)
@@ -58,6 +59,7 @@ public:
     QVariantMap syncInfo() const { return m_syncInfo; }
     QVariantList plugins() const { return m_plugins; }
     QVariantList marketplacePlugins() const { return m_marketplacePlugins; }
+    QVariantList marketplaceRepositories() const { return m_marketplaceRepositories; }
     bool pluginPlayPending() const { return m_pluginPlayRequestId != 0; }
     QString pluginNextSourceId() const { return m_pluginNextSourceId; }
     QVariantMap localAlignStatus() const { return m_localAlignStatus; }
@@ -140,6 +142,8 @@ public:
     Q_INVOKABLE int installBundledPlugin(const QString &pluginId);
     Q_INVOKABLE int installPluginPath(const QString &path);
     Q_INVOKABLE int fetchMarketplace();
+    Q_INVOKABLE int fetchMarketplaceMode(const QString &mode, const QString &address = QString());
+    Q_INVOKABLE QVariantMap normalizePluginRegistry(const QString &address);
     Q_INVOKABLE int installPlugin(const QString &url, const QString &sha256);
     Q_INVOKABLE bool uninstallPlugin(const QString &pluginId);
     Q_INVOKABLE bool setPluginConfig(const QString &pluginId, bool enabled, const QVariantMap &config);
@@ -205,6 +209,7 @@ signals:
     void pluginsChanged();
     void marketplacePluginsChanged();
     void marketplaceFailed(const QString &error);
+    void marketplaceCatalogueFinished(const QString &error);
     void pluginInstalled(const QVariantMap &info);
     void pluginInstallFailed(const QString &error);
     void pluginSearchReady(const QString &pluginId, const QVariantMap &result);
@@ -273,9 +278,12 @@ private:
     QVariantMap m_syncInfo;
     QVariantList m_plugins;
     QVariantList m_marketplacePlugins;
+    QVariantList m_marketplaceRepositories;
     QVariantList m_bundledPlugins;
     QVariantMap m_localAlignStatus;
     QHash<qint64, PendingRequest> m_pending;
+    qint64 m_marketplaceRequestId = 0;
+    qint64 m_marketplaceCachedRequestId = 0;
     qint64 m_pluginPlayRequestId = 0;
     QString m_pluginNextSourceId;
     qint64 m_pluginHomeRequestId = 0;

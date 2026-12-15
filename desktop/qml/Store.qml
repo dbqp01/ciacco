@@ -47,6 +47,32 @@ Item {
     readonly property var syncInfo: core.syncInfo
     readonly property var plugins: core.plugins
     readonly property var marketplacePlugins: core.marketplacePlugins
+    readonly property var marketplaceRepositories: core.marketplaceRepositories || []
+    readonly property string ciaccoCatalogueUrl: "https://github.com/dbqp01/ciacco-plugin-catalog"
+    readonly property string marketplaceNotice: {
+        const reports = Array.from(marketplaceRepositories);
+        const offline = reports.find(row => row.state === "offline");
+        const unavailable = reports.find(row => row.state === "unavailable");
+        const copy = offline ? qsTr("No se pudo actualizar %1. Se muestra su copia guardada.").arg(offline.title) : "";
+        if (!unavailable) {
+            if (!copy && marketplaceLoading && reports.some(row => row.state === "cached"))
+                return qsTr("Mostrando la copia guardada mientras se comprueba el catálogo.");
+            return copy;
+        }
+        const name = unavailable.title;
+        const issue = unavailable.issue;
+        let message = "";
+        if (issue === "notFound" || issue === "forbidden")
+            message = qsTr("No se pudo leer %1. Comprueba que sea público y tenga registry.json.").arg(name);
+        else if (issue === "rateLimited")
+            message = qsTr("%1 limitó las consultas. Vuelve a intentarlo más tarde.").arg(name);
+        else if (issue === "invalid")
+            message = qsTr("%1 no devolvió un índice JSON válido.").arg(name);
+        else if (issue === "redirect")
+            message = qsTr("%1 redirigió a otra dirección. Usa el enlace directo al registro.").arg(name);
+        else message = qsTr("No se pudo consultar %1. Vuelve a intentarlo cuando tengas conexión.").arg(name);
+        return copy ? message + " " + copy : message;
+    }
     readonly property var localAlignStatus: core.localAlignStatus || ({})
     readonly property bool localAlignSupported: localAlignStatus.supported === true
     readonly property string localAlignState: localAlignStatus.state || "idle"
@@ -677,8 +703,11 @@ Item {
         }
 
         function onMarketplacePluginsChanged() {
-            store.marketplaceLoading = false;
-            store.marketplaceError = "";
+            // The first emission may be a cache preview, not the online result.
+            if (typeof core.fetchMarketplaceMode !== "function") {
+                store.marketplaceLoading = false;
+                store.marketplaceError = "";
+            }
         }
 
         function onMarketplaceFailed(error) {
@@ -859,6 +888,15 @@ Item {
             for (let i = 0; i < paths.length - 24; ++i) delete cache[paths[i]];
             store.pluginLyricsCache = cache;
             store.displayProviderLyrics(lyric);
+        }
+    }
+
+    Connections {
+        target: typeof core.fetchMarketplaceMode === "function" ? core : null
+
+        function onMarketplaceCatalogueFinished(error) {
+            store.marketplaceLoading = false;
+            store.marketplaceError = error || "";
         }
     }
 
@@ -1681,12 +1719,24 @@ Item {
         return setPluginConfig(pluginId, enabled, ({}));
     }
 
-    function fetchMarketplace() {
-        marketplaceLoading = true;
+    function openPluginCatalog() {
+        if (!(settings.pluginRegistries || []).length || marketplaceLoading) return false;
+        return fetchMarketplace("open");
+    }
+
+    function fetchMarketplace(mode, address) {
+        const policy = mode || "refresh";
+        if (policy !== "cache" && !(settings.pluginRegistries || []).length) return false;
+        marketplaceLoading = policy !== "cache";
         marketplaceError = "";
-        if (core.fetchMarketplace() < 0) {
+        const request = typeof core.fetchMarketplaceMode === "function"
+            ? core.fetchMarketplaceMode(policy, address || "") : core.fetchMarketplace();
+        if (request < 0) {
             marketplaceLoading = false;
+            marketplaceError = qsTr("No se pudo abrir el catálogo.");
+            return false;
         }
+        return true;
     }
 
     function installPlugin(url, sha256) {
@@ -2169,33 +2219,37 @@ Item {
         }
     }
 
+    function consultCiaccoCatalogue() {
+        if ((settings.pluginRegistries || []).length > 0) return false;
+        return addPluginRegistry(ciaccoCatalogueUrl);
+    }
+
     function addPluginRegistry(url) {
-        const clean = String(url || "").trim();
-        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
-            showToast("La URL del registro debe empezar por http:// o https://.");
+        const input = String(url || "").trim();
+        const normalized = typeof core.normalizePluginRegistry === "function"
+            ? core.normalizePluginRegistry(input) : ({ address: input });
+        if (!normalized?.address) {
+            showToast(normalized?.error || qsTr("El enlace del catálogo no es válido."));
             return false;
         }
-        const current = (settings.pluginRegistries || []).slice();
-        if (current.indexOf(clean) < 0) {
-            current.push(clean);
-            if (setSetting("pluginRegistries", current)) {
-                fetchMarketplace();
-                return true;
+        const address = normalized.address;
+        const current = Array.from(settings.pluginRegistries || []);
+        if (!current.includes(address)) {
+            if (current.length >= 16) {
+                showToast(qsTr("Quita un repositorio antes de añadir otro."));
+                return false;
             }
-        } else {
-            fetchMarketplace();
-            return true;
+            current.push(address);
+            if (!setSetting("pluginRegistries", current)) return false;
         }
-        return false;
+        return fetchMarketplace("add", address);
     }
 
     function removePluginRegistry(url) {
-        const current = (settings.pluginRegistries || []).filter(function (item) {
-            return item !== url;
-        });
-        if (setSetting("pluginRegistries", current)) {
-            fetchMarketplace();
-        }
+        const current = Array.from(settings.pluginRegistries || []).filter(item => item !== url);
+        if (!setSetting("pluginRegistries", current)) return false;
+        // Removing consent must not contact the remaining repositories.
+        return fetchMarketplace("cache");
     }
 
     // ----- Letras locales: estado del motor, modelos y análisis de biblioteca -----

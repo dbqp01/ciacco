@@ -37,7 +37,9 @@ FolderCase {
         verify(!ids.includes("audius"), ids.join(","))
         verify(withText("Internet Radio") !== null)
         verify(itemNamed("pluginInstall-audius") === null)
-        // The catalog is embedded; opening the hub never touches registries.
+        // Opening Fuentes without configured catalogues never touches the network.
+        const suggest = itemNamed("sourcesConsultCiaccoCatalogue");
+        verify(suggest && suggest.enabled)
         compare(app.marketplacePlugins.length, 0)
         compare(app.marketplaceLoading, false)
     }

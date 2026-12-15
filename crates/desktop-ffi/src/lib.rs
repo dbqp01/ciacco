@@ -217,6 +217,8 @@ mod ffi {
         ) -> String;
         fn cancel_plugin_play(core: &DesktopCore, request_id: u64) -> bool;
         fn plugins_marketplace_request(core: &DesktopCore) -> String;
+        fn plugins_catalogue_request(core: &DesktopCore, mode: &str, address: &str) -> String;
+        fn normalize_plugin_registry_json(address: &str) -> String;
         fn plugin_install_request(core: &DesktopCore, url: &str, sha256: &str) -> String;
         fn plugin_play_queue_request(
             core: &DesktopCore,
@@ -2240,6 +2242,40 @@ pub fn plugins_marketplace_request(core: &DesktopCore) -> String {
     });
     match result {
         Ok(id) => request_started(id, "plugins_marketplace"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn normalize_plugin_registry_json(address: &str) -> String {
+    match ciacco_core::plugins::normalize_registry_address(address) {
+        Ok(address) => ok_json(address),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugins_catalogue_request(core: &DesktopCore, mode: &str, address: &str) -> String {
+    use ciacco_core::plugins::RegistryRefresh;
+    let refresh = match mode {
+        "cache" => RegistryRefresh::Cached,
+        "open" => RegistryRefresh::Open,
+        "refresh" => RegistryRefresh::All,
+        "add" => match ciacco_core::plugins::normalize_registry_address(address) {
+            Ok(address) => RegistryRefresh::One(address),
+            Err(err) => return err_json(err),
+        },
+        _ => return err_json("Modo de consulta de catálogo no válido"),
+    };
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugins_catalogue", async move {
+        let report =
+            tokio::task::spawn_blocking(move || inner.plugins.fetch_marketplace_catalogue(refresh))
+                .await
+                .map_err(|_| "No se pudo iniciar la consulta del catálogo".to_string())?
+                .map_err(|err| err.to_string())?;
+        serde_json::to_value(report).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugins_catalogue"),
         Err(err) => err_json(err),
     }
 }

@@ -420,6 +420,23 @@ void CoreBridge::handleResponse(qint64 requestId,
             }
         }
         emit localAlignRemoveFinished(error);
+    } else if (kind == QStringLiteral("plugins_catalogue")) {
+        const bool complete = requestId == m_marketplaceRequestId;
+        const bool preview = requestId == m_marketplaceCachedRequestId && m_marketplaceRequestId > 0;
+        if (pending.kind != kind || (!complete && !preview))
+            return;
+        if (complete) {
+            m_marketplaceRequestId = 0;
+            m_marketplaceCachedRequestId = 0;
+        }
+        if (error.isEmpty()) {
+            const auto object = data.toObject();
+            m_marketplacePlugins = object.value(QStringLiteral("entries")).toArray().toVariantList();
+            m_marketplaceRepositories = object.value(QStringLiteral("repositories")).toArray().toVariantList();
+            emit marketplacePluginsChanged();
+        }
+        if (complete)
+            emit marketplaceCatalogueFinished(error);
     } else if (kind == QStringLiteral("plugins_marketplace")) {
         if (!error.isEmpty()) {
             emit marketplaceFailed(error);
@@ -1596,6 +1613,38 @@ int CoreBridge::fetchMarketplace()
     }
     const QString raw = rustString(plugins_marketplace_request(**m_core->core));
     return trackAsyncRequest(raw, QStringLiteral("plugins_marketplace"));
+}
+
+QVariantMap CoreBridge::normalizePluginRegistry(const QString &address)
+{
+    const QByteArray utf8 = address.toUtf8();
+    const QString raw = rustString(normalize_plugin_registry_json(rustStr(utf8)));
+    QString error;
+    QJsonValue data;
+    if (!applyEnvelope(raw, &data, &error, false))
+        return {{QStringLiteral("error"), error}};
+    return {{QStringLiteral("address"), data.toString()}};
+}
+
+int CoreBridge::fetchMarketplaceMode(const QString &mode, const QString &address)
+{
+    if (!m_ready)
+        return -1;
+    m_marketplaceCachedRequestId = 0;
+    const QByteArray modeUtf8 = mode.toUtf8();
+    const QByteArray addressUtf8 = address.toUtf8();
+    const QString raw = rustString(plugins_catalogue_request(
+        **m_core->core, rustStr(modeUtf8), rustStr(addressUtf8)));
+    const int request = trackAsyncRequest(raw, QStringLiteral("plugins_catalogue"));
+    m_marketplaceRequestId = request > 0 ? request : 0;
+    if (request > 0 && mode != QStringLiteral("cache") && m_marketplacePlugins.isEmpty()) {
+        // Show last good rows during a cold/offline open without waiting on sockets.
+        const QString cached = rustString(plugins_catalogue_request(
+            **m_core->core, rustStr("cache"), rustStr("")));
+        const int preview = trackAsyncRequest(cached, QStringLiteral("plugins_catalogue"));
+        m_marketplaceCachedRequestId = preview > 0 ? preview : 0;
+    }
+    return request;
 }
 
 QVariantList CoreBridge::bundledPlugins()
