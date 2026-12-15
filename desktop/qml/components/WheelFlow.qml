@@ -20,6 +20,7 @@ WheelHandler {
     property real tangent: 0
     property real phase: 1
     property real lastY: 0
+    property double startedAt: 0
     readonly property bool animate: Theme.controlMotion
     readonly property real top: view.originY - view.topMargin
     readonly property real bottom: Math.max(top, view.originY + view.contentHeight - view.height + view.bottomMargin)
@@ -44,6 +45,12 @@ WheelHandler {
         }
         // Match the normal 72 px detent at three system scroll lines.
         const step = -delta / 120 * Math.min(24 * lines, view.height);
+        // Wheel packets can arrive faster than animation ticks. Advance
+        // unfinished travel to this packet before restarting the segment,
+        // or a fast wheel can look frozen until it is released.
+        const now = Date.now();
+        if (flight.running && (endY - view.contentY) * step > 0)
+            phase = Math.max(phase, Math.min(1, (now - startedAt) / flight.duration));
         const here = view.contentY;
         const carry = flight.running && (endY - here) * step > 0;
         const goal = bounded((carry ? endY : here) + step);
@@ -64,6 +71,7 @@ WheelHandler {
         }
         // Reversing discards outstanding travel. Continuing carries velocity
         // into the next finite segment without overshooting the endpoint.
+        startedAt = now;
         startY = here;
         endY = goal;
         tangent = carry ? Math.sign(step) * Math.min(3 * Math.abs(goal - here), Math.abs(slope))

@@ -72,6 +72,19 @@ TestCase {
         fuzzyCompare(list.contentY, from + 4 * step, 1)
     }
 
+    function test_wheel_faster_than_frames() {
+        const list = makeList()
+        const y = list.contentY
+        const step = notch(list)
+        for (let j = 0; j < 12; ++j) {
+            turn(list, -120)
+            wait(9)
+        }
+        verify(list.contentY > y + step, "Don't defer the whole burst until release")
+        tryVerify(() => !list.wheel.flight.running)
+        fuzzyCompare(list.contentY, y + 12 * step, 1)
+    }
+
     function test_reverse_and_external_handoff() {
         const list = makeList()
         if (!list.wheel.animate) skip("Reduced motion")
