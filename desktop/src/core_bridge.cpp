@@ -220,29 +220,28 @@ void CoreBridge::applyPlayerSnapshot(const QVariantMap &snapshot)
     }
 }
 
-// Read the audio callback's latest envelope without advancing the event pump,
-// notifying lyric/seek bindings or publishing an intermediate player snapshot.
+// Read the audio callback's latest envelope without building and parsing a
+// JSON snapshot once per animation frame.
 QVariantMap CoreBridge::sampleVisualMeters(qint64 expectedTrackId) const
 {
-    if (!m_ready || expectedTrackId < 0 || !m_player.value(QStringLiteral("playing")).toBool()
-        || m_player.value(QStringLiteral("paused")).toBool()
-        || m_player.value(QStringLiteral("trackId"), -1).toLongLong() != expectedTrackId) {
+    if (!m_ready || expectedTrackId < 0) {
         return {};
     }
 
-    const rust::String raw = playback_progress_json(**m_core->core);
-    const auto bytes = QByteArray::fromRawData(raw.data(), qsizetype(raw.size()));
-    const auto p = QJsonDocument::fromJson(bytes).object();
-    if (!p.value(QStringLiteral("isPlaying")).toBool() || p.value(QStringLiteral("isPaused")).toBool()
-        || p.value(QStringLiteral("trackId")).toInteger(-1) != expectedTrackId) {
+    const VisualMeters meters = visual_meters(**m_core->core);
+    if (!meters.playing || meters.track_id != expectedTrackId) {
         return {};
     }
 
-    return {{QStringLiteral("low"), p.value(QStringLiteral("levelLow")).toDouble()},
-            {QStringLiteral("mid"), p.value(QStringLiteral("levelMid")).toDouble()},
-            {QStringLiteral("high"), p.value(QStringLiteral("levelHigh")).toDouble()},
-            {QStringLiteral("kick"), p.value(QStringLiteral("kickImpulse")).toDouble()},
-            {QStringLiteral("pan"), p.value(QStringLiteral("stereoPan")).toDouble()}};
+    return {{QStringLiteral("low"), double(meters.low)},
+            {QStringLiteral("mid"), double(meters.mid)},
+            {QStringLiteral("high"), double(meters.high)},
+            {QStringLiteral("kick"), double(meters.kick)},
+            {QStringLiteral("pan"), double(meters.pan)},
+            {QStringLiteral("midLevel"), double(meters.mid_level)},
+            {QStringLiteral("sideLevel"), double(meters.side_level)},
+            {QStringLiteral("transient"), double(meters.transient)},
+            {QStringLiteral("centroid"), double(meters.centroid)}};
 }
 
 void CoreBridge::refreshProgress()
@@ -397,6 +396,24 @@ void CoreBridge::handleResponse(qint64 requestId,
     } else if (kind == QStringLiteral("moodInstall")) {
         refreshJobs();
         emit moodInstallFinished(data.toObject().value(QStringLiteral("analysisJobId")).toString(), error);
+    } else if (kind == QStringLiteral("localAlignPrepare")) {
+        if (error.isEmpty()) {
+            const QVariantMap next = data.toObject().toVariantMap();
+            if (!next.isEmpty() && next != m_localAlignStatus) {
+                m_localAlignStatus = next;
+                emit localAlignStatusChanged();
+            }
+        }
+        emit localAlignPrepareFinished(error);
+    } else if (kind == QStringLiteral("localAlignRemove")) {
+        if (error.isEmpty()) {
+            const QVariantMap next = data.toObject().toVariantMap();
+            if (!next.isEmpty() && next != m_localAlignStatus) {
+                m_localAlignStatus = next;
+                emit localAlignStatusChanged();
+            }
+        }
+        emit localAlignRemoveFinished(error);
     } else if (kind == QStringLiteral("plugins_marketplace")) {
         if (!error.isEmpty()) {
             emit marketplaceFailed(error);
@@ -669,6 +686,68 @@ bool CoreBridge::cancelJob(const QString &jobId)
     }
     const QByteArray utf8 = jobId.toUtf8();
     const QString raw = rustString(cancel_job_json(**m_core->core, rustStr(utf8)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, true)) {
+        return false;
+    }
+    refreshJobs();
+    return true;
+}
+
+void CoreBridge::refreshLocalAlignStatus(const QString &plan)
+{
+    if (!m_ready) {
+        return;
+    }
+    const QByteArray planUtf8 = plan.toUtf8();
+    const QString raw = rustString(local_align_status_json(**m_core->core, rustStr(planUtf8)));
+    QJsonValue data;
+    QString error;
+    if (!applyEnvelope(raw, &data, &error, false)) {
+        return;
+    }
+    const QVariantMap next = data.toObject().toVariantMap();
+    if (next.isEmpty() || next == m_localAlignStatus) {
+        return;
+    }
+    m_localAlignStatus = next;
+    emit localAlignStatusChanged();
+}
+
+int CoreBridge::prepareLocalAlign(const QString &plan)
+{
+    if (!m_ready) {
+        return -1;
+    }
+    const QByteArray planUtf8 = plan.toUtf8();
+    const QString raw = rustString(local_align_prepare_request(**m_core->core, rustStr(planUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("localAlignPrepare"));
+}
+
+bool CoreBridge::cancelLocalAlignDownload()
+{
+    if (!m_ready) {
+        return false;
+    }
+    return local_align_cancel_download(**m_core->core);
+}
+
+int CoreBridge::removeLocalAlignModel()
+{
+    if (!m_ready) {
+        return -1;
+    }
+    const QString raw = rustString(local_align_remove_request(**m_core->core));
+    return trackAsyncRequest(raw, QStringLiteral("localAlignRemove"));
+}
+
+bool CoreBridge::startLibraryAlign()
+{
+    if (!m_ready) {
+        return false;
+    }
+    const QString raw = rustString(start_local_align_library_json(**m_core->core));
     QJsonValue data;
     QString error;
     if (!applyEnvelope(raw, &data, &error, true)) {
@@ -1444,6 +1523,44 @@ int CoreBridge::fetchMarketplace()
     }
     const QString raw = rustString(plugins_marketplace_request(**m_core->core));
     return trackAsyncRequest(raw, QStringLiteral("plugins_marketplace"));
+}
+
+QVariantList CoreBridge::bundledPlugins()
+{
+    if (!m_ready) {
+        return {};
+    }
+    if (m_bundledPlugins.isEmpty()) {
+        const QString raw = rustString(plugins_bundled_catalog_json(**m_core->core));
+        QJsonValue data;
+        QString error;
+        if (!applyEnvelope(raw, &data, &error, false)) {
+            return {};
+        }
+        m_bundledPlugins = data.toArray().toVariantList();
+    }
+    return m_bundledPlugins;
+}
+
+int CoreBridge::installBundledPlugin(const QString &pluginId)
+{
+    if (!m_ready) {
+        return -1;
+    }
+    const QByteArray idUtf8 = pluginId.toUtf8();
+    const QString raw =
+        rustString(plugin_install_bundled_request(**m_core->core, rustStr(idUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_install"), pluginId);
+}
+
+int CoreBridge::installPluginPath(const QString &path)
+{
+    if (!m_ready) {
+        return -1;
+    }
+    const QByteArray pathUtf8 = path.toUtf8();
+    const QString raw = rustString(plugin_install_path_request(**m_core->core, rustStr(pathUtf8)));
+    return trackAsyncRequest(raw, QStringLiteral("plugin_install"), path);
 }
 
 int CoreBridge::installPlugin(const QString &url, const QString &sha256)

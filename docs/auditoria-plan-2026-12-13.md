@@ -1,5 +1,10 @@
 # Auditoría del plan core/desktop/devices (2026-12-13)
 
+> [!NOTE]
+> **Auditoría histórica previa a la ejecución v5.** Los hallazgos documentan riesgos
+> del momento; el estado actual está en `docs/checklist-producto-1.0.md` y la
+> arquitectura vigente en `docs/arquitectura.md`.
+
 46 hallazgos confirmados por un workflow de 8 agentes (4 auditores + 4 verificadores adversariales) contra el código real y los planes. Cada hallazgo cita archivos y líneas; las rutas se muestran relativas al repo.
 
 ## Riesgo alto (17)

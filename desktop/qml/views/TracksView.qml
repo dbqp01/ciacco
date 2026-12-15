@@ -282,7 +282,7 @@ Item {
                 x: play.width + 12; y: 6
                 height: 40; width: shuffleText.implicitWidth + 58
                 background: Rectangle {
-                    radius: height / 2
+                    radius: Theme.radiusSm
                     color: shuffle.hovered ? Theme.active : Theme.glassCard
                     border.color: shuffle.visualFocus ? Theme.focusRing : shuffle.hovered ? Theme.borderStrong : Theme.border
                     Behavior on color { ColorAnimation { duration: Theme.durFast } }
@@ -347,7 +347,7 @@ Item {
                 selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
                 font.family: "Segoe UI"; font.pixelSize: 13
                 background: Rectangle {
-                    radius: 17; color: Theme.searchBg
+                    radius: Theme.radiusSm; color: Theme.searchBg
                     border.color: filter.activeFocus ? Theme.focusRing : Theme.border
                 }
                 Keys.onShortcutOverride: function (event) {
@@ -573,7 +573,7 @@ Item {
                 }
             }
             background: Rectangle {
-                radius: 16; color: addFolder.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
+                radius: Theme.radiusSm; color: addFolder.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
                 border.width: addFolder.visualFocus ? 2 : 0; border.color: addLabel.color
             }
             onClicked: {

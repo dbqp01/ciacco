@@ -1,5 +1,9 @@
 # Wallpaper para Wallpaper Engine
 
+> [!WARNING]
+> **Documento de la implementación 4.6 (Tauri).** En v5 Wallpaper Engine está
+> diferido a post-v5.0; ver `docs/checklist-producto-1.0.md`.
+
 Escena web (HTML/CSS/JS, sin servidor ni build) que muestra lo que suena en Ciacco:
 la C de la marca convertida en un disco de luz hecho con la portada, el lockup
 `[C] iacco` de la app, la letra con la animación de `SyncedLyrics` y los botones de

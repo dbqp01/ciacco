@@ -1,5 +1,8 @@
 # Modo infinito — nota de diseño (posterior a v4.7.0)
 
+> [!NOTE]
+> **Propuesta de diseño no implementada en v5.** Se conserva como idea de producto.
+
 ## Problema
 
 Poner un álbum y que termine en bucle hace que el usuario pierda la noción del tiempo: sigue sonando lo mismo durante horas sin darse cuenta y le da la sensación de estar atrapado. La alternativa no es “recomendar cualquier cosa”, sino continuar con sentido y cambiar de a poco.

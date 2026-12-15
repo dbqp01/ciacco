@@ -1,22 +1,86 @@
-//! Streaming linear resampler and channel converter for smooth playback across
+//! Streaming windowed-sinc resampler and channel converter for smooth playback across
 //! arbitrary source/device sample rates (e.g., 44.1kHz, 48kHz, 96kHz) and channel layouts.
 
-/// Stateful linear resampler + channel upmix/downmix converter.
+/// Polyphase table resolution: kernel rows per source frame of fractional phase.
+const KERNEL_PHASES: usize = 512;
+/// Half kernel length (source frames) when upsampling: 56-tap Blackman-sinc.
+const MIN_HALF_TAPS: usize = 28;
+/// Cap for extreme decimation ratios.
+const MAX_HALF_TAPS: usize = 128;
+/// Cutoff at 0.47 × the lower sample rate (94% of its Nyquist), leaving room for the window transition.
+const CUTOFF_RATIO: f64 = 0.47;
+/// Blackman transition half-width (cycles/sample) is `1.5 / taps`.
+const TRANSITION_HALF_WIDTH: f64 = 1.5;
+/// Width (as a fraction of the destination rate) reserved between cutoff and the alias edge.
+const DECIMATION_MARGIN: f64 = 0.03;
+
+/// Precomputed polyphase windowed-sinc interpolation kernels for one rate pair.
+struct SincKernel {
+    half_taps: usize,
+    /// `KERNEL_PHASES` rows of `2 * half_taps` weights; row `p` samples the kernel at phase `p / KERNEL_PHASES`.
+    weights: Vec<f32>,
+}
+
+impl SincKernel {
+    fn new(src_rate: u32, dst_rate: u32) -> Self {
+        let ratio = src_rate as f64 / dst_rate as f64;
+        // Decimation needs the transition band to end before the destination Nyquist:
+        // taps >= 2 * 1.5 * ratio / DECIMATION_MARGIN = 100 * ratio (half_taps >= 25 * ratio
+        // verifies 1.5 / (2 * half_taps) <= DECIMATION_MARGIN / ratio).
+        let half_taps = if ratio <= 1.0 {
+            MIN_HALF_TAPS
+        } else {
+            ((TRANSITION_HALF_WIDTH * ratio / (2.0 * DECIMATION_MARGIN)).ceil() as usize)
+                .clamp(MIN_HALF_TAPS, MAX_HALF_TAPS)
+        };
+        let taps = half_taps * 2;
+        let cutoff = CUTOFF_RATIO * src_rate.min(dst_rate) as f64 / src_rate as f64;
+        let gain = 2.0 * cutoff;
+        let half_f = half_taps as f64;
+
+        let mut weights = vec![0.0_f32; KERNEL_PHASES * taps];
+        for (phase_index, row) in weights.chunks_exact_mut(taps).enumerate() {
+            let phase = phase_index as f64 / KERNEL_PHASES as f64;
+            let mut sum = 0.0_f64;
+            for (j, slot) in row.iter_mut().enumerate() {
+                // Tap j multiplies source frame `base + j`, where `base = floor(t) - (half_taps - 1)`.
+                let x = phase + (half_f - 1.0) - j as f64;
+                let u = x / half_f;
+                let window = 0.42
+                    + 0.5 * (std::f64::consts::PI * u).cos()
+                    + 0.08 * (2.0 * std::f64::consts::PI * u).cos();
+                let sinc = if x.abs() < 1e-12 {
+                    1.0
+                } else {
+                    let a = std::f64::consts::PI * gain * x;
+                    a.sin() / a
+                };
+                let value = gain * sinc * window;
+                *slot = value as f32;
+                sum += value;
+            }
+            // Normalize each phase row so DC gain is exactly 1 for every fractional position.
+            let inv = 1.0 / sum;
+            for slot in row.iter_mut() {
+                *slot = (*slot as f64 * inv) as f32;
+            }
+        }
+
+        Self { half_taps, weights }
+    }
+}
+
+/// Stateful windowed-sinc resampler + channel upmix/downmix converter.
 pub struct Resampler {
     src_rate: u32,
     src_channels: usize,
     dst_rate: u32,
     dst_channels: usize,
-    /// Fractional frame position relative to the start of the current input chunk.
-    /// Values in `[-1.0, 0.0)` interpolate between `prev_frame` and `chunk[0]`.
+    /// Output position in source frames relative to `buf[0]`.
     phase: f64,
-    /// Last channel-converted frame from the previous chunk for seamless chunk boundaries.
-    prev_frame: Vec<f32>,
-    has_prev: bool,
-    /// Reusable scratch buffer holding channel-converted source frames.
-    converted: Vec<f32>,
-    /// Anti-alias low-pass used only when decimating (`src_rate > dst_rate`).
-    low_pass: Option<AntiAliasLowPass>,
+    /// Channel-converted source frames: kernel history plus not-yet-emitted lookahead.
+    buf: Vec<f32>,
+    kernel: Option<SincKernel>,
 }
 
 impl Resampler {
@@ -25,25 +89,16 @@ impl Resampler {
         let dst_rate = dst_rate.max(1);
         let src_channels = src_channels.max(1);
         let dst_channels = dst_channels.max(1);
-
-        let mut resampler = Self {
+        let kernel = (src_rate != dst_rate).then(|| SincKernel::new(src_rate, dst_rate));
+        Self {
             src_rate,
             src_channels,
             dst_rate,
             dst_channels,
             phase: 0.0,
-            prev_frame: vec![0.0; dst_channels],
-            has_prev: false,
-            converted: Vec::new(),
-            low_pass: None,
-        };
-        resampler.rebuild_low_pass();
-        resampler
-    }
-
-    fn rebuild_low_pass(&mut self) {
-        self.low_pass = (self.src_rate > self.dst_rate)
-            .then(|| AntiAliasLowPass::new(self.src_rate, self.dst_rate, self.dst_channels));
+            buf: Vec::new(),
+            kernel,
+        }
     }
 
     pub fn src_rate(&self) -> u32 {
@@ -54,22 +109,23 @@ impl Resampler {
         self.src_channels
     }
 
-    /// Reconfigures source format and resets interpolation state.
+    /// Reconfigures source format and resets interpolation state. The kernel table
+    /// is only rebuilt when the sample rate actually changes.
     pub fn reconfigure(&mut self, src_rate: u32, src_channels: usize) {
-        self.src_rate = src_rate.max(1);
+        let next_rate = src_rate.max(1);
+        if next_rate != self.src_rate {
+            self.src_rate = next_rate;
+            self.kernel = (self.src_rate != self.dst_rate)
+                .then(|| SincKernel::new(self.src_rate, self.dst_rate));
+        }
         self.src_channels = src_channels.max(1);
-        self.rebuild_low_pass();
         self.reset();
     }
 
     /// Resets phase and boundary history (e.g. after seeking or switching tracks).
     pub fn reset(&mut self) {
         self.phase = 0.0;
-        self.has_prev = false;
-        self.prev_frame.fill(0.0);
-        if let Some(filter) = self.low_pass.as_mut() {
-            filter.reset();
-        }
+        self.buf.clear();
     }
 
     /// Processes an interleaved input chunk and appends resampled, channel-converted
@@ -79,150 +135,69 @@ impl Resampler {
         if src_frames == 0 {
             return;
         }
+        let src_range = &input[..src_frames * self.src_channels];
 
-        // Fast path: identical sample rate and channel count.
-        if self.src_rate == self.dst_rate && self.src_channels == self.dst_channels {
-            out.extend_from_slice(&input[..src_frames * self.src_channels]);
+        let Some(kernel) = self.kernel.as_ref() else {
+            // Same sample rate: channel conversion only, still neutralizing non-finite samples.
+            let start = out.len();
+            if self.src_channels == self.dst_channels {
+                out.extend_from_slice(src_range);
+            } else {
+                convert_channels(src_range, self.src_channels, self.dst_channels, out);
+            }
+            for sample in &mut out[start..] {
+                if !sample.is_finite() {
+                    *sample = 0.0;
+                }
+            }
             return;
-        }
+        };
 
-        // Convert channels into `self.converted` (length = src_frames * dst_channels).
-        self.converted.clear();
-        self.converted.reserve(src_frames * self.dst_channels);
-        convert_channels(
-            &input[..src_frames * self.src_channels],
-            self.src_channels,
-            self.dst_channels,
-            &mut self.converted,
-        );
-
-        // Fast path: same sample rate, only channel conversion needed.
-        if self.src_rate == self.dst_rate {
-            out.extend_from_slice(&self.converted);
-            return;
-        }
-
-        // Attenuate everything above the destination Nyquist before decimating, or
-        // ultrasonic content of 96/192 kHz sources folds back into the audible band.
-        if let Some(filter) = self.low_pass.as_mut() {
-            filter.process(&mut self.converted, self.dst_channels);
-        }
-
-        let step = self.src_rate as f64 / self.dst_rate as f64;
         let dst_ch = self.dst_channels;
-        let max_phase = (src_frames - 1) as f64;
+        let half = kernel.half_taps;
+        let taps = half * 2;
+        let step = self.src_rate as f64 / self.dst_rate as f64;
+
+        // Convert into the frame buffer and neutralize non-finite samples so one bad
+        // packet cannot poison the accumulator.
+        let appended_from = self.buf.len();
+        convert_channels(src_range, self.src_channels, dst_ch, &mut self.buf);
+        for sample in &mut self.buf[appended_from..] {
+            if !sample.is_finite() {
+                *sample = 0.0;
+            }
+        }
+        let frames = self.buf.len() / dst_ch;
 
         let estimated_out = ((src_frames as f64 / step).ceil() as usize + 2) * dst_ch;
         out.reserve(estimated_out);
 
-        while self.phase <= max_phase {
-            if self.phase < 0.0 {
-                // Interpolate between `prev_frame` (at -1.0) and `converted[0]` (at 0.0).
-                let frac = (self.phase + 1.0) as f32;
-                let inv = 1.0 - frac;
-                if self.has_prev {
-                    for c in 0..dst_ch {
-                        let s0 = self.prev_frame[c];
-                        let s1 = self.converted[c];
-                        out.push(s0 * inv + s1 * frac);
-                    }
-                } else {
-                    for c in 0..dst_ch {
-                        out.push(self.converted[c]);
-                    }
+        // Emit every output frame whose right kernel context is already buffered.
+        while self.phase < frames as f64 - half as f64 {
+            let idx0 = self.phase.floor() as isize;
+            let frac = self.phase - idx0 as f64;
+            let row_index = ((frac * KERNEL_PHASES as f64) as usize).min(KERNEL_PHASES - 1);
+            let row = &kernel.weights[row_index * taps..(row_index + 1) * taps];
+            let base = idx0 - (half as isize - 1);
+            // Left edge of the stream: taps before frame 0 read as silence.
+            let first = (-base).max(0) as usize;
+            for c in 0..dst_ch {
+                let mut acc = 0.0_f64;
+                for (j, &weight) in row.iter().enumerate().skip(first) {
+                    let frame = (base + j as isize) as usize;
+                    acc += weight as f64 * self.buf[frame * dst_ch + c] as f64;
                 }
-            } else {
-                let idx0 = self.phase.floor() as usize;
-                let idx1 = (idx0 + 1).min(src_frames - 1);
-                let frac = (self.phase - idx0 as f64) as f32;
-                let inv = 1.0 - frac;
-                let base0 = idx0 * dst_ch;
-                let base1 = idx1 * dst_ch;
-                for c in 0..dst_ch {
-                    let s0 = self.converted[base0 + c];
-                    let s1 = self.converted[base1 + c];
-                    out.push(s0 * inv + s1 * frac);
-                }
+                out.push(acc as f32);
             }
             self.phase += step;
         }
 
-        // Save the last frame for seamless interpolation with the next chunk.
-        let last_base = (src_frames - 1) * dst_ch;
-        self.prev_frame
-            .copy_from_slice(&self.converted[last_base..last_base + dst_ch]);
-        self.has_prev = true;
-        self.phase -= src_frames as f64;
-    }
-}
-
-/// 4th-order Butterworth low-pass as two cascaded biquads, one state pair per channel.
-struct AntiAliasLowPass {
-    stages: [BiquadCoeffs; 2],
-    z1: [Vec<f32>; 2],
-    z2: [Vec<f32>; 2],
-}
-
-#[derive(Clone, Copy)]
-struct BiquadCoeffs {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-}
-
-impl BiquadCoeffs {
-    /// RBJ low-pass biquad, normalized so `a0 == 1`.
-    fn low_pass(sample_rate: f64, cutoff: f64, q: f64) -> Self {
-        let w0 = 2.0 * std::f64::consts::PI * cutoff / sample_rate;
-        let cos = w0.cos();
-        let alpha = w0.sin() / (2.0 * q);
-        let a0 = 1.0 + alpha;
-        let b0 = (1.0 - cos) / 2.0 / a0;
-        Self {
-            b0: b0 as f32,
-            b1: (2.0 * b0) as f32,
-            b2: b0 as f32,
-            a1: (-2.0 * cos / a0) as f32,
-            a2: ((1.0 - alpha) / a0) as f32,
-        }
-    }
-}
-
-impl AntiAliasLowPass {
-    fn new(src_rate: u32, dst_rate: u32, channels: usize) -> Self {
-        // 0.45*dst keeps the audible band and leaves margin for the transition band.
-        let cutoff = dst_rate as f64 * 0.45;
-        Self {
-            stages: [
-                BiquadCoeffs::low_pass(src_rate as f64, cutoff, 0.541_196_1),
-                BiquadCoeffs::low_pass(src_rate as f64, cutoff, 1.306_563),
-            ],
-            z1: [vec![0.0; channels], vec![0.0; channels]],
-            z2: [vec![0.0; channels], vec![0.0; channels]],
-        }
-    }
-
-    fn reset(&mut self) {
-        for state in self.z1.iter_mut().chain(self.z2.iter_mut()) {
-            state.fill(0.0);
-        }
-    }
-
-    fn process(&mut self, buf: &mut [f32], channels: usize) {
-        for (stage, c) in self.stages.iter().enumerate() {
-            for frame in buf.chunks_exact_mut(channels.max(1)) {
-                for (ch, sample) in frame.iter_mut().enumerate() {
-                    // A single NaN/Inf would poison the recursive state and mute the
-                    // channel until the next reset.
-                    let x = if sample.is_finite() { *sample } else { 0.0 };
-                    let y = c.b0 * x + self.z1[stage][ch];
-                    self.z1[stage][ch] = c.b1 * x - c.a1 * y + self.z2[stage][ch];
-                    self.z2[stage][ch] = c.b2 * x - c.a2 * y;
-                    *sample = y;
-                }
-            }
+        // Drop frames behind the left kernel reach of the next output position.
+        let keep_from = (self.phase.floor() as isize - (half as isize - 1)).max(0) as usize;
+        if keep_from > 0 {
+            let drop_frames = keep_from.min(frames);
+            self.buf.drain(..drop_frames * dst_ch);
+            self.phase -= drop_frames as f64;
         }
     }
 }
@@ -312,6 +287,7 @@ mod tests {
             .collect();
 
         let mut resampler = Resampler::new(src_rate, 1, dst_rate, 2);
+        let half = resampler.kernel.as_ref().expect("kernel").half_taps;
         let mut out = Vec::new();
 
         // Feed in small irregular chunks to verify seamless boundary continuity.
@@ -320,10 +296,13 @@ mod tests {
         }
 
         let out_frames = out.len() / 2;
-        let expected_frames = (dst_rate as f32 * duration_secs) as usize;
+        // The kernel holds `half` source frames of lookahead that are only emitted once
+        // more input arrives, so the final partial kernel window is not decoded yet.
+        let expected_frames =
+            ((total_src_frames - half) as f64 * dst_rate as f64 / src_rate as f64).floor() as usize;
         let diff = (out_frames as isize - expected_frames as isize).abs();
         assert!(
-            diff <= 4,
+            diff <= 2,
             "Expected ~{} output frames, got {} (diff {})",
             expected_frames,
             out_frames,
@@ -331,19 +310,17 @@ mod tests {
         );
 
         // Verify left == right and signal matches expected 440Hz sine wave closely.
+        // Frames before the left kernel context is full are zero-padded: skip warm-up.
+        let warm_up = (half as f32 * dst_rate as f32 / src_rate as f32).ceil() as usize + 10;
         let mut max_err = 0.0_f32;
-        for f in 10..(out_frames - 10) {
+        for f in warm_up..(out_frames - 10) {
             let l = out[f * 2];
             let r = out[f * 2 + 1];
             assert!((l - r).abs() < 1e-6);
             let expected = (2.0 * PI * freq * f as f32 / dst_rate as f32).sin();
             max_err = max_err.max((l - expected).abs());
         }
-        assert!(
-            max_err < 0.01,
-            "Linear resampler sine error too high: {}",
-            max_err
-        );
+        assert!(max_err < 0.01, "Resampler sine error too high: {}", max_err);
     }
 
     #[test]
@@ -402,6 +379,12 @@ mod tests {
         samples.iter().fold(0.0_f32, |max, s| max.max(s.abs()))
     }
 
+    fn tail_rms(samples: &[f32]) -> f32 {
+        let tail = &samples[samples.len() / 2..];
+        let sum: f64 = tail.iter().map(|&s| (s as f64).powi(2)).sum();
+        (sum / tail.len() as f64).sqrt() as f32
+    }
+
     #[test]
     fn decimation_low_pass_keeps_audio_and_rejects_ultrasonic_aliases() {
         // 1 kHz must pass; 40 kHz would fold to 8 kHz at 48 kHz and must be attenuated.
@@ -421,7 +404,39 @@ mod tests {
     }
 
     #[test]
-    fn decimation_filter_survives_non_finite_input() {
+    fn upsampling_keeps_high_frequencies_flat() {
+        // 44.1 kHz -> 48 kHz is the common desktop path. A linear interpolator loses
+        // >3 dB at 16 kHz and >5 dB at 19 kHz; the sinc kernel must stay flat there.
+        let reference = tail_rms(&resample_tone(44_100, 48_000, 1_000.0, 0.5));
+        for freq in [16_000.0_f32, 19_000.0] {
+            let rms = tail_rms(&resample_tone(44_100, 48_000, freq, 0.5));
+            let ratio_db = 20.0 * (rms / reference).log10();
+            assert!(
+                ratio_db > -0.6,
+                "{freq} Hz attenuated by {ratio_db:.2} dB during 44.1k->48k upsampling"
+            );
+        }
+    }
+
+    #[test]
+    fn downsampling_rejects_near_nyquist_alias_without_dulling_passband() {
+        // 48 kHz -> 44.1 kHz: content at 23 kHz would fold to 21.1 kHz and must vanish.
+        let alias = tail_rms(&resample_tone(48_000, 44_100, 23_000.0, 0.5));
+        assert!(
+            alias < 0.02,
+            "near-Nyquist alias leaked during 48k->44.1k decimation: {alias}"
+        );
+        let reference = tail_rms(&resample_tone(48_000, 44_100, 1_000.0, 0.5));
+        let passband = tail_rms(&resample_tone(48_000, 44_100, 16_000.0, 0.5));
+        let ratio_db = 20.0 * (passband / reference).log10();
+        assert!(
+            ratio_db > -0.6,
+            "16 kHz attenuated by {ratio_db:.2} dB during 48k->44.1k downsampling"
+        );
+    }
+
+    #[test]
+    fn resampler_survives_non_finite_input() {
         let mut resampler = Resampler::new(96_000, 1, 48_000, 1);
         let mut chunk = vec![0.5_f32; 2048];
         chunk[100] = f32::NAN;
@@ -438,9 +453,86 @@ mod tests {
     }
 
     #[test]
+    fn resampler_pressure_handles_exotic_ratios_noise_and_bad_samples() {
+        let pairs = [
+            (8_000_u32, 48_000_u32),
+            (11_025, 48_000),
+            (44_100, 48_000),
+            (48_000, 44_100),
+            (96_000, 48_000),
+            (192_000, 44_100),
+            (48_000, 48_000),
+        ];
+        let mut state = 0x1234_5678_u32;
+        let mut next_noise = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((state >> 8) as f32 / (1_u32 << 24) as f32) * 2.0 - 1.0
+        };
+        let chunk_frames = [1_usize, 7, 64, 333, 4_096];
+
+        for (src_rate, dst_rate) in pairs {
+            let src_frames = (src_rate / 5) as usize; // 0.2 s of source audio per pair
+            let mut input = Vec::with_capacity(src_frames * 2);
+            for i in 0..src_frames {
+                let t = i as f32 / src_rate as f32;
+                let base =
+                    0.25 * (2.0 * PI * 440.0 * t).sin() + 0.15 * (2.0 * PI * 6_000.0 * t).sin();
+                input.push(base + 0.05 * next_noise());
+                input.push(base * 0.8 + 0.05 * next_noise());
+            }
+            // Corrupt early samples; the tail used for RMS checks must stay clean.
+            for (idx, bad) in [
+                (0_usize, f32::NAN),
+                (37, f32::INFINITY),
+                (501, f32::NEG_INFINITY),
+                (input.len() / 10, 50.0),
+            ] {
+                input[idx] = bad;
+            }
+
+            let mut resampler = Resampler::new(src_rate, 2, dst_rate, 2);
+            let mut out = Vec::new();
+            let mut cursor_frames = 0_usize;
+            let mut k = 0_usize;
+            while cursor_frames < src_frames {
+                let take = chunk_frames[k % chunk_frames.len()].min(src_frames - cursor_frames);
+                k += 1;
+                resampler.process(
+                    &input[cursor_frames * 2..(cursor_frames + take) * 2],
+                    &mut out,
+                );
+                cursor_frames += take;
+            }
+
+            assert!(
+                out.iter().all(|sample| sample.is_finite()),
+                "{src_rate}->{dst_rate} produced non-finite output"
+            );
+            let out_frames = out.len() / 2;
+            let expected = (src_frames as f64 * dst_rate as f64 / src_rate as f64).floor() as usize;
+            assert!(
+                out_frames <= expected + 2 && out_frames as f64 >= expected as f64 * 0.9,
+                "{src_rate}->{dst_rate} emitted {out_frames} frames, expected ~{expected}"
+            );
+
+            let half = resampler.kernel.as_ref().map(|k| k.half_taps).unwrap_or(0);
+            let skip = (out_frames / 4)
+                .max((half as f64 * dst_rate as f64 / src_rate as f64).ceil() as usize + 8);
+            let tail = &out[skip * 2..];
+            let sum_sq: f64 = tail.iter().map(|&s| (s as f64).powi(2)).sum();
+            let rms = (sum_sq / tail.len() as f64).sqrt();
+            assert!(
+                (0.03..0.8).contains(&rms),
+                "{src_rate}->{dst_rate} steady-state RMS out of range: {rms}"
+            );
+        }
+    }
+
+    #[test]
     fn resampler_downsample_96k_to_48k() {
         let mut resampler = Resampler::new(96_000, 2, 48_000, 2);
         let src_frames = 9600;
+        let half = resampler.kernel.as_ref().expect("kernel").half_taps;
         let mut src = Vec::with_capacity(src_frames * 2);
         for i in 0..src_frames {
             let v = (2.0 * PI * 1000.0 * i as f32 / 96_000.0).sin();
@@ -454,10 +546,10 @@ mod tests {
         }
 
         let out_frames = out.len() / 2;
+        let expected = (src_frames - half) / 2;
         assert!(
-            (out_frames as isize - 4800).abs() <= 2,
-            "Expected ~4800 frames, got {}",
-            out_frames
+            (out_frames as isize - expected as isize).abs() <= 2,
+            "Expected ~{expected} frames, got {out_frames}"
         );
     }
 }

@@ -1,0 +1,1401 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ciacco · Sinestesia — mocks de concepto</title>
+<style>
+  :root { color-scheme: dark; --bg:#050507; --panel:#0c0c11; --line:#1d1d27; --text:#f1f1f5; --dim:#9a9aa8; --accent:#ffaa42; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--text); font-family:"Segoe UI", system-ui, sans-serif; }
+  .wrap { max-width:1120px; margin:0 auto; padding:26px 20px 44px; }
+  header { display:flex; align-items:baseline; justify-content:space-between; gap:16px; margin-bottom:14px; }
+  h1 { font-size:18px; font-weight:650; margin:0; letter-spacing:.01em; }
+  header span { font-size:12px; color:var(--dim); }
+  .stageWrap { position:relative; border-radius:10px; overflow:hidden; border:1px solid var(--line); background:#060609; aspect-ratio:16/9; }
+  canvas#view { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  .overlay { position:absolute; inset:0; pointer-events:none; display:flex; flex-direction:column; justify-content:space-between; }
+  .ovTop { display:flex; justify-content:space-between; padding:16px 18px; }
+  .badge { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:rgba(255,255,255,.62); }
+  .ovBottom { display:flex; align-items:center; gap:14px; padding:18px 18px 16px; background:linear-gradient(transparent, rgba(0,0,0,.42)); }
+  .cover { width:56px; height:56px; border-radius:5px; object-fit:cover; display:block; }
+  .meta { flex:1; min-width:0; }
+  .meta b { display:block; font-size:15px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .meta span { display:block; font-size:12px; color:rgba(255,255,255,.6); margin-top:2px; }
+  .bar { height:2px; background:rgba(255,255,255,.18); margin-top:9px; border-radius:1px; overflow:hidden; }
+  .bar i { display:block; height:100%; width:34%; background:var(--accent); }
+  .toolbar { display:flex; flex-wrap:wrap; gap:14px 20px; align-items:center; margin-top:14px; }
+  .group { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .group > label { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin-right:2px; }
+  button { background:#131319; border:1px solid #262633; color:var(--text); padding:7px 12px; border-radius:6px; font:inherit; font-size:13px; cursor:pointer; line-height:1.1; }
+  button:hover { border-color:#3a3a4c; }
+  button[aria-pressed="true"] { border-color:var(--accent); background:#1a1813; color:#fff; }
+  .swatch { width:26px; height:26px; padding:0; border-radius:5px; background-size:cover; background-position:center; }
+  .swatch[aria-pressed="true"] { outline:2px solid var(--accent); outline-offset:1px; border-color:transparent; }
+  .meters { display:flex; gap:14px; align-items:center; margin-top:14px; padding:10px 14px; background:var(--panel); border:1px solid var(--line); border-radius:8px; font-size:11px; color:var(--dim); }
+  .meter { display:flex; align-items:center; gap:6px; }
+  .meter .track { width:74px; height:5px; background:#1c1c26; border-radius:2px; overflow:hidden; }
+  .meter .track i { display:block; height:100%; width:0; background:var(--mc, #fff); }
+  .pan { position:relative; width:90px; height:5px; background:#1c1c26; border-radius:2px; }
+  .pan i { position:absolute; top:-2px; left:50%; width:4px; height:9px; margin-left:-2px; background:#e7e7f0; border-radius:1px; }
+  .card { margin-top:14px; padding:16px 18px; background:var(--panel); border:1px solid var(--line); border-radius:8px; }
+  .card h2 { margin:0 0 8px; font-size:14px; font-weight:650; }
+  .card p { margin:0 0 6px; font-size:13px; line-height:1.5; color:#c9c9d4; }
+  .card p b { color:var(--text); font-weight:600; }
+  .hint { margin-top:12px; font-size:11px; color:#6f6f7d; line-height:1.5; }
+  @media (max-width:640px) { .meters { flex-wrap:wrap; } .ovBottom { padding:12px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Ciacco · Sinestesia — mocks de concepto</h1>
+    <span>v4.6.2 + criterio propio · señal sintética</span>
+  </header>
+
+  <div class="stageWrap">
+    <canvas id="view" width="360" height="210"></canvas>
+    <div class="overlay">
+      <div class="ovTop">
+        <span class="badge" id="modeBadge">Bokeh · 4.6.2</span>
+        <span class="badge" id="stateBadge">108 BPM</span>
+      </div>
+      <div class="ovBottom">
+        <img id="coverImg" class="cover" alt="">
+        <div class="meta">
+          <b id="trackTitle">Prisma</b>
+          <span id="trackArtist">Mock de concepto · pista sintética</span>
+          <div class="bar"><i id="progressBar"></i></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="group">
+      <label>Modo</label>
+      <button data-mode="bokeh" aria-pressed="true">Bokeh 4.6.2</button>
+      <button data-mode="lava">Lava 4.6.2</button>
+      <button data-mode="rorschach">Rorschach v5</button>
+      <button data-mode="proposal">Propuesta</button>
+      <button data-mode="lite">Lite</button>
+    </div>
+    <div class="group">
+      <label>Intensidad</label>
+      <button data-int="subtle">Sutil</button>
+      <button data-int="intense" aria-pressed="true">Intenso</button>
+    </div>
+    <div class="group">
+      <label>Reproducción</label>
+      <button id="pauseBtn">Pausar</button>
+    </div>
+    <div class="group">
+      <label>Portada</label>
+      <button class="swatch" data-cover="0" aria-pressed="true" title="Prisma"></button>
+      <button class="swatch" data-cover="1" title="Bosque"></button>
+      <button class="swatch" data-cover="2" title="Papel (neutra)"></button>
+    </div>
+  </div>
+
+  <div class="meters">
+    <div class="meter"><span>KICK</span><div class="track"><i id="mKick" style="--mc:#ffb04a"></i></div></div>
+    <div class="meter"><span>LOW</span><div class="track"><i id="mLow" style="--mc:#ff7d6a"></i></div></div>
+    <div class="meter"><span>MID</span><div class="track"><i id="mMid" style="--mc:#7fd4ff"></i></div></div>
+    <div class="meter"><span>HIGH</span><div class="track"><i id="mHigh" style="--mc:#d79bff"></i></div></div>
+    <div class="meter"><span>CENTROID</span><div class="track"><i id="mCentroid" style="--mc:#8dffc1"></i></div></div>
+    <div class="meter"><span>PAN</span><div class="pan"><i id="mPan"></i></div></div>
+  </div>
+
+  <div class="card">
+    <h2 id="cardTitle"></h2>
+    <p id="cardDemo"></p>
+    <p id="cardImpl"></p>
+  </div>
+
+  <p class="hint">Mock HTML de concepto, no es código de la app. La señal (bombo, bajo, voz, hi-hats, paneo y centroide) es sintética a 108 BPM y pasa por las mismas envolventes adaptativas de <code>Synesthesia.js</code> (techo por banda con caída de 12 s, contraste, ataque 8 ms). Las paletas se extraen de portadas generadas con el mismo algoritmo de 24 buckets y la misma regla neutra para portadas acromáticas.</p>
+</div>
+
+<script>
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Paleta: port de desktop/qml/effects/Synesthesia.js (v4.6.2 / v5)
+// ---------------------------------------------------------------------------
+function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+  else if (max === g) h = ((b - r) / d + 2) / 6;
+  else h = ((r - g) / d + 4) / 6;
+  return [h * 360, s, l];
+}
+
+function hslToRgb01(h, s, l) {
+  h = (((h % 360) + 360) % 360) / 360;
+  if (s === 0) return [l, l, l];
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hue2rgb = (t) => {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  return [hue2rgb(h + 1 / 3), hue2rgb(h), hue2rgb(h - 1 / 3)];
+}
+
+function neutralPalette() {
+  const stops = [0.55, 0.62, 0.68];
+  return stops.map((l, index) => ({ h: 0, s: 0, l, w: [0.48, 0.32, 0.2][index] }));
+}
+
+// 44×44 RGBA sample -> hasta 6 buckets de tono, con filtro de croma sRGB real.
+function coverPalette(data) {
+  const buckets = Array.from({ length: 24 }, () => ({ score: 0, hSin: 0, hCos: 0, sSum: 0, lSum: 0 }));
+  let colorfulPixels = 0, opaquePixels = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 128) continue;
+    opaquePixels++;
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    const [h, s, l] = rgbToHsl(r, g, b);
+    const spread = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+    if (l < 0.06 || l > 0.94 || spread < 0.15) continue;
+    colorfulPixels++;
+    const idx = Math.floor(h / 15) % 24;
+    const weight = (0.35 + s * 1.45) * (1 - Math.abs(l - 0.5) * 0.85);
+    const bucket = buckets[idx];
+    const rad = (h * Math.PI) / 180;
+    bucket.score += weight;
+    bucket.hSin += Math.sin(rad) * weight;
+    bucket.hCos += Math.cos(rad) * weight;
+    bucket.sSum += s * weight;
+    bucket.lSum += l * weight;
+  }
+  if (colorfulPixels < 20 || colorfulPixels * 100 < opaquePixels * 6) return neutralPalette();
+  const candidates = buckets.filter((b) => b.score > 0.5).map((b) => {
+    let h = (Math.atan2(b.hSin, b.hCos) * 180) / Math.PI;
+    if (h < 0) h += 360;
+    const s = Math.min(0.94, Math.max(0.3, b.sSum / b.score));
+    const l = Math.min(0.6, Math.max(0.4, b.lSum / b.score));
+    return { h, s, l, score: b.score };
+  }).sort((a, b) => b.score - a.score);
+  const picked = [];
+  for (const c of candidates) {
+    const tooClose = picked.some((p) => {
+      const diff = Math.abs(p.h - c.h);
+      return Math.min(diff, 360 - diff) < 22;
+    });
+    if (!tooClose) picked.push(c);
+    if (picked.length >= 6) break;
+  }
+  if (picked.length === 0) return neutralPalette();
+  const total = picked.reduce((acc, p) => acc + p.score, 0);
+  return picked.map((p) => ({ h: p.h, s: p.s, l: p.l, w: p.score / total }));
+}
+
+function buildAuroraColors(pal) {
+  const p0 = pal[0] ?? { h: 220, s: 0.4, l: 0.45, w: 1 };
+  const chromatic = p0.s >= 0.02;
+  const p1 = pal[1] ?? { h: chromatic ? (p0.h + 28) % 360 : p0.h, s: chromatic ? Math.min(0.95, p0.s * 1.08) : 0, l: p0.l, w: 0.3 };
+  const p2 = pal[2] ?? { h: chromatic ? (p0.h + 58) % 360 : p0.h, s: chromatic ? Math.min(0.92, Math.max(0.42, p0.s * 0.95)) : 0, l: p0.l, w: 0.2 };
+  const p3 = pal[3] ?? { h: chromatic ? (p0.h - 34 + 360) % 360 : p0.h, s: chromatic ? Math.min(0.96, p0.s * 1.1) : 0, l: p0.l, w: 0.15 };
+  const sat = (s, boost) => chromatic ? Math.max(0.38, Math.min(0.96, s * boost)) : 0;
+  return [
+    hslToRgb01(p0.h, sat(p0.s, 1.05), Math.min(0.34, Math.max(0.2, p0.l * 0.58))),
+    hslToRgb01(p1.h, sat(p1.s, 1.12), Math.min(0.56, Math.max(0.38, p1.l * 1.02))),
+    hslToRgb01(p2.h, sat(p2.s, 1.08), Math.min(0.58, Math.max(0.4, p2.l * 1.06))),
+    hslToRgb01(p3.h, sat(p3.s, 1.14), Math.min(0.72, Math.max(0.54, p3.l * 1.28))),
+  ];
+}
+
+function pickSynColor(pal, band, toneShift, rnd) {
+  const random = rnd || Math.random;
+  let base;
+  if (band === 0) base = pal[0];
+  else if (band === 1) {
+    base = pal[Math.min(1, pal.length - 1)];
+    if (pal.length > 2 && random() < 0.45) base = pal[1 + Math.floor(random() * (pal.length - 1))];
+  } else {
+    base = pal[Math.min(2, pal.length - 1)];
+    if (pal.length > 3 && random() < 0.55) base = pal[2 + Math.floor(random() * (pal.length - 2))];
+  }
+  const chromatic = base.s >= 0.02;
+  const hueSpread = band === 0 ? 18 : band === 1 ? 46 : 72;
+  const h = chromatic ? base.h + toneShift * hueSpread : base.h;
+  const s = chromatic ? Math.max(0.35, Math.min(0.96, base.s * 1.06)) : 0;
+  const l = Math.max(0.34, Math.min(0.66, base.l * (band === 0 ? 1.04 : band === 2 ? 1.14 : 1.0)));
+  return hslToRgb01(h, s, l);
+}
+
+function rgba(rgb, a) {
+  return 'rgba(' + Math.round(rgb[0] * 255) + ',' + Math.round(rgb[1] * 255) + ',' + Math.round(rgb[2] * 255) + ',' + Math.max(0, Math.min(1, a)).toFixed(3) + ')';
+}
+
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Portadas sintéticas (se usa su paleta real extraída; "Papel" cae a neutra)
+// ---------------------------------------------------------------------------
+function makeCover(id) {
+  const S = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const x = c.getContext('2d');
+  if (id === 0) {
+    const g = x.createLinearGradient(0, 0, S, S);
+    g.addColorStop(0, '#221033'); g.addColorStop(1, '#3d1240');
+    x.fillStyle = g; x.fillRect(0, 0, S, S);
+    x.fillStyle = '#2e68d4'; x.fillRect(28, 0, 84, S);
+    x.fillStyle = '#ffaa42'; x.fillRect(126, 138, 130, 118);
+    x.fillStyle = '#e3427c'; x.beginPath(); x.arc(176, 78, 44, 0, 7); x.fill();
+    x.fillStyle = '#7a2bd8'; x.beginPath(); x.arc(86, 200, 40, 0, 7); x.fill();
+  } else if (id === 1) {
+    const g = x.createLinearGradient(0, 0, S, S);
+    g.addColorStop(0, '#0c221c'); g.addColorStop(1, '#143a2e');
+    x.fillStyle = g; x.fillRect(0, 0, S, S);
+    x.fillStyle = '#8ae65c'; x.beginPath(); x.arc(74, 76, 58, 0, 7); x.fill();
+    x.fillStyle = '#1fa8a3'; x.fillRect(118, 0, 58, S);
+    x.fillStyle = '#e8c45a'; x.beginPath(); x.arc(196, 186, 52, 0, 7); x.fill();
+    x.fillStyle = '#2d6c52'; x.fillRect(0, 190, S, 66);
+  } else {
+    x.fillStyle = '#efefef'; x.fillRect(0, 0, S, S);
+    x.fillStyle = '#d6d6d6'; x.beginPath(); x.arc(96, 104, 78, 0, 7); x.fill();
+    x.fillStyle = '#bdbdbd'; x.fillRect(146, 128, 110, 128);
+    x.fillStyle = '#8f8f8f'; x.beginPath(); x.arc(204, 58, 32, 0, 7); x.fill();
+  }
+  // 44×44 para la paleta (mismo muestreo que SynesthesiaField)
+  const small = document.createElement('canvas');
+  small.width = small.height = 44;
+  const sx = small.getContext('2d');
+  sx.drawImage(c, 0, 0, 44, 44);
+  const data = sx.getImageData(0, 0, 44, 44).data;
+  // 64×64 con saturate/contrast para los "pockets" de Lava (como v4.6.2)
+  const tex = document.createElement('canvas');
+  tex.width = tex.height = 64;
+  const tx = tex.getContext('2d');
+  tx.filter = 'saturate(1.35) contrast(1.08)';
+  tx.drawImage(c, 0, 0, 64, 64);
+  tx.filter = 'none';
+  const names = [
+    { title: 'Prisma', artist: 'Mock de concepto · pista sintética' },
+    { title: 'Bosque', artist: 'Mock de concepto · pista sintética' },
+    { title: 'Papel', artist: 'Portada acromática · paleta neutra' },
+  ];
+  return {
+    id, title: names[id].title, artist: names[id].artist,
+    url: c.toDataURL(), palette: coverPalette(data),
+    texData: tx.getImageData(0, 0, 64, 64).data,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Señal sintética a 108 BPM (8 compases: intro, estrofa, break, build)
+// ---------------------------------------------------------------------------
+const BPM = 108, BEAT = 60 / BPM, LOOP = 32 * BEAT;
+const smooth = (x) => { x = clamp01(x); return x * x * (3 - 2 * x); };
+const gate = (p, t0, t1, atk, rel) => smooth((p - t0) / atk) * smooth((t1 - p) / rel);
+
+function rawSignal(t) {
+  const p = ((t % LOOP) + LOOP) % LOOP;
+  const bar = Math.floor(p / (4 * BEAT)) % 8;
+  const beatIdx = Math.floor(p / BEAT);
+  const beatPhase = (p / BEAT) % 1;
+  const full = (bar >= 2 && bar <= 5) || bar === 7;
+  const intro = bar < 2, brk = bar === 6;
+
+  let kick = 0;
+  if (full) {
+    const s = [1, 0.72, 0.9, 0.78][beatIdx % 4];
+    kick = s * Math.exp((-beatPhase * BEAT) / 0.085);
+  } else if (intro && beatIdx % 2 === 0) {
+    kick = 0.55 * Math.exp((-beatPhase * BEAT) / 0.085);
+  }
+
+  const bassGain = brk ? 0.18 : intro ? 0.5 : 0.85 + 0.1 * Math.sin(p * 0.9);
+  const notePulse = 0.45 + 0.55 * Math.exp((-beatPhase * BEAT) / 0.4);
+  const low = 0.16 * bassGain * notePulse;
+
+  const ph1 = gate(p, 6 * BEAT, 13.5 * BEAT, 0.5, 0.45);
+  const ph2 = gate(p, 15 * BEAT, 22.5 * BEAT, 0.35, 0.4);
+  const ph3 = gate(p, 24 * BEAT, 29.5 * BEAT, 0.9, 0.8);
+  const vib = 0.8 + 0.2 * Math.sin(2 * Math.PI * 5.1 * t);
+  const contour = 0.75 + 0.25 * Math.sin(2 * Math.PI * 0.42 * t + 1);
+  const mid = 0.17 * (ph1 * 0.9 + ph2 + ph3 * 0.8) * vib * contour;
+
+  const halfIdx = Math.floor(p / (BEAT / 2));
+  const halfPhase = (p / (BEAT / 2)) % 1;
+  const hatGate = brk ? 0.55 : (full || intro) ? 1 : 0.4;
+  const accent = [0.55, 1, 0.45, 0.85][halfIdx % 4];
+  const high = 0.13 * hatGate * accent * Math.exp((-halfPhase * (BEAT / 2)) / 0.045) * (bar === 7 ? 1.1 : 1);
+
+  const lead = Math.max(ph1, ph2, ph3);
+  const pan = 0.55 * Math.sin(2 * Math.PI * 0.065 * t + 0.6) * (lead > 0.1 ? 1 : 0.4);
+  const centroid = clamp01(0.24 + 0.36 * Math.min(1, mid * 6) + 0.24 * Math.min(1, high * 10) + 0.3 * ph3);
+
+  return { kick, low, mid, high, pan, centroid };
+}
+
+// Envolventes adaptativas: mismas constantes que Synesthesia.js::updateBands/react
+const TUNING = { kickBoost: 1, flowSpeed: 1, vibrance: 1, separation: 0.85 };
+const BAND_CONTRAST = [1.35, 1.25, 1.4];
+const BAND_RELEASE = [0.1, 0.13, 0.065];
+const BAND_FLOORS = [0.08, 0.07, 0.05];
+
+const env = {
+  ceiling: [0.1, 0.09, 0.06],
+  live: [0, 0, 0],
+  fast: [0, 0, 0],
+  cooldown: [0, 0, 0],
+  kickEnv: 0,
+  prevRawKick: 0,
+  duck: 0,
+};
+
+function resetEnvelope() {
+  env.ceiling = [0.1, 0.09, 0.06];
+  env.live = [0, 0, 0];
+  env.fast = [0, 0, 0];
+  env.cooldown = [0, 0, 0];
+  env.kickEnv = 0;
+  env.prevRawKick = 0;
+  env.duck = 0;
+}
+
+function stepEnvelopes(dt, s, playing) {
+  const raw = playing ? [s.low, s.mid, s.high] : [0, 0, 0];
+  const rawKick = playing ? clamp01(s.kick) : 0;
+  if (rawKick > env.kickEnv) env.kickEnv = rawKick;
+  else env.kickEnv *= Math.exp(-dt / 0.11);
+
+  for (let b = 0; b < 3; b++) {
+    if (playing) {
+      env.ceiling[b] = Math.max(BAND_FLOORS[b], env.ceiling[b] * Math.exp(-dt / 12.0));
+      if (raw[b] > env.ceiling[b]) env.ceiling[b] += (raw[b] - env.ceiling[b]) * (1 - Math.exp(-dt / 0.22));
+      const linear = Math.min(1, raw[b] / env.ceiling[b]);
+      const target = Math.pow(linear, BAND_CONTRAST[b]);
+      const tau = target > env.live[b] ? 0.008 : BAND_RELEASE[b];
+      env.live[b] += (target - env.live[b]) * (1 - Math.exp(-dt / tau));
+      env.fast[b] += (env.live[b] - env.fast[b]) * (1 - Math.exp(-dt / (b === 0 ? 0.11 : 0.14)));
+    } else {
+      env.live[b] *= Math.exp(-dt * 6.0);
+      env.fast[b] *= Math.exp(-dt * 5.0);
+    }
+    env.cooldown[b] = Math.max(0, env.cooldown[b] - dt);
+  }
+
+  const ev = { kick: 0, mid: 0, high: 0 };
+  if (playing) {
+    const kickEdge = rawKick > 0.14 && rawKick - env.prevRawKick > 0.04;
+    const kickJump = Math.max(0, env.live[0] - env.fast[0]);
+    const triggered = kickEdge || rawKick > 0.24 || (kickJump > 0.075 && env.live[0] > 0.22);
+    if (triggered && env.cooldown[0] <= 0) {
+      const base = Math.min(1, Math.max(0.35, rawKick * 1.15, env.live[0] * 0.8 + kickJump * 1.15));
+      ev.kick = Math.min(1.65, base * TUNING.kickBoost);
+      env.duck = Math.min(1, Math.max(env.duck, 0.55 + Math.min(1, ev.kick) * 0.45));
+      env.cooldown[0] = 0.11;
+    } else {
+      env.duck = Math.max(env.duck * Math.exp(-dt / 0.085), env.kickEnv * 0.72);
+    }
+    const midJump = Math.max(0, env.live[1] - env.fast[1]);
+    if (midJump > 0.11 && env.live[1] > 0.18 && env.cooldown[1] <= 0) {
+      ev.mid = Math.min(1, env.live[1] * 0.92);
+      env.cooldown[1] = 0.16;
+    }
+    const highJump = Math.max(0, env.live[2] - env.fast[2]);
+    if (highJump > 0.085 && env.live[2] > 0.14 && env.cooldown[2] <= 0) {
+      ev.high = Math.min(1, env.live[2] * 0.98);
+      env.cooldown[2] = 0.08;
+    }
+  } else {
+    env.duck *= Math.exp(-dt / 0.085);
+  }
+  env.prevRawKick = rawKick;
+  return ev;
+}
+
+// ---------------------------------------------------------------------------
+// Compresión de tono compartida (FS_COMPOSITE): ceiling + vibrance + gamma
+// ---------------------------------------------------------------------------
+function compressFrame(ctx, W, H, ceiling, vibrance) {
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    let r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+    const maxC = Math.max(r, g, b);
+    if (maxC < 0.04) continue; // deja el fondo intacto
+    const compressed = (maxC * ceiling) / (maxC + 0.56);
+    const k = compressed / Math.max(maxC, 1e-5);
+    r *= k; g *= k; b *= k;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const sb = 1.18 * vibrance;
+    r = lum + (r - lum) * sb; g = lum + (g - lum) * sb; b = lum + (b - lum) * sb;
+    const cap = (v) => Math.pow(Math.min(ceiling, Math.max(0, v)), 1.06) * 255;
+    d[i] = cap(r); d[i + 1] = cap(g); d[i + 2] = cap(b);
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+// Gradiente radial con caída según "softness" (el shader 4.6.2 usaba exp(-r²k)+halo;
+// el Canvas2D de v5 ignora softness y usa un solo gradiente fijo).
+function paintOrb(ctx, cx, cy, radius, rgb, alpha, softness) {
+  if (alpha <= 0.004 || radius <= 0.01) return;
+  const k = softness || 2;
+  const inner = Math.max(0.16, Math.min(0.5, 0.42 / Math.sqrt(k)));
+  const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+  g.addColorStop(0, rgba(rgb, Math.min(1, alpha * 0.85)));
+  g.addColorStop(inner, rgba(rgb, alpha * 0.42));
+  g.addColorStop(Math.min(0.95, inner + (1 - inner) * 0.55), rgba(rgb, alpha * 0.12));
+  g.addColorStop(1, rgba(rgb, 0));
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// ---------------------------------------------------------------------------
+// Modo 1 — Bokeh 4.6.2 (port de Synesthesia.js + softness/duck del shader)
+// ---------------------------------------------------------------------------
+const MAX_ORBS = 28;
+
+function createBokeh() {
+  const sc = { orbs: [], sustained: null, ambientGain: 0 };
+  const rand = Math.random;
+  const pickColor = (band, toneShift) => pickSynColor(state.pal, band, toneShift, rand);
+
+  function seedAmbient() {
+    const existing = sc.orbs.filter((o) => o.kind === 'ambient').length;
+    for (let i = existing; i < 3; i++) {
+      const band = i % 3;
+      const x = 0.16 + i * 0.32 + (rand() - 0.5) * 0.12;
+      const y = 0.24 + (i % 2) * 0.46 + (rand() - 0.5) * 0.12;
+      sc.orbs.push({
+        x, y, vx: (rand() - 0.5) * 0.016, vy: (rand() - 0.5) * 0.012,
+        rStart: 0.28, rEnd: 0.42, radius: 0.32, softness: 1.7,
+        color: pickColor(band, (rand() - 0.5) * 0.5), peakAlpha: 0.4, alpha: 0.36,
+        band, kind: 'ambient', age: rand() * 3, life: 7.5 + rand() * 3.0,
+      });
+    }
+  }
+
+  function retint() {
+    for (const o of sc.orbs) o.color = pickColor(o.band, (rand() - 0.5) * 0.6);
+  }
+
+  function begin(playing, full) {
+    sc.orbs.length = 0;
+    sc.sustained = null;
+    sc.ambientGain = playing && full ? 0 : 1;
+    seedAmbient();
+  }
+
+  function pickPos(pan, band, yBias) {
+    let bestX = 0.5, bestY = yBias, bestScore = -1;
+    const pull = Math.abs(pan) > 0.06 ? Math.min(1, Math.abs(pan) * 1.45) : 0;
+    for (let i = 0; i < 6; i++) {
+      let cx = 0.1 + rand() * 0.8, cy = 0.12 + rand() * 0.76;
+      if (band === 0) {
+        cx = 0.24 + rand() * 0.52; cy = 0.22 + rand() * 0.54;
+      } else {
+        if (pull > 0.02) {
+          const side = pan < 0 ? 0.08 + rand() * 0.34 : 0.58 + rand() * 0.34;
+          cx = cx * (1 - pull) + side * pull;
+        }
+        cy = cy * 0.55 + (0.16 + yBias * 0.68) * 0.45;
+      }
+      let minD = Infinity;
+      for (const o of sc.orbs) {
+        if (o.kind === 'ambient') continue;
+        const dx = cx - o.x, dy = cy - o.y, d = dx * dx + dy * dy;
+        if (d < minD) minD = d;
+      }
+      const score = minD * (0.7 + rand() * 0.6);
+      if (score > bestScore) { bestScore = score; bestX = cx; bestY = cy; }
+    }
+    return { x: bestX, y: bestY };
+  }
+
+  function pushOrb(orb) {
+    sc.orbs.push(orb);
+    if (sc.orbs.length > MAX_ORBS) {
+      let dropIdx = -1, worst = -1;
+      for (let i = 0; i < sc.orbs.length; i++) {
+        if (sc.orbs[i].kind === 'sustained' || sc.orbs[i].kind === 'ambient') continue;
+        const p = sc.orbs[i].age / sc.orbs[i].life;
+        if (p > worst) { worst = p; dropIdx = i; }
+      }
+      if (dropIdx >= 0) sc.orbs.splice(dropIdx, 1);
+    }
+  }
+
+  function spawnKick(strength, pan) {
+    const pos = pickPos(pan * 0.25, 0, 0.44);
+    const full = state.intensity === 'intense';
+    const toneShift = (rand() - 0.5) * 1.4;
+    const peak = (full ? 0.65 : 0.36) + strength * (full ? 0.72 : 0.34);
+    pushOrb({
+      x: pos.x, y: pos.y, vx: (rand() - 0.5) * 0.015, vy: (rand() - 0.5) * 0.015,
+      rStart: 0.055, rEnd: (full ? 0.22 : 0.18) + strength * (full ? 0.22 : 0.14),
+      radius: 0.055, softness: 1.9, color: pickColor(0, toneShift),
+      peakAlpha: peak, alpha: peak * 0.78, band: 0, kind: 'kick',
+      age: 0, life: 0.68 + strength * 0.38,
+    });
+  }
+
+  function spawnSpark(band, strength, pan, yBias) {
+    const full = state.intensity === 'intense';
+    const pos = pickPos(band === 2 ? pan * 1.15 : pan, band, yBias);
+    const toneShift = (yBias - 0.5) * 1.6 + (rand() - 0.5) * 0.8;
+    const r = band === 2 ? 0.026 + strength * 0.042 : 0.066 + strength * 0.072;
+    const peak = ((band === 2 ? 0.52 : 0.34) + strength * 0.58) * (full ? 1.0 : 0.58);
+    pushOrb({
+      x: pos.x, y: pos.y,
+      vx: (rand() - 0.5) * (band === 2 ? 0.038 : 0.022),
+      vy: (rand() - 0.5) * (band === 2 ? 0.038 : 0.02),
+      rStart: r * 0.72, rEnd: r * 1.15, radius: r * 0.72,
+      softness: band === 2 ? 3.2 : 2.2, color: pickColor(band, toneShift),
+      peakAlpha: peak, alpha: band === 2 ? peak * 0.65 : 0,
+      band, kind: 'spark', age: 0,
+      life: band === 2 ? 0.18 + rand() * 0.14 : 0.52 + rand() * 0.32,
+    });
+  }
+
+  function updateVoice(dt, tonalBias, pan) {
+    const live = env.live;
+    if (!sc.sustained && live[1] > 0.14) {
+      const pos = pickPos(pan, 1, tonalBias);
+      sc.sustained = {
+        x: pos.x, y: pos.y, targetX: pos.x, targetY: pos.y, vx: 0, vy: 0,
+        rStart: 0.06, rEnd: 0.18, radius: 0.06 + live[1] * 0.1, softness: 2.0,
+        color: pickColor(1, tonalBias - 0.5), peakAlpha: 0.85, alpha: live[1] * 0.65,
+        band: 1, kind: 'sustained', age: 0, life: 999,
+      };
+      pushOrb(sc.sustained);
+    } else if (sc.sustained) {
+      const v = sc.sustained;
+      if (live[1] > 0.08) {
+        v.age += dt;
+        v.targetX = 0.5 + pan * 0.36;
+        v.targetY = 0.24 + tonalBias * 0.54;
+        const follow = 1 - Math.exp(-dt * 4.5 * TUNING.flowSpeed);
+        v.x += (v.targetX - v.x) * follow;
+        v.y += (v.targetY - v.y) * follow;
+        const sepLift = 0.5 + TUNING.separation * 0.6;
+        const vocalLift = Math.max(0, Math.min(1, (tonalBias - 0.44) * 2.2)) * Math.min(1, v.age * 1.4) * sepLift;
+        if (vocalLift > 0.08) {
+          const vivid = pickColor(2, (tonalBias - 0.5) * 1.4);
+          const cLerp = 1 - Math.exp(-dt * 3.2);
+          const liftGlow = Math.min(0.45, vocalLift * 0.25 * TUNING.vibrance);
+          for (let c = 0; c < 3; c++) v.color[c] += (Math.min(1, vivid[c] * (1 + liftGlow)) - v.color[c]) * cLerp;
+        }
+        const targetR = 0.048 + live[1] * 0.15 + Math.min(0.06, vocalLift * 0.045);
+        const targetA = Math.min(0.94, (live[1] * 0.9 + vocalLift * 0.18) * (0.78 + TUNING.vibrance * 0.22));
+        const ef = 1 - Math.exp(-dt * 15.0);
+        v.radius += (targetR - v.radius) * ef;
+        v.alpha += (targetA - v.alpha) * ef;
+      } else {
+        v.alpha *= Math.exp(-dt * 7.5);
+        v.radius *= Math.exp(-dt * 2.2);
+        if (v.alpha < 0.008) {
+          const idx = sc.orbs.indexOf(v);
+          if (idx >= 0) sc.orbs.splice(idx, 1);
+          sc.sustained = null;
+        }
+      }
+    }
+  }
+
+  function moveOrbs(dt) {
+    let active = 0;
+    for (let i = sc.orbs.length - 1; i >= 0; i--) {
+      const o = sc.orbs[i];
+      if (o.kind === 'sustained') { active++; continue; }
+      if (o.kind === 'ambient') {
+        o.age += dt * (state.playing ? 0.85 : 0.35) * TUNING.flowSpeed;
+        o.x += o.vx * dt * TUNING.flowSpeed;
+        o.y += o.vy * dt * TUNING.flowSpeed;
+        if (o.x < 0.08 || o.x > 0.92) o.vx *= -1;
+        if (o.y < 0.12 || o.y > 0.88) o.vy *= -1;
+        if (o.age >= o.life) {
+          o.age = 0;
+          o.color = pickColor(o.band, (rand() - 0.5) * 0.5);
+        }
+        const phase = Math.sin((o.age / o.life) * Math.PI);
+        o.radius = o.rStart + (o.rEnd - o.rStart) * (0.4 + 0.6 * phase);
+        o.alpha = o.peakAlpha * (0.55 + 0.45 * phase);
+        continue;
+      }
+      active++;
+      o.age += dt;
+      o.x += o.vx * dt * TUNING.flowSpeed;
+      o.y += o.vy * dt * TUNING.flowSpeed;
+      if (o.age >= o.life) { sc.orbs.splice(i, 1); continue; }
+      const t = o.age / o.life;
+      if (o.kind === 'kick') {
+        const attack = Math.min(1, 0.72 + t / 0.03);
+        const explode = 1 - Math.pow(1 - t, 4.8);
+        const decay = Math.pow(1 - t, 1.85);
+        o.radius = o.rStart + (o.rEnd - o.rStart) * explode;
+        o.alpha = o.peakAlpha * attack * decay;
+      } else {
+        const attackEnd = o.band === 2 ? 0.04 : 0.08;
+        const envp = t < attackEnd
+          ? Math.sin((t / attackEnd) * Math.PI * 0.5)
+          : Math.pow(1 - (t - attackEnd) / (1 - attackEnd), 2.1);
+        const grow = 1 - Math.pow(1 - t, 2.5);
+        o.radius = o.rStart + (o.rEnd - o.rStart) * grow;
+        o.alpha = o.peakAlpha * envp;
+      }
+    }
+    if (sc.ambientGain > 0.02) seedAmbient();
+    return active;
+  }
+
+  function step(dt, s, playing, ev) {
+    const full = state.intensity === 'intense';
+    if (playing) {
+      if (ev.kick > 0) spawnKick(ev.kick, s.pan);
+      const tonalBias = Math.max(0.15, Math.min(0.85, 0.48 + (env.live[2] - env.live[0]) * 0.42));
+      if (full) updateVoice(dt, tonalBias, s.pan);
+      if (ev.mid > 0) spawnSpark(1, ev.mid, s.pan, tonalBias);
+      if (ev.high > 0) spawnSpark(2, ev.high, s.pan, 0.68 + rand() * 0.24);
+    } else if (sc.sustained) {
+      const v = sc.sustained;
+      v.alpha *= Math.exp(-dt * 7.5);
+      if (v.alpha < 0.008) {
+        const idx = sc.orbs.indexOf(v);
+        if (idx >= 0) sc.orbs.splice(idx, 1);
+        sc.sustained = null;
+      }
+    }
+    const targetAmbient = !playing ? (full ? 0.82 : 0.78) : full ? 0.0 : 0.68;
+    sc.ambientGain += (targetAmbient - sc.ambientGain) * (1 - Math.exp(-dt / 0.45));
+    const active = moveOrbs(dt);
+    const settled = !playing && active === 0 && env.kickEnv < 0.005 &&
+      env.live[0] < 0.005 && env.live[1] < 0.005 && env.live[2] < 0.005 &&
+      Math.abs(sc.ambientGain - targetAmbient) < 0.01;
+    return settled;
+  }
+
+  function paint(ctx, W, H) {
+    const full = state.intensity === 'intense';
+    const subtleScale = full ? 1 : 0.65;
+    const vibOpacity = 0.72 + TUNING.vibrance * 0.28;
+    const opacityScale = Math.min(1.15, (full ? 1 : 0.88) * subtleScale * vibOpacity);
+    const ceiling = Math.min(0.96, (full ? 0.92 : 0.76) * (0.88 + TUNING.vibrance * 0.12));
+    const minDim = Math.min(W, H);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#060609';
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'lighter';
+    const basePal = state.pal[Math.min(1, state.pal.length - 1)];
+    const base = hslToRgb01(basePal.h, Math.max(0.26, basePal.s * 0.9), Math.min(0.58, basePal.l));
+    paintOrb(ctx, 0.5 * W, 0.42 * H, 0.9 * minDim, base, 0.1 * opacityScale, 1.4);
+    const duckDepth = Math.max(0.02, Math.min(0.65, 0.65 - TUNING.separation * 0.58)) * (full ? 1 : 0.75);
+    const duckMid = lerp(1, Math.max(0.02, 1 - duckDepth), env.duck);
+    const duckHigh = lerp(1, Math.max(0.1, 1 - duckDepth * 0.78), env.duck);
+    const duckAmb = lerp(1, Math.max(0.18, 1 - duckDepth * 0.65), env.duck);
+    const kickBoost = 1 + env.duck * 0.45;
+    for (const o of sc.orbs) {
+      let a = o.alpha * (o.kind === 'ambient' ? sc.ambientGain : 1);
+      if (o.band === 0) a *= kickBoost;
+      else if (o.kind === 'ambient') a *= duckAmb;
+      else if (o.band === 1) a *= duckMid;
+      else a *= duckHigh;
+      paintOrb(ctx, o.x * W, (1 - o.y) * H, o.radius * minDim, o.color, a * opacityScale, o.softness);
+    }
+    compressFrame(ctx, W, H, ceiling, TUNING.vibrance);
+  }
+
+  return { sc, begin, retint, step, paint };
+}
+
+// ---------------------------------------------------------------------------
+// Modo 2 — Lava 4.6.2 (FS_AURORA en CPU a baja resolución: 220×128)
+// ---------------------------------------------------------------------------
+const LAVA_W = 220, LAVA_H = 128;
+const lavaOff = document.createElement('canvas');
+lavaOff.width = LAVA_W; lavaOff.height = LAVA_H;
+const lavaCtx = lavaOff.getContext('2d');
+const lavaImg = lavaCtx.createImageData(LAVA_W, LAVA_H);
+const lavaState = { phase: 0, cur: null, colorDelta: 0 };
+
+function smooth01(a, b, x) {
+  const t = clamp01((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+}
+
+function resetLava() {
+  lavaState.phase = 0;
+  lavaState.cur = buildAuroraColors(state.pal);
+  lavaState.colorDelta = 0;
+}
+
+function stepLava(dt, playing) {
+  const full = state.intensity === 'intense';
+  const target = buildAuroraColors(state.pal);
+  const boostedKick = Math.min(1.8, env.kickEnv * TUNING.kickBoost);
+  const driftRate = playing
+    ? ((full ? 0.88 : 0.56) + env.live[1] * 0.62 + boostedKick * 0.52) * TUNING.flowSpeed
+    : 0.22 * TUNING.flowSpeed;
+  lavaState.phase += dt * driftRate;
+  const colorLerp = 1 - Math.exp(-dt * 2.8);
+  let delta = 0;
+  for (let c = 0; c < 4; c++) {
+    for (let ch = 0; ch < 3; ch++) {
+      const diff = target[c][ch] - lavaState.cur[c][ch];
+      lavaState.cur[c][ch] += diff * colorLerp;
+      delta = Math.max(delta, Math.abs(diff));
+    }
+  }
+  lavaState.colorDelta = delta;
+  return !playing && env.kickEnv < 0.005 && env.live[0] < 0.005 &&
+    env.live[1] < 0.005 && env.live[2] < 0.005 && delta < 0.004;
+}
+
+function paintLava(ctx, W, H, s, playing) {
+  const full = state.intensity === 'intense';
+  const subtleScale = full ? 1 : 0.65;
+  const vibOpacity = 0.72 + TUNING.vibrance * 0.28;
+  const opacityScale = Math.min(1, (full ? 0.96 : 0.72) * subtleScale * vibOpacity);
+  const ceiling = Math.min(0.96, (full ? 0.92 : 0.76) * (0.88 + TUNING.vibrance * 0.12));
+  const kick = Math.min(1.8, env.kickEnv * TUNING.kickBoost);
+  const low = env.live[0], mid = env.live[1], high = env.live[2];
+  const pan = playing ? Math.max(-1, Math.min(1, s.pan)) : 0;
+  const t = lavaState.phase;
+  const aspect = W / H;
+  const cur = lavaState.cur;
+
+  const spreadX = 0.36 * aspect;
+  const b0x = Math.sin(t * 0.41) * spreadX + pan * 0.12 * aspect;
+  const b0y = Math.cos(t * 0.33) * 0.30 - 0.08;
+  const b1x = Math.cos(t * 0.37 + 1.4) * spreadX;
+  const b1y = Math.sin(t * 0.46 + 0.8) * 0.32 + 0.06;
+  const b2x = Math.sin(t * 0.51 + 2.9) * spreadX * 0.92;
+  const b2y = Math.cos(t * 0.43 + 2.1) * 0.34;
+  const b3x = Math.cos(t * 0.47 + 4.3) * spreadX * 0.85 - pan * 0.18 * aspect;
+  const b3y = Math.sin(t * 0.39 + 3.7) * 0.28;
+
+  const flow = 0.09 + mid * 0.075;
+  const swell = 1.0 + kick * 0.28 + low * 0.14;
+  const inv0 = 1 / (0.28 * swell);
+  const inv1 = 1 / (0.24 * (1 + mid * 0.24));
+  const inv2 = 1 / (0.22 * (1 + mid * 0.20));
+  const inv3 = 1 / (0.18 * (1 + high * 0.32));
+
+  // Pockets de la portada (textura 64×64, 5 taps, como samplePocket del shader)
+  const cover = state.covers[state.coverIndex].texData;
+  const tap = (x, y, out, wgt) => {
+    const px = Math.min(63, Math.max(0, Math.round(x * 63)));
+    const py = Math.min(63, Math.max(0, Math.round(y * 63)));
+    const i = (py * 64 + px) * 4;
+    out[0] += (cover[i] / 255) * wgt;
+    out[1] += (cover[i + 1] / 255) * wgt;
+    out[2] += (cover[i + 2] / 255) * wgt;
+  };
+  const samplePocket = (ux, uy) => {
+    const cx = Math.min(0.94, Math.max(0.06, ux));
+    const cy = Math.min(0.94, Math.max(0.06, uy));
+    const out = [0, 0, 0];
+    tap(cx, cy, out, 0.52);
+    tap(cx + 0.032, cy + 0.022, out, 0.12);
+    tap(cx - 0.032, cy + 0.022, out, 0.12);
+    tap(cx + 0.022, cy - 0.032, out, 0.12);
+    tap(cx - 0.022, cy - 0.032, out, 0.12);
+    return out;
+  };
+  const c0 = samplePocket(0.24 + 0.14 * Math.sin(t * 0.19), 0.24 + 0.14 * Math.cos(t * 0.15));
+  const c1 = samplePocket(0.76 + 0.14 * Math.cos(t * 0.17), 0.28 + 0.14 * Math.sin(t * 0.21));
+  const c2 = samplePocket(0.26 + 0.14 * Math.cos(t * 0.23), 0.74 + 0.14 * Math.sin(t * 0.16));
+  const c3 = samplePocket(0.74 + 0.14 * Math.sin(t * 0.20), 0.72 + 0.14 * Math.cos(t * 0.18));
+
+  const d = lavaImg.data;
+  const outA = clamp01(0.92 * opacityScale);
+  const bg = [0.024, 0.024, 0.035];
+  const energyMult = 0.90 + kick * 0.34 + low * 0.14 + mid * 0.12;
+  const satBoost = 1.48 + kick * 0.22 + high * 0.18;
+  let idx = 0;
+  for (let y = 0; y < LAVA_H; y++) {
+    const uvY = (y + 0.5) / LAVA_H;
+    const py = uvY - 0.5;
+    const edgeY = (uvY - 0.5) * 1.04;
+    for (let x = 0; x < LAVA_W; x++) {
+      const uvX = (x + 0.5) / LAVA_W;
+      const px = (uvX - 0.5) * aspect;
+      const qx = Math.sin(py * 2.4 + t * 0.65 + Math.cos(px * 1.7 - t * 0.42));
+      const qy = Math.cos(px * 2.1 - t * 0.54 + Math.sin(py * 1.9 + t * 0.48));
+      const wx = px + qx * flow, wy = py + qy * flow;
+      let dx = wx - b0x, dy = wy - b0y;
+      const w0 = Math.exp(-(dx * dx + dy * dy) * inv0);
+      dx = wx - b1x; dy = wy - b1y;
+      const w1 = Math.exp(-(dx * dx + dy * dy) * inv1);
+      dx = wx - b2x; dy = wy - b2y;
+      const w2 = Math.exp(-(dx * dx + dy * dy) * inv2);
+      dx = wx - b3x; dy = wy - b3y;
+      const w3 = Math.exp(-(dx * dx + dy * dy) * inv3);
+      const p0 = Math.pow(w0, 1.35) + 0.04;
+      const p1 = Math.pow(w1, 1.35) + 0.04;
+      const p2 = Math.pow(w2, 1.35) + 0.04;
+      const p3 = Math.pow(w3, 1.35) + 0.03;
+      const wSum = p0 + p1 + p2 + p3;
+      let r = (c0[0] * p0 + c1[0] * p1 + c2[0] * p2 + c3[0] * p3) / wSum;
+      let g = (c0[1] * p0 + c1[1] * p1 + c2[1] * p2 + c3[1] * p3) / wSum;
+      let b = (c0[2] * p0 + c1[2] * p1 + c2[2] * p2 + c3[2] * p3) / wSum;
+      const blobEnergy = Math.min(2.2, w0 + w1 + w2 + w3);
+      const shade = lerp(0.42, 1.18, smooth01(0.18, 1.35, blobEnergy)) * energyMult;
+      const rim = smooth01(0.35, 0.95, w3 + w1 * 0.4) * high * 0.38;
+      r = r * shade + c3[0] * rim;
+      g = g * shade + c3[1] * rim;
+      b = b * shade + c3[2] * rim;
+      const edge = 1 - smooth01(0.24, 1.38, Math.hypot((uvX - 0.5) * 1.08, edgeY));
+      const ef = lerp(0.62, 1.0, edge);
+      r *= ef; g *= ef; b *= ef;
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      r = lum + (r - lum) * satBoost;
+      g = lum + (g - lum) * satBoost;
+      b = lum + (b - lum) * satBoost;
+      const maxC = Math.max(r, g, b);
+      if (maxC > 1e-4) {
+        const k = ((maxC * ceiling) / (maxC + 0.58)) / maxC;
+        r *= k; g *= k; b *= k;
+      }
+      r = Math.pow(Math.min(ceiling, Math.max(0, r)), 1.05) * opacityScale;
+      g = Math.pow(Math.min(ceiling, Math.max(0, g)), 1.05) * opacityScale;
+      b = Math.pow(Math.min(ceiling, Math.max(0, b)), 1.05) * opacityScale;
+      d[idx] = (r * outA + bg[0] * (1 - outA)) * 255;
+      d[idx + 1] = (g * outA + bg[1] * (1 - outA)) * 255;
+      d[idx + 2] = (b * outA + bg[2] * (1 - outA)) * 255;
+      d[idx + 3] = 255;
+      idx += 4;
+    }
+  }
+  lavaCtx.putImageData(lavaImg, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(lavaOff, 0, 0, W, H);
+}
+
+// ---------------------------------------------------------------------------
+// Modo 3 — Rorschach v5 (8 halos espejados; réplica de EffectCanvas.qml)
+// ---------------------------------------------------------------------------
+const ror = { low: 0, mid: 0, high: 0, kick: 0, phase: 0, acc: 0 };
+function resetRorschach() {
+  ror.low = ror.mid = ror.high = ror.kick = ror.phase = ror.acc = 0;
+}
+
+function stepRorschach(dt, s, playing) {
+  ror.acc += dt;
+  const tick = 1 / 32;
+  while (ror.acc >= tick) {
+    ror.acc -= tick;
+    const audible = playing && Math.max(s.low, s.mid, s.high, s.kick) > 0.012;
+    const l = audible ? Math.sqrt(Math.max(0, Math.min(1, s.low * 2.8))) : 0;
+    const m = audible ? Math.sqrt(Math.max(0, Math.min(1, s.mid * 3.4))) : 0;
+    const h = audible ? Math.sqrt(Math.max(0, Math.min(1, s.high * 4.6))) : 0;
+    const k = audible ? Math.max(0, Math.min(1, s.kick * 2.4)) : 0;
+    ror.low += (l - ror.low) * (l > ror.low ? 0.43 : 0.17);
+    ror.mid += (m - ror.mid) * (m > ror.mid ? 0.39 : 0.19);
+    ror.high += (h - ror.high) * (h > ror.high ? 0.48 : 0.22);
+    ror.kick += (k - ror.kick) * (k > ror.kick ? 0.63 : 0.23);
+    const energy = ror.low * 0.5 + ror.mid * 0.32 + ror.high * 0.18;
+    const settling = Math.max(ror.low, ror.mid, ror.high, ror.kick) > 0.008;
+    if (audible || settling) ror.phase = (ror.phase + 0.02 + energy * 0.035) % 6283.185;
+  }
+  const active = playing && Math.max(s.low, s.mid, s.high, s.kick) > 0.012;
+  const settling = Math.max(ror.low, ror.mid, ror.high, ror.kick) > 0.008;
+  return !active && !settling;
+}
+
+function paintRorschach(ctx, W, H) {
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#060609';
+  ctx.fillRect(0, 0, W, H);
+  const energy = ror.low * 0.5 + ror.mid * 0.32 + ror.high * 0.18;
+  if (!(energy > 0.008 || ror.kick > 0.004)) return;
+  const p0 = state.pal[0];
+  const chromatic = p0.s >= 0.02;
+  const variant = (shift, strength, lightness) => {
+    if (!chromatic) return hslToRgb01(0, 0, lightness * 0.55);
+    const hue = ((p0.h / 360 + shift + 1) % 1) * 360;
+    const sat = Math.min(0.9, Math.max(0.28, p0.s * strength + 0.12));
+    return hslToRgb01(hue, sat, lightness * 0.79);
+  };
+  const tints = [variant(0, 1.12, 0.52), variant(0.11, 1.0, 0.6), variant(-0.09, 0.92, 0.72)];
+  const subtle = state.intensity !== 'intense';
+  const levelScale = 0.82 * (subtle ? 0.43 : 0.86);
+  const rootOpacity = Math.min(1, Math.max(0, energy - 0.008) * 1.65 + ror.kick * 0.2) * levelScale;
+  if (rootOpacity <= 0.002) return;
+  const minDim = Math.min(W, H);
+  const levels = [ror.low, ror.mid, ror.high];
+  ctx.globalCompositeOperation = 'source-over';
+  for (let index = 0; index < 8; index++) {
+    const pair = Math.floor(index / 2);
+    const side = index % 2 === 0 ? -1 : 1;
+    const band = pair % 3;
+    const bandLevel = levels[band];
+    const tint = tints[band];
+    const drift = Math.sin(ror.phase * (0.19 + pair * 0.04) + pair * 1.73);
+    const gw = minDim * (0.34 + (2 - band) * 0.105 + bandLevel * 0.32);
+    const gh = gw * 0.62;
+    const cx = W * 0.5 + side * (W * (0.045 + pair * 0.021) + drift * W * 0.018);
+    const cy = H * (0.23 + pair * 0.16 + drift * 0.02);
+    const rot = side * (12 + drift * 20);
+    const glowOpacity = Math.min(0.81, bandLevel * 0.73 + (band === 0 ? ror.kick * 0.18 : 0));
+    if (glowOpacity <= 0.004) continue;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate((rot * Math.PI) / 180);
+    ctx.scale(gw / 2, gh / 2);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, rgba(tint, 1));
+    g.addColorStop(0.36, rgba(tint, 0.65));
+    g.addColorStop(0.72, rgba(tint, 0.19));
+    g.addColorStop(1, rgba(tint, 0));
+    ctx.fillStyle = g;
+    ctx.globalAlpha = clamp01(rootOpacity * glowOpacity);
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Modo 4 — Propuesta: "Horizonte de instrumentos" (criterio propio)
+// ---------------------------------------------------------------------------
+const prop = { voice: null, glints: [], motes: [], palCur: [] };
+
+function makeMotes(seed) {
+  const rnd = mulberry32(seed);
+  const motes = [];
+  for (let i = 0; i < 34; i++) {
+    motes.push({
+      x: 0.05 + rnd() * 0.9, y: rnd(),
+      speed: 0.012 + rnd() * 0.03, size: 0.008 + rnd() * 0.016,
+      wobble: rnd() * Math.PI * 2, flick: 0.6 + rnd() * 0.4,
+    });
+  }
+  return motes;
+}
+
+function resetProposal() {
+  prop.voice = {
+    x: 0.5, y: 0.7, radius: 0.06, alpha: 0, age: 0,
+    color: pickSynColor(state.pal, 1, 0, () => 0.5),
+  };
+  prop.glints = [];
+  prop.motes = makeMotes(1000 + state.coverIndex * 977);
+  prop.palCur = state.pal.map((c) => ({ ...c }));
+}
+
+function stepProposal(dt, s, playing, ev) {
+  // morph de paleta al cambiar de portada (sin pop)
+  const target = state.pal;
+  while (prop.palCur.length < target.length) prop.palCur.push({ ...target[prop.palCur.length] });
+  if (prop.palCur.length > target.length) prop.palCur.length = target.length;
+  const lk = 1 - Math.exp(-dt / 0.7);
+  for (let i = 0; i < target.length; i++) {
+    const cur = prop.palCur[i], tgt = target[i];
+    let dh = tgt.h - cur.h;
+    if (dh > 180) dh -= 360;
+    if (dh < -180) dh += 360;
+    cur.h += dh * lk; cur.s += (tgt.s - cur.s) * lk;
+    cur.l += (tgt.l - cur.l) * lk; cur.w += (tgt.w - cur.w) * lk;
+  }
+  const pal = prop.palCur;
+  const centroid = playing ? s.centroid : 0.4;
+  const pan = playing ? s.pan : 0;
+  const live = env.live;
+
+  // Presencia: un solo orbe. x = paneo, y = horizonte del centroide.
+  const v = prop.voice;
+  const follow = 1 - Math.exp(-dt * 4.5 * TUNING.flowSpeed);
+  v.x += (0.5 + pan * 0.34 - v.x) * follow;
+  v.y += (0.74 - centroid * 0.42 - v.y) * follow;
+  if (live[1] > 0.06) v.age += dt; else v.age = Math.max(0, v.age - dt * 2);
+  const lift = Math.max(0, Math.min(1, (live[1] - 0.45) * 2)) * Math.min(1, v.age * 1.2) * (0.5 + TUNING.separation * 0.6);
+  const ef = 1 - Math.exp(-dt * 10);
+  v.radius += (0.045 + live[1] * 0.14 + lift * 0.05 - v.radius) * ef;
+  v.alpha += (Math.min(0.95, 0.08 + live[1] * 0.86 + lift * 0.1) - v.alpha) * ef;
+  const wanted = pickSynColor(pal, 1, (centroid - 0.5) * 1.1, () => 0.5);
+  if (lift > 0.1) {
+    const vivid = pickSynColor(pal, 2, (centroid - 0.5) * 1.3, () => 0.5);
+    const k = Math.min(0.45, lift * 0.4);
+    for (let c = 0; c < 3; c++) wanted[c] = lerp(wanted[c], Math.min(1, vivid[c] * 1.15), k);
+  }
+  const cLerp = 1 - Math.exp(-dt * 2.5);
+  for (let c = 0; c < 3; c++) v.color[c] += (wanted[c] - v.color[c]) * cLerp;
+
+  // Chispas de percusión: arriba, paneadas, caída rápida.
+  if (ev.high > 0) {
+    const rnd = Math.random;
+    prop.glints.push({
+      x: clamp01(0.5 + pan * 0.38 + (rnd() - 0.5) * 0.26),
+      y: 0.14 + rnd() * 0.26,
+      vx: (rnd() - 0.5) * 0.03, vy: (rnd() - 0.5) * 0.02,
+      age: 0, life: 0.26 + rnd() * 0.2, strength: ev.high,
+      color: pickSynColor(pal, 2, (rnd() - 0.5) * 0.7, rnd),
+    });
+    if (prop.glints.length > 24) prop.glints.shift();
+  }
+  for (let i = prop.glints.length - 1; i >= 0; i--) {
+    const gl = prop.glints[i];
+    gl.age += dt; gl.x += gl.vx * dt; gl.y += gl.vy * dt;
+    if (gl.age >= gl.life) prop.glints.splice(i, 1);
+  }
+
+  // Polvo de aire (agudos): deriva lenta hacia arriba, semilla por portada.
+  const air = live[2] * (0.45 + centroid * 0.55);
+  for (const m of prop.motes) {
+    m.y -= m.speed * dt * (0.25 + air * 2.2);
+    m.x += Math.sin(v.age * 0.7 + m.wobble) * 0.004 * dt;
+    if (m.y < -0.03) { m.y = 1.03; m.x = 0.06 + Math.random() * 0.88; }
+  }
+
+  return !playing && env.kickEnv < 0.005 && live[0] < 0.005 && live[1] < 0.005 &&
+    live[2] < 0.005 && prop.glints.length === 0 && v.alpha < 0.02;
+}
+
+function paintProposal(ctx, W, H, s, playing) {
+  const full = state.intensity === 'intense';
+  const subtleScale = full ? 1 : 0.65;
+  const vibOpacity = 0.72 + TUNING.vibrance * 0.28;
+  const opacityScale = Math.min(1.15, (full ? 1 : 0.88) * subtleScale * vibOpacity);
+  const ceiling = Math.min(0.96, (full ? 0.92 : 0.76) * (0.88 + TUNING.vibrance * 0.12));
+  const pal = prop.palCur.length ? prop.palCur : state.pal;
+  const minDim = Math.min(W, H);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#060609';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+  const live = env.live;
+
+  // 1) Suelo (graves): respira desde abajo y se ensancha con el bombo.
+  const ground = pickSynColor(pal, 0, 0, () => 0.5);
+  const gw = W * (0.46 + live[0] * 0.2 + env.kickEnv * 0.07);
+  const gh = H * (0.34 + live[0] * 0.16 + env.kickEnv * 0.05);
+  const ga = (0.1 + live[0] * 0.4 + env.kickEnv * 0.22) * opacityScale;
+  ctx.save();
+  ctx.translate(W * (0.5 + (playing ? s.pan : 0) * 0.06), H * 1.03);
+  ctx.scale(gw, gh);
+  const gg = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  gg.addColorStop(0, rgba(ground, Math.min(1, ga * 0.9)));
+  gg.addColorStop(0.5, rgba(ground, ga * 0.38));
+  gg.addColorStop(1, rgba(ground, 0));
+  ctx.fillStyle = gg;
+  ctx.beginPath();
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  const damp = 1 - 0.28 * env.duck * (full ? 1 : 0.7);
+
+  // 2) Presencia (voz): un único orbe que sube con el centroide.
+  const v = prop.voice;
+  paintOrb(ctx, v.x * W, v.y * H, v.radius * minDim, v.color, v.alpha * damp * opacityScale, 2.0);
+
+  // 3) Polvo (agudos): puntos finos que suben con el aire.
+  const airGain = live[2] * damp * opacityScale * (0.45 + (playing ? s.centroid : 0.4) * 0.55);
+  if (airGain > 0.01) {
+    const dustCol = pickSynColor(pal, 2, 0, () => 0.5);
+    for (const m of prop.motes) {
+      const flicker = 0.55 + 0.45 * Math.sin(state.t * (1.2 + m.flick * 2) + m.wobble);
+      const a = airGain * 0.5 * flicker * m.flick;
+      if (a < 0.006) continue;
+      const r = m.size * minDim * 3.2;
+      const g = ctx.createRadialGradient(m.x * W, m.y * H, 0, m.x * W, m.y * H, r);
+      g.addColorStop(0, rgba(dustCol, Math.min(1, a)));
+      g.addColorStop(1, rgba(dustCol, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(m.x * W, m.y * H, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 4) Chispas (percusión): arriba, paneadas, caída rápida.
+  for (const gl of prop.glints) {
+    const t = gl.age / gl.life;
+    const envp = t < 0.06 ? Math.sin((t / 0.06) * Math.PI * 0.5) : Math.pow(1 - (t - 0.06) / 0.94, 2.4);
+    const r = (0.012 + gl.strength * 0.03) * minDim * (0.8 + t * 0.7);
+    paintOrb(ctx, gl.x * W, gl.y * H, r, gl.color, (0.35 + gl.strength * 0.6) * envp * opacityScale, 3.4);
+  }
+
+  compressFrame(ctx, W, H, ceiling, TUNING.vibrance);
+}
+
+// ---------------------------------------------------------------------------
+// Modo 5 — Lite: lavado estático de 3 gradientes (sin reloj)
+// ---------------------------------------------------------------------------
+function paintLite(ctx, W, H) {
+  const pal = state.pal;
+  const p0 = pal[0] ?? { h: 220, s: 0.4, l: 0.45 };
+  const low = hslToRgb01(p0.h, p0.s, Math.min(0.6, Math.max(0.4, p0.l)));
+  const p1 = pal[1] ?? { h: p0.h + 28, s: p0.s, l: Math.min(0.66, p0.l + 0.06) };
+  const mid = hslToRgb01(p1.h, p1.s, p1.l);
+  const p2 = pal[2] ?? { h: p0.h + 58, s: p0.s, l: Math.min(0.7, p0.l + 0.1) };
+  const high = hslToRgb01(p2.h, p2.s, p2.l);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#060609';
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = state.intensity === 'intense' ? 0.56 : 0.36;
+  for (const [x, y, rx, ry, end, tint] of [
+    [0.62, 0.24, 0.42, 0.46, 0.76, high],
+    [0.74, 0.62, 0.48, 0.54, 0.74, mid],
+    [0.24, 0.34, 0.52, 0.58, 0.72, low],
+  ]) {
+    ctx.save();
+    ctx.translate(x * W, y * H);
+    ctx.scale(rx * W, ry * H);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, rgba(tint, 1));
+    g.addColorStop(end, rgba(tint, 0));
+    ctx.fillStyle = g;
+    ctx.fillRect(-1, -1, 2, 2);
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Estado, UI y bucle
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById('view');
+const W = 360, H = 210;
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+const INFO = {
+  bokeh: {
+    badge: 'Bokeh · 4.6.2',
+    title: 'Bokeh — orbes por banda (v4.6.2)',
+    demo: '<b>Qué demuestra:</b> cada banda tiene gramática propia. El bombo abre un orbe grande y suave abajo; los medios sostienen un único orbe (voz) que sigue el paneo y se aviva en notas altas; los medios disparan destellos y los agudos chispas finas arriba, paneadas al estéreo. Cuando entra el bombo, el resto baja un instante (<i>duck</i>) para hacerle lugar. El color y la armonía salen de la portada (24 buckets; neutro si es acromática); sin portada, del tema.',
+    impl: '<b>Implementación:</b> 4.6.2 usa WebGL2: orbes procedurales a 1/4 → blur separable H/V → compuesto con ceiling, vibrance y dithering. v5 porteó la simulación a Canvas2D (240×140 / 360×210); el mock recompone el look 4.6.2 con softness y duck, que el porte actual no aplica (ver nota).',
+  },
+  lava: {
+    badge: 'Lava · 4.6.2',
+    title: 'Lava — aurora de metaballs (v4.6.2)',
+    demo: '<b>Qué demuestra:</b> cuatro blobs líquidos que se funden y separan con un warp de senos; cada blob lleva un color real de una zona distinta de la portada (no un promedio plano). El bombo ensancha y calienta, los medios estiran, los agudos iluminan bordes. Pausado deriva muy lento y se asienta.',
+    impl: '<b>Implementación:</b> shader de una pasada (FS_AURORA): uTime es fase acumulada, no reloj; pockets 5-tap sobre la portada 64×64 con saturate/contrast. v5 actual: 4 gradientes radiales fijos, sin warp ni pockets (se pierde el efecto líquido).',
+  },
+  rorschach: {
+    badge: 'Rorschach · v5',
+    title: 'Rorschach — 8 halos espejados (v5)',
+    demo: '<b>Qué demuestra:</b> cuatro pares de halos simétricos; cada par pertenece a una banda y recibe su nivel con suavizado asimétrico (ataque rápido, caída lenta). El kick empuja los halos de graves. El color deriva del acento de portada con micro-desplazamientos de tono; sin acento, gris del tema. Solo visible mientras suena o se apaga.',
+    impl: '<b>Implementación:</b> 8 Shapes con RadialGradient en EffectCanvas.qml, alimentados por <code>store.meters</code> (JSON) cada 32 ms, no por VisualMeters. No existe en 4.6.2: es un concepto nuevo de v5. Hoy no usa centroide ni formas derivadas de la portada.',
+  },
+  proposal: {
+    badge: 'Propuesta',
+    title: 'Propuesta — Horizonte de instrumentos',
+    demo: '<b>Qué demuestra:</b> la escena se lee como una banda, no como un ecualizador disperso. <b>Suelo</b> = graves (respira y se ensancha con el bombo); <b>presencia</b> = voz (un solo orbe: x = paneo, y = centroide, más luminoso cuanto más sostenida); <b>chispas</b> = percusión (arriba, paneadas, caída corta); <b>polvo</b> = aire (agudos, deriva lenta sembrada por portada). El bombo hace retroceder todo lo demás 90 ms (<i>duck</i>) y un ceiling compresor evita el blanco. Al cambiar de portada la paleta hace morph (~0,7 s) en vez de cortar.',
+    impl: '<b>Implementación propuesta:</b> solo consume VisualMeters (low/mid/high/kick/pan) + centroide; el centroide ya viaja en <code>store.meters</code> y falta exponerlo en <code>VisualMeters</code> (cxx). Núcleo puro JS (o Rust) con reloj propio: 30 Hz shell / 60 Hz pantalla completa, asienta a 0 fps en pausa. Candidato natural a un solo ShaderEffect de baja resolución fija (ver docs/plan-sinestesia-libreria.md).',
+  },
+  lite: {
+    badge: 'Lite',
+    title: 'Lite — lavado estático',
+    demo: '<b>Qué demuestra:</b> tres gradientes radiales elípticos con los colores de la paleta, sin animación ni reloj. Es el fallback para equipos sin GPU y para backend software; la información de la canción vive en la UI, no en el efecto.',
+    impl: '<b>Implementación:</b> v5 pinta un único frame con <code>paintWash</code> y opacidad 0.34/0.56 (sutil/intenso); no ejecuta FrameAnimation. En 4.6.2 el fallback lite es un div con CSS radial-gradient.',
+  },
+};
+
+const state = {
+  mode: 'bokeh',
+  intensity: 'intense',
+  playing: true,
+  coverIndex: 0,
+  covers: [makeCover(0), makeCover(1), makeCover(2)],
+  pal: null,
+  t: 0,
+  now: 0,
+};
+state.pal = state.covers[0].palette;
+
+let bokeh = null;
+let raf = 0;
+let lastTs = 0;
+let lastMeterAt = 0;
+let lastLevels = { kick: 0, low: 0, mid: 0, high: 0, centroid: 0, pan: 0 };
+
+function step(dt) {
+  if (state.mode === 'lite') return true;
+  if (state.playing) state.t += dt;
+  state.now += dt;
+  const s = state.playing
+    ? rawSignal(state.t)
+    : { kick: 0, low: 0, mid: 0, high: 0, pan: 0, centroid: 0 };
+  lastLevels = s;
+  if (state.mode === 'rorschach') return stepRorschach(dt, s, state.playing);
+  const ev = stepEnvelopes(dt, s, state.playing);
+  if (state.mode === 'bokeh') return bokeh.step(dt, s, state.playing, ev);
+  if (state.mode === 'lava') return stepLava(dt, state.playing);
+  if (state.mode === 'proposal') return stepProposal(dt, s, state.playing, ev);
+  return true;
+}
+
+function render() {
+  if (state.mode === 'bokeh') {
+    if (!bokeh) return;
+    bokeh.paint(ctx, W, H);
+  } else if (state.mode === 'lava') paintLava(ctx, W, H, lastLevels, state.playing);
+  else if (state.mode === 'rorschach') paintRorschach(ctx, W, H);
+  else if (state.mode === 'proposal') paintProposal(ctx, W, H, lastLevels, state.playing);
+  else paintLite(ctx, W, H);
+  const frac = state.mode === 'lite' ? 0.34 : (state.t % LOOP) / LOOP;
+  document.getElementById('progressBar').style.width = (frac * 100).toFixed(1) + '%';
+}
+
+function updateMeters(force) {
+  const now = performance.now();
+  if (!force && now - lastMeterAt < 100) return;
+  lastMeterAt = now;
+  let kick, low, mid, high;
+  if (state.mode === 'rorschach') {
+    kick = ror.kick; low = ror.low; mid = ror.mid; high = ror.high;
+  } else if (state.mode === 'lite') {
+    kick = low = mid = high = 0;
+  } else {
+    kick = env.kickEnv; low = env.live[0]; mid = env.live[1]; high = env.live[2];
+  }
+  document.getElementById('mKick').style.width = (clamp01(kick) * 100).toFixed(0) + '%';
+  document.getElementById('mLow').style.width = (clamp01(low) * 100).toFixed(0) + '%';
+  document.getElementById('mMid').style.width = (clamp01(mid) * 100).toFixed(0) + '%';
+  document.getElementById('mHigh').style.width = (clamp01(high) * 100).toFixed(0) + '%';
+  const centroid = state.mode === 'lite' ? 0 : clamp01(lastLevels.centroid);
+  document.getElementById('mCentroid').style.width = (centroid * 100).toFixed(0) + '%';
+  const pan = state.mode === 'lite' ? 0 : clamp01((lastLevels.pan + 1) / 2);
+  document.getElementById('mPan').style.left = (pan * 100).toFixed(1) + '%';
+}
+
+function frame(now) {
+  raf = 0;
+  const interval = state.mode === 'lava'
+    ? 1000 / 30
+    : state.playing ? 1000 / 60 : 1000 / 24;
+  const elapsed = now - lastTs;
+  if (elapsed < interval - 1.5) {
+    raf = requestAnimationFrame(frame);
+    return;
+  }
+  lastTs = now;
+  const dt = Math.min(64, Math.max(4, elapsed)) / 1000;
+  const settled = step(dt);
+  render();
+  updateMeters(false);
+  if (!settled) raf = requestAnimationFrame(frame);
+  else updateMeters(true);
+}
+
+function cancelLoop() {
+  if (raf) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  }
+}
+
+function start() {
+  if (state.mode === 'lite') {
+    render();
+    updateMeters(true);
+    return;
+  }
+  if (raf) return;
+  lastTs = performance.now();
+  raf = requestAnimationFrame(frame);
+}
+
+function refreshScene(restart) {
+  cancelLoop();
+  resetEnvelope();
+  if (state.mode === 'lite') {
+    render();
+    updateMeters(true);
+    return;
+  }
+  if (state.mode === 'bokeh') {
+    bokeh = createBokeh();
+    bokeh.begin(state.playing, state.intensity === 'intense');
+  } else if (state.mode === 'lava') resetLava();
+  else if (state.mode === 'rorschach') resetRorschach();
+  else if (state.mode === 'proposal') resetProposal();
+  if (restart) start();
+  else { render(); updateMeters(true); }
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  document.querySelectorAll('[data-mode]').forEach((b) =>
+    b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+  const info = INFO[mode];
+  document.getElementById('modeBadge').textContent = info.badge;
+  document.getElementById('cardTitle').textContent = info.title;
+  document.getElementById('cardDemo').innerHTML = info.demo;
+  document.getElementById('cardImpl').innerHTML = info.impl;
+  refreshScene(true);
+}
+
+function setCover(i) {
+  state.coverIndex = i;
+  state.pal = state.covers[i].palette;
+  document.getElementById('coverImg').src = state.covers[i].url;
+  document.getElementById('trackTitle').textContent = state.covers[i].title;
+  document.getElementById('trackArtist').textContent = state.covers[i].artist;
+  document.querySelectorAll('[data-cover]').forEach((b) =>
+    b.setAttribute('aria-pressed', String(Number(b.dataset.cover) === i)));
+  if (state.mode === 'bokeh' && bokeh) bokeh.retint();
+  if (state.mode === 'proposal') prop.motes = makeMotes(1000 + i * 977);
+  if (state.mode === 'lite' || raf === 0) {
+    // escena asentada: un frame para reflejar el cambio
+    if (state.mode !== 'lite') {
+      render();
+      updateMeters(true);
+      if (state.mode === 'proposal' || state.mode === 'lava') start();
+    } else {
+      render();
+    }
+  }
+}
+
+document.querySelectorAll('[data-mode]').forEach((b) =>
+  b.addEventListener('click', () => setMode(b.dataset.mode)));
+document.querySelectorAll('[data-int]').forEach((b) =>
+  b.addEventListener('click', () => {
+    state.intensity = b.dataset.int;
+    document.querySelectorAll('[data-int]').forEach((x) =>
+      x.setAttribute('aria-pressed', String(x.dataset.int === state.intensity)));
+    if (state.mode === 'lite') render();
+    else if (raf === 0) { render(); } else { /* el próximo frame lo toma */ }
+  }));
+document.getElementById('pauseBtn').addEventListener('click', (e) => {
+  state.playing = !state.playing;
+  e.currentTarget.textContent = state.playing ? 'Pausar' : 'Reanudar';
+  document.getElementById('stateBadge').textContent = state.playing ? '108 BPM' : 'En pausa';
+  if (state.playing) start();
+  else if (state.mode !== 'lite' && raf === 0) { render(); }
+});
+document.querySelectorAll('[data-cover]').forEach((b) => {
+  b.style.backgroundImage = 'url(' + state.covers[Number(b.dataset.cover)].url + ')';
+  b.addEventListener('click', () => setCover(Number(b.dataset.cover)));
+});
+
+// arranque
+setMode('bokeh');
+setCover(0);
+</script>
+</body>
+</html>

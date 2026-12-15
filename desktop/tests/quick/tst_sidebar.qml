@@ -79,7 +79,7 @@ FolderCase {
     }
 
     function test_routes_data() {
-        return ["home", "highlights", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "favorites", "settings"]
+        return ["home", "highlights", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "favorites", "sources", "settings"]
             .map(route => ({ tag: route, route: route }))
     }
 
@@ -96,6 +96,10 @@ FolderCase {
             verify(itemNamed("highlightsView") !== null)
         }
         if (data.route === "lyrics") compare(win.sectionLabel, "Letras")
+        if (data.route === "sources") {
+            compare(win.sectionLabel, "Fuentes")
+            verify(itemNamed("sourcesView") !== null)
+        }
         tryCompare(button, "active", true)
         tryVerify(() => Math.abs(point(itemNamed("railIndicator")).y - point(button).y) < 0.5)
         verify(!store.searchOpen && !store.nowPlayingOpen)
@@ -108,7 +112,7 @@ FolderCase {
         const home = itemNamed("rail-home")
         home.forceActiveFocus(Qt.TabFocusReason)
         tryCompare(home, "activeFocus", true)
-        for (const route of ["highlights", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "favorites", "settings"]) {
+        for (const route of ["highlights", "albums", "artists", "songs", "genres", "folders", "playlists", "lyrics", "favorites", "sources", "settings"]) {
             keyClick(Qt.Key_Tab)
             const button = itemNamed("rail-" + route)
             tryCompare(button, "activeFocus", true)
@@ -118,6 +122,8 @@ FolderCase {
         }
         keyClick(Qt.Key_Return)
         compare(win.store.section, "settings")
+        keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+        tryCompare(itemNamed("rail-sources"), "activeFocus", true)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
         tryCompare(itemNamed("rail-favorites"), "activeFocus", true)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)

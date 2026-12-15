@@ -1,6 +1,8 @@
 # Skills, plugins y estándares por capa — Ciacco v5
 
-Estado: **2026-12-13** (actualizado a la arquitectura v5). Complementa `docs/plan-core-desktop-devices.md` y `docs/checklist-producto-1.0.md`: fija herramientas, reglas de UI nativa, presupuestos de rendimiento y prácticas de build para Windows (Qt/QML), Android (Jetpack Compose) y Core (Rust).
+Estado: **2026-12-14** (actualizado a la arquitectura v5). Complementa `docs/arquitectura.md`, `docs/plan-core-desktop-devices.md` y `docs/checklist-producto-1.0.md`: fija herramientas, reglas de UI nativa, presupuestos de rendimiento y prácticas de build para Windows (Qt/QML), Android (Jetpack Compose) y Core (Rust).
+
+Los **comandos ejecutables, los modos de comprobación y el protocolo de bench** viven en `docs/verificacion-v5.md` y `bench/README.md`; este documento fija criterios y presupuestos, no una segunda lista de comandos.
 
 Regla general: no instalar un plugin por capa. Se usa lo ya disponible y solo se crea una skill propia cuando el conocimiento es específico de Ciacco y se repite.
 
@@ -56,7 +58,7 @@ Regla general: no instalar un plugin por capa. Se usa lo ya disponible y solo se
   - Opción **MSVC** (`win64_msvc2022_64` + `x86_64-pc-windows-msvc` + VS Build Tools 2022): estándar para PDBs, DirectML y firma Authenticode futura.
   - Opción **MinGW** (`mingw_64` + `mingw1510_64` + `x86_64-pc-windows-gnu`): **ya instalada y verificada en esta PC** (`cxx 1.0.206` `staticlib` enlaza y ejecuta contra `Qt 6.12.1 mingw_64`; sin límite de 65.535 exports porque no es `cdylib`). Si se usa MinGW, anteponer `C:\Qt\Tools\mingw1510_64\bin` (`msvcrt`) a WinLibs (`ucrt`) en `PATH` e instalar `-m qtshadertools`.
 - **Empaquetado:** CMake `>= 3.21` + Ninja, `qmlcachegen`, `windeployqt --qmldir`, instalador Inno Setup o NSIS con avisos LGPLv3 y manifiesto `minisign` consumido por `desktop-ffi`.
-- **Gate previo a tag `v5*`:** script local de benchmark con audio real (`>= 143 fps`, `idle <= 2 fps`, cero warnings QML).
+- **Medición previa a tag `v5*`:** build Release y protocolo de `bench/README.md` (3 corridas, mediana y rango, `QT_ASSUME_STDERR_HAS_CONSOLE=1`). El bench nativo actual mide el QML del mock; cuando exista bench de la app real con audio, sus cifras son las del gate.
 
 ## 6. Construcción en Android (`ciacco-devices` — Jetpack Compose)
 
@@ -77,7 +79,8 @@ Regla general: no instalar un plugin por capa. Se usa lo ya disponible y solo se
 
 - `ciacco-core` no depende de Tauri, Qt, QML, `HWND` ni JNI de Activities; no hay `cfg!(desktop)` ni rutas hardcoded de plataforma dentro del core.
 - `bench/` se versiona solo en fuentes (`CMakeLists.txt`, `main.cpp`, `*.qml`, `*.frag`, `assets/`, `README.md`); `.venv/`, `build*/`, `qt_archives/` y `out/` van en `.gitignore`.
-- `.github/workflows/ci.yml` bloquea push/PR y tags `v5*`:
-  1. `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`.
-  2. Build `ciacco-desktop` (Qt `6.12.1`) + `QtQuickTest` + chequeo de allowlist LGPLv3 (fallar si se enlaza cualquier módulo GPLv3-only).
-  3. Build `ciacco-devices` (`arm64-v8a`) + tests Kotlin/Compose + chequeo `llvm-readelf` / `zipalign -P 16`.
+- `.github/workflows/ci.yml` es el gate v5 en push/PR (dos jobs en paralelo):
+  1. **Windows:** `cargo fmt --all -- --check`, `cargo clippy --workspace --locked -- -D warnings`, `cargo test --workspace --locked`; build Release de `desktop-ffi`, CMake Release de `desktop`, `ctest` (smoke de radio por defecto), `python -I scripts/test-quick.py` y auditoría de módulos Qt prohibidos. En tags `v5*` añade el smoke ONNX de CLAP si hay red/modelo.
+  2. **Android:** `devices/tools/build-native.sh` (`arm64-v8a` + `x86_64`), `:app:testGithubDebugUnitTest` + `:app:assembleGithubDebug` y `scripts/check-apk.py` para 16 KB.
+- Los benches no son gate de CI: se ejecutan localmente en Release según `bench/README.md`.
+- `.github/workflows/desktop-release.yml` y `android-apk.yml` siguen siendo flujos legacy de 4.6.2 disparados por tags `v*`; no son el gate v5.

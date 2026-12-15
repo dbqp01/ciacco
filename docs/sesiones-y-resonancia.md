@@ -1,5 +1,10 @@
 # Sesiones y Resonancia — nota de diseño
 
+> [!NOTE]
+> **Nota de diseño (origen 4.x).** Los conceptos de Resonancia siguen siendo
+> referencia para v5, pero el estado verificado y lo implementado en el core nuevo
+> están en `docs/checklist-producto-1.0.md` y `docs/arquitectura.md`.
+
 **Estado:** primera rebanada implementada en la app (12 dic 2026); el mock sigue siendo la referencia de interacción.
 **Mock:** `mock-sync-devices.html` (artefacto local, no se commitea).
 

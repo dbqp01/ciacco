@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Effects
+import QtQuick.Window
 import Ciacco.Desktop
 
 Item {
@@ -34,7 +35,9 @@ Item {
             id: backdropCapture
             anchors.fill: parent
             visible: root.useBlur
-            live: root.useBlur
+            // A live capture re-rendered and re-blurred the whole window on every
+            // frame. 30 Hz keeps the glass current at a fraction of the cost.
+            live: false
             sourceItem: root.useBlur ? root.backdropSource : null
             sourceRect: Qt.rect(root.backdropX, root.backdropY, root.width, root.height)
             textureSize: Qt.size(Math.max(1, Math.round(root.width * 0.45)),
@@ -46,9 +49,34 @@ Item {
                 blur: root.blurAmount
                 blurMax: root.blurMax
                 saturation: Theme.dark ? 0.22 : 0.12
+                maskEnabled: root.useBlur && root.radius > 0
+                maskSource: glassMask
             }
         }
     }
+
+    // Keeps the blurred backdrop inside rounded panels instead of a square patch.
+    Item {
+        id: glassMask
+        anchors.fill: parent
+        visible: false
+        layer.enabled: root.useBlur && root.radius > 0
+        Rectangle {
+            anchors.fill: parent
+            radius: root.radius
+            color: "black"
+        }
+    }
+
+    Timer {
+        interval: 33
+        repeat: true
+        running: root.useBlur && !!Window.window && Window.window.active && Window.window.visible
+        onTriggered: backdropCapture.scheduleUpdate()
+    }
+
+    onUseBlurChanged: if (useBlur) backdropCapture.scheduleUpdate()
+    Component.onCompleted: if (root.useBlur) backdropCapture.scheduleUpdate()
 
     Rectangle {
         anchors.fill: parent

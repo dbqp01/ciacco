@@ -195,6 +195,19 @@ function createScene(palette, randomSource) {
     let prevRawKick = 0;
     let bassDuckEnv = 0;
     let ambientGain = 1;
+    // Director de orquesta: habituación en graves, base tonal adaptativa, microcortes y ecos laterales.
+    let lowFloor = 0;
+    let pitchBase = 0.45;
+    let smoothPitch = 0.5;
+    let prevPitch = 0.5;
+    let vocalSustain = 0;
+    let lowSustain = 0;
+    let recentEnergy = 0;
+    let cutGate = 1;
+    let reentryBoost = 0;
+    let trailTimer = 0;
+    let bassBeds = [];
+    let echoOrbs = [];
 
     function pickSynestheticColor(pal, band, toneShift) {
         let base;
@@ -235,18 +248,20 @@ function createScene(palette, randomSource) {
                 targetY: y,
                 vx: (random() - 0.5) * 0.016,
                 vy: (random() - 0.5) * 0.012,
-                rStart: full ? 0.24 : 0.28,
-                rEnd: full ? 0.36 : 0.4,
-                radius: full ? 0.28 : 0.32,
+                rStart: full ? 0.28 : 0.34,
+                rEnd: full ? 0.42 : 0.48,
+                radius: full ? 0.32 : 0.4,
                 softness: 1.7,
                 color: pickSynestheticColor(palette, band, (random() - 0.5) * 0.5),
-                peakAlpha: full ? 0.34 : 0.26,
-                alpha: full ? 0.3 : 0.24,
+                peakAlpha: full ? 0.4 : 0.34,
+                alpha: full ? 0.36 : 0.3,
                 band,
                 kind: 'ambient',
                 age: random() * 3,
                 life: 7.5 + random() * 3.0,
                 silentTime: 0,
+                seed: random(),
+                focusZ: 0.15,
             });
         }
     }
@@ -270,9 +285,20 @@ function createScene(palette, randomSource) {
         // Never carry a vocal, a kick, or a stale remote source into the next song.
         orbs.length = 0;
         sustainedVoice = null;
+        bassBeds = [];
+        echoOrbs = [];
         bandCeiling[0] = 0.1;
         bandCeiling[1] = 0.09;
         bandCeiling[2] = 0.06;
+        lowFloor = 0;
+        pitchBase = 0.45;
+        smoothPitch = 0.5;
+        prevPitch = 0.5;
+        vocalSustain = 0;
+        lowSustain = 0;
+        recentEnergy = 0;
+        cutGate = 1;
+        reentryBoost = 0;
         lastReducedPaletteVersion = -1;
     }
 
@@ -313,11 +339,18 @@ function createScene(palette, randomSource) {
         frame.pan = pan;
         frame.vibrance = vibrance;
         frame.separation = separation;
-        frame.opacityScale = Math.min(1.15, (isLight ? (full ? 0.36 : 0.18) : full ? 1 : 0.64) * subtleScale * vibOpacity);
+        frame.opacityScale = Math.min(1.15, (isLight ? (full ? 0.44 : 0.26) : full ? 1 : 0.88) * subtleScale * vibOpacity);
         frame.ceiling = Math.min(0.96, (full ? 0.92 : 0.76) * (0.88 + vibrance * 0.12));
-        frame.auroraOpacity = Math.min(1, (isLight ? (full ? 0.42 : 0.2) : full ? 0.96 : 0.56) * subtleScale * vibOpacity);
+        frame.auroraOpacity = Math.min(1, (isLight ? (full ? 0.5 : 0.28) : full ? 0.96 : 0.72) * subtleScale * vibOpacity);
         frame.auroraCur = auroraCur;
         frame.auroraPhase = auroraPhase;
+        frame.organic = 0.65;
+        frame.timbre = 0.25;
+        frame.power = 1.05;
+        frame.optBlur = full ? 1.9 : 1.45;
+        // One broad tint under the orbs so the surface reads colored even between hits.
+        const base = palette[Math.min(1, palette.length - 1)];
+        frame.base = hslToRgb01(base.h, Math.max(0.26, base.s * 0.9), Math.min(0.58, base.l));
     }
 
     function still(tuning) {
@@ -373,7 +406,8 @@ function createScene(palette, randomSource) {
             let dropIdx = -1;
             let worst = -1;
             for (let i = 0; i < orbs.length; i++) {
-                if (orbs[i].kind === 'sustained' || orbs[i].kind === 'ambient') continue;
+                const k = orbs[i].kind;
+                if (k === 'sustained' || k === 'ambient' || k === 'bassBed' || k === 'echo') continue;
                 const p = orbs[i].age / orbs[i].life;
                 if (p > worst) {
                     worst = p;
@@ -385,7 +419,19 @@ function createScene(palette, randomSource) {
     };
 
     const spawnKick = (strength, pan) => {
-        const pos = pickPos(pan * 0.25, 0, 0.44);
+        // En modo inmersivo, el bombo revienta desde los bordes hacia adentro para no tapar la voz central.
+        let pos;
+        let vx = (random() - 0.5) * 0.015;
+        let vy = (random() - 0.5) * 0.015;
+        if (full) {
+            const edge = Math.floor(random() * 4);
+            if (edge === 0)      { pos = { x: 0.06 + random() * 0.14, y: 0.18 + random() * 0.62 }; vx = 0.028; vy = 0; }
+            else if (edge === 1) { pos = { x: 0.80 + random() * 0.14, y: 0.18 + random() * 0.62 }; vx = -0.028; vy = 0; }
+            else if (edge === 2) { pos = { x: 0.18 + random() * 0.64, y: 0.06 + random() * 0.10 }; vx = 0; vy = 0.022; }
+            else                 { pos = { x: 0.18 + random() * 0.64, y: 0.84 + random() * 0.10 }; vx = 0; vy = -0.022; }
+        } else {
+            pos = pickPos(pan * 0.25, 0, 0.44);
+        }
         const toneShift = (random() - 0.5) * 1.4;
         const peak = (full ? 0.65 : 0.36) + strength * (full ? 0.72 : 0.34);
         pushOrb({
@@ -393,28 +439,30 @@ function createScene(palette, randomSource) {
             y: pos.y,
             targetX: pos.x,
             targetY: pos.y,
-            vx: (random() - 0.5) * 0.015,
-            vy: (random() - 0.5) * 0.015,
-            rStart: 0.055,
-            rEnd: (full ? 0.22 : 0.18) + strength * (full ? 0.22 : 0.14),
-            radius: 0.055,
-            softness: 1.9,
+            vx,
+            vy,
+            rStart: 0.06,
+            rEnd: (full ? 0.24 : 0.18) + strength * (full ? 0.22 : 0.14),
+            radius: 0.06,
+            softness: 1.8,
             color: pickSynestheticColor(palette, 0, toneShift),
             peakAlpha: peak,
-            alpha: peak * 0.78,
+            alpha: peak * 0.82,
             band: 0,
             kind: 'kick',
             age: 0,
-            life: 0.68 + strength * 0.38,
+            life: 0.68 + strength * 0.36,
             silentTime: 0,
+            seed: random(),
+            focusZ: 0.6,
         });
     };
 
     const spawnSpark = (band, strength, pan, yBias) => {
         const pos = pickPos(band === 2 ? pan * 1.15 : pan, band, yBias);
         const toneShift = (yBias - 0.5) * 1.6 + (random() - 0.5) * 0.8;
-        const r = band === 2 ? 0.026 + strength * 0.042 : 0.066 + strength * 0.072;
-        const peak = ((band === 2 ? 0.52 : 0.34) + strength * 0.58) * (full ? 1.0 : 0.58);
+        const r = band === 2 ? 0.032 + strength * 0.044 : 0.062 + strength * 0.070;
+        const peak = ((band === 2 ? 0.56 : 0.38) + strength * 0.56) * (full ? 1.0 : 0.58);
         pushOrb({
             x: pos.x,
             y: pos.y,
@@ -422,18 +470,47 @@ function createScene(palette, randomSource) {
             targetY: pos.y,
             vx: (random() - 0.5) * (band === 2 ? 0.038 : 0.022),
             vy: (random() - 0.5) * (band === 2 ? 0.038 : 0.02),
-            rStart: r * 0.72,
-            rEnd: r * 1.15,
-            radius: r * 0.72,
-            softness: band === 2 ? 3.2 : 2.2,
+            rStart: r * 0.78,
+            rEnd: r * 1.18,
+            radius: r * 0.78,
+            softness: band === 2 ? 2.8 : 2.25,
             color: pickSynestheticColor(palette, band, toneShift),
             peakAlpha: peak,
-            alpha: band === 2 ? peak * 0.65 : 0,
+            // Ataque instantáneo en agudos (0 ms lag en aplausos/hi-hats)
+            alpha: band === 2 ? peak : peak * 0.65,
             band,
             kind: 'spark',
             age: 0,
-            life: band === 2 ? 0.18 + random() * 0.14 : 0.52 + random() * 0.32,
+            life: band === 2 ? 0.18 + random() * 0.12 : 0.44 + random() * 0.24,
             silentTime: 0,
+            seed: random(),
+            focusZ: band === 2 ? 0.85 : 0.72,
+        });
+    };
+
+    const spawnTrail = (src) => {
+        if (!src || src.alpha < 0.18 || cutGate < 0.4) return;
+        pushOrb({
+            x: src.x,
+            y: src.y,
+            targetX: src.x,
+            targetY: src.y,
+            vx: 0,
+            vy: 0.008,
+            rStart: src.radius * 0.84,
+            rEnd: src.radius * 0.46,
+            radius: src.radius * 0.84,
+            softness: src.softness * 0.9,
+            color: [src.color[0], src.color[1], src.color[2]],
+            peakAlpha: Math.min(0.42, src.alpha * 0.28),
+            alpha: Math.min(0.42, src.alpha * 0.26),
+            band: 3,
+            kind: 'trail',
+            age: 0,
+            life: 0.46,
+            silentTime: 0,
+            seed: (src.seed || 0.37) + random() * 0.1,
+            focusZ: 0.25,
         });
     };
 
@@ -467,74 +544,234 @@ function createScene(palette, randomSource) {
         }
     }
 
-    function updateVoice(dt, tonalBias, pan, flowSpeed, separation, vibrance) {
+    function updateVoice(dt, tonalBias, pan, flowSpeed, separation, vibrance, packet) {
+        // Base tonal adaptativa (EMA 3.5 s): si llega centroid real de Rust, el movimiento
+        // vertical sigue la melodía completa en vez de quedar comprimido en el centro.
+        const hasCentroid = packet && typeof packet.centroid === 'number' && packet.centroid > 0;
+        const rawPitch = hasCentroid ? packet.centroid : tonalBias;
+        pitchBase += (rawPitch - pitchBase) * (1 - Math.exp(-dt / 3.5));
+        const relPitch = Math.min(0.92, Math.max(0.08, 0.5 + (rawPitch - pitchBase) * (hasCentroid ? 3.6 : 1.4)));
+        smoothPitch += (relPitch - smoothPitch) * (1 - Math.exp(-dt * 11.0));
+        const pitchVel = Math.abs(smoothPitch - prevPitch) / Math.max(0.004, dt);
+        prevPitch = smoothPitch;
+
+        const isSteady = pitchVel < 1.2;
+        const highExpr = liveNorm[1] > 0.24 && smoothPitch > 0.50 && isSteady
+            ? Math.min(1, (smoothPitch - 0.50) / 0.28) : 0;
+        const lowExpr = liveNorm[1] > 0.24 && smoothPitch < 0.38 && kickEnv < 0.35 && isSteady
+            ? Math.min(1, (0.38 - smoothPitch) / 0.24) : 0;
+        vocalSustain = Math.min(1, Math.max(0, vocalSustain + (highExpr > 0.1 ? dt * (0.65 + highExpr * 0.6) : -dt * 1.5)));
+        lowSustain = Math.min(1, Math.max(0, lowSustain + (lowExpr > 0.1 ? dt * (0.55 + lowExpr * 0.5) : -dt * 1.4)));
+
         if (!sustainedVoice && liveNorm[1] > 0.14) {
-            const pos = pickPos(pan, 1, tonalBias);
             sustainedVoice = {
-                x: pos.x,
-                y: pos.y,
-                targetX: pos.x,
-                targetY: pos.y,
+                x: 0.5 + pan * 0.14,
+                y: 0.18 + smoothPitch * 0.64,
+                targetX: 0.5,
+                targetY: 0.5,
                 vx: 0,
                 vy: 0,
-                rStart: 0.06,
-                rEnd: 0.18,
-                radius: 0.06 + liveNorm[1] * 0.1,
-                softness: 2.0,
-                color: pickSynestheticColor(palette, 1, tonalBias - 0.5),
-                peakAlpha: 0.85,
-                alpha: liveNorm[1] * 0.65,
+                rStart: 0.08,
+                rEnd: 0.20,
+                radius: 0.08 + liveNorm[1] * 0.11,
+                softness: 1.95,
+                color: pickSynestheticColor(palette, 1, smoothPitch - 0.5),
+                peakAlpha: 0.88,
+                alpha: liveNorm[1] * 0.68,
                 band: 1,
                 kind: 'sustained',
                 age: 0,
                 life: 999,
                 silentTime: 0,
+                seed: 0.37,
+                focusZ: 0.78,
             };
             pushOrb(sustainedVoice);
         } else if (sustainedVoice) {
             if (liveNorm[1] > 0.08) {
                 sustainedVoice.silentTime = 0;
                 sustainedVoice.age += dt;
-                sustainedVoice.targetX = 0.5 + pan * 0.36;
-                sustainedVoice.targetY = 0.24 + tonalBias * 0.54;
-                const follow = 1 - Math.exp(-dt * 4.5 * flowSpeed);
+                sustainedVoice.targetX = 0.5 + pan * 0.16;
+                sustainedVoice.targetY = 0.18 + smoothPitch * 0.64;
+                const follow = 1 - Math.exp(-dt * 8.0 * flowSpeed);
                 sustainedVoice.x += (sustainedVoice.targetX - sustainedVoice.x) * follow;
                 sustainedVoice.y += (sustainedVoice.targetY - sustainedVoice.y) * follow;
-                // Held high/bright vocal notes ("aaaaaa") swell into a more vivid, luminous color.
-                const sepLift = 0.5 + separation * 0.6;
-                const vocalLift =
-                    Math.max(0, Math.min(1, (tonalBias - 0.44) * 2.2)) *
-                    Math.min(1, sustainedVoice.age * 1.4) *
-                    sepLift;
-                if (vocalLift > 0.08) {
-                    const vivid = pickSynestheticColor(palette, 2, (tonalBias - 0.5) * 1.4);
-                    const cLerp = 1 - Math.exp(-dt * 3.2);
-                    const liftGlow = Math.min(0.45, vocalLift * 0.25 * vibrance);
-                    sustainedVoice.color[0] += (Math.min(1, vivid[0] * (1 + liftGlow)) - sustainedVoice.color[0]) * cLerp;
-                    sustainedVoice.color[1] += (Math.min(1, vivid[1] * (1 + liftGlow)) - sustainedVoice.color[1]) * cLerp;
-                    sustainedVoice.color[2] += (Math.min(1, vivid[2] * (1 + liftGlow)) - sustainedVoice.color[2]) * cLerp;
+
+                // Floración vocal expresiva: blanco tintado de la paleta (ej. blanquecino-índigo)
+                // en "aaa" sostenido agudo; tono grave denso en "aaa" sostenido grave.
+                const baseCol = pickSynestheticColor(palette, 1, (smoothPitch - 0.5) * 0.8);
+                const lowCol = pickSynestheticColor(palette, 0, 0);
+                const chromatic = palette[0] && palette[0].s >= 0.02;
+                const wh = Math.min(0.80, vocalSustain * 0.66 + reentryBoost * 0.22);
+                const lo = lowSustain * 0.72;
+                const cLerp = 1 - Math.exp(-dt * 4.5);
+                for (let ch = 0; ch < 3; ch++) {
+                    const mixed = baseCol[ch] * (1 - lo) + lowCol[ch] * lo;
+                    const tintW = chromatic ? (0.74 + baseCol[ch] * 0.26) : Math.min(1, mixed + 0.28);
+                    const tgt = Math.min(1, mixed * (1 - wh) + tintW * wh);
+                    sustainedVoice.color[ch] += (tgt - sustainedVoice.color[ch]) * cLerp;
                 }
-                const targetR = 0.048 + liveNorm[1] * 0.15 + Math.min(0.06, vocalLift * 0.045);
-                const targetA = Math.min(0.94, (liveNorm[1] * 0.9 + vocalLift * 0.18) * (0.78 + vibrance * 0.22));
-                const envFollow = 1 - Math.exp(-dt * 15.0);
+
+                const cutShrink = 0.38 + 0.62 * cutGate;
+                const targetR = (0.075 + liveNorm[1] * 0.145 + lowSustain * 0.10 - vocalSustain * 0.02 + reentryBoost * 0.06) * cutShrink;
+                const targetA = Math.min(0.95, (liveNorm[1] * 0.88 + vocalSustain * 0.16 + lowSustain * 0.12 + reentryBoost * 0.16) * (0.78 + vibrance * 0.22)) * cutGate;
+                sustainedVoice.softness = 2.0 - lowSustain * 0.55 + vocalSustain * 0.5;
+                const envFollow = 1 - Math.exp(-dt * (cutGate < 0.3 ? 45.0 : 14.0));
                 sustainedVoice.radius += (targetR - sustainedVoice.radius) * envFollow;
                 sustainedVoice.alpha += (targetA - sustainedVoice.alpha) * envFollow;
+
+                // Estela sutil de frase al moverse
+                trailTimer -= dt;
+                if (trailTimer <= 0 && liveNorm[1] > 0.28) {
+                    spawnTrail(sustainedVoice);
+                    trailTimer = 0.085;
+                }
             } else {
                 sustainedVoice.silentTime += dt;
-                sustainedVoice.alpha *= Math.exp(-dt * 7.5);
-                sustainedVoice.radius *= Math.exp(-dt * 2.2);
-                if (sustainedVoice.alpha < 0.008 || sustainedVoice.silentTime > 0.55) {
+                const rel = Math.max(vocalSustain, lowSustain) > 0.2 ? 6.5 : 13.0;
+                sustainedVoice.alpha *= Math.exp(-dt * rel);
+                sustainedVoice.radius *= Math.exp(-dt * 2.5);
+                if (sustainedVoice.alpha < 0.008 || sustainedVoice.silentTime > 0.45) {
                     const idx = orbs.indexOf(sustainedVoice);
                     if (idx >= 0) orbs.splice(idx, 1);
                     sustainedVoice = null;
                 }
             }
         }
+
+        // Ecos laterales anclados a la pelusa central según ancho estéreo (sideLevel)
+        const midLvl = packet && typeof packet.midLevel === 'number' ? packet.midLevel : 0;
+        const sideLvl = packet && typeof packet.sideLevel === 'number' ? packet.sideLevel : 0;
+        const sideWidth = (midLvl + sideLvl) > 0.01
+            ? Math.min(1, Math.max(0, (sideLvl / (midLvl + sideLvl) - 0.18) / 0.45)) : 0;
+        if (sustainedVoice && sideWidth > 0.08 && liveNorm[1] > 0.16) {
+            if (echoOrbs.length === 0) {
+                for (let s = -1; s <= 1; s += 2) {
+                    const eo = {
+                        x: sustainedVoice.x + s * 0.12,
+                        y: sustainedVoice.y,
+                        targetX: sustainedVoice.x,
+                        targetY: sustainedVoice.y,
+                        vx: 0,
+                        vy: 0,
+                        rStart: 0.07,
+                        rEnd: 0.14,
+                        radius: 0.08,
+                        softness: 1.72,
+                        color: [sustainedVoice.color[0], sustainedVoice.color[1], sustainedVoice.color[2]],
+                        peakAlpha: 0.62,
+                        alpha: 0,
+                        band: 1,
+                        kind: 'echo',
+                        side: s,
+                        age: 0,
+                        life: 999,
+                        silentTime: 0,
+                        seed: s < 0 ? 0.61 : 0.83,
+                        focusZ: 0.42,
+                    };
+                    echoOrbs.push(eo);
+                    pushOrb(eo);
+                }
+            }
+            for (const eo of echoOrbs) {
+                const panBias = eo.side < 0 ? Math.max(0.35, 1 - pan * 0.6) : Math.max(0.35, 1 + pan * 0.6);
+                const tx = sustainedVoice.x + eo.side * (0.09 + sideWidth * 0.11);
+                const ty = sustainedVoice.y + eo.side * Math.sin(sustainedVoice.age * 1.4) * 0.04;
+                eo.x += (tx - eo.x) * (1 - Math.exp(-dt * 8));
+                eo.y += (ty - eo.y) * (1 - Math.exp(-dt * 8));
+                eo.radius += ((0.065 + liveNorm[1] * 0.11 * sideWidth) - eo.radius) * (1 - Math.exp(-dt * 10));
+                eo.alpha += ((sideWidth * liveNorm[1] * 0.56 * panBias * cutGate) - eo.alpha) * (1 - Math.exp(-dt * 11));
+                eo.color[0] = sustainedVoice.color[0];
+                eo.color[1] = sustainedVoice.color[1];
+                eo.color[2] = sustainedVoice.color[2];
+            }
+        } else if (echoOrbs.length > 0) {
+            for (let i = echoOrbs.length - 1; i >= 0; i--) {
+                const eo = echoOrbs[i];
+                eo.alpha *= Math.exp(-dt * 12);
+                if (eo.alpha < 0.008) {
+                    const idx = orbs.indexOf(eo);
+                    if (idx >= 0) orbs.splice(idx, 1);
+                    echoOrbs.splice(i, 1);
+                }
+            }
+        }
     }
 
-    function react(dt, tuning, rawKick, pan) {
+    function updateBassBeds(dt, timeSec) {
+        // Habituación perceptual en LOW: bajo constante se relaja, cada variación rítmica resalta.
+        lowFloor += (liveNorm[0] - lowFloor) * (1 - Math.exp(-dt / 0.75));
+        const lowVar = Math.max(0, liveNorm[0] - lowFloor);
+        const lowEff = Math.min(1.2, liveNorm[0] * 0.28 + lowVar * 2.5 + kickEnv * 0.5);
+
+        if (isPlaying && full && lowEff > 0.12) {
+            if (bassBeds.length === 0) {
+                for (let idx = 0; idx < 2; idx++) {
+                    const bb = {
+                        x: idx === 0 ? 0.13 : 0.87,
+                        y: 0.19,
+                        targetX: idx === 0 ? 0.13 : 0.87,
+                        targetY: 0.19,
+                        vx: 0,
+                        vy: 0,
+                        rStart: 0.14,
+                        rEnd: 0.34,
+                        radius: 0.16,
+                        softness: 1.55,
+                        color: pickSynestheticColor(palette, 0, idx === 0 ? -0.3 : 0.3),
+                        peakAlpha: 0.76,
+                        alpha: 0,
+                        band: 0,
+                        kind: 'bassBed',
+                        idx,
+                        age: 0,
+                        life: 999,
+                        silentTime: 0,
+                        seed: idx === 0 ? 0.19 : 0.73,
+                        focusZ: 0.4,
+                    };
+                    bassBeds.push(bb);
+                    pushOrb(bb);
+                }
+            }
+            for (const bb of bassBeds) {
+                const sgn = bb.idx === 0 ? -1 : 1;
+                const drift = Math.sin(timeSec * (0.45 + bb.idx * 0.12) + bb.idx * 2.1);
+                bb.x += (((sgn < 0 ? 0.12 : 0.88) + drift * 0.06) - bb.x) * (1 - Math.exp(-dt * 3.5));
+                bb.y += ((0.18 + Math.cos(timeSec * 0.38 + bb.idx * 1.7) * 0.12 + liveNorm[0] * 0.08) - bb.y) * (1 - Math.exp(-dt * 3.5));
+                const tR = (0.12 + lowEff * 0.22) * (0.4 + 0.6 * cutGate);
+                const tA = Math.min(0.84, lowEff * 0.72 * cutGate);
+                bb.radius += (tR - bb.radius) * (1 - Math.exp(-dt * 12));
+                bb.alpha += (tA - bb.alpha) * (1 - Math.exp(-dt * 14));
+            }
+        } else if (bassBeds.length > 0) {
+            for (let i = bassBeds.length - 1; i >= 0; i--) {
+                const bb = bassBeds[i];
+                bb.alpha *= Math.exp(-dt * 12);
+                if (bb.alpha < 0.008) {
+                    const idx = orbs.indexOf(bb);
+                    if (idx >= 0) orbs.splice(idx, 1);
+                    bassBeds.splice(i, 1);
+                }
+            }
+        }
+    }
+
+    function react(dt, tuning, rawKick, pan, packet, timeSec) {
         const { kickBoost, flowSpeed, vibrance, separation } = tuning;
+        // Detector de microcortes en clímax: caída seca de energía desde clímax apaga la escena en ~25 ms.
+        const instEnergy = Math.min(1, liveNorm[0] * 0.4 + liveNorm[1] * 0.45 + liveNorm[2] * 0.25);
         if (isPlaying) {
+            recentEnergy = Math.max(instEnergy, recentEnergy * Math.exp(-dt / 0.42));
+            if (recentEnergy > 0.45 && instEnergy < 0.055) {
+                cutGate += (0.04 - cutGate) * (1 - Math.exp(-dt * 75));
+            } else {
+                if (cutGate < 0.25 && instEnergy > 0.26) reentryBoost = 0.85;
+                cutGate += (1.0 - cutGate) * (1 - Math.exp(-dt * 28));
+            }
+            reentryBoost *= Math.exp(-dt * 5.5);
+
             // 1) Immediate kick onset via kickImpulse (with levelLow delta fallback)
             const kickEdge = rawKick > 0.14 && rawKick - prevRawKick > 0.04;
             const kickJump = Math.max(0, liveNorm[0] - fastBase[0]);
@@ -553,34 +790,49 @@ function createScene(palette, randomSource) {
                 bassDuckEnv = Math.max(bassDuckEnv * Math.exp(-dt / 0.085), kickEnv * 0.72);
             }
 
-            // 2) Living sustained voice / mid orb (only in 'full' Now Playing / MiniPlayer)
+            // 2) Living sustained voice / mid orb + lateral echoes + habituated bass beds
             const tonalBias = Math.max(
                 0.15,
                 Math.min(0.85, 0.48 + (liveNorm[2] - liveNorm[0]) * 0.42),
             );
-            if (full) updateVoice(dt, tonalBias, pan, flowSpeed, separation, vibrance);
+            if (full) updateVoice(dt, tonalBias, pan, flowSpeed, separation, vibrance, packet);
+            updateBassBeds(dt, timeSec);
 
-            // Melodic attack sparks
+            // Melodic / guitar pluck sparks on real positive jump
             const midJump = Math.max(0, liveNorm[1] - fastBase[1]);
-            if (midJump > 0.11 && liveNorm[1] > 0.18 && cooldown[1] <= 0) {
-                spawnSpark(1, Math.min(1, liveNorm[1] * 0.92), pan, tonalBias);
-                cooldown[1] = full ? 0.16 : 0.42;
+            const transient = packet && typeof packet.transient === 'number' ? packet.transient : 0;
+            if ((midJump > 0.095 || transient > 0.45) && liveNorm[1] > 0.18 && cooldown[1] <= 0) {
+                spawnSpark(1, Math.min(1, liveNorm[1] * 0.92), pan, smoothPitch);
+                cooldown[1] = full ? 0.15 : 0.40;
             }
 
-            // 3) Crisp stereo-panned high-band sparkles
+            // 3) Crisp stereo-panned high-band sparkles (claps / hi-hats: solo en ataques reales)
             const highJump = Math.max(0, liveNorm[2] - fastBase[2]);
-            if (highJump > 0.085 && liveNorm[2] > 0.14 && cooldown[2] <= 0) {
-                spawnSpark(2, Math.min(1, liveNorm[2] * 0.98), pan, 0.68 + random() * 0.24);
-                cooldown[2] = full ? 0.08 : 0.32;
+            if ((highJump > 0.08 || (transient > 0.52 && liveNorm[2] > 0.22)) && liveNorm[2] > 0.14 && cooldown[2] <= 0) {
+                spawnSpark(2, Math.min(1, liveNorm[2] * 0.98 + transient * 0.25), pan, 0.64 + random() * 0.28);
+                cooldown[2] = full ? 0.08 : 0.30;
             }
         } else {
+            cutGate = 1;
+            recentEnergy = 0;
+            reentryBoost = 0;
             bassDuckEnv *= Math.exp(-dt * 8.0);
+            updateBassBeds(dt, timeSec);
             if (sustainedVoice) {
-                sustainedVoice.alpha *= Math.exp(-dt * 7.5);
+                sustainedVoice.alpha *= Math.exp(-dt * 9.0);
                 if (sustainedVoice.alpha < 0.008) {
                     const idx = orbs.indexOf(sustainedVoice);
                     if (idx >= 0) orbs.splice(idx, 1);
                     sustainedVoice = null;
+                }
+            }
+            for (let i = echoOrbs.length - 1; i >= 0; i--) {
+                const eo = echoOrbs[i];
+                eo.alpha *= Math.exp(-dt * 12);
+                if (eo.alpha < 0.008) {
+                    const idx = orbs.indexOf(eo);
+                    if (idx >= 0) orbs.splice(idx, 1);
+                    echoOrbs.splice(i, 1);
                 }
             }
         }
@@ -592,7 +844,7 @@ function createScene(palette, randomSource) {
         let activeTransients = 0;
         for (let i = orbs.length - 1; i >= 0; i--) {
             const o = orbs[i];
-            if (o.kind === 'sustained') {
+            if (o.kind === 'sustained' || o.kind === 'bassBed' || o.kind === 'echo') {
                 activeTransients++;
                 continue;
             }
@@ -609,7 +861,7 @@ function createScene(palette, randomSource) {
                 }
                 const phase = Math.sin((o.age / o.life) * Math.PI);
                 o.radius = o.rStart + (o.rEnd - o.rStart) * (0.4 + 0.6 * phase);
-                o.alpha = o.peakAlpha * (0.55 + 0.45 * phase);
+                o.alpha = o.peakAlpha * (0.55 + 0.45 * phase) * cutGate;
                 continue;
             }
 
@@ -626,18 +878,20 @@ function createScene(palette, randomSource) {
             if (o.kind === 'kick') {
                 const attack = Math.min(1, 0.72 + t / 0.03);
                 const explode = 1 - Math.pow(1 - t, 4.8);
-                const decay = Math.pow(1 - t, 1.85);
+                const decay = Math.pow(1 - t, 1.8);
                 o.radius = o.rStart + (o.rEnd - o.rStart) * explode;
-                o.alpha = o.peakAlpha * attack * decay;
+                o.alpha = o.peakAlpha * attack * decay * cutGate;
+            } else if (o.kind === 'trail') {
+                o.radius = o.rStart + (o.rEnd - o.rStart) * t;
+                o.alpha = o.peakAlpha * Math.pow(1 - t, 1.8) * cutGate;
             } else {
-                const attackEnd = o.band === 2 ? 0.04 : 0.08;
-                const env =
-                    t < attackEnd
-                        ? Math.sin((t / attackEnd) * Math.PI * 0.5)
-                        : Math.pow(1 - (t - attackEnd) / (1 - attackEnd), 2.1);
+                // Ataque instantáneo en agudos (band === 2) para cero lag en aplausos/hi-hats
+                const env = o.band === 2
+                    ? Math.pow(1 - t, 2.3)
+                    : (t < 0.08 ? Math.sin((t / 0.08) * Math.PI * 0.5) : Math.pow(1 - (t - 0.08) / 0.92, 2.1));
                 const grow = 1 - Math.pow(1 - t, 2.5);
                 o.radius = o.rStart + (o.rEnd - o.rStart) * grow;
-                o.alpha = o.peakAlpha * env;
+                o.alpha = o.peakAlpha * env * cutGate;
             }
         }
 
@@ -711,7 +965,7 @@ function createScene(palette, randomSource) {
 
             return true;
         }
-        react(dt, tuning, rawKick, pan);
+        react(dt, tuning, rawKick, pan, packet, now * 0.001);
         const activeTransients = moveOrbs(dt, flowSpeed);
         drawScene(
             bassDuckEnv,
@@ -800,6 +1054,10 @@ function paint(ctx, width, height, frame) {
         return;
     }
     const r = Math.min(width, height);
+    if (frame.base) {
+        paintOrb(ctx, 0.5 * width, 0.42 * height, 0.9 * r, frame.base,
+                 (frame.light ? 0.07 : 0.1) * frame.opacityScale, false);
+    }
     for (const orb of frame.orbs) {
         const gain = orb.kind === "ambient" ? frame.ambientGain : 1;
         paintOrb(ctx, orb.x * width, (1 - orb.y) * height, orb.radius * r,

@@ -32,6 +32,15 @@ Item {
     property string loadingCover: ""
     readonly property int bufferWidth: immersive ? 360 : 240
     readonly property int bufferHeight: immersive ? 210 : 140
+    readonly property bool useGpu: !lite && !lava
+                                   && GraphicsInfo.api !== GraphicsInfo.Software
+                                   && GraphicsInfo.api !== GraphicsInfo.Unknown
+    property real blurPxX: 0
+    property real blurPxY: 0
+    property real shaderTime: 0
+    property real shaderCeiling: 0.92
+    property real shaderVibrance: 1.0
+    property real shaderOpacityScale: 1.0
     property var scene: null
     property bool moving: false
     property string sampledCover: ""
@@ -74,8 +83,21 @@ Item {
         usePalette();
     }
 
+    function pushGpuFrame() {
+        if (!useGpu || !scene || scene.frame.light === undefined) return;
+        const f = scene.frame;
+        const dynBokeh = (f.optBlur || 1.9) * (1.0 + (f.bassDuck || 0) * 0.14);
+        blurPxX = (dynBokeh * 1.65) / Math.max(1, bufferWidth);
+        blurPxY = (dynBokeh * 1.65) / Math.max(1, bufferHeight);
+        shaderTime = f.time || 0;
+        shaderCeiling = f.ceiling || 0.92;
+        shaderVibrance = f.vibrance || 1.0;
+        shaderOpacityScale = f.opacityScale || 1.0;
+        gpuPass1.syncFrame(f, field.width / Math.max(1, field.height));
+    }
+
     function restart() {
-        if (!scene || !sceneEnabled || !surface.available || !focused) {
+        if (!scene || !sceneEnabled || (!useGpu && !surface.available) || !focused) {
             moving = false;
             return;
         }
@@ -88,7 +110,8 @@ Item {
         if (reduced) {
             moving = false;
             scene.still(tuning);
-            surface.requestPaint();
+            if (useGpu) pushGpuFrame();
+            else surface.requestPaint();
         } else {
             moving = true;
             paintStep(clock.elapsedMs);
@@ -97,7 +120,8 @@ Item {
 
     function paintStep(ms) {
         if (scene.advance(ms, levels, tuning)) {
-            surface.requestPaint();
+            if (useGpu) pushGpuFrame();
+            else surface.requestPaint();
             if (scene.frame.settled) moving = false;
             return true;
         }
@@ -175,9 +199,62 @@ Item {
         }
     }
 
+    // Native Qt 6 RHI 3-pass optical bokeh pipeline (D3D11/Vulkan/Metal/GL):
+    // Pass 1 (SynesthesiaPass) -> fboA -> Pass 2 (13-tap H blur) -> fboB -> Pass 3 (13-tap V + Reinhard + dither).
+    SynesthesiaPass {
+        id: gpuPass1
+        width: field.bufferWidth
+        height: field.bufferHeight
+        visible: false
+    }
+
+    ShaderEffectSource {
+        id: fboA
+        sourceItem: field.useGpu && field.sceneEnabled ? gpuPass1 : null
+        textureSize: Qt.size(field.bufferWidth, field.bufferHeight)
+        hideSource: true
+        live: field.useGpu && field.sceneEnabled
+        smooth: true
+        visible: false
+    }
+
+    ShaderEffect {
+        id: gpuPass2
+        width: field.bufferWidth
+        height: field.bufferHeight
+        visible: false
+        property variant source: fboA
+        property vector2d uDir: Qt.vector2d(field.blurPxX, 0)
+        fragmentShader: "shaders/syn_blur.frag.qsb"
+    }
+
+    ShaderEffectSource {
+        id: fboB
+        sourceItem: field.useGpu && field.sceneEnabled ? gpuPass2 : null
+        textureSize: Qt.size(field.bufferWidth, field.bufferHeight)
+        hideSource: true
+        live: field.useGpu && field.sceneEnabled
+        smooth: true
+        visible: false
+    }
+
+    ShaderEffect {
+        id: gpuPass3
+        anchors.fill: parent
+        visible: field.useGpu && field.sceneEnabled
+        property variant source: fboB
+        property vector2d uDir: Qt.vector2d(0, field.blurPxY)
+        property real uTime: field.shaderTime
+        property real uCeiling: field.shaderCeiling
+        property real uVibrance: field.shaderVibrance
+        property real uOpacityScale: field.shaderOpacityScale
+        fragmentShader: "shaders/syn_comp.frag.qsb"
+    }
+
     Canvas {
         id: surface
         objectName: "synesthesiaSurface"
+        visible: !field.useGpu
         renderTarget: Canvas.Image
         width: field.bufferWidth
         height: field.bufferHeight

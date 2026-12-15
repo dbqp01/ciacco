@@ -1,5 +1,11 @@
 # Ciacco — Roadmap y Planes por Fase
 
+> [!NOTE]
+> Roadmap de la línea **4.x** (Tauri 2 + Svelte 5). Se conserva como referencia de
+> producto y diseño para v5. El estado vigente está en
+> `docs/checklist-producto-1.0.md`, la arquitectura actual en `docs/arquitectura.md`
+> y el índice general en `docs/README.md`.
+
 **Base actual:** `v4.0.0` (**Ciacco** · Tauri 2 + Rust + Svelte 5 · Desktop + Android)  
 **Visión:** un ecosistema ligero de música local con la PC como centro de verdad y el móvil como extensión fiel, manteniendo binario chico, bajo consumo de RAM y cero bloat.
 
@@ -263,6 +269,6 @@ Pendiente para 4.x: sync automático al abrir, TLS/tokens por dispositivo, revoc
 
 ## Descartado por ahora
 
-- **Descargas desde suscripciones de streaming (Deezer / Tidal / Qobuz streaming):** descartado por DRM, términos de servicio y riesgo legal/DMCA en repositorio público. Solo se reabriría si existiera una vía oficial libre de DRM (ej. importación directa de compras).
+- **Descargas desde suscripciones de streaming (Deezer / Tidal / Qobuz streaming):** descartado dentro del binario/repositorio MIT de Ciacco por DRM, términos de servicio y riesgo legal/DMCA. La política v5 es que el core no incluye descifrado; los conectores externos de comunidad pueden vivir en repositorios aparte bajo responsabilidad del usuario (`docs/plugins.md`), y los servicios comerciales solo entran por API oficial/partner.
 - **Auditoría dic-2026 — ya existe (no volver a proponer):** hot-swap de salida, ReplayGain por tags, Hi-Res/downmix 5.1/7.1, seek preciso, cola editable, mini reproductor, bandeja, teclas multimedia, Discord RPC, updater in-app, AutoEQ online/import, sync LAN v1 con transcode Opus, "Abrir con" en Desktop y el ecualizador actual.
 - **Auditoría dic-2026 — descartado por bloat/riesgo:** streaming LAN bajo demanda, servidor Subsonic/OpenSubsonic, control remoto LAN, CUE sheets, radio de biblioteca, escritura de tags embebidos (riesgo de corromper FLAC), overrides de tags en SQLite, atajos globales de teclado, auto-descarga de portadas y listas inteligentes como `.m3u8` auto-generadas. **Excepción:** mDNS vuelve solo como parte de Sync 2.0 fase B (ver 3.3).

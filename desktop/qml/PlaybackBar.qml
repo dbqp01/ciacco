@@ -40,6 +40,18 @@ Item {
         topHighlight: true
     }
 
+    // Ambient occlusion lifts the dock off the scrolling content.
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.top
+        height: 26
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: "transparent" }
+            GradientStop { position: 1.0; color: Theme.barShadow }
+        }
+    }
+
     // 2. Interpreted cover-palette bloom (v4.6.2 .pane-bloom: 4 soft radial color stops, NOT stretched cover)
     // Painted on palette/size change only; GPU opacity breathes smoothly with live audio energy.
     Canvas {
@@ -479,6 +491,16 @@ Item {
                         }
                         PauseAnimation { duration: 950 }
                     }
+                }
+
+                SoftShadow {
+                    anchors.fill: playButton
+                    radius: width / 2
+                    color: Theme.shadowColor
+                    fillColor: Theme.accent
+                    blur: 0.7
+                    verticalOffset: 5
+                    blurMax: 24
                 }
 
                 Rectangle {

@@ -289,6 +289,15 @@ Column {
                             y: Theme.motion && tile.highlighted ? -3 : 0
                             Behavior on scale { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
                             Behavior on y { NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutQuart } }
+                            SoftShadow {
+                                anchors.fill: parent
+                                radius: 10
+                                color: Theme.shadowSoft
+                                fillColor: Theme.coverBg
+                                blur: 0.62
+                                verticalOffset: 10
+                                blurMax: 32
+                            }
                             CoverArt {
                                 anchors.fill: parent
                                 radius: 10
@@ -528,7 +537,7 @@ Column {
                 background: Rectangle {
                     color: playLoved.hovered ? Theme.hover : Theme.accentSoft
                     border.color: playLoved.visualFocus ? Theme.focusRing : Theme.accentGlow
-                    radius: 16
+                    radius: Theme.radiusSm
                 }
                 contentItem: Item {
                     Row {

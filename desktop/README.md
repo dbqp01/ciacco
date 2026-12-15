@@ -11,5 +11,7 @@ cmake -S desktop -B desktop/build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build desktop/build
 ```
 
-Para Release: compilar `cargo build -p desktop-ffi --release` y pasar `-DCIACCO_RUST_PROFILE=release -DCMAKE_BUILD_TYPE=Release`.
+Para Release: compilar `cargo build -p desktop-ffi --release` y pasar `-DCMAKE_BUILD_TYPE=Release`
+(`CIACCO_RUST_PROFILE` sigue al tipo de build; se puede forzar con la variable de caché).
+El build Debug enlaza el core sin optimizar y no sirve para medir rendimiento.
 Si se usa MSVC (`win64_msvc2022_64` + `x86_64-pc-windows-msvc`), configurar desde Developer PowerShell for VS 2022.

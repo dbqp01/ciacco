@@ -83,6 +83,21 @@ impl Drop for DesktopCore {
 #[allow(clippy::too_many_arguments)]
 #[cxx::bridge]
 mod ffi {
+    /// Live audio envelope for the synesthesia layer, read without building JSON.
+    struct VisualMeters {
+        playing: bool,
+        track_id: i64,
+        low: f32,
+        mid: f32,
+        high: f32,
+        kick: f32,
+        pan: f32,
+        mid_level: f32,
+        side_level: f32,
+        transient: f32,
+        centroid: f32,
+    }
+
     extern "Rust" {
         type DesktopCore;
 
@@ -102,6 +117,7 @@ mod ffi {
         fn player_snapshot_json(core: &DesktopCore) -> String;
         fn player_queue_json(core: &DesktopCore) -> String;
         fn playback_progress_json(core: &DesktopCore) -> String;
+        fn visual_meters(core: &DesktopCore) -> VisualMeters;
         fn patch_settings_json(core: &DesktopCore, patch_json: &str) -> String;
         fn replace_settings_json(core: &DesktopCore, settings_json: &str) -> String;
         fn settings_json(core: &DesktopCore) -> String;
@@ -129,6 +145,11 @@ mod ffi {
         fn poll_responses_json(core: &DesktopCore) -> String;
         fn jobs_json(core: &DesktopCore) -> String;
         fn cancel_job_json(core: &DesktopCore, job_id: &str) -> String;
+        fn local_align_status_json(core: &DesktopCore, plan: &str) -> String;
+        fn local_align_prepare_request(core: &DesktopCore, plan: &str) -> String;
+        fn local_align_cancel_download(core: &DesktopCore) -> bool;
+        fn local_align_remove_request(core: &DesktopCore) -> String;
+        fn start_local_align_library_json(core: &DesktopCore) -> String;
         fn output_devices_json() -> String;
         fn cover_palette_json(core: &DesktopCore, artwork_path: &str) -> String;
         fn similar_tracks_json(core: &DesktopCore, track_id: i64, limit: usize) -> String;
@@ -174,6 +195,9 @@ mod ffi {
         fn verify_update_signature_json(pubkey_b64: &str, message: &str, signature: &str)
             -> String;
         fn plugins_list_json(core: &DesktopCore) -> String;
+        fn plugins_bundled_catalog_json(core: &DesktopCore) -> String;
+        fn plugin_install_bundled_request(core: &DesktopCore, plugin_id: &str) -> String;
+        fn plugin_install_path_request(core: &DesktopCore, path: &str) -> String;
         fn plugin_set_config_json(
             core: &DesktopCore,
             plugin_id: &str,
@@ -361,6 +385,40 @@ pub fn playback_progress_json(core: &DesktopCore) -> String {
         Err(err) => {
             log::warn!("[DesktopFFI] Failed to read playback progress: {err}");
             "{}".to_string()
+        }
+    }
+}
+
+pub fn visual_meters(core: &DesktopCore) -> ffi::VisualMeters {
+    match core.inner.audio.get_progress() {
+        Ok(progress) => ffi::VisualMeters {
+            playing: progress.is_playing && !progress.is_paused,
+            track_id: progress.track_id.unwrap_or(-1),
+            low: progress.level_low.max(0.0),
+            mid: progress.level_mid.max(0.0),
+            high: progress.level_high.max(0.0),
+            kick: progress.kick_impulse.max(0.0),
+            pan: progress.stereo_pan,
+            mid_level: progress.meters.mid_level.max(0.0),
+            side_level: progress.meters.side_level.max(0.0),
+            transient: progress.meters.transient_strength.max(0.0),
+            centroid: progress.meters.spectral_centroid.clamp(0.0, 1.0),
+        },
+        Err(err) => {
+            log::warn!("[DesktopFFI] Failed to read visual meters: {err}");
+            ffi::VisualMeters {
+                playing: false,
+                track_id: -1,
+                low: 0.0,
+                mid: 0.0,
+                high: 0.0,
+                kick: 0.0,
+                pan: 0.0,
+                mid_level: 0.0,
+                side_level: 0.0,
+                transient: 0.0,
+                centroid: 0.5,
+            }
         }
     }
 }
@@ -919,9 +977,262 @@ pub fn jobs_json(core: &DesktopCore) -> String {
 }
 
 pub fn cancel_job_json(core: &DesktopCore, job_id: &str) -> String {
+    let cancelled = core.inner.jobs.cancel(job_id);
+    #[cfg(target_os = "windows")]
+    if cancelled
+        && core
+            .inner
+            .jobs
+            .get(job_id)
+            .is_some_and(|job| job.kind == "align-library")
+    {
+        ciacco_core::integrations::local_align::request_cancel();
+    }
     ok_json(serde_json::json!({
-        "cancelled": core.inner.jobs.cancel(job_id),
+        "cancelled": cancelled,
     }))
+}
+
+#[cfg(target_os = "windows")]
+fn parse_local_sync_plan(
+    plan: &str,
+    fallback: ciacco_core::models::LocalSyncPlan,
+) -> Result<ciacco_core::models::LocalSyncPlan, String> {
+    use ciacco_core::models::LocalSyncPlan;
+    match plan.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(fallback),
+        "lite" => Ok(LocalSyncPlan::Lite),
+        "basic" => Ok(LocalSyncPlan::Basic),
+        "medium" => Ok(LocalSyncPlan::Medium),
+        "auto" => Ok(LocalSyncPlan::Auto),
+        other => Err(format!("Plan de alineado desconocido: {other}")),
+    }
+}
+
+pub fn local_align_status_json(core: &DesktopCore, plan: &str) -> String {
+    let settings = core.inner.settings.get();
+    #[cfg(target_os = "windows")]
+    {
+        let plan = match parse_local_sync_plan(plan, settings.local_sync_plan) {
+            Ok(plan) => plan,
+            Err(err) => return err_json(err),
+        };
+        ok_json(ciacco_core::integrations::local_align::status(
+            &core.inner.paths.app_data,
+            plan,
+            &settings.whisper_model_id,
+        ))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (core, plan, settings);
+        ok_json(ciacco_core::models::LocalAlignStatus {
+            supported: false,
+            state: "unavailable".to_string(),
+            ..Default::default()
+        })
+    }
+}
+
+pub fn local_align_prepare_request(core: &DesktopCore, plan: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let settings = core.inner.settings.get();
+        let plan = match parse_local_sync_plan(plan, settings.local_sync_plan) {
+            Ok(plan) => plan,
+            Err(err) => return err_json(err),
+        };
+        let app_data = core.inner.paths.app_data.clone();
+        let selected = settings.whisper_model_id.clone();
+        let result = spawn_async(core, "localAlignPrepare", async move {
+            let status =
+                ciacco_core::integrations::local_align::prepare_runtime(&app_data, plan, &selected)
+                    .await?;
+            serde_json::to_value(status).map_err(|err| err.to_string())
+        });
+        match result {
+            Ok(id) => request_started(id, "localAlignPrepare"),
+            Err(err) => err_json(err),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (core, plan);
+        err_json("El motor de letras local solo está disponible en Windows por ahora")
+    }
+}
+
+pub fn local_align_cancel_download(core: &DesktopCore) -> bool {
+    let _ = core;
+    #[cfg(target_os = "windows")]
+    {
+        ciacco_core::integrations::local_align::request_cancel();
+        true
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+pub fn local_align_remove_request(core: &DesktopCore) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let app_data = core.inner.paths.app_data.clone();
+        let result = spawn_async(core, "localAlignRemove", async move {
+            let status = ciacco_core::integrations::local_align::remove_runtime(&app_data).await?;
+            serde_json::to_value(status).map_err(|err| err.to_string())
+        });
+        match result {
+            Ok(id) => request_started(id, "localAlignRemove"),
+            Err(err) => err_json(err),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = core;
+        err_json("El motor de letras local solo está disponible en Windows por ahora")
+    }
+}
+
+pub fn start_local_align_library_json(core: &DesktopCore) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let tracks = match core.inner.db.get_tracks(None) {
+            Ok(tracks) => tracks,
+            Err(err) => return err_json(err),
+        };
+        if tracks.is_empty() {
+            return err_json("La biblioteca todavía no tiene canciones");
+        }
+        let (job_id, token) = core.inner.jobs.create("align-library", None, None);
+        let worker_job_id = job_id.clone();
+        let inner = Arc::clone(&core.inner);
+        let spawn = std::thread::Builder::new()
+            .name("ciacco-align-library".to_string())
+            .spawn(move || {
+                let jobs = Arc::clone(&inner.jobs);
+                jobs.start(&worker_job_id);
+                let settings = inner.settings.get();
+                let plan = settings.local_sync_plan;
+                let total = tracks.len().max(1);
+                let mut done = 0usize;
+                let mut created = 0usize;
+                let mut skipped = 0usize;
+                let mut failed = 0usize;
+                let outcome: Result<(), String> = (|| {
+                    let runtime = inner.ensure_runtime().map_err(|err| err.to_string())?;
+                    runtime.block_on(async {
+                        for track in tracks {
+                            if token.is_cancelled() {
+                                break;
+                            }
+                            let title = if track.title.trim().is_empty() {
+                                track.path.clone()
+                            } else {
+                                track.title.clone()
+                            };
+                            let reference = match inner
+                                .integrations
+                                .get_lyrics(
+                                    &track,
+                                    Some(inner.db.as_ref()),
+                                    settings.download_lyrics_online,
+                                    false,
+                                    false,
+                                )
+                                .await
+                            {
+                                Ok(lyrics) => Some(lyrics),
+                                Err(err) => {
+                                    log::warn!(
+                                        "[Lyrics] Library alignment could not load a reference: {err}"
+                                    );
+                                    None
+                                }
+                            };
+                            match reference {
+                                None => failed += 1,
+                                Some(reference)
+                                    if reference.has_word_timing
+                                        || (reference.text.trim().is_empty()
+                                            && plan == ciacco_core::models::LocalSyncPlan::Lite) =>
+                                {
+                                    skipped += 1;
+                                }
+                                Some(reference) => {
+                                    match ciacco_core::integrations::align_track_local(
+                                        &inner.paths.app_data,
+                                        inner.db.as_ref(),
+                                        track,
+                                        reference.text,
+                                        reference.lines,
+                                        settings.save_lyrics_to_lrc,
+                                        plan,
+                                        settings.local_lyrics_repair,
+                                        &settings.whisper_model_id,
+                                    )
+                                    .await
+                                    {
+                                        Ok(result) => {
+                                            if result.created_lyrics {
+                                                created += 1;
+                                            }
+                                        }
+                                        Err(err) => {
+                                            log::warn!(
+                                                "[Lyrics] Library alignment failed for {title}: {err}"
+                                            );
+                                            failed += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            done += 1;
+                            if token.is_cancelled() {
+                                break;
+                            }
+                            jobs.progress(
+                                &worker_job_id,
+                                done as f32 / total as f32,
+                                &format!("{done}/{total} · {title}"),
+                            );
+                        }
+                    });
+                    Ok(())
+                })();
+                if token.is_cancelled() {
+                    return;
+                }
+                match outcome {
+                    Ok(()) => {
+                        jobs.progress(
+                            &worker_job_id,
+                            1.0,
+                            &format!(
+                                "Análisis terminado: {done}/{total} · {created} creadas · {skipped} omitidas · {failed} fallos"
+                            ),
+                        );
+                        jobs.complete(&worker_job_id);
+                    }
+                    Err(err) => {
+                        jobs.fail(&worker_job_id, &err);
+                    }
+                }
+            });
+        match spawn {
+            Ok(_) => ok_json(serde_json::json!({ "jobId": job_id })),
+            Err(err) => {
+                core.inner.jobs.fail(&job_id, &err.to_string());
+                err_json(format!("No se pudo iniciar el análisis de letras: {err}"))
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = core;
+        err_json("El motor de letras local solo está disponible en Windows por ahora")
+    }
 }
 
 pub fn output_devices_json() -> String {
@@ -1616,6 +1927,49 @@ fn build_plugin_track_model(
 pub fn plugins_list_json(core: &DesktopCore) -> String {
     match core.inner.plugins.list_plugins() {
         Ok(items) => ok_json(items),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugins_bundled_catalog_json(core: &DesktopCore) -> String {
+    match core.inner.plugins.bundled_catalog() {
+        Ok(items) => ok_json(items),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_install_bundled_request(core: &DesktopCore, plugin_id: &str) -> String {
+    let plugin_id = plugin_id.trim().to_string();
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_install", async move {
+        let info = tokio::task::spawn_blocking(move || inner.plugins.install_bundled(&plugin_id))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_install"),
+        Err(err) => err_json(err),
+    }
+}
+
+pub fn plugin_install_path_request(core: &DesktopCore, path: &str) -> String {
+    let path = path.trim().to_string();
+    if path.is_empty() {
+        return err_json("Elige un archivo .zip o una carpeta de plugin");
+    }
+    let inner = Arc::clone(&core.inner);
+    let result = spawn_async(core, "plugin_install", async move {
+        let info =
+            tokio::task::spawn_blocking(move || inner.plugins.install_from_path(Path::new(&path)))
+                .await
+                .map_err(|err| err.to_string())?
+                .map_err(|err| err.to_string())?;
+        serde_json::to_value(info).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(id) => request_started(id, "plugin_install"),
         Err(err) => err_json(err),
     }
 }

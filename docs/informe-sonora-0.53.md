@@ -1,5 +1,10 @@
 # Informe: Sonora 0.53
 
+> [!NOTE]
+> **Análisis externo de referencia (no normativo).** No se reutiliza código de Sonora
+> (GPL/AGPL); las ideas filtradas para Ciacco están en
+> `docs/mejoras-ciacco-desde-sonora.md`.
+
 Fecha del análisis: 2026-12-13. Repositorio: <https://github.com/sonorahq/sonora> (rama `main`, versión 0.53.0, changelog del 2026-12-08).
 
 ## Ficha técnica

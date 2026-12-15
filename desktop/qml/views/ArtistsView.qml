@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import Ciacco.Desktop
 
 Item {
@@ -103,6 +104,44 @@ Item {
     onArtistChanged: {
         albumKey = "";
         if (details) details.positionViewAtBeginning();
+        if (prefetchTimer) prefetchTimer.restart();
+    }
+
+    // Debounced so fast scrolling does not start lookups for rows already left.
+    Timer {
+        id: prefetchTimer
+        interval: 250
+        onTriggered: root.prefetchVisibleArtists()
+    }
+    function prefetchVisibleArtists() {
+        if (!root.visible) return;
+        const names = directory.visibleArtistNames();
+        if (!root.artist) {
+            let row = -1;
+            for (let y = details.contentY + 1; y <= details.contentY + details.height; y += 32) {
+                const index = details.indexAt(1, y);
+                if (index < 0 || index === row) continue;
+                row = index;
+                const start = index * details.columns;
+                const end = Math.min(start + details.columns, root.store.artists.length);
+                for (let i = start; i < end; ++i) names.push(root.store.artists[i].name);
+            }
+        }
+        root.store.prefetchArtistPhotos(names);
+    }
+    Component.onCompleted: {
+        root.store.clearArtistPrefetchFailures();
+        prefetchTimer.restart();
+    }
+    onVisibleChanged: if (visible) prefetchTimer.restart()
+    Connections {
+        target: directory
+        function onViewportChanged() { prefetchTimer.restart(); }
+    }
+    Connections {
+        target: root.store
+        function onArtistsChanged() { prefetchTimer.restart(); }
+        function onSettingsChanged() { prefetchTimer.restart(); }
     }
 
     function toggleAlbum(key) {
@@ -168,7 +207,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter; color: root.ink
         }
         background: Rectangle {
-            radius: 16
+            radius: Theme.radiusSm
             color: filterButton.hovered ? Theme.hover : directory.selected
             border.color: filterButton.visualFocus ? Theme.focusRing : "transparent"
         }
@@ -199,7 +238,7 @@ Item {
             }
         }
         background: Rectangle {
-            radius: height / 2
+            radius: Theme.radiusSm
             color: control.main ? (control.hovered ? Qt.lighter(root.accent, 1.07) : root.accent)
                 : Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, control.hovered ? 0.18 : 0.12)
             border.color: control.visualFocus ? Theme.focusRing : "transparent"
@@ -237,7 +276,11 @@ Item {
         onContentYChanged: {
             if (headerItem && headerItem.height === headerItem.lastHeight)
                 showingHero = atYBeginning;
+            prefetchTimer.restart();
         }
+        onMovementEnded: prefetchTimer.restart()
+        onWidthChanged: prefetchTimer.restart()
+        onHeightChanged: prefetchTimer.restart()
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         bottomMargin: 24
@@ -256,6 +299,8 @@ Item {
                 readonly property real inset: details.stacked ? 20 : 32
                 readonly property real topInset: details.stacked ? 6 : 72 - Theme.titlebarHeight
                 readonly property real base: details.stacked ? 20 : 28
+                readonly property bool canBlur: GraphicsInfo.api !== GraphicsInfo.Software
+                                                && GraphicsInfo.api !== GraphicsInfo.Unknown
                 width: parent.width
                 height: topInset + base + (details.stacked ? portrait.width + 16 + copy.height
                                                         : Math.max(portrait.width, copy.height))
@@ -285,14 +330,27 @@ Item {
                         ctx.fillRect(0, 0, 1, 1);
                     }
                 }
+                // Blur a small cropped texture once; stretching a tiny image
+                // straight to the hero width distorted the portrait.
                 Image {
-                    anchors.fill: parent
+                    anchors.centerIn: parent
+                    width: 144; height: 144
+                    scale: Math.max(hero.width, hero.height) / width
                     source: portrait.photo
-                    sourceSize: Qt.size(12, 12)
-                    fillMode: Image.Stretch
+                    sourceSize: Qt.size(144, 144)
+                    fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     smooth: true
+                    visible: !!portrait.photo
                     opacity: 0.34
+                    layer.enabled: visible && hero.canBlur
+                    layer.effect: MultiEffect {
+                        blurEnabled: true
+                        blur: 1
+                        blurMax: 48
+                        saturation: Theme.dark ? 0.55 : 0.65
+                        brightness: -0.04
+                    }
                 }
                 Repeater {
                     model: 2

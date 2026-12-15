@@ -198,7 +198,7 @@ Item {
             }
         }
         background: Rectangle {
-            radius: solid.rounded ? height / 2 : 4
+            radius: Theme.radiusSm
             color: solid.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
             border.width: solid.visualFocus ? 2 : 0; border.color: caption.color
         }
@@ -345,7 +345,7 @@ Item {
             selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
             font.family: "Segoe UI"; font.pixelSize: 12
             background: Rectangle {
-                radius: 17; color: Theme.searchBg
+                radius: Theme.radiusSm; color: Theme.searchBg
                 border.color: filter.activeFocus ? Theme.focusRing : Theme.border
             }
             Keys.onShortcutOverride: function(event) {

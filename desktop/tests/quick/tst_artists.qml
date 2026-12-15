@@ -113,6 +113,40 @@ FolderCase {
         compare(api.requests[2].days, -1)
     }
 
+    function test_artist_photo_prefetch() {
+        const app = createTemporaryObject(offline, null)
+        verify(app)
+        const api = app.core
+        app.prefetchArtistPhotos(["Sol", "Luna"])
+        compare(api.requests.length, 0)
+
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
+        app.prefetchArtistPhotos(["Sol", "Luna", "sol", "Mar"])
+        compare(api.requests.length, 2)
+        compare(api.requests.map(r => r.name).join(","), "Sol,Luna")
+        compare(api.requests[0].days, -1)
+
+        // A new visible window replaces queued work but keeps active lookups.
+        app.prefetchArtistPhotos(["Cielo", "Bruma"])
+        compare(api.requests.length, 2)
+        api.artistInfoReady("Sol", {name: "Sol", imagePath: "C:/sol.jpg"})
+        compare(api.requests.length, 3)
+        compare(api.requests[2].name, "Cielo")
+        api.artistInfoReady("Luna", {name: "Luna", imagePath: "C:/luna.jpg"})
+        compare(api.requests.length, 4)
+        compare(api.requests[3].name, "Bruma")
+
+        // Cached and failed artists are not looked up again in the same pass.
+        app.prefetchArtistPhotos(["Sol", "Luna"])
+        api.artistInfoFailed("Bruma", "sin red")
+        compare(api.requests.length, 4)
+        app.prefetchArtistPhotos(["Bruma"])
+        compare(api.requests.length, 4)
+        app.clearArtistPrefetchFailures()
+        app.prefetchArtistPhotos(["Bruma"])
+        compare(api.requests.length, 5)
+    }
+
     Component {
         id: browser
         ArtistsView {
@@ -143,6 +177,21 @@ FolderCase {
         }
         verify(page && waitForRendering(page))
         return page
+    }
+
+    function test_artist_view_prefetches_visible_photos() {
+        const page = pageWith(["Sol", "Luna", "Mar"])
+        const api = page.store.core
+        compare(api.requests.length, 0)
+        api.settings = Object.assign({}, api.settings, {downloadArtistInformation: true})
+        tryVerify(() => api.requests.length >= 2, 1500)
+        compare(api.requests.map(r => r.name).join(","), "Luna,Mar")
+        compare(api.requests[0].days, -1)
+        // Two lookups run at once; the third visible artist waits its turn.
+        api.artistInfoReady("Luna", {name: "Luna", imagePath: "C:/luna.jpg"})
+        tryVerify(() => api.requests.length >= 3, 1500)
+        compare(api.requests[2].name, "Sol")
+        compare(api.requests[2].days, -1)
     }
 
     function part(page, name) {

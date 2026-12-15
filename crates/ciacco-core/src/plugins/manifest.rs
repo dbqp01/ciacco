@@ -81,6 +81,14 @@ pub struct PluginManifest {
     pub allow_localhost: bool,
     #[serde(default)]
     pub config_schema: Vec<PluginConfigField>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub homepage: Option<String>,
 }
 
 impl PluginManifest {

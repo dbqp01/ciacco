@@ -217,7 +217,7 @@ Item {
             }
         }
         background: Rectangle {
-            radius: pill.small ? 4 : height / 2
+            radius: Theme.radiusSm
             color: pill.play ? pill.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
                      : pill.hovered ? Theme.hover : pill.small ? root.selected : Theme.side
             border.width: pill.visualFocus ? 2 : 1

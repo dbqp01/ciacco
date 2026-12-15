@@ -1,10 +1,16 @@
 # Plan maestro de migración: Ciacco v5 (`ciacco-core`, `ciacco-desktop`, `ciacco-devices`)
 
-Estado: **aprobado para ejecución en enjambres** (2026-12-13). Consolida las decisiones del grilling, la auditoría contra el código real (`docs/auditoria-plan-2026-12-13.md`), la verificación local en PC y la matriz actualizada de versiones al 2026-12-13.
+Estado: **carta de arquitectura y plan aprobado** (2026-12-13). Consolida las decisiones del grilling, la auditoría contra el código real (`docs/auditoria-plan-2026-12-13.md`), la verificación local en PC y la matriz de versiones al 2026-12-13.
+
+> [!NOTE]
+> Este documento fija decisiones y alcance; **no es el estado de avance**. Para el mapa de código actual lee `docs/arquitectura.md`; para lo verificado, `docs/checklist-producto-1.0.md`; para comandos y benches, `docs/verificacion-v5.md`; para plugins y licencias, `docs/plugins.md`. El índice general está en `docs/README.md`.
 
 Documentos relacionados:
 - Checklist verificable de producto: `docs/checklist-producto-1.0.md` (actualizado a v5.0).
 - Estándares, skills y colorimetría: `docs/estandares-skills-por-capa.md`.
+- Arquitectura vigente sintetizada: `docs/arquitectura.md`.
+- Verificación y benches: `docs/verificacion-v5.md` y `bench/README.md`.
+- Plugins y frontera de licencias: `docs/plugins.md`.
 - Auditoría histórica sobre 4.6.2: `docs/auditoria-plan-2026-12-13.md`.
 - Investigación previa de frameworks: `docs/plan-rust-nativo.md` (referencia histórica; este documento manda).
 
@@ -12,7 +18,7 @@ Documentos relacionados:
 
 ## 1. Decisión y alcance de Ciacco v5
 
-Ciacco v5 es un **reinicio limpio** (sin usuarios externos actuales; `4.6.2` queda etiquetada y congelada en git). No se mantiene retrocompatibilidad con `4.6.2` (ni updater Tauri, ni protocolo sync v4 congelado, ni migración de `localStorage` WebView2, ni nombres legacy `dafhi`/`dopamine`, ni base de datos previa).
+Ciacco v5 es un **reinicio limpio de implementación** (sin usuarios externos actuales; `4.6.2` queda etiquetada en git). No se mantiene retrocompatibilidad con `4.6.2` (ni updater Tauri, ni protocolo sync v4 congelado, ni migración de `localStorage` WebView2, ni nombres legacy `dafhi`/`dopamine`, ni base de datos previa). **La app 4.6.2 sí es la referencia de producto y diseño:** v5 debe alcanzar un estilo y una experiencia similares o casi idénticos, mejorándolos y añadiendo features nuevas.
 
 Arquitectura objetivo:
 
@@ -20,7 +26,7 @@ Arquitectura objetivo:
 - **`ciacco-cli` (`ciacco` / `ciacco mcp`):** cliente HTTP loopback contra `agent.json` + modo headless perezoso sobre `ciacco-core` (consultas/análisis one-shot contra SQLite sin abrir audio; reproducción headless explícita vía `ciacco daemon`).
 - **`ciacco-desktop` (Windows-first en v5.0):** **Qt 6.12.1 LTS (Qt Quick / QML + C++)** enlazando `ciacco-core` vía **`desktop-ffi` (`cxx 1.0.206`)**, que además aloja `souvlaki` (SMTC por `HWND`), `discord-rich-presence` y el actualizador Windows (`minisign`). **Sin macOS** en v5.0; **Linux llegará después mediante una TUI** sobre `ciacco-core`.
 - **`ciacco-devices` (Android teléfono/tablet):** **Jetpack Compose (Kotlin)** enlazando `ciacco-core` vía **`android-ffi` (`uniffi 0.33.0`)** + servicios Kotlin (`Media3` / `PlaybackForegroundService`, `SyncForegroundService`, `CameraX + ML Kit`). Elimina LGPLv3 en móvil/monetización y evita abstraer un paquete `ui/` QML multi-plataforma. TV queda aplazado para un spike o app Compose TV aparte.
-- **Retirada de la UI Tauri/Svelte:** `src/` y `src-tauri/` se eliminan al cerrar la Ola 1 (`ciacco-core` compilando y pasando tests), sin adaptadores temporales para Svelte.
+- **UI Tauri/Svelte 4.6.2 como referencia:** `src/` y `src-tauri/` se conservan como referencia de producto, diseño y comportamiento (estilo y experiencia similares o casi idénticos, mejorados con features nuevas). Solo se retiran cuando el shell nativo cubra esa experiencia y exista una decisión explícita; no se borran automáticamente.
 
 ---
 
@@ -102,7 +108,7 @@ En lugar de un calendario lineal de 20–28 semanas, la migración se ejecuta en
 
 Objetivo: dejar el esqueleto compilable y las interfaces cerradas para que ningún trabajador del enjambre bloquee a otro.
 
-- Etiquetar `4.6.2` como cierre de Tauri; inicializar workspace virtual Cargo v5 (`core/`, `crates/desktop-ffi/`, `crates/android-ffi/`, `cli/`).
+- Etiquetar `4.6.2` como última versión de la línea Tauri y referencia de producto/diseño; inicializar workspace virtual Cargo v5 (`core/`, `crates/desktop-ffi/`, `crates/android-ffi/`, `cli/`).
 - Fijar `.gitignore` para `bench/` (versionar QML/C++/shaders/READMEs; ignorar `.venv/`, `build*/`, `qt_archives/`).
 - Instalar `qtshadertools` en Qt desktop (y resolver si el equipo usa MinGW unificado o instala MSVC).
 - Definir en `ciacco-core/src/contracts/` los traits y DTOs congelados: `EventSink`, `AppPaths`, `PlayerCommand`/`PlayerSnapshot`, `SettingsPatch`, `LibraryRepository`, `AudioAnalyzer`.
@@ -119,7 +125,7 @@ Objetivo: dejar el esqueleto compilable y las interfaces cerradas para que ning�
 | **W5: CLI & Crates FFI** | `cli/`, `crates/desktop-ffi/`, `crates/android-ffi/` | `cli` con arranque perezoso (SQLite one-shot, `ciacco daemon`, `ciacco mcp`), `desktop-ffi` (`cxx 1.0.206` + `souvlaki` + `discord-rich-presence` + updater `minisign`), `android-ffi` (`uniffi 0.33.0`) |
 
 - **Gate Ola 1:** `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace` verdes (incluyendo tests de `Player`, `SettingsStore`, `ensure_library_path`, `agent_api` + CLI concurrentes, DSP 32 bandas y CLAP smoke test).
-- **Retirada Tauri:** una vez verde el gate de Ola 1, eliminar `src/`, `src-tauri/`, `scripts/patch-android-project.mjs`, `.github/workflows/android-apk.yml` viejo y `package.json`/tooling frontend de Tauri.
+- **Tauri 4.6.2 como referencia (no retirar automáticamente):** `src/`, `src-tauri/`, `package.json` y su tooling se conservan como referencia de producto, diseño y comportamiento hasta que el shell nativo cubra esa experiencia y se decida explícitamente retirarlos. Los workflows `desktop-release.yml` y `android-apk.yml` son legacy de 4.6.x: revisa que no se disparen sobre tags `v5*` antes de cualquier release v5; no los elimines sin una decisión explícita.
 
 ### Ola 2 — UI Desktop (`Qt/QML`) + UI Android (`Compose`) + CI (2–3 días, en paralelo)
 
@@ -143,7 +149,7 @@ Objetivo: dejar el esqueleto compilable y las interfaces cerradas para que ning�
 
 ### Ola 3 — Gates reales en hardware y Release `v5.0.0` (1 día)
 
-1. Corregir `bench/native/main.cpp` para medir `PrivateUsage` (bytes privados) y ejecutar el gate local con audio real en `ciacco-desktop`: `>= 143 fps`, `idle <= 2 fps`, sin warnings QML (`QT_ASSUME_STDERR_HAS_CONSOLE=1`), DirectML CLAP + alineado reales.
+1. Ejecutar el gate local en `ciacco-desktop` (Release, perfil de prueba) con audio real: `>= 143 fps`, `idle <= 2 fps`, `PrivateUsage`, sin warnings QML (`QT_ASSUME_STDERR_HAS_CONSOLE=1`), DirectML CLAP + alineado reales. `bench/native` ya mide `PrivateUsage`; el bench del mock no sustituye la medición de la app real.
 2. Probar APK arm64 firmado en teléfono Android físico: reproducción en fondo 1 h, `batterystats`, arranque en frío, TalkBack, QR real contra PC, sync LAN y delegación de análisis/alineado al desktop.
 3. Publicar tag `v5.0.0`: instalador Windows firmado con `minisign` + APK Android GitHub Release + binario CLI npm actualizado.
 

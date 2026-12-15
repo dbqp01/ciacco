@@ -104,14 +104,15 @@ FocusScope {
         }
     }
 
+    // The drawer reaches the top edge; its header clears the floating window controls.
     Item {
         id: header
         width: parent.width
-        height: 71
+        height: 97
 
         Text {
             objectName: "queueHeading"
-            x: 15; y: 14
+            x: 15; y: 40
             width: actions.x - x - 5; height: 23
             text: qsTr("A continuación")
             color: Theme.text; elide: Text.ElideRight
@@ -120,7 +121,7 @@ FocusScope {
         }
         Text {
             objectName: "queueSubtitle"
-            x: 15; y: 38
+            x: 15; y: 64
             width: actions.x - x - 5; height: 21
             text: root.store.queue.length === 1 ? qsTr("1 canción")
                                                : qsTr("%1 canciones").arg(root.store.queue.length)
@@ -131,7 +132,7 @@ FocusScope {
         Row {
             id: actions
             anchors.right: parent.right; anchors.rightMargin: 14
-            y: 22; spacing: 4
+            y: 48; spacing: 4
 
             TextAction {
                 id: saveToggle

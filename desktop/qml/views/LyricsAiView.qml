@@ -2,14 +2,27 @@ import QtQuick
 import QtQuick.Controls
 import Ciacco.Desktop
 
-// Dedicated Lyrics & Local AI view inspired by v4.6.2 "Letras a tiempo" + v5 CLAP mood models.
+// Dedicated Lyrics & Local AI view: engine picker, real local model state,
+// library pass and CLAP mood analysis. Mirrors v4.6.2 "Letras a tiempo".
 Item {
     id: root
 
     required property var store
 
     readonly property var settings: store.settings || ({})
-    readonly property string activePlan: settings.localSyncPlan || "auto"
+    readonly property string activePlan: settings.localSyncPlan || "lite"
+    readonly property var status: store.localAlignStatus || ({})
+    readonly property bool supported: status.supported === true
+    readonly property bool ready: status.ready === true
+    readonly property bool removeBusy: store.localAlignRemoving === true
+    readonly property bool busy: store.localAlignBusy === true || store.localAlignPreparing === true
+    readonly property string state: status.state || "idle"
+    readonly property bool mediumReady: status.mediumSupported === true
+    readonly property var models: status.whisperModels || []
+    readonly property string backend: status.whisperBackend || ""
+
+    property bool removeArmed: false
+    property bool libraryArmed: false
 
     readonly property var engines: [
         {
@@ -53,6 +66,112 @@ Item {
         return "Smart";
     }
 
+    readonly property string stateLabel: {
+        if (!supported) return qsTr("Solo disponible en Windows");
+        if (busy && state === "extracting") return qsTr("Instalando motor");
+        if (busy) return qsTr("Descargando motor");
+        if (state === "error") return qsTr("La instalación falló");
+        if (ready) return qsTr("Motor listo");
+        return qsTr("Motor sin instalar");
+    }
+
+    readonly property string stateHint: {
+        if (!supported) return qsTr("Solo disponible en Windows PC. En móvil, alinea en PC y envía con Sincronización LAN.");
+        if (busy) return qsTr("Puedes seguir usando Ciacco mientras termina.");
+        if (state === "error") return qsTr("Vuelve a intentarlo; la descarga se reanuda desde cero.");
+        if (ready) return qsTr("Todo corre en tu equipo, sin subir el audio.");
+        return qsTr("%1 la primera vez; después funciona sin conexión.").arg(firstRunSize);
+    }
+
+    readonly property string diskEstimate: {
+        switch (activePlan) {
+        case "medium":
+            return qsTr("~2.8 GB (large-v3 + wav2vec2 + CUDA)");
+        case "basic":
+            return backend === "cuda"
+                    ? qsTr("~2.2 GB (turbo + wav2vec2 + CUDA)")
+                    : qsTr("~1 GB (turbo + wav2vec2)");
+        case "auto":
+            if (mediumReady) return qsTr("~2.8 GB (turbo + large-v3 + wav2vec2 + CUDA)");
+            return backend === "cuda"
+                    ? qsTr("~2.2 GB (turbo + wav2vec2 + CUDA)")
+                    : qsTr("~1 GB (turbo + wav2vec2)");
+        default:
+            return qsTr("~380 MB");
+        }
+    }
+
+    readonly property string firstRunSize: {
+        if (activePlan === "medium") return qsTr("~2.3 GB");
+        if (activePlan === "basic") return backend === "cuda" ? qsTr("~1.8 GB") : qsTr("~1 GB");
+        if (activePlan === "auto") return mediumReady ? qsTr("~2.3 GB") : qsTr("~1 GB");
+        return qsTr("~378 MB");
+    }
+
+    readonly property real downloadPercent: status.totalBytes > 0
+        ? Math.max(0, Math.min(100, (status.downloadedBytes || 0) / status.totalBytes * 100)) : -1
+
+    function formatBytes(bytes) {
+        if (!isFinite(bytes) || bytes <= 0) return "0 MB";
+        const mb = bytes / (1024 * 1024);
+        return mb >= 1024 ? (mb / 1024).toFixed(1) + " GB" : Math.round(mb) + " MB";
+    }
+
+    function selectEngine(id) {
+        if (!supported || busy || id === activePlan) return;
+        if (id === "medium" && !mediumReady) {
+            store.showToast(qsTr("Studio necesita una GPU NVIDIA dedicada de 5 GB o más"));
+            return;
+        }
+        store.setSetting("localSyncPlan", id);
+    }
+
+    function selectModel(id) {
+        if (!supported || busy) return;
+        for (let i = 0; i < models.length; ++i) {
+            const option = models[i];
+            if (option.id === id) {
+                if (!option.allowed || option.selected) return;
+                store.setWhisperModel(id);
+                return;
+            }
+        }
+    }
+
+    function armRemove() {
+        if (removeArmed) {
+            removeArmed = false;
+            removeTimer.stop();
+            store.removeLocalAlignModel();
+            return;
+        }
+        removeArmed = true;
+        removeTimer.restart();
+    }
+
+    function armLibrary() {
+        if (!libraryArmed) {
+            libraryArmed = true;
+            libraryTimer.restart();
+            return;
+        }
+        libraryArmed = false;
+        libraryTimer.stop();
+        store.startLibraryAlign();
+    }
+
+    Timer {
+        id: removeTimer
+        interval: 5000
+        onTriggered: root.removeArmed = false
+    }
+
+    Timer {
+        id: libraryTimer
+        interval: 5000
+        onTriggered: root.libraryArmed = false
+    }
+
     Flickable {
         anchors.fill: parent
         contentWidth: width
@@ -66,7 +185,7 @@ Item {
             x: Theme.pagePadding
             y: 22
             width: parent.width - Theme.pagePadding * 2
-            spacing: 26
+            spacing: 24
 
             // ----- Editorial Masthead -----
             Item {
@@ -100,7 +219,7 @@ Item {
 
                     Text {
                         width: parent.width
-                        text: qsTr("Alinea una letra existente, transcribe desde el audio o analiza el ánimo de tu biblioteca sin salir de la app.")
+                        text: qsTr("Alinea una letra existente o créala desde el audio, gestiona los modelos locales y analiza el ánimo de tu biblioteca.")
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 13
@@ -116,7 +235,7 @@ Item {
 
                     Text {
                         anchors.right: parent.right
-                        text: qsTr("MOTOR ACTIVO")
+                        text: qsTr("MOTOR")
                         color: Theme.muted
                         font.family: Theme.font
                         font.pixelSize: 10
@@ -126,13 +245,69 @@ Item {
 
                     Text {
                         anchors.right: parent.right
-                        text: root.store.lyricsAligning
-                              ? qsTr("Alineando…")
-                              : qsTr("%1 · Listo").arg(root.planDisplayName(root.activePlan))
-                        color: root.store.lyricsAligning ? Theme.accent : Theme.success
+                        text: {
+                            if (root.store.lyricsAligning) return qsTr("Alineando…");
+                            if (root.busy) return qsTr("Instalando…");
+                            if (!root.supported) return qsTr("No disponible");
+                            if (root.ready) return qsTr("%1 · Listo").arg(root.planDisplayName(root.activePlan));
+                            return qsTr("Sin instalar");
+                        }
+                        color: root.store.lyricsAligning || root.busy
+                               ? Theme.accent
+                               : (root.ready ? Theme.success : Theme.muted)
                         font.family: Theme.editorial
                         font.pixelSize: 18
                         font.italic: true
+                    }
+                }
+            }
+
+            // ----- Unsupported notice -----
+            Rectangle {
+                width: parent.width
+                visible: !root.supported
+                height: unsupportedCol.implicitHeight + 28
+                radius: Theme.radiusMd
+                color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.10)
+                border.width: 1
+                border.color: Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.32)
+
+                Row {
+                    id: unsupportedCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 10
+
+                    AppIcon {
+                        width: 18
+                        height: 18
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "warning"
+                        color: Theme.warning
+                    }
+
+                    Column {
+                        width: parent.width - 28
+                        spacing: 2
+                        Text {
+                            text: qsTr("El motor de letras solo está disponible en Windows por ahora.")
+                            color: Theme.text
+                            font.family: Theme.font
+                            font.pixelSize: 13
+                            font.weight: 600
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            width: parent.width
+                            text: qsTr("En otros sistemas puedes seguir usando el pipeline externo del proyecto.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
                     }
                 }
             }
@@ -170,16 +345,21 @@ Item {
                         model: root.engines
 
                         Rectangle {
+                            id: engineCard
                             required property var modelData
                             readonly property bool selected: root.activePlan === modelData.id
+                            readonly property bool locked: modelData.id === "medium" && !root.mediumReady
+                            readonly property bool disabled: !root.supported || root.busy || engineCard.locked
 
                             width: parent.columns === 2 ? (parent.width - 14) / 2 : parent.width
                             height: 152
                             radius: Theme.radiusLg
-                            color: selected ? Theme.accentSoft : (cardMouse.containsMouse ? Theme.glassCardHover : Theme.glassCard)
+                            opacity: root.supported && !engineCard.locked ? 1 : 0.64
+                            color: selected ? Theme.accentSoft : (cardMouse.containsMouse && !disabled ? Theme.glassCardHover : Theme.glassCard)
                             border.width: selected ? 1.5 : 1
-                            border.color: selected ? Theme.accent : (cardMouse.containsMouse ? Theme.glassBorderStrong : Theme.glassBorder)
-                            scale: cardMouse.pressed ? 0.99 : 1.0
+                            border.color: selected ? Theme.accent
+                                                  : (cardMouse.containsMouse && !disabled ? Theme.glassBorderStrong : Theme.glassBorder)
+                            scale: cardMouse.pressed && !disabled ? 0.99 : 1.0
 
                             Behavior on color { ColorAnimation { duration: Theme.durFast } }
                             Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
@@ -221,8 +401,17 @@ Item {
                                         font.weight: 600
                                     }
 
+                                    Text {
+                                        visible: !selected && engineCard.locked
+                                        text: qsTr("Requiere GPU")
+                                        color: Theme.warning
+                                        font.family: Theme.font
+                                        font.pixelSize: 12
+                                        font.weight: 600
+                                    }
+
                                     Rectangle {
-                                        visible: !selected
+                                        visible: !selected && !engineCard.locked
                                         width: 14
                                         height: 14
                                         radius: 7
@@ -285,25 +474,33 @@ Item {
                                 id: cardMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.store.setSetting("localSyncPlan", modelData.id)
+                                cursorShape: engineCard.disabled ? Qt.ArrowCursor : Qt.PointingHandCursor
+                                onClicked: root.selectEngine(modelData.id)
                             }
                         }
                     }
                 }
+
+                Text {
+                    width: parent.width
+                    text: qsTr("La separación de voz para mezclas densas sigue en desarrollo.")
+                    color: Theme.muted
+                    font.family: Theme.font
+                    font.pixelSize: 11
+                }
             }
 
-            // ----- Lyrics Actions & Options -----
+            // ----- Engine & installation card -----
             Rectangle {
                 width: parent.width
-                implicitHeight: lyricsOptCol.implicitHeight + 36
+                implicitHeight: installCol.implicitHeight + 36
                 radius: Theme.radiusLg
                 color: Theme.glassCard
                 border.width: 1
                 border.color: Theme.glassBorder
 
                 Column {
-                    id: lyricsOptCol
+                    id: installCol
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
@@ -314,7 +511,7 @@ Item {
                         width: parent.width
                         spacing: 2
                         Text {
-                            text: qsTr("Ajustes de sincronización y estudio")
+                            text: qsTr("Motor e instalación")
                             color: Theme.text
                             font.family: Theme.display
                             font.pixelSize: 16
@@ -322,7 +519,7 @@ Item {
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("Alinea la pista que suena o edita los tiempos manualmente en Lyrics Studio.")
+                            text: qsTr("%1 · %2 en disco").arg(root.planDisplayName(root.activePlan)).arg(root.diskEstimate)
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 12
@@ -330,55 +527,585 @@ Item {
                         }
                     }
 
-                    SettingRow {
+                    Item {
                         width: parent.width
-                        title: qsTr("Reparar tiempos automáticamente")
-                        subtitle: qsTr("Corrige desfases y huecos en las letras alineadas.")
-                        ToggleSwitch {
-                            checked: root.settings.localLyricsRepair !== false
-                            onToggled: function (value) { root.store.setSetting("localLyricsRepair", value); }
+                        height: Math.max(stateCopy.implicitHeight, stateActions.height)
+
+                        Column {
+                            id: stateCopy
+                            anchors.left: parent.left
+                            anchors.right: stateActions.left
+                            anchors.rightMargin: 16
+                            spacing: 4
+
+                            Row {
+                                spacing: 8
+                                Rectangle {
+                                    width: 8
+                                    height: 8
+                                    radius: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: root.busy ? Theme.accent
+                                                     : (root.ready ? Theme.success
+                                                                   : (root.state === "error" ? Theme.danger : Theme.muted))
+                                }
+                                Text {
+                                    text: root.stateLabel
+                                    color: Theme.text
+                                    font.family: Theme.font
+                                    font.pixelSize: 14
+                                    font.weight: 600
+                                }
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: root.stateHint
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+
+                        Row {
+                            id: stateActions
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            spacing: 8
+                            visible: root.supported
+
+                            ActionButton {
+                                visible: root.busy
+                                text: qsTr("Cancelar")
+                                icon: "close"
+                                onClicked: root.store.cancelLocalAlignDownload()
+                            }
+
+                            ActionButton {
+                                visible: !root.busy && root.ready
+                                text: root.removeArmed ? qsTr("¿Borrar el modelo?") : qsTr("Borrar modelo")
+                                icon: "trash"
+                                destructive: root.removeArmed
+                                enabled: !root.store.lyricsAligning && !root.store.aligningLibrary && !root.removeBusy
+                                onClicked: root.armRemove()
+                            }
+
+                            ActionButton {
+                                visible: !root.busy && !root.ready
+                                text: root.store.localAlignPreparing ? qsTr("Preparando…") : qsTr("Descargar motor")
+                                icon: "download"
+                                primary: true
+                                enabled: !root.store.localAlignPreparing && !root.removeBusy
+                                onClicked: root.store.prepareLocalAlignModel()
+                            }
                         }
                     }
 
-                    SettingRow {
+                    Column {
                         width: parent.width
-                        title: qsTr("Heurística karaoke")
-                        subtitle: qsTr("Resaltado palabra por palabra cuando hay tiempos; línea a línea si no.")
-                        ToggleSwitch {
-                            checked: root.settings.karaokeHeuristic !== false
-                            onToggled: function (value) { root.store.setSetting("karaokeHeuristic", value); }
-                        }
-                    }
+                        spacing: 6
+                        visible: root.busy
 
-                    Flow {
-                        width: parent.width
-                        spacing: 10
+                        Rectangle {
+                            width: parent.width
+                            height: 6
+                            radius: 3
+                            color: Theme.active
 
-                        ActionButton {
-                            text: root.store.lyricsAligning ? qsTr("Alineando pista…") : qsTr("Alinear pista actual")
-                            icon: "sparkle"
-                            primary: true
-                            enabled: root.store.currentTrack !== null && !root.store.remoteLyricsUnavailable && !root.store.lyricsAligning
-                            onClicked: root.store.requestAlignment()
+                            Rectangle {
+                                width: parent.width * (root.downloadPercent >= 0 ? root.downloadPercent / 100 : 0)
+                                height: parent.height
+                                radius: 3
+                                color: Theme.accent
+                                visible: root.downloadPercent >= 0
+                            }
                         }
 
-                        ActionButton {
-                            text: qsTr("Abrir Lyrics Studio")
-                            icon: "edit"
-                            enabled: root.store.currentTrack !== null && !root.store.remoteLyricsUnavailable
-                            onClicked: root.store.studioOpen = true
+                        Text {
+                            width: parent.width
+                            text: {
+                                if (root.downloadPercent >= 0) {
+                                    return qsTr("%1% · %2 de %3")
+                                        .arg(Math.round(root.downloadPercent))
+                                        .arg(root.formatBytes(root.status.downloadedBytes || 0))
+                                        .arg(root.formatBytes(root.status.totalBytes || 0));
+                                }
+                                if ((root.status.downloadedBytes || 0) > 0) {
+                                    return qsTr("%1 descargados").arg(root.formatBytes(root.status.downloadedBytes || 0));
+                                }
+                                return qsTr("Preparando descarga…");
+                            }
+                            color: Theme.textSecondary
+                            font.family: Theme.mono
+                            font.pixelSize: 12
                         }
                     }
 
                     Text {
                         width: parent.width
                         visible: text.length > 0
-                        text: root.store.lyricsAlignmentStatus
+                        text: root.state === "error" && root.status.error
+                              ? root.status.error
+                              : (root.store.localAlignActionError || "")
                         textFormat: Text.PlainText
-                        color: root.store.lyricsAlignmentState === "failed" ? Theme.danger : Theme.muted
+                        color: Theme.danger
                         font.family: Theme.font
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
+                    }
+
+                    // Whisper model selector (not used by Lite)
+                    Column {
+                        width: parent.width
+                        spacing: 8
+                        visible: root.supported && root.activePlan !== "lite"
+
+                        Row {
+                            width: parent.width
+                            spacing: 8
+
+                            Text {
+                                text: qsTr("Modelo de transcripción")
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 13
+                                font.weight: 600
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.activePlan === "medium"
+                                      ? qsTr("Studio usa siempre Large v3")
+                                      : qsTr("Turbo y Smart usan este modelo")
+                                color: Theme.muted
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                            }
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: root.activePlan === "medium"
+                            text: qsTr("Large v3 f16 da la máxima precisión y solo se ofrece en equipos con GPU NVIDIA de 5 GB o más. Cambia a Turbo o Smart para elegir otro modelo.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
+
+                        Column {
+                            width: parent.width
+                            spacing: 6
+                            visible: root.activePlan !== "medium"
+
+                            Repeater {
+                                model: root.models
+
+                                Rectangle {
+                                    id: modelRow
+                                    required property var modelData
+                                    readonly property bool active: modelData.selected === true
+                                    readonly property bool blocked: modelData.allowed !== true
+                                    readonly property bool interactive: !blocked && !active && !root.busy && root.supported
+
+                                    width: parent.width
+                                    height: 46
+                                    radius: Theme.radiusSm
+                                    color: active ? Theme.accentSoft
+                                                  : (modelMouse.containsMouse && interactive ? Theme.glassCardHover : Theme.glassInput)
+                                    border.width: 1
+                                    border.color: active ? Theme.accent : Theme.glassBorder
+                                    opacity: blocked ? 0.55 : 1
+
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 16
+                                        height: 16
+                                        radius: 8
+                                        color: "transparent"
+                                        border.width: 1.5
+                                        border.color: modelRow.active ? Theme.accent : Theme.borderStrong
+
+                                        Rectangle {
+                                            visible: modelRow.active
+                                            anchors.centerIn: parent
+                                            width: 8
+                                            height: 8
+                                            radius: 4
+                                            color: Theme.accent
+                                        }
+                                    }
+
+                                    Column {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 40
+                                        anchors.right: modelMeta.left
+                                        anchors.rightMargin: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 1
+
+                                        Text {
+                                            width: parent.width
+                                            text: modelRow.modelData.label || modelRow.modelData.id
+                                            color: Theme.text
+                                            font.family: Theme.font
+                                            font.pixelSize: 13
+                                            font.weight: 600
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            text: {
+                                                if (!modelRow.modelData.allowed) return qsTr("No viable");
+                                                if (!modelRow.modelData.downloaded) return qsTr("Por descargar");
+                                                if (modelRow.modelData.selected) return qsTr("En uso");
+                                                return qsTr("Disponible");
+                                            }
+                                            color: modelRow.active ? Theme.accent
+                                                                   : (!modelRow.modelData.allowed ? Theme.warning : Theme.muted)
+                                            font.family: Theme.font
+                                            font.pixelSize: 11
+                                        }
+                                    }
+
+                                    Text {
+                                        id: modelMeta
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Math.min(implicitWidth, parent.width * 0.45)
+                                        horizontalAlignment: Text.AlignRight
+                                        text: root.formatBytes(modelRow.modelData.sizeBytes || 0)
+                                              + (modelRow.modelData.reason ? " · " + modelRow.modelData.reason : "")
+                                        color: Theme.muted
+                                        font.family: Theme.mono
+                                        font.pixelSize: 11
+                                        elide: Text.ElideRight
+                                    }
+
+                                    MouseArea {
+                                        id: modelMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: modelRow.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: root.selectModel(modelRow.modelData.id)
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: root.activePlan !== "medium"
+                            text: qsTr("Los modelos f16 o large sin turbo necesitan una GPU NVIDIA dedicada de 5 GB o más; en CPU o gráfica integrada no son viables.")
+                            color: Theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+
+                    // Hardware & disk facts
+                    Rectangle {
+                        width: parent.width
+                        visible: root.supported
+                        height: hardwareCol.implicitHeight + 24
+                        radius: Theme.radiusMd
+                        color: Theme.glassInput
+                        border.width: 1
+                        border.color: Theme.glassBorder
+
+                        Column {
+                            id: hardwareCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 12
+                            spacing: 2
+
+                            Text {
+                                text: root.status.gpuName
+                                      ? root.status.gpuName
+                                      : (root.status.gpuIntegrated || qsTr("Sin GPU dedicada"))
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 13
+                                font.weight: 600
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: {
+                                    const parts = [];
+                                    if (root.status.gpuName) {
+                                        if (root.status.gpuVramBytes > 0)
+                                            parts.push(root.formatBytes(root.status.gpuVramBytes));
+                                        if (root.status.gpuCuda) parts.push("CUDA");
+                                    } else {
+                                        if (root.status.gpuIntegrated) parts.push(qsTr("Gráfica integrada"));
+                                        if (root.status.systemRamBytes > 0)
+                                            parts.push(qsTr("%1 de RAM").arg(root.formatBytes(root.status.systemRamBytes)));
+                                    }
+                                    return parts.join(" · ");
+                                }
+                                visible: text.length > 0
+                                color: Theme.muted
+                                font.family: Theme.mono
+                                font.pixelSize: 11
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: {
+                                    if (root.status.gpuName) {
+                                        return root.backend === "cuda"
+                                            ? qsTr("Whisper, wav2vec2 y el separador vocal usan la GPU.")
+                                            : qsTr("Whisper usará CPU; wav2vec2 y el separador vocal usan la GPU vía DirectML.");
+                                    }
+                                    if (root.status.gpuIntegrated) {
+                                        return qsTr("Whisper usará CPU; el separador y wav2vec2 usan la gráfica integrada (DirectML), más lenta.");
+                                    }
+                                    return qsTr("Sin GPU compatible, todo se procesa en CPU y puede tardar bastante más.");
+                                }
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        visible: root.supported
+
+                        Text {
+                            width: parent.width - diskFree.implicitWidth - 12
+                            text: qsTr("Windows 10/11 (64 bits), sin dependencias externas")
+                            color: Theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            id: diskFree
+                            visible: (root.status.freeDiskBytes || 0) > 0
+                            text: qsTr("%1 libres").arg(root.formatBytes(root.status.freeDiskBytes || 0))
+                            color: Theme.muted
+                            font.family: Theme.mono
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+            }
+
+            // ----- Repair + Library (two columns on wide layouts) -----
+            Row {
+                id: actionsRow
+                width: parent.width
+                spacing: 16
+                readonly property bool twoColumns: width >= 720
+
+                // Repair & current track
+                Rectangle {
+                    width: actionsRow.twoColumns ? (actionsRow.width - actionsRow.spacing) / 2 : actionsRow.width
+                    height: repairCol.implicitHeight + 36
+                    radius: Theme.radiusLg
+                    color: Theme.glassCard
+                    border.width: 1
+                    border.color: Theme.glassBorder
+
+                    Column {
+                        id: repairCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 18
+                        spacing: 10
+
+                        Column {
+                            width: parent.width
+                            spacing: 2
+                            Text {
+                                text: qsTr("Sincronización y estudio")
+                                color: Theme.text
+                                font.family: Theme.display
+                                font.pixelSize: 16
+                                font.weight: 700
+                            }
+                            Text {
+                                width: parent.width
+                                text: qsTr("Alinea la pista que suena o edita los tiempos manualmente en Lyrics Studio.")
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+
+                        SettingRow {
+                            width: parent.width
+                            title: qsTr("Reparar tiempos automáticamente")
+                            subtitle: qsTr("Si la primera pasada ancla pocas palabras, realinea el mismo texto sin usar los tiempos del .lrc.")
+                            ToggleSwitch {
+                                checked: root.settings.localLyricsRepair !== false
+                                onToggled: function (value) { root.store.setSetting("localLyricsRepair", value); }
+                            }
+                        }
+
+                        SettingRow {
+                            width: parent.width
+                            title: qsTr("Heurística karaoke")
+                            subtitle: qsTr("Resaltado palabra por palabra cuando hay tiempos; línea a línea si no.")
+                            ToggleSwitch {
+                                checked: root.settings.karaokeHeuristic !== false
+                                onToggled: function (value) { root.store.setSetting("karaokeHeuristic", value); }
+                            }
+                        }
+
+                        Flow {
+                            width: parent.width
+                            spacing: 10
+
+                            ActionButton {
+                                text: root.store.lyricsAligning ? qsTr("Alineando pista…") : qsTr("Alinear pista actual")
+                                icon: "sparkle"
+                                primary: true
+                                enabled: root.store.currentTrack !== null && !root.store.remoteLyricsUnavailable && !root.store.lyricsAligning
+                                onClicked: root.store.requestAlignment()
+                            }
+
+                            ActionButton {
+                                text: qsTr("Abrir Lyrics Studio")
+                                icon: "edit"
+                                enabled: root.store.currentTrack !== null && !root.store.remoteLyricsUnavailable
+                                onClicked: root.store.studioOpen = true
+                            }
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: text.length > 0
+                            text: root.store.lyricsAlignmentStatus
+                            textFormat: Text.PlainText
+                            color: root.store.lyricsAlignmentState === "failed" ? Theme.danger : Theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+
+                // Library pass
+                Rectangle {
+                    width: actionsRow.twoColumns ? (actionsRow.width - actionsRow.spacing) / 2 : actionsRow.width
+                    height: libraryCol.implicitHeight + 36
+                    radius: Theme.radiusLg
+                    color: Theme.glassCard
+                    border.width: 1
+                    border.color: Theme.glassBorder
+
+                    Column {
+                        id: libraryCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 18
+                        spacing: 10
+
+                        Column {
+                            width: parent.width
+                            spacing: 2
+                            Text {
+                                text: qsTr("Biblioteca")
+                                color: Theme.text
+                                font.family: Theme.display
+                                font.pixelSize: 16
+                                font.weight: 700
+                            }
+                            Text {
+                                width: parent.width
+                                text: qsTr("Una canción a la vez, sin bloquear la reproducción.")
+                                color: Theme.textSecondary
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+
+                        JobProgress {
+                            width: parent.width
+                            visible: root.store.aligningLibrary
+                            store: root.store
+                            job: root.store.alignLibraryJob
+                            fallbackLabel: qsTr("Analizando letras")
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: root.store.alignLibraryJob !== null && !root.store.aligningLibrary
+                                     && text.length > 0
+                            text: {
+                                const job = root.store.alignLibraryJob;
+                                if (!job) return "";
+                                if (job.state === "failed") return job.error || qsTr("El análisis de letras falló.");
+                                return job.message || "";
+                            }
+                            color: root.store.alignLibraryJob && root.store.alignLibraryJob.state === "failed"
+                                   ? Theme.danger : Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
+
+                        Text {
+                            width: parent.width
+                            text: qsTr("Recorre la biblioteca canción por canción y se detiene cuando tú quieras. Puede tardar horas.")
+                            color: Theme.textSecondary
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
+
+                        Text {
+                            width: parent.width
+                            text: root.activePlan === "lite"
+                                  ? qsTr("Lite omite las canciones sin letra. Turbo y Studio la crean desde el audio.")
+                                  : qsTr("%1 también crea la letra de las canciones que no tienen ninguna.").arg(root.planDisplayName(root.activePlan))
+                            color: Theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
+
+                        ActionButton {
+                            width: parent.width
+                            primary: !root.libraryArmed
+                            destructive: root.libraryArmed
+                            icon: "refresh"
+                            enabled: root.store.trackCount > 0 && root.supported
+                                     && !root.store.aligningLibrary && !root.busy
+                            text: {
+                                if (root.store.trackCount === 0) return qsTr("La biblioteca está vacía");
+                                if (root.libraryArmed) return qsTr("Confirmar análisis de %1 canciones").arg(root.store.trackCount);
+                                if (root.store.aligningLibrary) return qsTr("Analizando letras…");
+                                return qsTr("Analizar toda la biblioteca (%1)").arg(root.store.trackCount);
+                            }
+                            onClicked: root.armLibrary()
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: root.libraryArmed
+                            text: qsTr("Pulsa otra vez para empezar. Se procesarán %1 canciones.").arg(root.store.trackCount)
+                            color: Theme.warning
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
                     }
                 }
             }

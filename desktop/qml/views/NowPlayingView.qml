@@ -36,6 +36,25 @@ Item {
         color: Theme.bg
     }
 
+    // Palette ambient wash: gives both themes a colored base even before the
+    // artwork loads or when the library has no covers.
+    RadialWash {
+        anchors.fill: parent
+        visible: !root.store.settings.liteMode
+        tintA: Theme.dark
+               ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b,
+                         Theme.hasAmbientColor ? 0.55 : 0.24)
+               : Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b,
+                         Theme.hasAmbientColor ? 0.75 : 0.35)
+        tintB: Theme.dark
+               ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.28 : 0.12)
+               : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.hasAmbientColor ? 0.22 : 0.10)
+        tintC: Theme.dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(1, 1, 1, 0.7)
+        spotA: [0.2, 0.2, 0.75, 0.9]
+        spotB: [0.86, 0.78, 0.64, 0.8]
+        spotC: [0.52, 0.42, 0.5, 0.5]
+    }
+
     // Blur a small texture once, rather than a window-sized layer every frame.
     Image {
         anchors.centerIn: parent
@@ -47,26 +66,41 @@ Item {
         asynchronous: true
         source: root.visible && root.track && root.track.artworkId && !root.store.settings.liteMode
                 ? root.store.fileUrl(root.track.artworkId) : ""
-        opacity: status === Image.Ready ? (Theme.dark ? 0.51 : 0.32) : 0
+        opacity: status === Image.Ready ? (Theme.dark ? 0.80 : 0.60) : 0
         Behavior on opacity { NumberAnimation { duration: Theme.durSlow } }
         layer.enabled: source.toString().length > 0
-        layer.effect: MultiEffect { blurEnabled: true; blur: 1; blurMax: 48 }
+        layer.effect: MultiEffect {
+            blurEnabled: true; blur: 1; blurMax: 48
+            saturation: Theme.dark ? 0.55 : 0.65; brightness: -0.04
+        }
+    }
+
+    // 4.6.2 layered scrim: vertical wash plus edge vignette in both themes.
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Theme.npScrimTop }
+            GradientStop { position: 0.42; color: Theme.npScrimMid }
+            GradientStop { position: 0.62; color: Theme.npScrimMid }
+            GradientStop { position: 1.0; color: Theme.npScrimBot }
+        }
+    }
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0; color: Theme.npScrimEdge }
+            GradientStop { position: 0.16; color: "transparent" }
+            GradientStop { position: 0.78; color: "transparent" }
+            GradientStop { position: 1.0; color: Theme.npScrimEdge }
+        }
     }
 
     EffectCanvas {
         anchors.fill: parent
         store: root.store
-        intensity: 0.62
+        intensity: 0.82
         synOn: root.visible
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0; color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.24) }
-            GradientStop { position: 0.65; color: Qt.rgba(Theme.bg.r, Theme.bg.g, Theme.bg.b, 0.84) }
-        }
     }
 
     // Main owns the native titlebar. Keep Back in the left gutter below its
@@ -181,6 +215,23 @@ Item {
                     width: parent.width
                     height: hero.coverSize * 1.1
 
+                    // Light spilled under the artwork, like 4.6.2's cover reflection.
+                    RadialWash {
+                        x: stage.x - stage.width * 0.08
+                        y: stage.y + stage.height - stage.height * 0.08
+                        width: stage.width * 1.16
+                        height: stage.height * 0.3
+                        visible: !!root.track && !root.store.settings.liteMode
+                        opacity: root.store.playing ? 1 : 0.55
+                        tintA: Theme.dark
+                               ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b, 0.42)
+                               : Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b, 0.30)
+                        tintB: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.dark ? 0.22 : 0.14)
+                        spotA: [0.5, 0.12, 0.52, 0.9]
+                        spotB: [0.5, 0.08, 0.36, 0.7]
+                        Behavior on opacity { NumberAnimation { duration: Theme.motion ? 360 : 0 } }
+                    }
+
                     Item {
                         id: stage
                         objectName: "nowCover"
@@ -198,6 +249,17 @@ Item {
                         Accessible.onPressAction: root.store.togglePlay()
                         Keys.onReturnPressed: root.store.togglePlay()
                         Keys.onSpacePressed: root.store.togglePlay()
+
+                        SoftShadow {
+                            anchors.fill: parent
+                            radius: 14
+                            color: Theme.shadowColor
+                            fillColor: Theme.dark ? "#161618" : "#ffffff"
+                            blur: 0.8
+                            verticalOffset: 22
+                            blurMax: 56
+                        }
+
                         Rectangle {
                             anchors.fill: parent
                             visible: !cover.visible
@@ -250,6 +312,17 @@ Item {
                             color: "transparent"
                             border.width: stage.activeFocus ? 2 : 1
                             border.color: stage.activeFocus ? Theme.focusRing : Theme.border
+                        }
+                        // Inset rim highlight along the cover's top edge.
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.leftMargin: 18
+                            anchors.rightMargin: 18
+                            height: 1
+                            color: Theme.sheenTop
+                            opacity: 0.75
                         }
                         MouseArea {
                             anchors.fill: parent
@@ -714,7 +787,18 @@ Item {
 
             // Keep the native floating player accessible without duplicating
             // the window's controls. The queue drawer also sits below this view.
+            Rectangle {
+                anchors.fill: nowFloat
+                z: nowFloat.z - 1
+                visible: !nowFloat.active && nowFloat.visible
+                radius: Theme.radiusSm
+                color: Qt.rgba(Theme.elevated.r, Theme.elevated.g, Theme.elevated.b, 0.72)
+                border.width: 1
+                border.color: Theme.border
+            }
+
             IconButton {
+                id: nowFloat
                 objectName: "nowFloat"
                 anchors.right: parent.right
                 anchors.rightMargin: root.tab === 0 ? 86 : root.tab === 1 ? 38 : 0
@@ -763,8 +847,7 @@ Item {
                     objectName: "lyricsMenuTrigger"
                     visible: !root.store.remoteLyricsUnavailable
                     anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.topMargin: tabs.width + width + 16 < parent.width ? -32 : 10
+                    y: tabs.width + width + 16 < parent.width ? -tabs.height / 2 - height / 2 : 10
                     height: 30
                     width: 78
                     text: qsTr("Letras")
@@ -772,37 +855,39 @@ Item {
                     Accessible.name: qsTr("Opciones de letra")
                     onClicked: lyricsMenu.open()
                     background: Rectangle {
-                        radius: height / 2
+                        radius: Theme.radiusSm
                         color: lyricsMenuTrigger.hovered || lyricsMenu.opened ? Theme.hover
                                : Qt.rgba(Theme.elevated.r, Theme.elevated.g, Theme.elevated.b, 0.72)
                         border.width: lyricsMenuTrigger.visualFocus ? 2 : 1
                         border.color: lyricsMenuTrigger.visualFocus ? Theme.focusRing : Theme.border
                     }
-                    contentItem: Row {
-                        spacing: 6
-                        leftPadding: 4
-                        AppIcon {
-                            width: 14
-                            height: 14
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: !root.store.lyricsAligning
-                            name: "lyrics"
-                            color: Theme.textSecondary
-                        }
-                        BusyIndicator {
-                            width: 14
-                            height: 14
-                            anchors.verticalCenter: parent.verticalCenter
-                            running: root.store.lyricsAligning && lyricsTab.visible
-                            visible: running
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: lyricsMenuTrigger.text
-                            color: Theme.text
-                            font.family: Theme.font
-                            font.pixelSize: 12
-                            font.weight: 600
+                    contentItem: Item {
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 6
+                            AppIcon {
+                                width: 14
+                                height: 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: !root.store.lyricsAligning
+                                name: "lyrics"
+                                color: Theme.textSecondary
+                            }
+                            BusyIndicator {
+                                width: 14
+                                height: 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                running: root.store.lyricsAligning && lyricsTab.visible
+                                visible: running
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: lyricsMenuTrigger.text
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                font.weight: 600
+                            }
                         }
                     }
 
@@ -817,7 +902,19 @@ Item {
                         readonly property bool busy: root.store.lyricsAligning || root.store.lyricsLoading
                         readonly property bool hasWords: root.store.lyricsData.hasWordTiming === true
                         readonly property bool localOnly: root.store.settings.downloadLyricsOnline === false
-                        readonly property string modelNotice: qsTr("La primera vez puede descargarse el modelo local.")
+                        readonly property string modelNotice: {
+                            const st = root.store.localAlignStatus;
+                            if (st && st.supported === true && st.ready !== true)
+                                return qsTr("Se descargará el modelo local la primera vez.");
+                            return qsTr("La primera vez puede descargarse el modelo local.");
+                        }
+                        readonly property string modelDownloadNotice: {
+                            if (!root.store.lyricsAligning || root.store.localAlignBusy !== true) return "";
+                            const pct = Math.round((root.store.localAlignProgress || 0) * 100);
+                            return pct > 0
+                                    ? qsTr("Preparando el motor de letras… %1 %").arg(pct)
+                                    : qsTr("Preparando el motor de letras…");
+                        }
                         readonly property string trackKey: root.store.playbackInteractionKey
                         // Basic's ListView defers layout and culls the last added
                         // row. Resolve all four hit targets before the first click.
@@ -921,7 +1018,9 @@ Item {
                     anchors.top: lyricsMenuTrigger.bottom
                     anchors.topMargin: 10
                     visible: text.length > 0
-                    text: root.store.lyricsAlignmentStatus || root.store.lyricsError
+                    text: lyricsMenu.modelDownloadNotice.length > 0
+                          ? lyricsMenu.modelDownloadNotice
+                          : (root.store.lyricsAlignmentStatus || root.store.lyricsError)
                     textFormat: Text.PlainText
                     font.family: Theme.font
                     font.pixelSize: 13

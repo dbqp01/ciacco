@@ -29,6 +29,7 @@ class CoreBridge final : public QObject
     Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged)
     Q_PROPERTY(QVariantList marketplacePlugins READ marketplacePlugins NOTIFY marketplacePluginsChanged)
     Q_PROPERTY(bool pluginPlayPending READ pluginPlayPending NOTIFY pluginPlayPendingChanged)
+    Q_PROPERTY(QVariantMap localAlignStatus READ localAlignStatus NOTIFY localAlignStatusChanged)
     Q_PROPERTY(QString bootError READ bootError CONSTANT)
     Q_PROPERTY(QString coreVersion READ coreVersion CONSTANT)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
@@ -57,6 +58,7 @@ public:
     QVariantList plugins() const { return m_plugins; }
     QVariantList marketplacePlugins() const { return m_marketplacePlugins; }
     bool pluginPlayPending() const { return m_pluginPlayRequestId != 0; }
+    QVariantMap localAlignStatus() const { return m_localAlignStatus; }
     QString bootError() const { return m_bootProblem.title; }
     StartupProblem bootProblem() const { return m_bootProblem; }
     QString coreVersion() const { return m_coreVersion; }
@@ -78,6 +80,11 @@ public:
     Q_INVOKABLE bool analyzeLibrary(bool force);
     Q_INVOKABLE bool installMoodModel();
     Q_INVOKABLE bool cancelJob(const QString &jobId);
+    Q_INVOKABLE void refreshLocalAlignStatus(const QString &plan);
+    Q_INVOKABLE int prepareLocalAlign(const QString &plan);
+    Q_INVOKABLE bool cancelLocalAlignDownload();
+    Q_INVOKABLE int removeLocalAlignModel();
+    Q_INVOKABLE bool startLibraryAlign();
 
     Q_INVOKABLE bool setRating(qint64 trackId, int rating);
     Q_INVOKABLE bool setLove(qint64 trackId, bool loved);
@@ -127,6 +134,9 @@ public:
     Q_INVOKABLE bool copyToClipboard(const QString &text);
 
     Q_INVOKABLE void refreshPlugins();
+    Q_INVOKABLE QVariantList bundledPlugins();
+    Q_INVOKABLE int installBundledPlugin(const QString &pluginId);
+    Q_INVOKABLE int installPluginPath(const QString &path);
     Q_INVOKABLE int fetchMarketplace();
     Q_INVOKABLE int installPlugin(const QString &url, const QString &sha256);
     Q_INVOKABLE bool uninstallPlugin(const QString &pluginId);
@@ -173,6 +183,9 @@ signals:
     void autoEqProfileFailed(const QString &error);
     void coverPaletteReady(const QString &artworkPath, const QVariantMap &palette);
     void moodInstallFinished(const QString &analysisJobId, const QString &error);
+    void localAlignStatusChanged();
+    void localAlignPrepareFinished(const QString &error);
+    void localAlignRemoveFinished(const QString &error);
     void updateReady(const QVariantMap &info);
     void updateFailed(const QString &error);
     void mediaControlAction(const QString &action);
@@ -238,6 +251,8 @@ private:
     QVariantMap m_syncInfo;
     QVariantList m_plugins;
     QVariantList m_marketplacePlugins;
+    QVariantList m_bundledPlugins;
+    QVariantMap m_localAlignStatus;
     QHash<qint64, PendingRequest> m_pending;
     qint64 m_pluginPlayRequestId = 0;
     int m_tick = 0;

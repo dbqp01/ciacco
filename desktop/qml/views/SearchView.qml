@@ -149,7 +149,7 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: Theme.pagePadding
             anchors.top: parent.top
-            anchors.topMargin: 20
+            anchors.topMargin: 30
             visible: root.store.searchQuery.length > 0
             text: qsTr("Limpiar")
             icon: "close"
@@ -189,6 +189,58 @@ Item {
             y: 16
             width: Math.min(1080, parent.width - Theme.pagePadding * 2)
             spacing: 24
+
+            Rectangle {
+                objectName: "sourcesHint"
+                width: parent.width
+                visible: !root.store.commandQuery && !sources.source
+                         && (root.store.searchSources || []).length === 0
+                height: hintRow.implicitHeight + 20
+                radius: Theme.radiusMd
+                color: Theme.glassCard
+                border.width: 1
+                border.color: Theme.glassBorder
+
+                Row {
+                    id: hintRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 10
+
+                    AppIcon {
+                        id: hintIcon
+                        width: 16
+                        height: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "radio"
+                        color: Theme.textSecondary
+                    }
+
+                    Text {
+                        id: hintText
+                        width: parent.width - hintIcon.width - hintButton.width - 20
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("¿Buscas radio, Audius o más catálogos? Añade fuentes desde Fuentes.")
+                        textFormat: Text.PlainText
+                        color: Theme.textSecondary
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+
+                    ActionButton {
+                        id: hintButton
+                        anchors.verticalCenter: parent.verticalCenter
+                        small: true
+                        text: qsTr("Abrir Fuentes")
+                        icon: "radio"
+                        onClicked: root.store.go("sources")
+                    }
+                }
+            }
 
             Column {
                 id: sources

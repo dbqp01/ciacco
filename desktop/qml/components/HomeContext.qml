@@ -34,10 +34,10 @@ Item {
         }
         return Math.max(0, lo - 1);
     }
-    readonly property int start: timed ? Math.max(0, Math.min(active - 1, lyrics.lines.length - 6)) : 0
+    readonly property int start: timed ? Math.max(0, Math.min(active - 1, lyrics.lines.length - 5)) : 0
     readonly property var preview: timed
-        ? lyrics.lines.slice(start, start + 6).map(line => line.text || "♪")
-        : (lyrics?.text || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 6)
+        ? lyrics.lines.slice(start, start + 5).map(line => line.text || "♪")
+        : (lyrics?.text || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 5)
     readonly property color muted: Theme.dark ? Qt.rgba(1, 1, 1, 0.58) : Theme.textSecondary
     visible: artists.length > 0 || preview.length > 0 || upcoming.length > 0
     height: column.height + 8
@@ -312,7 +312,7 @@ Item {
                             lineHeight: 18.5
                             wrapMode: Text.Wrap
                             opacity: index + root.start === root.active ? 1
-                                   : index + root.start < root.active ? 0.3 : index === 5 ? 0.15 : 0.48
+                                   : index + root.start < root.active ? 0.3 : index === 4 ? 0.15 : 0.48
                             Behavior on opacity { NumberAnimation { duration: Theme.durMed } }
                         }
                     }

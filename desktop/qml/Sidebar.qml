@@ -156,7 +156,7 @@ Item {
         width: root.compact ? Math.max(0, (root.parent ? root.parent.width : 0) - root.width - cancel.width - 32) : root.navWidth
         height: root.compact ? 44 : 36
         visible: !root.compact || root.searchInset > 0
-        radius: height / 2
+        radius: Theme.radiusSm
         color: searchField.activeFocus || searchHover.hovered ? Theme.glassCardHover : Theme.glassInput
         border.color: searchField.activeFocus ? Theme.accentRing : Theme.glassBorder
         Behavior on color { ColorAnimation { duration: Theme.durFast } }
@@ -341,6 +341,22 @@ Item {
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         // Only one highlight moves; scrolling carries it with the selected row.
+        SoftShadow {
+            x: pill.x
+            y: pill.y
+            width: pill.width
+            height: pill.height
+            radius: pill.radius
+            visible: pill.selected
+            active: pill.selected
+            opacity: pill.opacity
+            color: Theme.dark ? Theme.shadowGlow : Qt.rgba(0.07, 0.08, 0.13, 0.12)
+            fillColor: Theme.dark ? "#0b0b0d" : Theme.navPill
+            blur: 0.75
+            verticalOffset: 3
+            blurMax: 16
+        }
+
         Rectangle {
             id: pill
             objectName: "railIndicator"
@@ -351,8 +367,8 @@ Item {
             height: root.compact ? 44 : 38
             radius: 8
             opacity: selected ? 1 : 0
-            color: Theme.dark ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16) : "#fdfdfe"
-            border.color: Theme.dark ? Theme.navActiveBorder : Theme.glassBorderStrong
+            color: Theme.navPill
+            border.color: Theme.navPillBorder
 
             Behavior on y {
                 enabled: Theme.motion && pill.selected
@@ -451,6 +467,13 @@ Item {
                 text: qsTr("Favoritas")
                 glyph: "heart"
                 onClicked: root.store.setLibraryTab("favorites")
+            }
+
+            Destination {
+                route: "sources"
+                text: qsTr("Fuentes")
+                glyph: "radio"
+                onClicked: root.store.go("sources")
             }
 
             Heading {

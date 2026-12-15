@@ -8,6 +8,8 @@ Item {
     required property var store
 
     readonly property var settings: store.settings || ({})
+    readonly property real backdropEpoch: content.contentY + panels.y + panels.height
+                                          + content.height + content.width + root.activeGroup
     readonly property var eq: settings.equalizer || ({})
     readonly property var sync: store.syncInfo || ({})
     readonly property var gateway: sync.gateway || ({})
@@ -39,9 +41,6 @@ Item {
     property string portDraft: "47823"
     property string syncQr: ""
     property string syncWanQr: ""
-    property bool devicesLoaded: false
-    property string registryDraft: ""
-    property string pluginUrlDraft: ""
 
     // Match v4's onValueCommit: a held pointer changes the preview only.
     // Never replay an old drag after another control changed this setting.
@@ -110,10 +109,22 @@ Item {
         }
     }
 
+    function controlIcon(id) {
+        switch (id) {
+        case "shuffle": return "shuffle";
+        case "previous": return "prev";
+        case "next": return "next";
+        case "loop": return "repeat";
+        case "sleep": return "timer";
+        case "eq": return "eq";
+        case "queue": return "queue";
+        case "volume": return "volume";
+        default: return "play";
+        }
+    }
+
     Component.onCompleted: {
         portDraft = String(settings.syncPort || 47823);
-        store.refreshOutputDevices();
-        devicesLoaded = true;
         Qt.callLater(root.revealDestination);
         if (sync.running) {
             ensureSyncQr();
@@ -169,6 +180,29 @@ Item {
             content.contentY = Math.min(content.contentHeight - content.height, bottom - content.height + 8);
     }
 
+    // Local ambient wash so every card blurs real color instead of flat black.
+    Item {
+        id: settingsBackdrop
+        anchors.fill: parent
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.bg
+        }
+        RadialWash {
+            anchors.fill: parent
+            visible: !root.settings.liteMode
+            baseColor: "transparent"
+            tintA: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, Theme.dark ? 0.30 : 0.16)
+            tintB: Qt.rgba(Qt.lighter(Theme.accent, 1.45).r, Qt.lighter(Theme.accent, 1.45).g,
+                           Qt.lighter(Theme.accent, 1.45).b, Theme.dark ? 0.20 : 0.11)
+            tintC: Theme.dark ? Qt.rgba(1, 1, 1, 0.045) : Qt.rgba(1, 1, 1, 0.62)
+            spotA: [0.76, 0.16, 0.62, 0.62]
+            spotB: [0.16, 0.86, 0.56, 0.66]
+            spotC: [0.46, 0.48, 0.42, 0.36]
+        }
+    }
+
     Column {
         id: rail
         objectName: "settingsRail"
@@ -208,14 +242,23 @@ Item {
             }
         }
 
-        Rectangle {
+        GlassSurface {
+            id: navigation
             objectName: "settingsNavigation"
             width: rail.width
             height: tabs.implicitHeight + 2 * tabs.y
             radius: 12
-            color: root.stacked ? "transparent" : (root.settings.liteMode ? Theme.elevated : Theme.glassCard)
-            border.width: root.stacked ? 0 : 1
-            border.color: Theme.glassBorder
+            blurEnabled: !root.stacked && !root.settings.liteMode
+            blurAmount: 0.72
+            blurMax: 34
+            tint: root.stacked ? "transparent" : Theme.glassPaneTop
+            tintEnd: root.stacked ? "transparent" : Theme.glassPaneBottom
+            borderWidth: root.stacked ? 0 : 1
+            borderColor: Theme.glassBorder
+            topHighlight: !root.stacked
+            backdropSource: root.stacked ? null : settingsBackdrop
+            backdropX: !root.stacked ? navigation.mapToItem(settingsBackdrop, 0, 0).x : 0
+            backdropY: !root.stacked ? navigation.mapToItem(settingsBackdrop, 0, 0).y : 0
             Accessible.role: Accessible.PageTabList
             Accessible.name: qsTr("Secciones de ajustes")
 
@@ -240,7 +283,7 @@ Item {
                         objectName: "settingsTab-" + index
                         width: root.stacked ? Math.min(tabs.width, Math.ceil(measure.advanceWidth) + 56) : tabs.width
                         height: root.stacked ? 40 : 38
-                        radius: root.stacked ? 20 : 8
+                        radius: Theme.radiusSm
                         color: selected ? (root.stacked ? Theme.accent : Theme.accentSoft)
                                         : hovered.hovered ? Theme.hover : "transparent"
                         border.width: activeFocus ? 2 : (root.stacked ? 1 : 0)
@@ -251,6 +294,18 @@ Item {
                         Accessible.name: modelData.label
                         Accessible.onPressAction: root.openGroup(index)
                         Behavior on color { ColorAnimation { duration: Theme.durFast } }
+
+                        Rectangle {
+                            visible: tab.selected && !root.stacked
+                            x: 0
+                            y: 9
+                            width: 2.5
+                            height: parent.height - 18
+                            radius: 1.25
+                            color: Theme.accent
+                            opacity: tab.selected ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
+                        }
 
                         AppIcon {
                             objectName: "settingsTabIcon-" + tab.index
@@ -312,6 +367,127 @@ Item {
             wrapMode: Text.WordWrap
             lineHeight: 1.25
         }
+    }
+
+    // Sonora-style preview card for the synesthesia field style. The canvas
+    // paints a static miniature of the live effect with the current accent.
+    component BloomCard: Rectangle {
+        id: bloomCard
+        required property string styleId
+        required property string label
+        readonly property bool selected: (root.settings.bloomStyle || "bokeh") === styleId
+        objectName: "bloomStyle-" + styleId
+        activeFocusOnTab: true
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: label
+        Accessible.checkable: true
+        Accessible.checked: selected
+        Accessible.onPressAction: choose()
+        height: 92
+        radius: 12
+        color: "transparent"
+        border.width: selected ? 2 : 1
+        border.color: selected ? Theme.accent
+                    : hovered.hovered ? Theme.glassBorderStrong : Theme.glassBorder
+        scale: tap.pressed ? 0.97 : 1
+        Behavior on scale { NumberAnimation { duration: Theme.motion ? 140 : 0; easing.type: Easing.OutQuart } }
+
+        function choose() {
+            root.save("bloomStyle", styleId);
+        }
+
+        Rectangle {
+            x: 5
+            y: 5
+            width: parent.width - 10
+            height: 54
+            radius: 8
+            color: "#08080b"
+            clip: true
+
+            Canvas {
+                id: previewCanvas
+                anchors.fill: parent
+                property string style: bloomCard.styleId
+                property color accent: Theme.accent
+                property color ambient: Theme.ambient2Color
+                property color low: Theme.bloomLowColor
+                antialiasing: true
+                onStyleChanged: requestPaint()
+                onAccentChanged: requestPaint()
+                onAmbientChanged: requestPaint()
+                onLowChanged: requestPaint()
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+                Component.onCompleted: requestPaint()
+
+                function blob(ctx, cx, cy, r, col, alpha) {
+                    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(1, r));
+                    grad.addColorStop(0, Qt.rgba(col.r, col.g, col.b, alpha));
+                    grad.addColorStop(0.5, Qt.rgba(col.r, col.g, col.b, alpha * 0.5));
+                    grad.addColorStop(1, Qt.rgba(col.r, col.g, col.b, 0));
+                    ctx.fillStyle = grad;
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                onPaint: {
+                    const ctx = getContext("2d");
+                    ctx.reset();
+                    const w = width;
+                    const h = height;
+                    if (w <= 0 || h <= 0) return;
+                    ctx.fillStyle = "#08080b";
+                    ctx.fillRect(0, 0, w, h);
+                    if (style === "lava") {
+                        blob(ctx, w * 0.30, h * 0.78, h * 0.95, Qt.rgba(1, 0.42, 0.16, 0.9), 0.9);
+                        blob(ctx, w * 0.72, h * 0.30, h * 0.90, accent, 0.85);
+                        blob(ctx, w * 0.52, h * 0.82, h * 0.60, Qt.rgba(1, 0.82, 0.32, 0.85), 0.55);
+                    } else if (style === "rorschach") {
+                        const parts = [
+                            [0.24, 0.38, 0.42, accent, 0.8],
+                            [0.40, 0.62, 0.38, ambient, 0.85],
+                            [0.14, 0.70, 0.26, low, 0.6]
+                        ];
+                        for (const p of parts) {
+                            blob(ctx, w * p[0], h * p[1], h * p[2], p[3], p[4]);
+                            blob(ctx, w * (1 - p[0]), h * p[1], h * p[2], p[3], p[4]);
+                        }
+                    } else {
+                        blob(ctx, w * 0.24, h * 0.36, h * 0.60, accent, 0.78);
+                        blob(ctx, w * 0.70, h * 0.62, h * 0.55, ambient, 0.85);
+                        blob(ctx, w * 0.55, h * 0.20, h * 0.34, low, 0.6);
+                        blob(ctx, w * 0.86, h * 0.28, h * 0.26, accent, 0.45);
+                    }
+                }
+            }
+        }
+
+        Text {
+            y: 64
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: bloomCard.label
+            color: bloomCard.selected ? Theme.text : Theme.textSecondary
+            font.family: Theme.font
+            font.pixelSize: 13
+            font.weight: bloomCard.selected ? 600 : 500
+        }
+
+        Rectangle {
+            visible: bloomCard.activeFocus
+            anchors.fill: parent
+            anchors.margins: -2
+            color: "transparent"
+            radius: bloomCard.radius + 2
+            border.color: Theme.focusRing
+        }
+
+        HoverHandler { id: hovered; cursorShape: Qt.PointingHandCursor }
+        TapHandler { id: tap; onTapped: bloomCard.choose() }
+        Keys.onReturnPressed: choose()
+        Keys.onSpacePressed: choose()
     }
 
     component Section: Column {
@@ -536,7 +712,9 @@ Item {
                             radius: 2
                             color: Theme.accent
                             SequentialAnimation on x {
-                                running: parent.visible
+                                // parent.visible is always true; without this the hidden
+                                // bar re-rendered the whole window at refresh rate.
+                                running: root.store.installingMood && !root.store.moodJob
                                 loops: Animation.Infinite
                                 NumberAnimation { from: 0; to: parent.width * 0.68; duration: 1100; easing.type: Easing.InOutQuad }
                                 NumberAnimation { from: parent.width * 0.68; to: 0; duration: 1100; easing.type: Easing.InOutQuad }
@@ -572,6 +750,16 @@ Item {
                     heading: qsTr("Ecualizador")
                     detail: (root.eq.enabled ? qsTr("Activo") : qsTr("Desactivado"))
                             + qsTr("  ·  Perfil ") + (root.eq.preset || qsTr("Flat"))
+
+                    EqPreview {
+                        width: parent.width
+                        bands: root.eq.bands || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                        enabled: root.eq.enabled === true
+                        loudness: root.eq.loudness !== false
+                        preset: root.eq.preset || qsTr("Flat")
+                        motion: Theme.motion
+                        liteMode: root.settings.liteMode === true
+                    }
 
                     SettingRow {
                         width: parent.width
@@ -640,6 +828,8 @@ Item {
                                 Menu {
                                     id: outputMenu
                                     width: 260
+                                    // Enumeration blocks the GUI thread; do it only when the picker opens.
+                                    onAboutToShow: root.store.refreshOutputDevices()
 
                                     MenuItem {
                                         text: qsTr("Predeterminado del sistema")
@@ -668,7 +858,7 @@ Item {
                                 icon: "refresh"
                                 small: true
                                 onClicked: {
-                                    root.store.refreshOutputDevices();
+                                    root.store.refreshOutputDevices(true);
                                     root.store.showToast(qsTr("Salidas de audio actualizadas."));
                                 }
                             }
@@ -677,7 +867,7 @@ Item {
 
                     Text {
                         width: parent.width - 4
-                        visible: root.store.outputDevicesList.length === 0 && root.devicesLoaded
+                        visible: root.store.outputDevicesList.length === 0 && root.store.outputDevicesLoaded
                         text: qsTr("No se enumeraron salidas; se usará la predeterminada de Windows.")
                         color: Theme.muted
                         font.family: Theme.font
@@ -728,6 +918,77 @@ Item {
                     width: parent.width
                     heading: qsTr("Controles de la barra")
                     detail: qsTr("Elige qué controles aparecen en la barra inferior. Los atajos de teclado siguen disponibles.")
+
+                    Rectangle {
+                        id: barPreview
+                        width: parent.width
+                        height: 58
+                        radius: 12
+                        color: Theme.glassInset
+                        border.width: 1
+                        border.color: Theme.glassInsetBorder
+                        clip: true
+
+                        Rectangle {
+                            visible: barPreview.width >= 420
+                            x: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 34
+                            height: 34
+                            radius: 8
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: Theme.accent }
+                                GradientStop { position: 1.0; color: Theme.ambient2Color }
+                            }
+                        }
+                        Column {
+                            visible: barPreview.width >= 420
+                            x: 52
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 1
+                            Text {
+                                text: qsTr("Pista actual")
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 12
+                                font.weight: 600
+                            }
+                            Text {
+                                text: qsTr("Vista previa de la barra")
+                                color: Theme.muted
+                                font.family: Theme.font
+                                font.pixelSize: 10
+                            }
+                        }
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 28
+                            spacing: 2
+
+                            Repeater {
+                                model: root.controls
+
+                                Item {
+                                    width: root.store.hasControl(modelData.id) ? 24 : 0
+                                    height: 28
+                                    opacity: root.store.hasControl(modelData.id) ? 1 : 0
+                                    clip: true
+                                    Behavior on width { NumberAnimation { duration: Theme.motion ? 160 : 0; easing.type: Easing.OutCubic } }
+                                    Behavior on opacity { NumberAnimation { duration: Theme.motion ? 140 : 0 } }
+
+                                    AppIcon {
+                                        anchors.centerIn: parent
+                                        width: 15
+                                        height: 15
+                                        name: root.controlIcon(modelData.id)
+                                        color: modelData.id === "shuffle" || modelData.id === "loop"
+                                               ? Theme.text : Theme.textSecondary
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     Repeater {
                         model: root.controls
@@ -862,6 +1123,8 @@ Item {
                     width: parent.width
                     store: root.store
                     stacked: root.stacked
+                    backdropSource: root.stacked ? null : settingsBackdrop
+                    backdropEpoch: root.backdropEpoch
                 }
 
                 Card {
@@ -889,22 +1152,20 @@ Item {
                         }
                     }
 
-                    Flow {
+                    Row {
+                        id: styleRow
                         width: parent.width
-                        spacing: 6
+                        spacing: 8
 
                         Repeater {
                             model: [
-                                { id: "bokeh", label: qsTr("Bokeh") },
-                                { id: "lava", label: qsTr("Lava") },
-                                { id: "rorschach", label: qsTr("Rorschach") }
+                                { styleId: "bokeh", label: qsTr("Bokeh") },
+                                { styleId: "lava", label: qsTr("Lava") },
+                                { styleId: "rorschach", label: qsTr("Rorschach") }
                             ]
 
-                            ActionButton {
-                                text: modelData.label
-                                primary: (root.settings.bloomStyle || "bokeh") === modelData.id
-                                small: true
-                                onClicked: root.save("bloomStyle", modelData.id)
+                            BloomCard {
+                                width: (styleRow.width - 2 * styleRow.spacing) / 3
                             }
                         }
                     }
@@ -976,7 +1237,20 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("Alineado local")
-                    detail: qsTr("Lite, Basic, Medium y Auto los decide el core según el hardware y el modelo descargado.")
+                    detail: {
+                        const status = root.store.localAlignStatus || ({});
+                        if (status.supported !== true) return qsTr("El motor de letras local solo está disponible en Windows por ahora.");
+                        if (root.store.localAlignBusy || root.store.localAlignPreparing) {
+                            const pct = Math.round((root.store.localAlignProgress || 0) * 100);
+                            return pct > 0
+                                    ? qsTr("Instalando el motor de letras… %1 %").arg(pct)
+                                    : qsTr("Preparando el motor de letras…");
+                        }
+                        if (status.state === "error") return status.error || qsTr("La instalación del motor falló.");
+                        return status.ready === true
+                                ? qsTr("Motor listo. Lite usa wav2vec2; Turbo, Studio y Smart usan Whisper.")
+                                : qsTr("Motor sin instalar. Elige un motor y descárgalo desde Letras e IA.");
+                    }
 
                     Row {
                         spacing: 2
@@ -984,15 +1258,17 @@ Item {
                         Repeater {
                             model: [
                                 { id: "lite", label: qsTr("Lite") },
-                                { id: "basic", label: qsTr("Basic") },
-                                { id: "medium", label: qsTr("Medium") },
-                                { id: "auto", label: qsTr("Auto") }
+                                { id: "basic", label: qsTr("Turbo") },
+                                { id: "medium", label: qsTr("Studio") },
+                                { id: "auto", label: qsTr("Smart") }
                             ]
 
                             ActionButton {
                                 text: modelData.label
                                 primary: (root.settings.localSyncPlan || "lite") === modelData.id
                                 small: true
+                                enabled: !(modelData.id === "medium"
+                                           && (root.store.localAlignStatus || ({})).mediumSupported !== true)
                                 onClicked: root.save("localSyncPlan", modelData.id)
                             }
                         }
@@ -1020,21 +1296,48 @@ Item {
                         }
                     }
 
+                    LyricsSyncPreview {
+                        width: parent.width
+                        heuristic: root.settings.karaokeHeuristic !== false
+                        motion: Theme.motion
+                        liteMode: root.settings.liteMode === true
+                    }
+
                     Row {
                         spacing: 8
 
                         ActionButton {
-                            text: root.store.lyricsAligning ? qsTr("Alineando…") : qsTr("Alinear pista actual")
+                            visible: (root.store.localAlignStatus || ({})).supported === true
+                                     && !(root.store.localAlignReady === true)
+                                     && !(root.store.localAlignBusy === true)
+                                     && !(root.store.localAlignPreparing === true)
+                            text: qsTr("Descargar motor")
+                            icon: "download"
+                            small: true
+                            onClicked: root.store.prepareLocalAlignModel()
+                        }
+
+                        ActionButton {
+                            visible: root.store.localAlignBusy === true || root.store.localAlignPreparing === true
+                            text: qsTr("Cancelar descarga")
+                            icon: "close"
+                            small: true
+                            onClicked: root.store.cancelLocalAlignDownload()
+                        }
+
+                        ActionButton {
+                            text: qsTr("Alinear pista actual")
                             icon: "sparkle"
+                            small: true
                             enabled: root.store.currentTrack !== null && !root.store.remoteLyricsUnavailable && !root.store.lyricsAligning
                             onClicked: root.store.requestAlignment()
                         }
 
                         ActionButton {
-                            text: qsTr("Abrir Lyrics Studio")
-                            icon: "edit"
-                            enabled: root.store.currentTrack !== null && !root.store.remoteLyricsUnavailable
-                            onClicked: root.store.studioOpen = true
+                            text: qsTr("Abrir Letras e IA")
+                            icon: "lyrics"
+                            small: true
+                            onClicked: root.store.go("lyrics")
                         }
                     }
 
@@ -1471,539 +1774,28 @@ Item {
 
                 Card {
                     width: parent.width
-                    heading: qsTr("Plugins y Marketplace")
-                    detail: qsTr("Conecta fuentes externas o servidores autoalojados mediante plugins JS sandboxed o adaptadores HTTP, sin contaminar el núcleo MIT.")
-
-                    SectionLabel { text: qsTr("Catálogos (registry.json)") }
-
-                    Column {
-                        width: parent.width
-                        spacing: 6
-
-                        Text {
-                            visible: (root.settings.pluginRegistries || []).length === 0
-                            width: parent.width
-                            text: qsTr("No hay catálogos configurados. Añade la URL estática de un archivo registry.json.")
-                            color: Theme.muted
-                            font.family: Theme.font
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                        }
-
-                        Repeater {
-                            model: root.settings.pluginRegistries || []
-
-                            Rectangle {
-                                width: parent.width
-                                height: 34
-                                radius: Theme.radiusSm
-                                color: Theme.hover
-                                border.width: 1
-                                border.color: Theme.border
-
-                                Text {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: 10
-                                    anchors.right: removeRegBtn.left
-                                    anchors.rightMargin: 8
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: modelData
-                                    color: Theme.textSecondary
-                                    font.family: Theme.mono
-                                    font.pixelSize: 11
-                                    elide: Text.ElideMiddle
-                                }
-
-                                ActionButton {
-                                    id: removeRegBtn
-                                    anchors.right: parent.right
-                                    anchors.rightMargin: 6
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: qsTr("Quitar")
-                                    destructive: true
-                                    small: true
-                                    onClicked: root.store.removePluginRegistry(modelData)
-                                }
-                            }
-                        }
-
-                        Row {
-                            width: parent.width
-                            spacing: 8
-
-                            Rectangle {
-                                width: Math.max(160, parent.width - addRegBtn.width - refreshMarketBtn.width - 16)
-                                height: 30
-                                radius: Theme.radiusSm
-                                color: Theme.searchBg
-                                border.width: 1
-                                border.color: registryInput.activeFocus ? Theme.accentRing : Theme.borderStrong
-
-                                TextInput {
-                                    id: registryInput
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 9
-                                    anchors.rightMargin: 9
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    clip: true
-                                    text: root.registryDraft
-                                    color: Theme.text
-                                    font.family: Theme.mono
-                                    font.pixelSize: 11
-                                    selectByMouse: true
-                                    onTextEdited: root.registryDraft = text
-
-                                    Text {
-                                        anchors.fill: parent
-                                        verticalAlignment: Text.AlignVCenter
-                                        text: qsTr("https://ejemplo.org/registry.json")
-                                        color: Theme.faint
-                                        font.family: Theme.font
-                                        font.pixelSize: 11
-                                        elide: Text.ElideRight
-                                        visible: registryInput.text.length === 0
-                                    }
-                                }
-                            }
-
-                            ActionButton {
-                                id: addRegBtn
-                                text: qsTr("Añadir catálogo")
-                                small: true
-                                enabled: root.registryDraft.trim().length > 0
-                                onClicked: {
-                                    if (root.store.addPluginRegistry(root.registryDraft)) {
-                                        root.registryDraft = "";
-                                    }
-                                }
-                            }
-
-                            ActionButton {
-                                id: refreshMarketBtn
-                                text: root.store.marketplaceLoading ? qsTr("Cargando…") : qsTr("Actualizar")
-                                icon: "refresh"
-                                small: true
-                                enabled: !root.store.marketplaceLoading
-                                onClicked: root.store.fetchMarketplace()
-                            }
-                        }
-                    }
-
-                    SectionLabel { text: qsTr("Instalar plugin por URL directa") }
+                    heading: qsTr("Fuentes y plugins")
+                    detail: qsTr("Radio por internet, Audius y plugins de la comunidad en un solo lugar, con permisos en lenguaje claro y configuración guiada.")
 
                     Row {
                         width: parent.width
-                        spacing: 8
-
-                        Rectangle {
-                            width: Math.max(160, parent.width - installUrlBtn.width - 8)
-                            height: 30
-                            radius: Theme.radiusSm
-                            color: Theme.searchBg
-                            border.width: 1
-                            border.color: pluginUrlInput.activeFocus ? Theme.accentRing : Theme.borderStrong
-
-                            TextInput {
-                                id: pluginUrlInput
-                                anchors.fill: parent
-                                anchors.leftMargin: 9
-                                anchors.rightMargin: 9
-                                verticalAlignment: TextInput.AlignVCenter
-                                clip: true
-                                text: root.pluginUrlDraft
-                                color: Theme.text
-                                font.family: Theme.mono
-                                font.pixelSize: 11
-                                selectByMouse: true
-                                onTextEdited: root.pluginUrlDraft = text
-
-                                Text {
-                                    anchors.fill: parent
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: qsTr("URL a paquete .zip o manifest.json")
-                                    color: Theme.faint
-                                    font.family: Theme.font
-                                    font.pixelSize: 11
-                                    elide: Text.ElideRight
-                                    visible: pluginUrlInput.text.length === 0
-                                }
-                            }
-                        }
+                        spacing: 12
 
                         ActionButton {
-                            id: installUrlBtn
-                            text: root.store.pluginInstalling ? qsTr("Instalando…") : qsTr("Instalar URL")
+                            text: qsTr("Abrir Fuentes")
+                            icon: "radio"
                             primary: true
-                            small: true
-                            enabled: root.pluginUrlDraft.trim().length > 0 && !root.store.pluginInstalling
-                            onClicked: {
-                                root.store.installPlugin(root.pluginUrlDraft, "");
-                                root.pluginUrlDraft = "";
-                            }
+                            onClicked: root.store.go("sources")
                         }
-                    }
 
-                    SectionLabel { text: qsTr("Plugins instalados") }
-
-                    Text {
-                        visible: (root.store.plugins || []).length === 0
-                        width: parent.width
-                        text: qsTr("No hay plugins instalados todavía.")
-                        color: Theme.muted
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                    }
-
-                    Repeater {
-                        model: root.store.plugins || []
-
-                        Rectangle {
-                            id: pluginCard
-                            readonly property var manifest: modelData.manifest || ({})
-                            readonly property var configSchema: manifest.configSchema || []
-                            readonly property var currentConfig: modelData.config || ({})
-                            property bool editingConfig: false
-                            property var drafts: ({})
-
-                            function resetDrafts() {
-                                const next = {};
-                                for (let i = 0; i < configSchema.length; ++i) {
-                                    const field = configSchema[i];
-                                    const existing = currentConfig[field.key];
-                                    if (field.secret === true) {
-                                        next[field.key] = "";
-                                    } else if (existing === undefined || existing === null) {
-                                        next[field.key] = "";
-                                    } else if (typeof existing === "string") {
-                                        next[field.key] = existing;
-                                    } else {
-                                        next[field.key] = JSON.stringify(existing);
-                                    }
-                                }
-                                drafts = next;
-                            }
-
-                            width: parent.width
-                            height: pluginCardCol.implicitHeight + 20
-                            radius: Theme.radiusSm
-                            color: Theme.hover
-                            border.width: 1
-                            border.color: Theme.border
-
-                            Column {
-                                id: pluginCardCol
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.top: parent.top
-                                anchors.margins: 10
-                                spacing: 8
-
-                                Item {
-                                    width: parent.width
-                                    height: Math.max(pluginMetaCol.implicitHeight, pluginActionsRow.implicitHeight)
-
-                                    Column {
-                                        id: pluginMetaCol
-                                        anchors.left: parent.left
-                                        anchors.right: pluginActionsRow.left
-                                        anchors.rightMargin: 10
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        spacing: 2
-
-                                        Text {
-                                            width: parent.width
-                                            text: (pluginCard.manifest.name || pluginCard.manifest.id)
-                                                  + "  /  v" + (pluginCard.manifest.version || "")
-                                                  + " [" + (pluginCard.manifest.runtime || "js") + "]"
-                                            color: Theme.text
-                                            font.family: Theme.font
-                                            font.pixelSize: 12
-                                            font.weight: 600
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Text {
-                                            width: parent.width
-                                            text: (pluginCard.manifest.capabilities || []).join("  /  ")
-                                                  + ((pluginCard.manifest.allowedDomains || []).length > 0
-                                                     ? ("  /  " + pluginCard.manifest.allowedDomains.join(", "))
-                                                     : "")
-                                            color: Theme.muted
-                                            font.family: Theme.mono
-                                            font.pixelSize: 10
-                                            elide: Text.ElideRight
-                                        }
-                                    }
-
-                                    Row {
-                                        id: pluginActionsRow
-                                        anchors.right: parent.right
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        spacing: 6
-
-                                        ToggleSwitch {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            checked: modelData.enabled === true
-                                            onToggled: function (value) {
-                                                root.store.setPluginConfig(pluginCard.manifest.id, value, ({}));
-                                            }
-                                        }
-
-                                        ActionButton {
-                                            visible: pluginCard.configSchema.length > 0
-                                            text: pluginCard.editingConfig ? qsTr("Cerrar") : qsTr("Configurar")
-                                            small: true
-                                            onClicked: {
-                                                if (!pluginCard.editingConfig) {
-                                                    pluginCard.resetDrafts();
-                                                }
-                                                pluginCard.editingConfig = !pluginCard.editingConfig;
-                                            }
-                                        }
-
-                                        ActionButton {
-                                            visible: (pluginCard.manifest.capabilities || []).indexOf("import_likes") >= 0
-                                            text: qsTr("Importar Me gusta")
-                                            icon: "heart"
-                                            small: true
-                                            enabled: modelData.enabled === true
-                                            onClicked: root.store.importPluginLikes(pluginCard.manifest.id)
-                                        }
-
-                                        ActionButton {
-                                            visible: (pluginCard.manifest.capabilities || []).indexOf("search") >= 0
-                                            text: qsTr("Buscar")
-                                            icon: "search"
-                                            small: true
-                                            enabled: modelData.enabled === true && !root.store.pluginSearching
-                                            onClicked: {
-                                                const source = pluginCard.manifest.id;
-                                                const app = root.store;
-                                                app.searchQuery = "";
-                                                app.openSearch();
-                                                app.searchPlugin(source, "", "track", 0);
-                                            }
-                                        }
-
-                                        ActionButton {
-                                            text: qsTr("Desinstalar")
-                                            destructive: true
-                                            small: true
-                                            onClicked: root.store.uninstallPlugin(pluginCard.manifest.id)
-                                        }
-                                    }
-                                }
-
-                                Column {
-                                    width: parent.width
-                                    spacing: 8
-                                    visible: pluginCard.editingConfig
-
-                                    Repeater {
-                                        model: pluginCard.configSchema
-
-                                        Column {
-                                            width: parent.width
-                                            spacing: 3
-
-                                            Text {
-                                                text: modelData.label + (modelData.required ? " *" : "")
-                                                color: Theme.textSecondary
-                                                font.family: Theme.font
-                                                font.pixelSize: 11
-                                            }
-
-                                            Rectangle {
-                                                width: parent.width
-                                                height: 30
-                                                radius: Theme.radiusSm
-                                                color: Theme.searchBg
-                                                border.width: 1
-                                                border.color: cfgInput.activeFocus ? Theme.accentRing : Theme.borderStrong
-
-                                                TextInput {
-                                                    id: cfgInput
-                                                    anchors.fill: parent
-                                                    anchors.leftMargin: 9
-                                                    anchors.rightMargin: 9
-                                                    verticalAlignment: TextInput.AlignVCenter
-                                                    clip: true
-                                                    echoMode: modelData.secret === true ? TextInput.Password : TextInput.Normal
-                                                    color: Theme.text
-                                                    font.family: Theme.mono
-                                                    font.pixelSize: 11
-                                                    selectByMouse: true
-                                                    onTextEdited: pluginCard.drafts[modelData.key] = text
-
-                                                    Connections {
-                                                        target: pluginCard
-                                                        function onEditingConfigChanged() {
-                                                            if (pluginCard.editingConfig) {
-                                                                cfgInput.text = pluginCard.drafts[modelData.key] || "";
-                                                            }
-                                                        }
-                                                    }
-
-                                                    Text {
-                                                        anchors.fill: parent
-                                                        verticalAlignment: Text.AlignVCenter
-                                                        text: modelData.secret === true
-                                                              ? (pluginCard.currentConfig[modelData.key] === "********"
-                                                                 ? qsTr("Guardado (dejar vacío para mantener)")
-                                                                 : qsTr("Introducir secreto"))
-                                                              : (modelData.type === "json" ? qsTr("JSON") : "")
-                                                        color: Theme.faint
-                                                        font.family: Theme.font
-                                                        font.pixelSize: 11
-                                                        visible: cfgInput.text.length === 0
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Row {
-                                        spacing: 8
-
-                                        ActionButton {
-                                            text: qsTr("Guardar configuración")
-                                            primary: true
-                                            small: true
-                                            onClicked: {
-                                                const patch = {};
-                                                for (let i = 0; i < pluginCard.configSchema.length; ++i) {
-                                                    const field = pluginCard.configSchema[i];
-                                                    const rawVal = String(pluginCard.drafts[field.key] || "");
-                                                    if (field.secret === true && rawVal.length === 0) {
-                                                        continue;
-                                                    }
-                                                    if (field.type === "json" && rawVal.trim().length > 0) {
-                                                        try {
-                                                            patch[field.key] = JSON.parse(rawVal);
-                                                        } catch (e) {
-                                                            root.store.showToast(qsTr("JSON inválido en ") + field.label);
-                                                            return;
-                                                        }
-                                                    } else if (field.type === "json") {
-                                                        patch[field.key] = null;
-                                                    } else {
-                                                        patch[field.key] = rawVal;
-                                                    }
-                                                }
-                                                if (root.store.setPluginConfig(pluginCard.manifest.id, modelData.enabled === true, patch)) {
-                                                    pluginCard.editingConfig = false;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    SectionLabel { text: qsTr("Catálogo disponible (Marketplace)") }
-
-                    Text {
-                        visible: root.store.marketplaceLoading
-                        width: parent.width
-                        text: qsTr("Descargando índices de plugins…")
-                        color: Theme.muted
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                    }
-
-                    Text {
-                        visible: !root.store.marketplaceLoading && root.store.marketplaceError.length > 0
-                        width: parent.width
-                        text: root.store.marketplaceError
-                        color: Theme.danger
-                        font.family: Theme.font
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                    }
-
-                    Text {
-                        visible: !root.store.marketplaceLoading && (root.store.marketplacePlugins || []).length === 0
-                        width: parent.width
-                        text: qsTr("Sin entradas en los catálogos configurados.")
-                        color: Theme.muted
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                    }
-
-                    Repeater {
-                        model: root.store.marketplacePlugins || []
-
-                        Rectangle {
-                            width: parent.width
-                            height: marketItemRow.implicitHeight + 14
-                            radius: Theme.radiusSm
-                            color: Theme.hover
-                            border.width: 1
-                            border.color: Theme.border
-
-                            Item {
-                                id: marketItemRow
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                implicitHeight: Math.max(marketMeta.implicitHeight, marketInstallBtn.height)
-
-                                Column {
-                                    id: marketMeta
-                                    anchors.left: parent.left
-                                    anchors.right: marketInstallBtn.left
-                                    anchors.rightMargin: 10
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 2
-
-                                    Text {
-                                        width: parent.width
-                                        text: (modelData.name || modelData.id) + "  /  v" + (modelData.version || "")
-                                        color: Theme.text
-                                        font.family: Theme.font
-                                        font.pixelSize: 12
-                                        font.weight: 600
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Text {
-                                        visible: (modelData.description || "").length > 0
-                                        width: parent.width
-                                        text: modelData.description || ""
-                                        color: Theme.textSecondary
-                                        font.family: Theme.font
-                                        font.pixelSize: 11
-                                        wrapMode: Text.WordWrap
-                                    }
-
-                                    Text {
-                                        width: parent.width
-                                        text: (modelData.capabilities || []).join("  /  ")
-                                              + ((modelData.allowedDomains || []).length > 0
-                                                 ? ("  /  " + modelData.allowedDomains.join(", "))
-                                                 : "")
-                                        color: Theme.muted
-                                        font.family: Theme.mono
-                                        font.pixelSize: 10
-                                        elide: Text.ElideRight
-                                    }
-                                }
-
-                                ActionButton {
-                                    id: marketInstallBtn
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    small: true
-                                    readonly property bool installed: root.store.isPluginInstalled(modelData.id)
-                                    text: installed ? qsTr("Instalado") : qsTr("Instalar")
-                                    primary: !installed
-                                    enabled: !installed && !root.store.pluginInstalling
-                                    onClicked: root.store.installPlugin(modelData.downloadUrl, modelData.sha256 || "")
-                                }
-                            }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - 140
+                            text: qsTr("Incluye radio y Audius listos para instalar con un clic.")
+                            color: Theme.muted
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
                         }
                     }
                 }
@@ -2147,6 +1939,13 @@ Item {
                             small: true
                             onClicked: root.store.revealPath(shell.appDataDir)
                         }
+
+                        ActionButton {
+                            text: qsTr("Ver el recorrido de bienvenida")
+                            icon: "sparkle"
+                            small: true
+                            onClicked: root.store.replayOnboarding()
+                        }
                     }
                 }
 
@@ -2238,27 +2037,48 @@ Item {
     }
 
     // ----- Inline building blocks -----
-    component Card: Rectangle {
+    component Card: Item {
         id: card
         property string heading: ""
         property string detail: ""
         default property alias content: body.data
         implicitHeight: cardColumn.implicitHeight + 36
         height: implicitHeight
-        radius: Theme.radiusMd
-        color: Theme.glassCard
-        border.width: 1
-        border.color: Theme.glassBorder
+
+        SoftShadow {
+            anchors.fill: surface
+            radius: surface.radius
+            color: Theme.shadowSoft
+            fillColor: Theme.dark ? "#0e0e10" : "#fcfcfe"
+            blur: 0.7
+            verticalOffset: 12
+            blurMax: 40
+        }
+
+        GlassSurface {
+            id: surface
+            anchors.fill: parent
+            radius: 16
+            blurEnabled: !root.settings.liteMode
+            blurAmount: 0.72
+            blurMax: 36
+            tint: Theme.glassPaneTop
+            tintEnd: Theme.glassPaneBottom
+            borderColor: Theme.glassBorder
+            backdropSource: settingsBackdrop
+            backdropX: card.mapToItem(settingsBackdrop, 0, 0).x + root.backdropEpoch * 0
+            backdropY: card.mapToItem(settingsBackdrop, 0, 0).y + root.backdropEpoch * 0
+        }
 
         Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.leftMargin: Theme.radiusMd
-            anchors.rightMargin: Theme.radiusMd
-            height: 1
-            color: Theme.glassHighlightSoft
+            anchors.fill: parent
+            radius: 16
+            color: cardHover.hovered
+                   ? (Theme.dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(1, 1, 1, 0.22))
+                   : "transparent"
+            Behavior on color { ColorAnimation { duration: Theme.durFast } }
         }
+        HoverHandler { id: cardHover }
 
         Column {
             id: cardColumn

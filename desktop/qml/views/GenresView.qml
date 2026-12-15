@@ -172,7 +172,7 @@ Item {
             }
         }
         background: Rectangle {
-            radius: height / 2
+            radius: Theme.radiusSm
             color: solid.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
             border.width: solid.visualFocus ? 2 : 0; border.color: caption.color
         }
@@ -250,7 +250,7 @@ Item {
             selectionColor: root.accent; selectedTextColor: Theme.readableInk(root.accent)
             font.family: "Segoe UI"; font.pixelSize: 13
             background: Rectangle {
-                radius: 17; color: Theme.searchBg
+                radius: Theme.radiusSm; color: Theme.searchBg
                 border.color: filter.activeFocus ? Theme.focusRing : Theme.border
             }
             Keys.onShortcutOverride: function (event) {
@@ -335,7 +335,9 @@ Item {
                 width: 145; lineHeight: 1.1; horizontalAlignment: Text.AlignHCenter
                 color: Theme.textSecondary; wrapMode: Text.WordWrap; maximumLineCount: 4
                 text: root.query ? qsTr("Prueba con otro género.")
-                    : root.store.folderFeedback || qsTr("Agrega una carpeta de música y Ciacco agrupará tus canciones por género.")
+                    : root.store.folderFeedback || (root.store.tracks.length > 0
+                        ? qsTr("Ninguna pista tiene etiqueta de género; se muestran todos los álbumes.")
+                        : qsTr("Agrega una carpeta de música y Ciacco agrupará tus canciones por género."))
                 ToolTip.visible: truncated && help.hovered
                 ToolTip.text: text
                 HoverHandler { id: help }

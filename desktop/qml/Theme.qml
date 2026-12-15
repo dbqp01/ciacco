@@ -63,6 +63,32 @@ QtObject {
     readonly property color glassHighlight: dark ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(1, 1, 1, 0.92)
     readonly property color glassHighlightSoft: dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(1, 1, 1, 0.65)
 
+    // Elevation and light. Light mode carries depth with soft grey shadows and
+    // paper-white cards; dark keeps black depth with thin inset highlights.
+    readonly property color shadowColor: dark ? Qt.rgba(0, 0, 0, 0.58) : Qt.rgba(0.07, 0.08, 0.13, 0.16)
+    readonly property color shadowSoft: dark ? Qt.rgba(0, 0, 0, 0.42) : Qt.rgba(0.07, 0.08, 0.13, 0.11)
+    readonly property color shadowGlow: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.26 : 0.18)
+    readonly property color sheenTop: dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.92)
+    readonly property color sheenTint: dark ? Qt.rgba(1, 1, 1, 0.045) : Qt.rgba(1, 1, 1, 0.55)
+    readonly property color barShadow: dark ? Qt.rgba(0, 0, 0, 0.46) : Qt.rgba(0.07, 0.08, 0.13, 0.12)
+    readonly property color navPill: dark ? Qt.rgba(accent.r, accent.g, accent.b, 0.16) : "#fdfdfe"
+    readonly property color navPillBorder: dark ? navActiveBorder : glassBorderStrong
+    readonly property color heroTop: dark ? "#18181b" : "#ffffff"
+    readonly property color heroBottom: dark ? "#0a0a0c" : "#f0f2f8"
+    readonly property color cardTop: dark ? Qt.rgba(1, 1, 1, 0.055) : Qt.rgba(1, 1, 1, 0.92)
+    readonly property color cardBottom: dark ? Qt.rgba(1, 1, 1, 0.025) : Qt.rgba(0.97, 0.98, 1.0, 0.86)
+    // Frosted settings glass: tint over the blurred live backdrop.
+    readonly property color glassPaneTop: dark ? Qt.rgba(0.085, 0.085, 0.10, 0.62) : Qt.rgba(1, 1, 1, 0.66)
+    readonly property color glassPaneBottom: dark ? Qt.rgba(0.045, 0.045, 0.056, 0.54) : Qt.rgba(0.97, 0.98, 1.0, 0.56)
+    readonly property color glassInset: dark ? Qt.rgba(0.02, 0.02, 0.026, 0.44) : Qt.rgba(1, 1, 1, 0.52)
+    readonly property color glassInsetBorder: dark ? Qt.rgba(1, 1, 1, 0.07) : Qt.rgba(0, 0, 0, 0.06)
+    // 4.6.2 backdrop scrims for Now Playing (radial center/edge + vertical wash).
+    readonly property color npScrimCenter: dark ? Qt.rgba(0.055, 0.055, 0.063, 0.44) : Qt.rgba(0.973, 0.976, 0.988, 0.68)
+    readonly property color npScrimEdge: dark ? Qt.rgba(0.039, 0.039, 0.047, 0.84) : Qt.rgba(0.957, 0.965, 0.980, 0.92)
+    readonly property color npScrimTop: dark ? Qt.rgba(0.031, 0.031, 0.039, 0.56) : Qt.rgba(0.980, 0.984, 0.992, 0.76)
+    readonly property color npScrimMid: dark ? Qt.rgba(0.031, 0.031, 0.039, 0.30) : Qt.rgba(0.973, 0.976, 0.988, 0.50)
+    readonly property color npScrimBot: dark ? Qt.rgba(0.031, 0.031, 0.039, 0.78) : Qt.rgba(0.961, 0.969, 0.984, 0.90)
+
     readonly property color border: dark ? Qt.rgba(1, 1, 1, 0.075) : Qt.rgba(0, 0, 0, 0.08)
     readonly property color borderStrong: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.15)
     readonly property color hover: dark ? Qt.rgba(1, 1, 1, 0.055) : Qt.rgba(0, 0, 0, 0.045)

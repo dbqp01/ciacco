@@ -65,6 +65,7 @@ Window {
         case "artists": return qsTr("Artistas");
         case "genres": return qsTr("Géneros");
         case "lyrics": return qsTr("Letras");
+        case "sources": return qsTr("Fuentes");
         case "settings": return qsTr("Ajustes");
         default: return qsTr("Inicio");
         }
@@ -84,6 +85,13 @@ Window {
     }
 
     readonly property bool journeySmoke: smokeMode && Qt.application.arguments.includes("--smoke-journey")
+    // Let a perf run hold each step long enough to sample a steady state.
+    readonly property int smokeHold: {
+        for (const arg of Qt.application.arguments) {
+            if (arg.startsWith("--smoke-hold=")) return Math.max(460, Number(arg.slice(13)) || 460);
+        }
+        return 460;
+    }
     property var journeyView: null
     property var journeyRow: null
     property int journeyTrackId: -1
@@ -403,7 +411,7 @@ Window {
 
     Timer {
         id: smokeCapture
-        interval: 460
+        interval: win.smokeHold
         onTriggered: {
             const step = win.smokeIndex >= 0 && win.smokeIndex < win.smokeSteps.length
                          ? win.smokeSteps[win.smokeIndex] : null;
@@ -421,7 +429,7 @@ Window {
                     win.failSmoke(step.name + " failed");
                     return;
                 }
-                console.info("Ciacco smoke:", step.name, "ok");
+                console.warn("Ciacco smoke:", step.name, "ok");
             }
             if (step && step.name === "search-radio") {
                 if (app.pluginSearching) {
@@ -506,144 +514,83 @@ Window {
     }
     } // end glassScene
 
-    // ----- Title bar -----
+    // ----- Frameless window controls -----
+    // The interface fills the window to the top edge; only an invisible drag
+    // strip and the three borderless window controls float above it.
     Item {
         id: titleBar
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: Theme.titlebarHeight
+        height: 25
         z: 90
 
         MouseArea {
             anchors.left: parent.left
             anchors.right: windowControlsRow.left
             anchors.top: parent.top
-            anchors.bottom: parent.bottom
+            height: 20
             onPressed: win.startSystemMove()
             onDoubleClicked: win.maximized ? win.showNormal() : win.showMaximized()
-        }
-
-        Text {
-            x: sidebar.width + Theme.pagePadding
-            anchors.verticalCenter: parent.verticalCenter
-            visible: !app.nowPlayingOpen && !app.studioOpen && !app.onboardingOpen
-            text: win.sectionLabel
-            color: Theme.muted
-            font.family: Theme.font
-            font.pixelSize: 12
-            font.weight: 500
-        }
-
-        Rectangle {
-            anchors.centerIn: parent
-            visible: !!app.syncInfo.running
-            height: 22
-            width: syncBadgeText.implicitWidth + 22
-            radius: 11
-            color: Theme.accentSoft
-            border.width: 1
-            border.color: Theme.navActiveBorder
-
-            Row {
-                anchors.centerIn: parent
-                spacing: 6
-
-                Rectangle {
-                    width: 6
-                    height: 6
-                    radius: 3
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Theme.success
-                }
-
-                Text {
-                    id: syncBadgeText
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("Sync LAN activa")
-                    color: Theme.ink
-                    font.family: Theme.font
-                    font.pixelSize: 11
-                    font.weight: 600
-                }
-            }
         }
 
         Row {
             id: windowControlsRow
             anchors.right: parent.right
-            anchors.rightMargin: 8
+            anchors.rightMargin: 2
             anchors.top: parent.top
-            anchors.topMargin: 5
-            spacing: 3
+            anchors.topMargin: 1
+            spacing: 0
 
-            Rectangle {
-                width: 38
-                height: 22
-                radius: Theme.radiusSm
-                color: minHover.hovered ? Theme.hover : "transparent"
-
+            Item {
+                width: 32
+                height: 24
+                HoverHandler { id: minHover }
                 AppIcon {
                     anchors.centerIn: parent
                     width: 11
                     height: 11
                     name: "minimize"
-                    color: Theme.textSecondary
+                    color: minHover.hovered ? Theme.text : Theme.textSecondary
                 }
-
                 MouseArea {
                     anchors.fill: parent
-                    hoverEnabled: true
                     onClicked: shell.minimize()
                 }
-
-                HoverHandler { id: minHover }
             }
 
-            Rectangle {
-                width: 38
-                height: 22
-                radius: Theme.radiusSm
-                color: maxHover.hovered ? Theme.hover : "transparent"
-
+            Item {
+                width: 32
+                height: 24
+                HoverHandler { id: maxHover }
                 AppIcon {
                     anchors.centerIn: parent
                     width: 10
                     height: 10
                     name: win.maximized ? "restore" : "maximize"
-                    color: Theme.textSecondary
+                    color: maxHover.hovered ? Theme.text : Theme.textSecondary
                 }
-
                 MouseArea {
                     anchors.fill: parent
-                    hoverEnabled: true
                     onClicked: shell.toggleMaximize()
                 }
-
-                HoverHandler { id: maxHover }
             }
 
-            Rectangle {
-                width: 38
-                height: 22
-                radius: Theme.radiusSm
-                color: closeHover.hovered ? "#c42b1c" : "transparent"
-
+            Item {
+                width: 32
+                height: 24
+                HoverHandler { id: closeHover }
                 AppIcon {
                     anchors.centerIn: parent
                     width: 11
                     height: 11
                     name: "close"
-                    color: closeHover.hovered ? "#ffffff" : Theme.textSecondary
+                    color: closeHover.hovered ? (Theme.dark ? "#ff6b6b" : "#c42b1c") : Theme.textSecondary
                 }
-
                 MouseArea {
                     anchors.fill: parent
-                    hoverEnabled: true
                     onClicked: shell.quit()
                 }
-
-                HoverHandler { id: closeHover }
             }
         }
     }
@@ -680,13 +627,14 @@ Window {
     Component { id: artistsViewComponent; ArtistsView { store: app } }
     Component { id: genresViewComponent; GenresView { store: app } }
     Component { id: lyricsAiViewComponent; LyricsAiView { store: app } }
+    Component { id: sourcesViewComponent; SourcesView { store: app } }
     Component { id: settingsViewComponent; SettingsView { store: app } }
 
     Loader {
         id: viewLoader
         parent: glassScene
         x: sidebar.width + Math.max(0, (win.width - sidebar.width - 1600) / 2)
-        y: Theme.titlebarHeight + sidebar.searchInset
+        y: sidebar.searchInset > 0 ? Theme.titlebarHeight + sidebar.searchInset : 0
         width: Math.min(1600, win.width - sidebar.width)
         height: Math.max(0, win.height - y - footer.height)
         z: 1
@@ -704,6 +652,7 @@ Window {
             case "artists": return artistsViewComponent;
             case "genres": return genresViewComponent;
             case "lyrics": return lyricsAiViewComponent;
+            case "sources": return sourcesViewComponent;
             case "settings": return settingsViewComponent;
             default: return homeViewComponent;
             }
@@ -754,12 +703,12 @@ Window {
         }
     }
 
-    // The desktop drawer overlays the stage, not the transport or title bar.
+    // The desktop drawer overlays the stage, not the transport.
     // Dismiss on an outside press without taking it from the actual control.
     MouseArea {
         anchors.left: app.nowPlayingOpen ? parent.left : sidebar.right
         anchors.right: queuePanel.left
-        anchors.top: titleBar.bottom
+        anchors.top: parent.top
         anchors.bottom: app.nowPlayingOpen ? parent.bottom : footer.top
         visible: app.queueOpen
         z: app.nowPlayingOpen ? 51 : 30
@@ -776,7 +725,7 @@ Window {
         property string originSection: ""
         property real slide: app.queueOpen || !Theme.motion ? 0 : 36
         x: win.width - width + slide
-        y: Theme.titlebarHeight
+        y: 0
         width: implicitWidth
         height: win.height - y - (app.nowPlayingOpen ? 0 : Theme.footerHeight)
         opacity: app.queueOpen ? 1 : 0

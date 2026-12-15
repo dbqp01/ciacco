@@ -38,7 +38,7 @@ jobs:
           CIACCO_MODELS_DIR: ${{ runner.temp }}/clap-test
           CIACCO_TEST_INSTALL_CLAP: '1'
         run: cargo test -p ciacco-core --locked clap_onnx_smoke -- --ignored
-      - run: cargo build --locked -p desktop-ffi
+      - run: cargo build --locked --release -p desktop-ffi
       - run: cmake -S desktop -B desktop/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
       - run: cmake --build desktop/build --parallel 2
       - run: ctest --test-dir desktop/build --output-on-failure --no-tests=error

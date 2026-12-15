@@ -1,5 +1,9 @@
 # Alcance propuesto — v4.7.0
 
+> [!WARNING]
+> **Propuesta histórica de la línea 4.x.** No describe el estado ni los comandos de
+> v5; ver `docs/README.md`.
+
 **Estado:** propuesta de alcance (12 dic 2026), basada en una auditoría de código de los cuatro frentes activos. No es un plan de release cerrado.
 **Punto de partida:** el plan original de 4.6.0 era «rediseño móvil + beta del CLI agéntico». El árbol creció a siete frentes y a varias capacidades que el ROADMAP había descartado. Este documento fija qué existe ya, qué falta y qué conviene enviar en cada versión.
 

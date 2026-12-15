@@ -126,7 +126,7 @@ Item {
                 anchors.centerIn: parent
                 width: parent.width
                 height: button.primary ? 48 : 40
-                radius: height / 2
+                radius: Theme.radiusSm
                 color: button.primary ? Theme.accent : button.hovered ? Theme.hover
                      : Theme.dark ? Qt.rgba(0, 0, 0, 0.3) : Qt.rgba(1, 1, 1, 0.72)
                 border.width: button.visualFocus ? 2 : button.primary ? 0 : 1
@@ -422,7 +422,7 @@ Item {
                             onClicked: root.store.requestMusicFolder()
                             background: Rectangle {
                                 color: chooseFolder.hovered ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
-                                radius: height / 2
+                                radius: Theme.radiusSm
                                 border.width: chooseFolder.visualFocus ? 2 : 0
                                 border.color: Theme.accentText
                             }
@@ -544,7 +544,22 @@ Item {
                     // In 4.6.2 the lead is a track, not the first album
                     // alphabetically. Its surface opens the player; the
                     // circular control toggles playback independently.
-                    Rectangle {
+                    Item {
+                        id: heroSlot
+                        width: parent.width
+                        height: hero.height
+
+                        SoftShadow {
+                            anchors.fill: hero
+                            radius: hero.radius
+                            color: Theme.shadowColor
+                            fillColor: Theme.dark ? "#0d0d0f" : "#ffffff"
+                            blur: 0.78
+                            verticalOffset: 16
+                            blurMax: 48
+                        }
+
+                        Rectangle {
                         id: hero
                         objectName: "homeLead"
                         readonly property real inset: Math.min(38, Math.max(20, root.windowWidth * 0.026)) + 1
@@ -557,8 +572,8 @@ Item {
                         radius: Math.min(28, Math.max(18, root.windowWidth * 0.022))
                         gradient: Gradient {
                             orientation: Gradient.Horizontal
-                            GradientStop { position: 0; color: Theme.dark ? "#151515" : Theme.elevated }
-                            GradientStop { position: 0.55; color: Theme.dark ? "#0a0a0a" : Theme.elevated }
+                            GradientStop { position: 0; color: Theme.heroTop }
+                            GradientStop { position: 0.55; color: Theme.heroBottom }
                             GradientStop {
                                 position: 1
                                 color: Theme.hasAmbientColor ? Qt.tint(Theme.hero, Theme.accentSoft) : Theme.hero
@@ -576,6 +591,53 @@ Item {
                         function openLead() {
                             if (root.store.currentTrack) root.store.openNowPlaying();
                             else root.playLead();
+                        }
+
+                        // Palette washes and an inset top sheen give the lead
+                        // the same lit-glass depth as 4.6.2 instead of a flat
+                        // two-stop rectangle.
+                        RadialWash {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            tintA: Theme.dark ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
+                                              : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
+                            tintB: Theme.dark
+                                   ? Qt.rgba(Theme.ambientColor.r, Theme.ambientColor.g, Theme.ambientColor.b,
+                                             Theme.hasAmbientColor ? 0.5 : 0.22)
+                                   : Qt.rgba(Theme.ambient2Color.r, Theme.ambient2Color.g, Theme.ambient2Color.b,
+                                             Theme.hasAmbientColor ? 0.9 : 0.4)
+                            tintC: Theme.dark ? Qt.rgba(1, 1, 1, 0.05) : Qt.rgba(1, 1, 1, 0.7)
+                            spotA: [0.78, 0.5, 0.5, 0.95]
+                            spotB: [0.08, 0.12, 0.55, 0.85]
+                            spotC: [0.3, 0.0, 0.5, 0.45]
+                        }
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.topMargin: 1
+                            height: Math.min(110, parent.height * 0.4)
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: Theme.sheenTint }
+                                GradientStop { position: 1.0; color: "transparent" }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.leftMargin: Math.min(hero.radius, 28)
+                            anchors.rightMargin: Math.min(hero.radius, 28)
+                            height: 1
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: "transparent" }
+                                GradientStop { position: 0.25; color: Theme.sheenTop }
+                                GradientStop { position: 0.75; color: Theme.sheenTop }
+                                GradientStop { position: 1.0; color: "transparent" }
+                            }
                         }
 
                         MouseArea {
@@ -777,6 +839,15 @@ Item {
                             anchors.rightMargin: hero.inset
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.verticalCenterOffset: -3
+                            SoftShadow {
+                                anchors.fill: parent
+                                radius: 14
+                                color: Theme.shadowColor
+                                fillColor: Theme.dark ? "#161618" : "#ffffff"
+                                blur: 0.78
+                                verticalOffset: 18
+                                blurMax: 48
+                            }
                             Rectangle {
                                 width: parent.width
                                 height: width
@@ -822,6 +893,17 @@ Item {
                                 Behavior on scale { NumberAnimation { duration: Theme.motion ? 600 : 0; easing.type: Easing.OutQuart } }
                                 Behavior on rotation { NumberAnimation { duration: Theme.motion ? 600 : 0; easing.type: Easing.OutQuart } }
                             }
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.leftMargin: 16
+                                anchors.rightMargin: 16
+                                height: 1
+                                color: Theme.sheenTop
+                                opacity: 0.75
+                            }
+                        }
                         }
                     }
 

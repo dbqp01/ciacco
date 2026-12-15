@@ -1,5 +1,11 @@
 # Plan — Capa agéntica y cómputo remoto
 
+> [!WARNING]
+> **Plan histórico de 4.x (Tauri/SQLite v4).** En v5 la API loopback, CLI y MCP viven
+> en `crates/ciacco-core/src/agent_api/` y `cli/`. Para operar agentes usar
+> `docs/reglas-uso-agentico.md` y `cli/README.md`; el estado v5 está en
+> `docs/checklist-producto-1.0.md`.
+
 **Estado:** propuesta para revisión (dic-2026) · **Revisión 2:** incorpora downsample en cliente, clave por huella de audio, storage app-private para playlists, API sin nombres en path y split de fases 0a/0b.
 **Objetivo:** que un agente (Claude, Cursor, un script propio) pueda operar Ciacco, y que un usuario **sin PC** pueda completar su biblioteca (letras alineadas, análisis) usando cómputo propio en Google Colab u otro peer.
 

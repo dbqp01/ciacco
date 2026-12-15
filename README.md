@@ -33,6 +33,14 @@
 
 </div>
 
+> [!NOTE]
+> Este README describe la app publicada **4.6.2** (Tauri 2 + Svelte 5) y es la
+> **referencia de producto y diseño** para la reconstrucción nativa **v5** (Rust puro
+> + Qt/QML + Jetpack Compose): v5 busca un estilo y una experiencia similares o casi
+> idénticos, mejorándolos y añadiendo features nuevas. La arquitectura, el estado y
+> los comandos vigentes de v5 están en [`AGENTS.md`](AGENTS.md) y
+> [`docs/README.md`](docs/README.md).
+
 <div align="center">
   <a href="docs/screenshots/ciacco-home.webp">
     <img src="docs/screenshots/ciacco-home.webp" alt="Ciacco home view, tinted by the accent colour of the current cover" width="100%" />

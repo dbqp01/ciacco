@@ -7,6 +7,8 @@ Column {
     id: colors
     required property var store
     required property bool stacked
+    property Item backdropSource: null
+    property real backdropEpoch: 0
     readonly property var settings: store.settings || ({})
     readonly property string accent: String(settings.accentColor || "").toLowerCase()
     readonly property string fallback: String(settings.fallbackAccentColor || "").toLowerCase()
@@ -57,13 +59,22 @@ Column {
         font.weight: colors.stacked ? 600 : 400
     }
 
-    Rectangle {
+    GlassSurface {
         width: colors.width
         height: rows.height + (colors.stacked ? 0 : 2)
-        radius: 12
-        color: colors.stacked ? "transparent" : Theme.glassCard
-        border.width: colors.stacked ? 0 : 1
-        border.color: Theme.glassBorder
+        radius: 16
+        visible: !colors.stacked
+        blurEnabled: colors.settings.liteMode !== true
+        blurAmount: 0.72
+        blurMax: 36
+        tint: Theme.glassPaneTop
+        tintEnd: Theme.glassPaneBottom
+        borderColor: Theme.glassBorder
+        backdropSource: colors.backdropSource
+        backdropX: colors.backdropSource
+                   ? mapToItem(colors.backdropSource, 0, 0).x + colors.backdropEpoch * 0 : 0
+        backdropY: colors.backdropSource
+                   ? mapToItem(colors.backdropSource, 0, 0).y + colors.backdropEpoch * 0 : 0
 
         Column {
             id: rows
@@ -251,15 +262,14 @@ Column {
         property bool swatches: true
         readonly property int selected: options.findIndex(option => option.value === value)
         readonly property int target: colors.stacked ? 44 : 30
-        readonly property real segmentWidth: options.reduce((n, option) => n + Math.ceil(metrics.advanceWidth(option.label)) + 24, 0)
-        width: colors.stacked ? rows.width : swatches ? options.length * (target + 2) - 2 : segmentWidth + 4
-        spacing: swatches ? 2 : colors.stacked ? 8 : 0
-        padding: swatches || colors.stacked ? 0 : 2
+        width: colors.stacked ? rows.width : swatches ? options.length * (target + 2) - 2
+              : Math.min(rows.width, options.length * 86 + (options.length - 1) * 8)
+        spacing: swatches ? 2 : 8
+        padding: 0
         Accessible.role: Accessible.Grouping
         Accessible.name: label
         signal chosen(string key)
 
-        FontMetrics { id: metrics; font.family: Theme.font; font.pixelSize: 14 }
         Repeater {
             id: buttons
             model: group.options
@@ -275,17 +285,29 @@ Column {
                 Accessible.checkable: true
                 Accessible.checked: selected
                 Accessible.onPressAction: choose(index)
-                radius: group.swatches || colors.stacked ? height / 2 : 2
-                height: group.swatches ? group.target : colors.stacked ? 44 : 28
+                radius: group.swatches ? height / 2 : 10
+                height: group.swatches ? group.target : 70
                 width: group.swatches ? group.target : colors.stacked
                     ? (group.width - (buttons.count - 1) * group.spacing) / buttons.count
-                    : Math.ceil(metrics.advanceWidth(modelData.label)) + 24
-                color: group.swatches ? "transparent" : selected ? (colors.stacked ? Theme.accent : Theme.active)
-                       : hover.hovered ? Theme.hover : "transparent"
-                border.width: group.swatches && selected ? 2 : (!group.swatches && colors.stacked ? 1 : 0)
-                border.color: group.swatches ? Theme.text : Theme.borderStrong
-                scale: group.swatches && tap.pressed ? 0.9 : 1
+                    : 86
+                color: "transparent"
+                border.width: group.swatches ? (selected ? 2 : 0) : selected ? 2 : 1
+                border.color: group.swatches ? Theme.text
+                            : selected ? Theme.accent
+                            : hover.hovered ? Theme.glassBorderStrong : Theme.glassBorder
+                scale: tap.pressed ? 0.95 : 1
                 Behavior on scale { NumberAnimation { duration: Theme.motion ? 140 : 0; easing.type: Easing.OutQuart } }
+                Behavior on border.color { ColorAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
+
+                Rectangle {
+                    visible: !group.swatches
+                    anchors.fill: parent
+                    anchors.margins: parent.border.width
+                    radius: Math.max(0, parent.radius - parent.border.width)
+                    color: Theme.accentSoft
+                    opacity: option.selected ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Theme.motion ? Theme.durFast : 0 } }
+                }
 
                 function choose(to) {
                     const targetItem = buttons.itemAt(to);
@@ -302,12 +324,83 @@ Column {
                     color: option.modelData.chip || "transparent"
                     border.color: Theme.borderStrong
                 }
-                Text {
-                    anchors.centerIn: parent
+
+                // Theme mode preview card: a tiny app window (sidebar + accent line)
+                // rendered in the option's own palette, like the 4.6.2 pickers.
+                Item {
                     visible: !group.swatches
-                    font: metrics.font
+                    x: 4
+                    y: 4
+                    width: parent.width - 8
+                    height: 38
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 6
+                        clip: true
+                        color: option.modelData.value === "dark" ? "#0c0c0e" : "#f6f7fb"
+                        border.width: 1
+                        border.color: Theme.border
+
+                        Rectangle {
+                            visible: option.modelData.value === "system"
+                            width: parent.width / 2
+                            height: parent.height
+                            color: "#0c0c0e"
+                        }
+                        Rectangle {
+                            x: 5
+                            y: 6
+                            width: 11
+                            height: parent.height - 12
+                            radius: 3
+                            color: option.modelData.value === "light" ? "#e3e5ee"
+                                 : option.modelData.value === "dark" ? "#1d1d21" : "#26262b"
+                        }
+                        Rectangle {
+                            x: 21
+                            y: 6
+                            width: parent.width - 27
+                            height: parent.height - 12
+                            radius: 4
+                            color: option.modelData.value === "light" ? "#ffffff" : "#151518"
+                            border.width: 1
+                            border.color: option.modelData.value === "light" ? Qt.rgba(0, 0, 0, 0.08)
+                                                                             : Qt.rgba(1, 1, 1, 0.10)
+                            Rectangle {
+                                x: 5
+                                y: 6
+                                width: parent.width * 0.5
+                                height: 4
+                                radius: 2
+                                color: Theme.accent
+                            }
+                            Rectangle {
+                                x: 5
+                                y: 14
+                                width: parent.width * 0.72
+                                height: 3
+                                radius: 1.5
+                                color: option.modelData.value === "light" ? Qt.rgba(0, 0, 0, 0.14)
+                                                                         : Qt.rgba(1, 1, 1, 0.18)
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    visible: !group.swatches
+                    x: 4
+                    y: 46
+                    width: parent.width - 8
+                    height: 18
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    font.weight: option.selected ? 600 : 500
                     text: option.modelData.label
-                    color: !option.selected ? Theme.textSecondary : colors.stacked ? Theme.accentText : Theme.text
+                    color: option.selected ? Theme.text : Theme.textSecondary
                 }
                 Rectangle {
                     visible: option.activeFocus

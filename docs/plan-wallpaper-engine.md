@@ -1,5 +1,9 @@
 # Plan: reproductor flotante + wallpaper de Ciacco para Wallpaper Engine
 
+> [!WARNING]
+> **Plan histórico de 4.6 (Tauri/WebView).** Wallpaper Engine está diferido a
+> post-v5.0 según `docs/checklist-producto-1.0.md`; no usar como diseño de v5.
+
 ## Contexto
 
 Ciacco vive en una sola ventana: al minimizarla queda la barra de tareas / bandeja. Se quiere:

@@ -116,6 +116,10 @@ fn sample_js_manifest(
                 secret: true,
             },
         ],
+        description: String::new(),
+        author: None,
+        license: None,
+        homepage: None,
     }
 }
 
@@ -581,6 +585,10 @@ fn http_plugin_adapter_against_mock_json_server() {
             required: false,
             secret: true,
         }],
+        description: String::new(),
+        author: None,
+        license: None,
+        homepage: None,
     };
     write_test_plugin(&src, &manifest, "");
     env.plugins.install_from_dir(&src).unwrap();
@@ -1595,4 +1603,65 @@ fn normal_js_plugin_errors_keep_the_existing_diagnostics() {
         .unwrap_err();
     assert!(matches!(error, CoreError::Internal(message)
         if message.contains("legacy-error-fixture") && message.contains("fixture normal diagnostic")));
+}
+
+#[test]
+fn bundled_plugins_install_without_network_and_keep_state() {
+    let env = TestEnv::new("bundled");
+    let catalog = env.plugins.bundled_catalog().expect("catalog");
+    assert_eq!(catalog.len(), 2);
+    assert!(catalog.iter().any(|m| m.id == "internet-radio"
+        && !m.description.is_empty()
+        && m.license.as_deref() == Some("MIT")));
+    assert!(catalog.iter().any(|m| m.id == "audius" && m.session_only));
+
+    let radio = env
+        .plugins
+        .install_bundled("internet-radio")
+        .expect("install radio");
+    assert_eq!(radio.manifest.id, "internet-radio");
+    assert!(
+        env.plugins
+            .install_bundled("audius")
+            .expect("install audius")
+            .manifest
+            .session_only
+    );
+    assert!(env.plugins.session_only_sources().contains("audius"));
+    assert!(env.plugins.install_bundled("missing").is_err());
+
+    env.plugins
+        .set_enabled("internet-radio", false)
+        .expect("disable");
+    let reinstall = env
+        .plugins
+        .install_bundled("internet-radio")
+        .expect("reinstall");
+    assert!(!reinstall.enabled);
+    let leftovers = fs::read_dir(env.paths.plugins_dir())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
+        .count();
+    assert_eq!(leftovers, 0);
+    assert_eq!(env.plugins.list_plugins().expect("list").len(), 2);
+
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut cursor);
+        let options = SimpleFileOptions::default();
+        let manifest = sample_js_manifest("local-zip", Vec::new(), false);
+        zip.start_file("plugin/manifest.json", options).unwrap();
+        zip.write_all(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        zip.start_file("plugin/index.js", options).unwrap();
+        zip.write_all(b"globalThis.plugin = {};").unwrap();
+        zip.finish().unwrap();
+    }
+    let zip_path = env.root.join("local-zip.zip");
+    fs::write(&zip_path, cursor.into_inner()).unwrap();
+    let local = env.plugins.install_from_path(&zip_path).expect("local zip");
+    assert_eq!(local.manifest.id, "local-zip");
+    env.plugins.uninstall("internet-radio").expect("uninstall");
+    assert!(env.plugins.get_plugin("internet-radio").is_err());
 }

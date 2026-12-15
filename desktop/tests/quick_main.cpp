@@ -1,5 +1,6 @@
 #include "core_bridge.h"
 #include "shell_controller.h"
+#include "synesthesia_pass.h"
 
 #include <QDataStream>
 #include <QDesktopServices>
@@ -265,6 +266,7 @@ public slots:
                                       false, false, false, true, engine);
         auto *shell = new ShellController(root.path(), false, engine);
         shell->setCoreBridge(bridge);
+        qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");
         auto *context = engine->rootContext();
         context->setContextProperty(QStringLiteral("core"), bridge);
         context->setContextProperty(QStringLiteral("shell"), shell);

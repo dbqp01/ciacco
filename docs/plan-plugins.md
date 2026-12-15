@@ -1,5 +1,12 @@
 # Plan técnico: Sistema de plugins en Ciacco v5
 
+> [!NOTE]
+> **Especificación vigente del host embebido.** El resumen operativo y la frontera de
+> licencias están en `docs/plugins.md`; el estado de producto, en
+> `docs/checklist-producto-1.0.md`. La propuesta de daemon externo
+> (`docs/plan-streaming-repo.md`) es histórica: el adaptador HTTP ya forma parte de
+> este diseño.
+
 Fecha: 2026-12-13  
 Alcance: `crates/ciacco-core`, `cli` y futura exposición en `crates/desktop-ffi` / `crates/android-ffi`.
 
@@ -81,7 +88,7 @@ Cada plugin vive en `AppPaths::plugins_dir()` (`<app_data>/plugins/<plugin_id>/`
   - Sin acceso a sistema de archivos, procesos ni sockets crudos; límite de memoria y *interrupt handler* por timeout de ejecución JS.
 
 ### 3.1 Marketplace descentralizado (`registry.json`)
-- **Repositorios configurables:** [`AppSettings`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/models.rs) / [`SettingsStore`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/settings/mod.rs) almacena `plugin_registries: Vec<String>` (lista de URLs a archivos estáticos `registry.json`), incluyendo una URL por defecto mantenida aparte del código fuente.
+- **Repositorios configurables:** [`AppSettings`](../crates/ciacco-core/src/models.rs) / [`SettingsStore`](../crates/ciacco-core/src/settings/mod.rs) almacena `plugin_registries: Vec<String>` (lista de URLs a archivos estáticos `registry.json`), incluyendo una URL por defecto mantenida aparte del código fuente.
 - **Fetch automático con caché local:** `ciacco-core` descarga los índices configurados bajo demanda y los cachea en disco con `ETag` / TTL; si no hay red o falla el fetch, usa el último índice válido sin bloquear el arranque offline.
 - **Esquema mínimo por entrada en `registry.json`:** `id`, `name`, `description`, `version`, `runtime` (`"js"` | `"http"`), `capabilities`, `allowedDomains`, `downloadUrl`, `sha256`, `homepage`.
 - **Seguridad e higiene MIT:** `PluginManager` verifica el `sha256` del paquete antes de extraerlo o activarlo y muestra al usuario los `allowedDomains` y `capabilities` declarados antes de habilitarlo. En el código de Ciacco no vive ningún plugin privativo ni scraper: el índice oficial por defecto solo lista conectores limpios y el usuario puede añadir repositorios comunitarios propios en 1 clic.
@@ -154,23 +161,23 @@ un error genérico.
 
 | Archivo actual | Cambio planteado |
 |---|---|
-| [`crates/ciacco-core/src/contracts.rs`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/contracts.rs) | Añadir `AppPaths::plugins_dir()` y `AppPaths::downloads_dir()`. Soportar prefijo `plugin://` en `QueueItem.path` y eventos mínimos en `CoreEvent` para descargas/plugins. |
-| [`crates/ciacco-core/src/audio/decoder.rs`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/audio/decoder.rs) | Añadir `HttpRangeSource` (implementa `symphonia::core::io::MediaSource` sobre `reqwest` + peticiones `Range` y caché temporal en archivo/buffer para `seek` fiable) y `SymphoniaDecoder::open_source(...)`. Sin tocar [`audio/mod.rs`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/audio/mod.rs) más allá del constructor por URL/source. |
-| [`crates/ciacco-core/src/player/mod.rs`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/player/mod.rs) | Cuando `QueueItem.path` empieza por `plugin://`, comprobar si `PluginTrackMap` ya apunta a un archivo local descargado; si no, resolver `{ url, headers }` vía `PluginManager::resolve_stream` y abrir con `SymphoniaDecoder`. |
+| [`crates/ciacco-core/src/contracts.rs`](../crates/ciacco-core/src/contracts.rs) | Añadir `AppPaths::plugins_dir()` y `AppPaths::downloads_dir()`. Soportar prefijo `plugin://` en `QueueItem.path` y eventos mínimos en `CoreEvent` para descargas/plugins. |
+| [`crates/ciacco-core/src/audio/decoder.rs`](../crates/ciacco-core/src/audio/decoder.rs) | Añadir `HttpRangeSource` (implementa `symphonia::core::io::MediaSource` sobre `reqwest` + peticiones `Range` y caché temporal en archivo/buffer para `seek` fiable) y `SymphoniaDecoder::open_source(...)`. Sin tocar [`audio/mod.rs`](../crates/ciacco-core/src/audio/mod.rs) más allá del constructor por URL/source. |
+| [`crates/ciacco-core/src/player/mod.rs`](../crates/ciacco-core/src/player/mod.rs) | Cuando `QueueItem.path` empieza por `plugin://`, comprobar si `PluginTrackMap` ya apunta a un archivo local descargado; si no, resolver `{ url, headers }` vía `PluginManager::resolve_stream` y abrir con `SymphoniaDecoder`. |
 | `crates/ciacco-core/src/plugins/` *(nuevo)* | `mod.rs` (`PluginManager`, trait `PluginProvider`), `manifest.rs`, `runtime_js.rs` (`boa_engine`), `runtime_http.rs` (`HttpPluginAdapter`), `registry.rs` (`registry.json`, caché + SHA-256), `downloader.rs`, `importer.rs`. |
-| [`crates/ciacco-core/src/settings/mod.rs`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/settings/mod.rs) | Añadir `plugin_registries: Vec<String>` en [`AppSettings`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/models.rs) / `SettingsPatch` para gestionar URLs del marketplace. |
-| [`crates/ciacco-core/src/db/schema.rs`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/db/schema.rs) | Subir a `CURRENT_SCHEMA_VERSION = 6` añadiendo solo 2 tablas: `PluginState` (`plugin_id`, `enabled`, `config_json`, `installed_at`) y `PluginTrackMap` (`plugin_uri UNIQUE`, `local_track_id`, `title`, `artist`, `album`, `duration_ms`, `artwork_url`, `updated_at`). |
-| [`crates/ciacco-core/src/lib.rs`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/lib.rs) y [`agent_api/mod.rs`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/agent_api/mod.rs) | Montar `pub plugins: Arc<PluginManager>` en `CiaccoCore` y añadir comandos/rutas en `agent_api` + `cli` para probar búsqueda, stream, descarga e importación antes de conectar la UI. |
+| [`crates/ciacco-core/src/settings/mod.rs`](../crates/ciacco-core/src/settings/mod.rs) | Añadir `plugin_registries: Vec<String>` en [`AppSettings`](../crates/ciacco-core/src/models.rs) / `SettingsPatch` para gestionar URLs del marketplace. |
+| [`crates/ciacco-core/src/db/schema.rs`](../crates/ciacco-core/src/db/schema.rs) | Subir a `CURRENT_SCHEMA_VERSION = 6` añadiendo solo 2 tablas: `PluginState` (`plugin_id`, `enabled`, `config_json`, `installed_at`) y `PluginTrackMap` (`plugin_uri UNIQUE`, `local_track_id`, `title`, `artist`, `album`, `duration_ms`, `artwork_url`, `updated_at`). |
+| [`crates/ciacco-core/src/lib.rs`](../crates/ciacco-core/src/lib.rs) y [`agent_api/mod.rs`](../crates/ciacco-core/src/agent_api/mod.rs) | Montar `pub plugins: Arc<PluginManager>` en `CiaccoCore` y añadir comandos/rutas en `agent_api` + `cli` para probar búsqueda, stream, descarga e importación antes de conectar la UI. |
 
 ### 5.1 UI de primer inicio (Onboarding)
 - En el asistente inicial (junto a la selección de carpetas locales), añadir un paso opcional y saltable: ***"Conectar fuentes y plugins"***.
 - Al entrar en ese paso, la UI llama a `ciacco-core` para hacer **fetch automático** de los `registry.json` configurados, muestra los plugins disponibles con sus *badges* de capacidades (`buscar`, `streaming`, `descargar`, `importar playlists/likes`) y permite instalar/configurar en 1 clic —o pegar una URL propia de `registry.json`/plugin— para que cualquier usuario sin archivos locales pueda empezar a buscar, reproducir e importar en segundos.
 
 ### Flujo de descargas e importación
-- **Descarga offline (`downloader.rs`):** usa [`JobManager`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/jobs.rs) para reportar progreso y cancelación; guarda en `downloads_dir/<plugin_id>/<artist>/<album>/<title>.<ext>` (escritura atómica con `.part`), escribe etiquetas y carátula con `lofty` (ya presente en [`Cargo.toml`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/Cargo.toml)), registra `local_track_id` en `PluginTrackMap` e indexa la pista en `Track`. Desde ese instante la canción es 100 % local (Mood v2, Lyrics Studio, offline y Resonancia).
+- **Descarga offline (`downloader.rs`):** usa [`JobManager`](../crates/ciacco-core/src/jobs.rs) para reportar progreso y cancelación; guarda en `downloads_dir/<plugin_id>/<artist>/<album>/<title>.<ext>` (escritura atómica con `.part`), escribe etiquetas y carátula con `lofty` (ya presente en [`Cargo.toml`](../crates/ciacco-core/Cargo.toml)), registra `local_track_id` en `PluginTrackMap` e indexa la pista en `Track`. Desde ese instante la canción es 100 % local (Mood v2, Lyrics Studio, offline y Resonancia).
 - **Importación de playlists y "Me gusta" (`importer.rs`):**
   - Para cada pista remota busca coincidencia en `PluginTrackMap` o en `Track` por `(título, artista)` normalizado y duración aproximada.
-  - Si existe copia local: escribe la ruta local en la `.m3u8` gestionada por [`playlists.rs`](file:///c:/Users/akimi/Desktop/Ciacco-dev/crates/ciacco-core/src/db/playlists.rs) (o marca `Love = 1` en `Track` / `TrackStatistic`).
+  - Si existe copia local: escribe la ruta local en la `.m3u8` gestionada por [`playlists.rs`](../crates/ciacco-core/src/db/playlists.rs) (o marca `Love = 1` en `Track` / `TrackStatistic`).
   - Si no existe en disco: guarda la URI `plugin://<id>/<remote_id>` en la `.m3u8` y cachea sus metadatos en `PluginTrackMap`, dejando opcional la acción *"Descargar faltantes"* como un job en `JobManager`.
 
 ---

@@ -74,7 +74,7 @@ Item {
         ToolTip.visible: (hovered || visualFocus) && caption.truncated
         ToolTip.text: text
         background: Rectangle {
-            radius: height / 2
+            radius: Theme.radiusSm
             color: action.primary ? Theme.accent : action.hovered ? Theme.active : Theme.elevated
             border.width: action.visualFocus ? 2 : 0
             border.color: action.primary ? Theme.accentText : Theme.focusRing

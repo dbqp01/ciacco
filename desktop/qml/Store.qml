@@ -47,6 +47,19 @@ Item {
     readonly property var syncInfo: core.syncInfo
     readonly property var plugins: core.plugins
     readonly property var marketplacePlugins: core.marketplacePlugins
+    readonly property var localAlignStatus: core.localAlignStatus || ({})
+    readonly property bool localAlignSupported: localAlignStatus.supported === true
+    readonly property string localAlignState: localAlignStatus.state || "idle"
+    readonly property bool localAlignReady: localAlignStatus.ready === true
+    readonly property bool localAlignBusy: localAlignState === "downloading" || localAlignState === "extracting"
+    readonly property real localAlignProgress: localAlignStatus.totalBytes > 0
+        ? Math.min(1, (localAlignStatus.downloadedBytes || 0) / localAlignStatus.totalBytes) : 0
+    readonly property var localAlignModels: localAlignStatus.whisperModels || []
+    property bool localAlignPreparing: false
+    property bool localAlignRemoving: false
+    property string localAlignActionError: ""
+    readonly property var alignLibraryJob: latestJob("align-library")
+    readonly property bool aligningLibrary: isActive(alignLibraryJob)
     readonly property string bootError: core.bootError
     readonly property bool isReady: core.ready
     readonly property string appVersion: core.appVersion
@@ -169,6 +182,10 @@ Item {
     // ----- Artist info / AutoEQ / similar -----
     property var artistInfoCache: ({})
     property string artistInfoLoading: ""
+    property var artistPrefetchQueue: []
+    property int artistPrefetchActive: 0
+    property var artistPrefetchPending: ({})
+    property var artistPrefetchFailed: ({})
     property var autoEqModels: []
     property bool autoEqSearching: false
     property var autoEqProfile: null
@@ -184,6 +201,8 @@ Item {
     property bool marketplaceLoading: false
     property string marketplaceError: ""
     property bool pluginInstalling: false
+    property string pluginInstallingId: ""
+    property var bundledPlugins: []
     readonly property var searchSources: (plugins || []).filter(p => p.enabled && p.manifest
         && (p.manifest.capabilities || []).includes("search")).map(p => p.manifest)
     readonly property var streamingSources: (plugins || []).filter(p => p.enabled && p.manifest
@@ -310,6 +329,7 @@ Item {
         { id: "eq", title: "Ecualizador", subtitle: "Abrir el ecualizador" },
         { id: "nowplaying", title: "Ahora suena", subtitle: "Abrir la pista actual con letras" },
         { id: "lyrics", title: "Letras e IA", subtitle: "Motores de letras sincronizadas y análisis local" },
+        { id: "sources", title: "Fuentes", subtitle: "Radio, Audius y plugins" },
         { id: "settings", title: "Ajustes", subtitle: "Abrir los ajustes" },
         { id: "library", title: "Biblioteca", subtitle: "Abrir la biblioteca" }
     ]
@@ -377,6 +397,16 @@ Item {
         onTriggered: store.loadCoverPalette()
     }
 
+    // The aligner downloads on a background thread; poll its progress while a
+    // model is being prepared or downloaded.
+    Timer {
+        id: localAlignPoll
+        interval: 700
+        repeat: true
+        running: store.localAlignPreparing || store.localAlignBusy
+        onTriggered: store.refreshLocalAlignStatus()
+    }
+
     Connections {
         target: core
 
@@ -388,6 +418,7 @@ Item {
             if (store.settings.onboardingVersion >= 1) {
                 store.onboardingOpen = false;
             }
+            store.refreshLocalAlignStatus();
         }
 
         function onPlayerChanged() {
@@ -455,16 +486,27 @@ Item {
             const next = Object.assign({}, store.artistInfoCache);
             next[key] = info;
             store.artistInfoCache = next;
+            store.finishArtistPrefetch(artist);
             if (store.artistInfoLoading.toLowerCase() === key) {
                 store.artistInfoLoading = "";
             }
         }
 
         function onArtistInfoFailed(artist, error) {
-            if (store.artistInfoLoading.toLowerCase() === artist.toLowerCase()) {
-                store.artistInfoLoading = "";
+            const key = artist.toLowerCase();
+            const background = !!store.artistPrefetchPending[key];
+            if (background) {
+                const failed = Object.assign({}, store.artistPrefetchFailed);
+                failed[key] = true;
+                store.artistPrefetchFailed = failed;
             }
-            store.showToast(error);
+            store.finishArtistPrefetch(artist);
+            if (store.artistInfoLoading.toLowerCase() === key) {
+                store.artistInfoLoading = "";
+                store.showToast(error);
+            } else if (!background) {
+                store.showToast(error);
+            }
         }
 
         function onAutoEqSearchReady(models) {
@@ -499,6 +541,30 @@ Item {
             }
         }
 
+        function onLocalAlignPrepareFinished(error) {
+            store.localAlignPreparing = false;
+            store.refreshLocalAlignStatus();
+            if (error.length > 0) {
+                store.localAlignActionError = error;
+                store.showToast(error);
+            } else {
+                store.localAlignActionError = "";
+                store.showToast("Motor de letras listo.");
+            }
+        }
+
+        function onLocalAlignRemoveFinished(error) {
+            store.localAlignRemoving = false;
+            store.refreshLocalAlignStatus();
+            if (error.length > 0) {
+                store.localAlignActionError = error;
+                store.showToast(error);
+            } else {
+                store.localAlignActionError = "";
+                store.showToast("Modelos de letras locales eliminados.");
+            }
+        }
+
         function onUpdateReady(info) {
             store.updateInfo = info;
             if (!info.available && !store.silentUpdateCheck) {
@@ -527,6 +593,7 @@ Item {
 
         function onPluginInstalled(info) {
             store.pluginInstalling = false;
+            store.pluginInstallingId = "";
             const label = info && info.manifest && info.manifest.name
                           ? info.manifest.name
                           : (info && info.id ? info.id : "");
@@ -535,6 +602,7 @@ Item {
 
         function onPluginInstallFailed(error) {
             store.pluginInstalling = false;
+            store.pluginInstallingId = "";
             store.showToast(error);
         }
 
@@ -592,7 +660,11 @@ Item {
         if (settings.autoCheckUpdates !== false) {
             checkForUpdates(true);
         }
+        refreshLocalAlignStatus();
+        loadBundledCatalog();
     }
+
+    onIsReadyChanged: if (isReady) loadBundledCatalog()
 
     onCurrentTrackChanged: {
         if (settings.followAlbumCoverColor) applyTheme();
@@ -1217,6 +1289,14 @@ Item {
         onboardingOpen = false;
     }
 
+    function replayOnboarding() {
+        const next = clone(settings);
+        next.onboardingVersion = 0;
+        saveSettings(next);
+        closeOverlays();
+        onboardingOpen = true;
+    }
+
     function completeOnboarding() {
         finishOnboarding();
         if (trackCount === 0) {
@@ -1224,11 +1304,15 @@ Item {
         }
     }
 
-    function refreshOutputDevices() {
+    // WASAPI enumeration blocks the UI thread; cache it until the user asks.
+    function refreshOutputDevices(force) {
+        if (!force && (outputDevicesLoaded || outputDevicesList.length > 0)) return;
         outputDevicesList = core.outputDevices();
+        outputDevicesLoaded = true;
     }
 
     property var outputDevicesList: []
+    property bool outputDevicesLoaded: false
 
     // ----- Sync -----
     function startSync() {
@@ -1272,12 +1356,83 @@ Item {
     }
 
     function isPluginInstalled(pluginId) {
+        return pluginById(pluginId) !== null;
+    }
+
+    function pluginById(pluginId) {
         for (let i = 0; i < plugins.length; ++i) {
             if (plugins[i].manifest && plugins[i].manifest.id === pluginId) {
-                return true;
+                return plugins[i];
             }
         }
-        return false;
+        return null;
+    }
+
+    function loadBundledCatalog() {
+        if (typeof core.bundledPlugins !== "function") return;
+        const items = core.bundledPlugins();
+        if (items && items.length > 0) {
+            bundledPlugins = items;
+        }
+    }
+
+    function pluginCapabilityLabels(capabilities) {
+        const labels = {
+            search: "Buscar",
+            stream: "Escuchar en streaming",
+            download: "Descargar",
+            import_playlists: "Importar listas",
+            import_likes: "Importar Me gustos",
+            auth: "Conectar cuenta"
+        };
+        return (capabilities || []).map(function (cap) {
+            return labels[cap] || String(cap);
+        });
+    }
+
+    function installBundledPlugin(pluginId) {
+        if (pluginInstalling) return false;
+        if (typeof core.installBundledPlugin !== "function") {
+            showToast("Esta versión no permite instalar fuentes incluidas.");
+            return false;
+        }
+        pluginInstalling = true;
+        pluginInstallingId = pluginId;
+        if (core.installBundledPlugin(pluginId) < 0) {
+            pluginInstalling = false;
+            pluginInstallingId = "";
+            showToast("No se pudo instalar la fuente.");
+            return false;
+        }
+        return true;
+    }
+
+    function installPluginPath(path) {
+        const cleanPath = String(path || "").trim();
+        if (cleanPath.length === 0) {
+            showToast("Elige un archivo .zip o una carpeta de plugin.");
+            return false;
+        }
+        if (pluginInstalling) return false;
+        if (typeof core.installPluginPath !== "function") {
+            showToast("Esta versión no permite instalar fuentes locales.");
+            return false;
+        }
+        pluginInstalling = true;
+        pluginInstallingId = cleanPath;
+        if (core.installPluginPath(cleanPath) < 0) {
+            pluginInstalling = false;
+            pluginInstallingId = "";
+            showToast("No se pudo instalar la fuente.");
+            return false;
+        }
+        return true;
+    }
+
+    function setPluginEnabled(pluginId, enabled) {
+        const info = pluginById(pluginId);
+        if (!info) return false;
+        return setPluginConfig(pluginId, enabled, info.config || ({}));
     }
 
     function fetchMarketplace() {
@@ -1295,8 +1450,10 @@ Item {
             return;
         }
         pluginInstalling = true;
+        pluginInstallingId = cleanUrl;
         if (core.installPlugin(cleanUrl, String(sha256 || "").trim()) < 0) {
             pluginInstalling = false;
+            pluginInstallingId = "";
         }
     }
 
@@ -1401,6 +1558,60 @@ Item {
         if (setSetting("pluginRegistries", current)) {
             fetchMarketplace();
         }
+    }
+
+    // ----- Letras locales: estado del motor, modelos y análisis de biblioteca -----
+    function refreshLocalAlignStatus() {
+        if (typeof core.refreshLocalAlignStatus === "function") {
+            core.refreshLocalAlignStatus(settings.localSyncPlan || "lite");
+        }
+    }
+
+    function prepareLocalAlignModel(plan) {
+        if (localAlignPreparing) return false;
+        if (typeof core.prepareLocalAlign !== "function") return false;
+        localAlignActionError = "";
+        localAlignPreparing = true;
+        if (core.prepareLocalAlign(String(plan || settings.localSyncPlan || "lite")) < 0) {
+            localAlignPreparing = false;
+            localAlignActionError = qsTr("No se pudo iniciar la descarga del motor de letras.");
+            return false;
+        }
+        return true;
+    }
+
+    function cancelLocalAlignDownload() {
+        if (typeof core.cancelLocalAlignDownload === "function") {
+            core.cancelLocalAlignDownload();
+        }
+        refreshLocalAlignStatus();
+    }
+
+    function removeLocalAlignModel() {
+        if (localAlignRemoving) return false;
+        if (typeof core.removeLocalAlignModel !== "function") return false;
+        localAlignActionError = "";
+        localAlignRemoving = true;
+        if (core.removeLocalAlignModel() < 0) {
+            localAlignRemoving = false;
+            localAlignActionError = qsTr("No se pudo borrar el modelo local.");
+            return false;
+        }
+        return true;
+    }
+
+    function setWhisperModel(modelId) {
+        const id = String(modelId || "");
+        if ((settings.whisperModelId || "") === id) return true;
+        return setSetting("whisperModelId", id);
+    }
+
+    function startLibraryAlign() {
+        if (aligningLibrary) return false;
+        if (typeof core.startLibraryAlign !== "function") return false;
+        if (!core.startLibraryAlign()) return false;
+        showToast("Análisis de letras iniciado.");
+        return true;
     }
 
     // ----- Lyrics -----
@@ -1539,6 +1750,68 @@ Item {
 
     function artistInfoFor(name) {
         return name ? (artistInfoCache[name.toLowerCase()] || null) : null;
+    }
+
+    // Portraits for the artists on screen, two at a time. Each call replaces
+    // the pending window so fast scrolling never queues every artist passed.
+    function prefetchArtistPhotos(names) {
+        if (settings.downloadArtistInformation !== true) {
+            return;
+        }
+        const pending = Object.assign({}, artistPrefetchPending);
+        for (const queued of artistPrefetchQueue) {
+            delete pending[queued.toLowerCase()];
+        }
+        const queue = [];
+        for (const raw of names || []) {
+            const name = String(raw || "").trim();
+            const key = name.toLowerCase();
+            if (!key || artistInfoCache[key] || pending[key] || artistPrefetchFailed[key]) {
+                continue;
+            }
+            pending[key] = true;
+            queue.push(name);
+        }
+        artistPrefetchPending = pending;
+        artistPrefetchQueue = queue;
+        drainArtistPrefetch();
+    }
+
+    function drainArtistPrefetch() {
+        while (artistPrefetchActive < 2 && artistPrefetchQueue.length > 0) {
+            const queue = artistPrefetchQueue.slice();
+            const name = queue.shift();
+            const key = name.toLowerCase();
+            artistPrefetchQueue = queue;
+            if (core.requestArtistInfo(name, -1) < 0) {
+                const pending = Object.assign({}, artistPrefetchPending);
+                delete pending[key];
+                artistPrefetchPending = pending;
+                const failed = Object.assign({}, artistPrefetchFailed);
+                failed[key] = true;
+                artistPrefetchFailed = failed;
+                continue;
+            }
+            artistPrefetchActive += 1;
+        }
+    }
+
+    function finishArtistPrefetch(artist) {
+        const key = String(artist || "").toLowerCase();
+        if (!artistPrefetchPending[key]) {
+            return;
+        }
+        const pending = Object.assign({}, artistPrefetchPending);
+        delete pending[key];
+        artistPrefetchPending = pending;
+        artistPrefetchActive = Math.max(0, artistPrefetchActive - 1);
+        drainArtistPrefetch();
+    }
+
+    function clearArtistPrefetchFailures() {
+        if (Object.keys(artistPrefetchFailed).length > 0) {
+            artistPrefetchFailed = {};
+        }
     }
 
     function previewAutoEqFile(url) {
@@ -1760,10 +2033,12 @@ Item {
         case "eq": eqOpen = true; break;
         case "nowplaying": openNowPlaying(); break;
         case "lyrics": go("lyrics"); break;
+        case "sources": go("sources"); break;
         case "settings": openSettings(); break;
         case "library": go("library"); break;
         }
-        if (id !== "nowplaying" && id !== "settings" && id !== "library" && id !== "queue" && id !== "eq") {
+        if (id !== "nowplaying" && id !== "settings" && id !== "library" && id !== "queue"
+                && id !== "eq" && id !== "sources") {
             showToast("Comando ejecutado.");
         }
     }

@@ -662,7 +662,7 @@ FocusScope {
                         width: parent.width
                         height: 24
                         Repeater {
-                            model: Math.floor((root.windowEnd - root.firstTick) / root.tickStep) + 1
+                            model: Math.max(0, Math.floor((root.windowEnd - root.firstTick) / root.tickStep) + 1)
                             delegate: Rectangle {
                                 id: tick
                                 required property int index

@@ -184,6 +184,86 @@ mod tests {
     }
 
     #[test]
+    fn spsc_ring_under_concurrent_pressure_preserves_sequence_across_flushes() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+        const TAG: f32 = 65_536.0;
+        let ring = Arc::new(PcmRingBuffer::new(1024));
+        let done = Arc::new(AtomicBool::new(false));
+
+        let producer_ring = Arc::clone(&ring);
+        let producer_done = Arc::clone(&done);
+        let producer = thread::spawn(move || {
+            let channels = 2_usize;
+            let mut generation = 1_u64;
+            let mut counter = 0_u64;
+            let mut pushed_frames = 0_u64;
+            let mut chunk = Vec::with_capacity(128);
+            while pushed_frames < 200_000 {
+                chunk.clear();
+                let frames = 1 + (pushed_frames as usize % 63);
+                for _ in 0..frames {
+                    let value = generation as f32 * TAG + counter as f32;
+                    chunk.push(value);
+                    chunk.push(-value);
+                    counter += 1;
+                }
+                let mut offset = 0;
+                while offset < chunk.len() {
+                    let pushed = producer_ring.push_slice(&chunk[offset..], channels);
+                    if pushed == 0 {
+                        thread::yield_now();
+                        continue;
+                    }
+                    offset += pushed;
+                    pushed_frames += (pushed / channels) as u64;
+                }
+                if pushed_frames % 8192 < frames as u64 {
+                    producer_ring.request_flush(true);
+                    generation += 1;
+                    counter = 0;
+                }
+            }
+            producer_done.store(true, AtomicOrdering::Release);
+        });
+
+        let mut out = vec![0.0_f32; 1024];
+        let mut last_generation = 0_u64;
+        let mut last_counter: Option<u64> = None;
+        while !done.load(AtomicOrdering::Acquire) || ring.available_read() > 0 {
+            let popped = ring.pop_slice(&mut out, 2);
+            if popped == 0 {
+                thread::yield_now();
+                continue;
+            }
+            for frame in out[..popped].chunks_exact(2) {
+                let left = frame[0];
+                assert_eq!(left, -frame[1], "channel pair corrupted");
+                let generation = (left / TAG).floor() as u64;
+                let counter = (left - generation as f32 * TAG).round() as u64;
+                assert!(counter < 65_536, "counter overflow {counter}");
+                assert!(
+                    generation >= last_generation,
+                    "samples reordered: gen {generation} after {last_generation}"
+                );
+                if generation > last_generation {
+                    last_generation = generation;
+                    last_counter = None;
+                }
+                if let Some(prev) = last_counter {
+                    assert_eq!(
+                        counter,
+                        prev + 1,
+                        "gap or duplicate inside generation {generation}"
+                    );
+                }
+                last_counter = Some(counter);
+            }
+        }
+        producer.join().expect("producer thread");
+    }
+
+    #[test]
     fn push_and_pop_stay_frame_aligned_for_multichannel_audio() {
         let ring = PcmRingBuffer::new(1024);
         let input = vec![1.0_f32; 1025 * 6];

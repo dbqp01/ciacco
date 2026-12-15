@@ -1,5 +1,6 @@
 //! Sandboxed JS (`boa_engine`) and external HTTP (`HttpPluginAdapter`) plugin host.
 
+pub mod bundled;
 pub mod downloader;
 pub mod importer;
 pub mod manifest;
@@ -322,7 +323,20 @@ impl PluginManager {
         let manifest = load_manifest(source_dir)?;
         let dest = self.plugins_dir.join(&manifest.id);
         copy_dir_atomic(source_dir, &dest, &self.plugins_dir, &manifest.id)?;
-        self.remember_session_only(&manifest);
+        self.finish_install(&manifest)
+    }
+
+    pub fn install_from_url(
+        &self,
+        url: &str,
+        expected_sha256: Option<&str>,
+    ) -> CoreResult<PluginInfo> {
+        let manifest = registry::install_from_url(url, expected_sha256, &self.plugins_dir)?;
+        self.finish_install(&manifest)
+    }
+
+    fn finish_install(&self, manifest: &PluginManifest) -> CoreResult<PluginInfo> {
+        self.remember_session_only(manifest);
         let existing = self
             .db
             .get_plugin_state(&manifest.id)
@@ -338,26 +352,56 @@ impl PluginManager {
         self.get_plugin(&manifest.id)
     }
 
-    pub fn install_from_url(
-        &self,
-        url: &str,
-        expected_sha256: Option<&str>,
-    ) -> CoreResult<PluginInfo> {
-        let manifest = registry::install_from_url(url, expected_sha256, &self.plugins_dir)?;
-        self.remember_session_only(&manifest);
-        let existing = self
-            .db
-            .get_plugin_state(&manifest.id)
-            .map_err(CoreError::from)?;
-        let enabled = existing.as_ref().map(|s| s.enabled).unwrap_or(true);
-        let config_json = existing
-            .as_ref()
-            .map(|s| s.config_json.as_str())
-            .unwrap_or("{}");
-        self.db
-            .upsert_plugin_state(&manifest.id, enabled, config_json)
-            .map_err(CoreError::from)?;
-        self.get_plugin(&manifest.id)
+    pub fn bundled_catalog(&self) -> CoreResult<Vec<PluginManifest>> {
+        bundled::catalog()
+    }
+
+    pub fn install_bundled(&self, plugin_id: &str) -> CoreResult<PluginInfo> {
+        validate_plugin_id(plugin_id)?;
+        let plugin = bundled::find(plugin_id)?;
+        fs::create_dir_all(&self.plugins_dir)?;
+        let seq = COPY_STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let staging = self
+            .plugins_dir
+            .join(format!(".bundled-staging-{}-{seq}", std::process::id()));
+        if staging.exists() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        let result = (|| -> CoreResult<()> {
+            fs::create_dir_all(&staging)?;
+            fs::write(staging.join("manifest.json"), plugin.manifest_json)?;
+            for file in plugin.files {
+                let target = staging.join(file.path);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(target, file.contents)?;
+            }
+            Ok(())
+        })()
+        .and_then(|_| self.install_from_dir(&staging));
+        let _ = fs::remove_dir_all(&staging);
+        result
+    }
+
+    pub fn install_from_path(&self, path: &Path) -> CoreResult<PluginInfo> {
+        if path.is_dir() {
+            return self.install_from_dir(path);
+        }
+        if !path.is_file() {
+            return Err(CoreError::NotFound(
+                "No se encontró el plugin en esa ruta".into(),
+            ));
+        }
+        const MAX_LOCAL_PACKAGE_BYTES: u64 = 20 * 1024 * 1024;
+        if fs::metadata(path)?.len() > MAX_LOCAL_PACKAGE_BYTES {
+            return Err(CoreError::InvalidArgument(
+                "El paquete del plugin supera el límite de 20 MiB".into(),
+            ));
+        }
+        let bytes = fs::read(path)?;
+        let manifest = registry::install_zip_bytes(&bytes, &self.plugins_dir)?;
+        self.finish_install(&manifest)
     }
 
     pub fn uninstall(&self, plugin_id: &str) -> CoreResult<()> {

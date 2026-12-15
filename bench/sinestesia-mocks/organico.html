@@ -1,0 +1,1247 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ciacco · Sinestesia — Director de Orquesta (4 variaciones + controles)</title>
+<style>
+  :root { color-scheme: dark; --bg:#050507; --panel:#0c0c11; --line:#1d1d27; --text:#f1f1f5; --dim:#9898a8; --accent:#ffaa42; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--text); font-family:"Segoe UI", system-ui, sans-serif; }
+  .wrap { max-width:1120px; margin:0 auto; padding:20px 18px 42px; }
+  header { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:10px; flex-wrap:wrap; }
+  h1 { font-size:17px; font-weight:650; margin:0; }
+  header span { font-size:12px; color:var(--dim); }
+  .stage { position:relative; border-radius:10px; overflow:hidden; border:1px solid var(--line); background:#050508; aspect-ratio:16/9; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  .hud { position:absolute; inset:0; pointer-events:none; display:flex; flex-direction:column; justify-content:space-between; padding:14px 16px; }
+  .hudTop { display:flex; justify-content:space-between; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:rgba(255,255,255,.64); }
+  .hudBot { display:flex; align-items:center; gap:12px; background:linear-gradient(transparent, rgba(0,0,0,.48)); margin:-14px -16px; padding:26px 16px 14px; }
+  .swatchBox { width:42px; height:42px; border-radius:6px; border:1px solid rgba(255,255,255,.14); flex:none; }
+  .meta b { display:block; font-size:14px; font-weight:600; }
+  .meta span { font-size:12px; color:rgba(255,255,255,.62); }
+  .bar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-top:10px; }
+  .grp { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .grp > label { font-size:11px; text-transform:uppercase; letter-spacing:.07em; color:var(--dim); margin-right:2px; }
+  button { background:#121218; border:1px solid #262634; color:var(--text); padding:6px 11px; border-radius:6px; font:inherit; font-size:12.5px; cursor:pointer; }
+  button:hover { border-color:#3d3d52; }
+  button[aria-pressed="true"] { border-color:var(--accent); background:#1c1710; color:#fff; }
+  .audioRow { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:10px; padding:9px 13px; background:var(--panel); border:1px solid var(--line); border-radius:8px; font-size:12px; color:var(--dim); }
+  .audioRow audio { height:30px; flex:1; min-width:220px; filter:invert(0.9) hue-rotate(180deg); opacity:0.88; }
+  .fileBtn { display:inline-block; background:#1c1710; border:1px solid var(--accent); color:#fff; padding:6px 11px; border-radius:6px; cursor:pointer; font-size:12.5px; }
+  .fileBtn input { display:none; }
+  .meters { display:flex; flex-wrap:wrap; gap:12px 16px; align-items:center; margin-top:10px; padding:8px 13px; background:var(--panel); border:1px solid var(--line); border-radius:8px; font-size:11px; color:var(--dim); }
+  .m { display:flex; align-items:center; gap:6px; }
+  .m .t { width:62px; height:4px; background:#1c1c26; border-radius:2px; overflow:hidden; }
+  .m .t i { display:block; height:100%; width:0; background:var(--c); }
+  .mixer { margin-top:10px; padding:12px 14px; background:var(--panel); border:1px solid var(--line); border-radius:8px; }
+  .mixerHead { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:10px; flex-wrap:wrap; }
+  .mixerHead b { font-size:12px; text-transform:uppercase; letter-spacing:.07em; color:var(--dim); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(195px, 1fr)); gap:10px 16px; }
+  .ctrl { display:flex; flex-direction:column; gap:3px; }
+  .ctrlTop { display:flex; justify-content:space-between; font-size:11.5px; color:#c8c8d6; }
+  .ctrlTop span:last-child { color:var(--accent); font-variant-numeric:tabular-nums; }
+  input[type=range] { width:100%; accent-color:var(--accent); margin:0; }
+  .card { margin-top:10px; padding:13px 15px; background:var(--panel); border:1px solid var(--line); border-radius:8px; }
+  .card h2 { margin:0 0 5px; font-size:14px; font-weight:650; }
+  .card p { margin:0; font-size:13px; line-height:1.5; color:#c8c8d4; }
+  .card b { color:var(--text); font-weight:600; }
+  .err { padding:16px; color:#ff9090; font-size:13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Ciacco · Sinestesia — Director de Orquesta (4 variaciones)</h1>
+    <span>WebGL2 single-pass · 100 % pelusas · importa tu música o usa señal sintética</span>
+  </header>
+
+  <div class="stage">
+    <canvas id="gl"></canvas>
+    <div class="hud">
+      <div class="hudTop">
+        <span id="badgeMode">A · Director Base</span>
+        <span id="badgeState">108 BPM · Sintética</span>
+      </div>
+      <div class="hudBot">
+        <div class="swatchBox" id="coverSwatch"></div>
+        <div class="meta">
+          <b id="trackTitle">Papel (acromática)</b>
+          <span id="trackSub">Arrastra un archivo de audio para probar con tu música</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="bar">
+    <div class="grp">
+      <label>Variación</label>
+      <button data-var="0" aria-pressed="true">A · Director Base</button>
+      <button data-var="1">B · Estela de frase</button>
+      <button data-var="2">C · Timbre y respiración</button>
+      <button data-var="3">D · Profundidad Z (foco)</button>
+      <button data-var="4">E · Alma 4.6.2 + Director</button>
+    </div>
+    <div class="grp">
+      <label>Paleta</label>
+      <button data-pal="0" aria-pressed="true">Papel</button>
+      <button data-pal="1">Prisma</button>
+      <button data-pal="2">Bosque</button>
+      <button data-pal="3">Índigo</button>
+    </div>
+    <div class="grp">
+      <button id="btnPause">Pausar</button>
+      <button id="btnCut">+ Microcorte</button>
+    </div>
+  </div>
+
+  <div class="audioRow">
+    <label class="fileBtn">Importar audio (MP3/FLAC/WAV/OGG)<input id="fileInput" type="file" accept="audio/*"></label>
+    <button id="btnUseSynth" aria-pressed="true">Señal sintética</button>
+    <span id="audioName">o arrastra una canción sobre la ventana</span>
+    <audio id="player" controls hidden></audio>
+  </div>
+
+  <div class="meters">
+    <div class="m">KICK<div class="t"><i id="mKick" style="--c:#ffb04a"></i></div></div>
+    <div class="m">LOW<div class="t"><i id="mLow" style="--c:#ff6f59"></i></div></div>
+    <div class="m">ECO IZQ<div class="t"><i id="mHandL" style="--c:#6fd0ff"></i></div></div>
+    <div class="m">VOZ (C)<div class="t"><i id="mMid" style="--c:#f4f4ff"></i></div></div>
+    <div class="m">ECO DER<div class="t"><i id="mHandR" style="--c:#88f5b8"></i></div></div>
+    <div class="m">GUIT/ATK<div class="t"><i id="mPluck" style="--c:#ffe17d"></i></div></div>
+    <div class="m">HIGH<div class="t"><i id="mHigh" style="--c:#d99bff"></i></div></div>
+    <div class="m">CORTE<div class="t"><i id="mCut" style="--c:#ff5470"></i></div></div>
+  </div>
+
+  <div class="mixer">
+    <div class="mixerHead">
+      <b>Control completo de efectos (en vivo)</b>
+      <div class="grp">
+        <button id="btnReset">Reset variación</button>
+        <button id="btnCopy">Copiar valores</button>
+      </div>
+    </div>
+    <div class="grid" id="mixerGrid"></div>
+  </div>
+
+  <div class="card">
+    <h2 id="cardTitle"></h2>
+    <p id="cardBody"></p>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+const PALETTES = [
+  {
+    name: 'Papel (acromática)',
+    css: 'linear-gradient(135deg,#3e3e44,#8a8a92 55%,#d2d2d8)',
+    low:  [0.50, 0.50, 0.53],
+    mid:  [0.66, 0.66, 0.69],
+    high: [0.84, 0.84, 0.88],
+    amb:  [0.42, 0.42, 0.45],
+  },
+  {
+    name: 'Prisma cálido',
+    css: 'linear-gradient(135deg,#e0483e,#ff9d3b 52%,#5c6cff)',
+    low:  [0.90, 0.24, 0.22],
+    mid:  [0.98, 0.60, 0.26],
+    high: [0.48, 0.65, 1.00],
+    amb:  [0.52, 0.18, 0.45],
+  },
+  {
+    name: 'Bosque nocturno',
+    css: 'linear-gradient(135deg,#1d6f5f,#47b88a 52%,#d6b462)',
+    low:  [0.14, 0.50, 0.42],
+    mid:  [0.26, 0.76, 0.58],
+    high: [0.90, 0.78, 0.44],
+    amb:  [0.10, 0.28, 0.36],
+  },
+  {
+    name: 'Índigo eléctrico',
+    css: 'linear-gradient(135deg,#25287a,#6c5ce7 52%,#ff7eb3)',
+    low:  [0.24, 0.26, 0.78],
+    mid:  [0.52, 0.42, 0.96],
+    high: [1.00, 0.54, 0.76],
+    amb:  [0.16, 0.14, 0.46],
+  },
+];
+
+// Definición de controles del mixer
+const CONTROLS = [
+  { key: 'bass',       label: 'Bajos (bordes)',     min: 0,   max: 2.0, step: 0.05, def: 1.0 },
+  { key: 'voice',      label: 'Voz central',        min: 0,   max: 2.0, step: 0.05, def: 1.0 },
+  { key: 'echoes',     label: 'Ecos laterales L/R', min: 0,   max: 2.0, step: 0.05, def: 1.0 },
+  { key: 'pluck',      label: 'Guitarra / ataques', min: 0,   max: 2.0, step: 0.05, def: 1.0 },
+  { key: 'high',       label: 'Agudos / chispas',   min: 0,   max: 2.0, step: 0.05, def: 1.0 },
+  { key: 'ephemeral',  label: 'Efimeridad (aire)',  min: 0,   max: 2.0, step: 0.05, def: 1.0 },
+  { key: 'pitchMove',  label: 'Recorrido tonal Y',  min: 0,   max: 2.0, step: 0.05, def: 1.0 },
+  { key: 'trail',      label: 'Estela de frase',    min: 0,   max: 1.6, step: 0.05, def: 0.0 },
+  { key: 'timbre',     label: 'Timbre / textura',   min: 0,   max: 1.6, step: 0.05, def: 0.0 },
+  { key: 'depthZ',     label: 'Profundidad Z',      min: 0,   max: 1.6, step: 0.05, def: 0.0 },
+  { key: 'organic',    label: 'Forma cuasi-redonda',min: 0,   max: 1.6, step: 0.05, def: 0.7 },
+  { key: 'optBlur',    label: 'Blur óptico (4.6.2)',min: 0,   max: 2.5, step: 0.05, def: 1.8 },
+  { key: 'hueSpread',  label: 'Riqueza color HSL',  min: 0,   max: 1.6, step: 0.05, def: 1.0 },
+  { key: 'power',      label: 'Potencia / clímax',  min: 0.5, max: 1.8, step: 0.05, def: 1.0 },
+  { key: 'cutSens',    label: 'Sensib. microcorte', min: 0,   max: 2.0, step: 0.05, def: 1.0 },
+];
+
+const VARIATIONS = [
+  {
+    badge: 'A · Director Base',
+    title: 'A · Director Base — Pelusas puras con separación espectral',
+    body: '<b>Concepto:</b> la base limpia que acordamos. Pelusa central viva (sube y blanquea en agudos, baja y espesa en graves), ecos laterales L/R anclados a ella, bajos pesados en bordes, ataques efímeros de guitarra/piano y microcortes secos. Sin efectos extra.',
+    preset: { bass:1.0, voice:1.0, echoes:1.0, pluck:1.0, high:1.0, ephemeral:1.0, pitchMove:1.0, trail:0.0, timbre:0.0, depthZ:0.0, organic:0.7, optBlur:0.0, hueSpread:0.3, power:1.0, cutSens:1.0 },
+  },
+  {
+    badge: 'B · Estela de frase',
+    title: 'B · Estela de frase — Trazo caligráfico del director',
+    body: '<b>Qué añade:</b> cuando la voz sube o baja de tonalidad o se inclina en estéreo, deja una <b>estela efímera de pelusas fantasma</b> que traza el recorrido de la melodía y se disuelve suavemente (~0.5 s). En un microcorte la estela también se apaga en seco.',
+    preset: { bass:1.0, voice:1.0, echoes:0.9, pluck:1.0, high:1.0, ephemeral:1.15, pitchMove:1.25, trail:1.05, timbre:0.15, depthZ:0.0, organic:0.8, optBlur:0.8, hueSpread:0.6, power:1.0, cutSens:1.1 },
+  },
+  {
+    badge: 'C · Timbre y respiración',
+    title: 'C · Timbre y respiración — Materialidad sutil por instrumento',
+    body: '<b>Qué añade:</b> mantiene 100 % la suavidad de pelusa (nada de ruido sucio), pero diferencia su <b>materialidad</b>: los bajos tienen pulso lento y denso, la voz tiene núcleo incandescente + halo sedoso con ondulación orgánica, y guitarra/agudos ganan un velo aireado más vivo en el borde.',
+    preset: { bass:1.1, voice:1.05, echoes:1.0, pluck:1.15, high:1.15, ephemeral:1.0, pitchMove:1.1, trail:0.25, timbre:1.0, depthZ:0.2, organic:1.05, optBlur:1.0, hueSpread:0.8, power:1.05, cutSens:1.0 },
+  },
+  {
+    badge: 'D · Profundidad Z (foco)',
+    title: 'D · Profundidad Z — El protagonista se acerca y desenfoca el fondo',
+    body: '<b>Qué añade:</b> simula foco de cámara en eje Z. El instrumento dominante en cada instante se <b>acerca</b> (más nítido, compacto y brillante) mientras las capas secundarias retroceden al fondo (más grandes y difusas como bokeh lejano). En clímax todo avanza con potencia.',
+    preset: { bass:1.15, voice:1.05, echoes:0.95, pluck:1.05, high:1.05, ephemeral:1.05, pitchMove:1.1, trail:0.35, timbre:0.35, depthZ:1.15, organic:0.85, optBlur:1.1, hueSpread:0.8, power:1.15, cutSens:1.05 },
+  },
+  {
+    badge: 'E · Alma 4.6.2 + Director',
+    title: 'E · Alma 4.6.2 + Director — Blur óptico 13-tap + luz aditiva + riqueza HSL',
+    body: '<b>Qué recupera de 4.6.2:</b> el <b>blur Gaussiano separable de 13 taps</b> dinámico con el bombo (luz atmosférica real que funde colores), <b>suma aditiva de luz + compresión Reinhard</b> (dos pelusas que se cruzan crean un tercer color radiante) y <b>variación cromática HSL por evento</b> (±18°/46°/72°), sumado a todo lo nuevo del Director (habituación LOW, voz expresiva, aplausos/hi-hats sin lag, guitarra y microcortes).',
+    preset: { bass:1.05, voice:1.05, echoes:0.95, pluck:1.05, high:1.05, ephemeral:1.05, pitchMove:1.15, trail:0.35, timbre:0.25, depthZ:0.35, organic:0.65, optBlur:1.9, hueSpread:1.0, power:1.05, cutSens:1.0 },
+  },
+];
+
+// ---------------------------------------------------------------------------
+// WebGL2 single-pass shader (pelusas puras + timbre sutil + profundidad Z)
+// ---------------------------------------------------------------------------
+const VS = `#version 300 es
+out vec2 vUv;
+void main() {
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = p;
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+const int MAX_ORBS = 28;
+uniform float uTime;
+uniform float uAspect;
+uniform float uOrganic;
+uniform float uTimbre;
+uniform float uPower;
+uniform float uDuck;
+uniform float uAdditive;
+uniform vec4 uOrbPos[MAX_ORBS];   // x, y, radius, softness
+uniform vec4 uOrbCol[MAX_ORBS];   // r, g, b, alpha
+uniform vec4 uOrbMeta[MAX_ORBS];  // x:band (0=bass,1=mid,2=high,3=trail), y:ambient, z:seed, w:focusZ (0=fondo,1=cerca)
+uniform int uOrbCount;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash12(i), hash12(i + vec2(1.0, 0.0)), u.x),
+    mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 3; i++) {
+    v += a * vnoise(p);
+    p = p * 2.03 + vec2(13.7, 29.1);
+    a *= 0.5;
+  }
+  return v;
+}
+
+// Deformación cuasi-redonda suave (sin bordes duros)
+float quasiDist(vec2 d, float radius, float band, float seed, float orgAmt) {
+  if (orgAmt <= 0.01) return length(d) / max(0.005, radius);
+  float ang = atan(d.y, d.x);
+  float spd = 0.42 + min(band, 2.0) * 0.28;
+  float l2 = sin(ang * 2.0 + seed * 6.283 + uTime * spd);
+  float l3 = cos(ang * 3.0 - seed * 4.13  + uTime * spd * 0.78);
+  float shape = (0.095 * l2 + 0.065 * l3) * orgAmt;
+  vec2 wn = vec2(
+    vnoise(d * 3.6 + vec2(seed * 7.0, uTime * 0.38)) - 0.5,
+    vnoise(d * 3.6 + vec2(seed * 3.0 + 11.0, -uTime * 0.34)) - 0.5
+  );
+  vec2 dw = d + wn * radius * 0.20 * orgAmt;
+  return length(dw) / max(0.005, radius * (1.0 + shape));
+}
+
+vec3 tonemap(vec3 col, float ceiling, float vibrance) {
+  float maxC = max(col.r, max(col.g, col.b));
+  if (maxC < 0.001) return vec3(0.0);
+  float cMax = (maxC * ceiling) / (maxC + 0.54);
+  vec3 m = col * (cMax / maxC);
+  float lum = dot(m, vec3(0.2126, 0.7152, 0.0722));
+  m = mix(vec3(lum), m, vibrance);
+  m = clamp(m, 0.0, ceiling);
+  m = pow(m, vec3(1.04));
+  float n = (hash12(gl_FragCoord.xy + fract(uTime * 13.7)) +
+             hash12(gl_FragCoord.xy + fract(uTime * 29.3) + 17.1) - 1.0) / 255.0;
+  return max(vec3(0.0), m + n * 1.15);
+}
+
+void main() {
+  vec3 bg = vec3(0.020, 0.020, 0.030);
+  vec3 bassAcc = vec3(0.0), midAcc = vec3(0.0), highAcc = vec3(0.0), ambAcc = vec3(0.0);
+
+  for (int i = 0; i < MAX_ORBS; i++) {
+    if (i >= uOrbCount) break;
+    vec4 pos = uOrbPos[i];
+    vec4 col = uOrbCol[i];
+    vec4 meta = uOrbMeta[i];
+    if (col.a <= 0.002) continue;
+
+    vec2 d = vUv - pos.xy;
+    d.x *= uAspect;
+    float radius = max(0.005, pos.z);
+    if (dot(d, d) > radius * radius * 18.0) continue;
+
+    float band = meta.x;
+    float seed = meta.z;
+    float focusZ = meta.w;
+    float rn = quasiDist(d, radius, band, seed, uOrganic * (band > 2.5 ? 0.55 : 0.42));
+
+    // Profundidad Z: foco cercano = núcleo más definido; fondo = halo más amplio y etéreo
+    float k = pos.w * mix(0.74, 1.18, focusZ);
+    float core = exp(-rn * rn * k);
+    float halo = exp(-rn * rn * (k * 0.34)) * mix(0.46, 0.32, focusZ);
+
+    // Timbre / respiración sutil (Mock C o slider Timbre):
+    // sin ruido pixelado: ondulación sedosa en medios y velo aireado suave en agudos
+    float modT = 1.0;
+    vec3 tint = col.rgb;
+    if (uTimbre > 0.01 && meta.y < 0.5) {
+      if (band < 0.5) {
+        // Graves: núcleo más denso y respiración lenta
+        float breath = 0.90 + 0.14 * sin(uTime * 1.4 + seed * 6.28);
+        modT = mix(1.0, breath, uTimbre * 0.7);
+      } else if (band < 1.5) {
+        // Medios/voz: textura sedosa muy suave + centro cálido/incandescente
+        float silk = fbm(d * 10.0 + vec2(seed * 9.0, uTime * 0.55));
+        modT = mix(1.0, 0.84 + 0.34 * silk, uTimbre * 0.65);
+        tint = mix(tint, min(vec3(1.0), tint * 1.18 + 0.12), core * uTimbre * 0.35);
+      } else if (band < 2.5) {
+        // Agudos: borde ligeramente más cristalino/aireado
+        float shimmer = fbm(d * 18.0 - vec2(uTime * 1.3, seed * 11.0));
+        modT = mix(1.0, 0.72 + 0.58 * shimmer, uTimbre * 0.75);
+        tint = mix(tint, vec3(1.0), core * uTimbre * 0.28);
+      }
+    }
+
+    float field = (core * 0.84 + halo) * modT * col.a;
+    vec3 contrib = tint * field;
+
+    if (uAdditive > 0.5) {
+      // Suma aditiva real como en 4.6.2: los haces de luz se mezclan y crean terceros tonos luminosos
+      if (meta.y > 0.5)      ambAcc  += contrib;
+      else if (band < 0.5)   bassAcc += contrib;
+      else if (band < 1.5 || band > 2.5) midAcc += contrib;
+      else                   highAcc += contrib;
+    } else {
+      if (meta.y > 0.5)      ambAcc  = max(ambAcc,  contrib) + min(ambAcc,  contrib) * 0.25;
+      else if (band < 0.5)   bassAcc = max(bassAcc, contrib) + min(bassAcc, contrib) * 0.32;
+      else if (band < 1.5 || band > 2.5) midAcc = max(midAcc, contrib) + min(midAcc, contrib) * 0.38;
+      else                   highAcc = max(highAcc, contrib) + min(highAcc, contrib) * 0.38;
+    }
+  }
+
+  float dMid  = mix(1.0, 0.84, uDuck);
+  float dHigh = mix(1.0, 0.76, uDuck);
+  float dAmb  = mix(1.0, 0.38, uDuck);
+  vec3 b = bassAcc * (1.0 + uDuck * 0.42);
+  vec3 m = midAcc * dMid;
+  vec3 h = highAcc * dHigh;
+  vec3 a = ambAcc * dAmb;
+
+  vec3 sum;
+  if (uAdditive > 0.5) {
+    sum = (b + m + h + a) * uPower;
+  } else {
+    vec3 bgLayer = max(b, a) + min(b, a) * 0.35;
+    vec3 fgLayer = max(m, h) + min(m, h) * 0.52;
+    sum = (max(bgLayer, fgLayer) + min(bgLayer, fgLayer) * 0.58) * uPower;
+  }
+  // En pase 1 (antes del blur separable 4.6.2) emitimos luz lineal sin tonemap
+  fragColor = vec4(sum, 1.0);
+}`;
+
+// Pase 2: Blur Gaussiano separable 13-tap idéntico a BloomCanvas.svelte (v4.6.2)
+const FS_BLUR = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uTex;
+uniform vec2 uDir;
+void main() {
+  vec3 c = texture(uTex, vUv).rgb * 0.148;
+  c += (texture(uTex, vUv + uDir * 1.0).rgb + texture(uTex, vUv - uDir * 1.0).rgb) * 0.136;
+  c += (texture(uTex, vUv + uDir * 2.1).rgb + texture(uTex, vUv - uDir * 2.1).rgb) * 0.114;
+  c += (texture(uTex, vUv + uDir * 3.3).rgb + texture(uTex, vUv - uDir * 3.3).rgb) * 0.086;
+  c += (texture(uTex, vUv + uDir * 4.6).rgb + texture(uTex, vUv - uDir * 4.6).rgb) * 0.056;
+  c += (texture(uTex, vUv + uDir * 6.0).rgb + texture(uTex, vUv - uDir * 6.0).rgb) * 0.032;
+  c += (texture(uTex, vUv + uDir * 7.5).rgb + texture(uTex, vUv - uDir * 7.5).rgb) * 0.015;
+  fragColor = vec4(c, 1.0);
+}`;
+
+// Pase 3: Blur vertical 13-tap + compresión Reinhard + vibrance + dither AMOLED (v4.6.2)
+const FS_COMP = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uTex;
+uniform vec2 uDir;
+uniform float uTime;
+uniform float uCeiling;
+uniform float uVibrance;
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+void main() {
+  vec3 bg = vec3(0.020, 0.020, 0.030);
+  vec3 col = texture(uTex, vUv).rgb * 0.148;
+  col += (texture(uTex, vUv + uDir * 1.0).rgb + texture(uTex, vUv - uDir * 1.0).rgb) * 0.136;
+  col += (texture(uTex, vUv + uDir * 2.1).rgb + texture(uTex, vUv - uDir * 2.1).rgb) * 0.114;
+  col += (texture(uTex, vUv + uDir * 3.3).rgb + texture(uTex, vUv - uDir * 3.3).rgb) * 0.086;
+  col += (texture(uTex, vUv + uDir * 4.6).rgb + texture(uTex, vUv - uDir * 4.6).rgb) * 0.056;
+  col += (texture(uTex, vUv + uDir * 6.0).rgb + texture(uTex, vUv - uDir * 6.0).rgb) * 0.032;
+  col += (texture(uTex, vUv + uDir * 7.5).rgb + texture(uTex, vUv - uDir * 7.5).rgb) * 0.015;
+
+  float maxC = max(col.r, max(col.g, col.b));
+  if (maxC < 0.0018) { fragColor = vec4(bg, 1.0); return; }
+  float cMax = (maxC * uCeiling) / (maxC + 0.56);
+  vec3 m = col * (cMax / maxC);
+  float lum = dot(m, vec3(0.2126, 0.7152, 0.0722));
+  m = mix(vec3(lum), m, uVibrance);
+  m = clamp(m, 0.0, uCeiling);
+  m = pow(m, vec3(1.06));
+  float n = (hash12(gl_FragCoord.xy + fract(uTime * 13.7)) +
+             hash12(gl_FragCoord.xy + fract(uTime * 29.3) + 17.1) - 1.0) / 255.0;
+  m = max(vec3(0.0), m + n * smoothstep(0.002, 0.014, lum));
+  fragColor = vec4(bg + m, 1.0);
+}`;
+
+// ---------------------------------------------------------------------------
+// WebGL2 init
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById('gl');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
+if (!gl) {
+  canvas.parentElement.innerHTML = '<div class="err">WebGL2 no disponible en este navegador.</div>';
+  throw new Error('No WebGL2');
+}
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function makeProg(fsSrc) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(p);
+  return p;
+}
+const prog = makeProg(FS);
+const progBlur = makeProg(FS_BLUR);
+const progComp = makeProg(FS_COMP);
+gl.bindVertexArray(gl.createVertexArray());
+
+const U = {};
+for (const n of ['uTime','uAspect','uOrganic','uTimbre','uPower','uDuck','uAdditive','uOrbPos','uOrbCol','uOrbMeta','uOrbCount']) {
+  U[n] = gl.getUniformLocation(prog, n);
+}
+const UB = { tex: gl.getUniformLocation(progBlur, 'uTex'), dir: gl.getUniformLocation(progBlur, 'uDir') };
+const UC = {
+  tex: gl.getUniformLocation(progComp, 'uTex'), dir: gl.getUniformLocation(progComp, 'uDir'),
+  time: gl.getUniformLocation(progComp, 'uTime'), ceiling: gl.getUniformLocation(progComp, 'uCeiling'),
+  vibrance: gl.getUniformLocation(progComp, 'uVibrance'),
+};
+
+// FBOs 360×210 idénticos a BloomCanvas.svelte (v4.6.2) para el blur óptico 13-tap
+const RW = 360, RH = 210;
+canvas.width = RW; canvas.height = RH;
+const floatExt = gl.getExtension('EXT_color_buffer_float');
+function makeFbo() {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  if (floatExt) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, RW, RH, 0, gl.RGBA, gl.HALF_FLOAT, null);
+  else          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8,   RW, RH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { fb, tex };
+}
+const fboA = makeFbo();
+const fboB = makeFbo();
+
+// ---------------------------------------------------------------------------
+// Estado y parámetros
+// ---------------------------------------------------------------------------
+const MAX_ORBS = 28;
+const bufPos  = new Float32Array(MAX_ORBS * 4);
+const bufCol  = new Float32Array(MAX_ORBS * 4);
+const bufMeta = new Float32Array(MAX_ORBS * 4);
+
+const P = {};
+for (const c of CONTROLS) P[c.key] = c.def;
+
+const state = {
+  varIdx: 0,
+  palIdx: 0,
+  playing: true,
+  useRealAudio: false,
+  audioCtx: null, anL: null, anR: null,
+  freqL: null, freqR: null, timeL: null, timeR: null,
+  t: 0, audioT: 0,
+  low: 0, mid: 0, high: 0, pan: 0,
+  kickEnv: 0, duckEnv: 0, pluckMeter: 0,
+  handL: 0, handC: 0, handR: 0,
+  pitchL: 0.5, pitchC: 0.5, pitchR: 0.5,
+  pitchBaseL: 0.45, pitchBaseC: 0.45, pitchBaseR: 0.45,
+  vocalSustain: 0, lowSustain: 0,
+  overload: 0,
+  domGain: { bass: 1, mid: 1, high: 1 },
+  focusZ:  { bass: 0.5, mid: 0.7, high: 0.5 },
+  prevSub: 0, prevMidSpec: 0, prevClap: 0, prevHat: 0, recentEnergy: 0,
+  lowFloor: 0, prevPitchC: 0.5,
+  bandCeil: [0.22, 0.22, 0.16],
+  kickCooldown: 0, pluckCooldown: 0, highCooldown: 0, trailTimer: 0,
+  cutTimer: 0, cutGate: 1.0, reentryBoost: 0,
+  lastBeat: -1, lastEighth: -1,
+  orbs: [],
+  voiceC: null, voiceL: null, voiceR: null,
+};
+
+function pal() { return PALETTES[state.palIdx]; }
+
+// Variación cromática HSL por evento idéntica a BloomCanvas.svelte (v4.6.2):
+// ±18° en graves, ±46° en medios, ±72° en agudos manteniendo la armonía de la portada (acromática si s≈0).
+function rgbToHsl(r, g, b) {
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min, s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = max === r ? ((g - b) / d + (g < b ? 6 : 0)) / 6 : max === g ? ((b - r) / d + 2) / 6 : ((r - g) / d + 4) / 6;
+  return [h * 360, s, l];
+}
+function hslToRgb(h, s, l) {
+  h = (((h % 360) + 360) % 360) / 360;
+  if (s === 0) return [l, l, l];
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+  const f = (t) => { t = t < 0 ? t + 1 : t > 1 ? t - 1 : t; return t < 1/6 ? p+(q-p)*6*t : t < 1/2 ? q : t < 2/3 ? p+(q-p)*(2/3-t)*6 : p; };
+  return [f(h + 1/3), f(h), f(h - 1/3)];
+}
+function synColor(rgb, band, toneShift) {
+  const [h0, s0, l0] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+  if (s0 < 0.04 || P.hueSpread <= 0.01) return rgb.slice();
+  const spread = (band === 0 ? 18 : band === 1 ? 46 : 72) * P.hueSpread;
+  const h = h0 + toneShift * spread;
+  const s = Math.max(0.35, Math.min(0.96, s0 * 1.06));
+  const l = Math.max(0.32, Math.min(0.68, l0 * (band === 2 ? 1.12 : 1.0)));
+  return hslToRgb(h, s, l);
+}
+
+function jitterColor(rgb, amt) {
+  return synColor(rgb, 0, (Math.random() - 0.5) * 1.4);
+}
+
+function seedCore() {
+  state.orbs = [];
+  const p = pal();
+  const cols = [p.low, p.mid, p.amb];
+  for (let i = 0; i < 3; i++) {
+    state.orbs.push({
+      kind: 'ambient', band: i,
+      x: 0.22 + i * 0.28, y: 0.35 + (i % 2) * 0.30,
+      vx: (Math.random() - 0.5) * 0.02, vy: (Math.random() - 0.5) * 0.015,
+      rStart: 0.28, rEnd: 0.38, radius: 0.32, softness: 1.5,
+      color: cols[i], peakAlpha: 0.22, alpha: 0.2,
+      age: Math.random() * 4, life: 9, seed: Math.random(), focusZ: 0.15,
+    });
+  }
+  state.voiceC = {
+    kind: 'voice', role: 'C', band: 1,
+    x: 0.50, y: 0.52, vx: 0, vy: 0,
+    radius: 0.16, softness: 1.95, color: p.mid.slice(), alpha: 0.4,
+    age: 0, life: 999, seed: 0.37, focusZ: 0.75,
+  };
+  state.voiceL = {
+    kind: 'voice', role: 'L', band: 1,
+    x: 0.36, y: 0.52, vx: 0, vy: 0,
+    radius: 0.11, softness: 1.72, color: p.mid.slice(), alpha: 0,
+    age: 0, life: 999, seed: 0.61, focusZ: 0.45,
+  };
+  state.voiceR = {
+    kind: 'voice', role: 'R', band: 1,
+    x: 0.64, y: 0.52, vx: 0, vy: 0,
+    radius: 0.11, softness: 1.72, color: p.mid.slice(), alpha: 0,
+    age: 0, life: 999, seed: 0.83, focusZ: 0.45,
+  };
+  const bassBeds = [
+    { kind: 'bassBed', idx: 0, band: 0, x: 0.13, y: 0.18, radius: 0.20, softness: 1.55, color: p.low.slice(), alpha: 0, age: 0, life: 999, seed: 0.19, focusZ: 0.35 },
+    { kind: 'bassBed', idx: 1, band: 0, x: 0.87, y: 0.22, radius: 0.20, softness: 1.55, color: p.low.slice(), alpha: 0, age: 0, life: 999, seed: 0.73, focusZ: 0.35 },
+  ];
+  state.orbs.push(state.voiceC, state.voiceL, state.voiceR, ...bassBeds);
+}
+
+function pushOrb(o) {
+  state.orbs.push(o);
+  if (state.orbs.length > MAX_ORBS) {
+    const idx = state.orbs.findIndex(x => x.kind !== 'ambient' && x.kind !== 'voice' && x.kind !== 'bassBed');
+    if (idx >= 0) state.orbs.splice(idx, 1);
+  }
+}
+
+function triggerKick(strength = 1.0) {
+  if (P.bass <= 0.01) return;
+  state.kickEnv = Math.max(state.kickEnv, strength);
+  state.duckEnv = Math.min(1, Math.max(state.duckEnv, 0.70 * strength));
+  const edge = Math.floor(Math.random() * 4);
+  let kx, ky, vx, vy;
+  if (edge === 0)      { kx = 0.05 + Math.random() * 0.13; ky = 0.18 + Math.random() * 0.62; vx = 0.03; vy = 0; }
+  else if (edge === 1) { kx = 0.82 + Math.random() * 0.13; ky = 0.18 + Math.random() * 0.62; vx = -0.03; vy = 0; }
+  else if (edge === 2) { kx = 0.18 + Math.random() * 0.64; ky = 0.05 + Math.random() * 0.09; vx = 0; vy = 0.025; }
+  else                 { kx = 0.18 + Math.random() * 0.64; ky = 0.86 + Math.random() * 0.09; vx = 0; vy = -0.025; }
+  pushOrb({
+    kind: 'kick', band: 0, x: kx, y: ky, vx, vy,
+    rStart: 0.09, rEnd: (0.34 + strength * 0.12) * Math.min(1.4, 0.6 + P.bass * 0.4), radius: 0.09, softness: 1.7,
+    color: jitterColor(pal().low, 0.14),
+    peakAlpha: Math.min(1.0, 0.90 * strength * P.bass), alpha: 0.78,
+    age: 0, life: 0.78 / Math.max(0.55, 0.6 + P.ephemeral * 0.4), seed: Math.random(), focusZ: 0.6,
+  });
+}
+
+function triggerPluck(strength = 0.85, pan = 0, pitch = 0.5) {
+  if (P.pluck <= 0.01) return;
+  state.pluckMeter = Math.min(1, Math.max(state.pluckMeter, strength));
+  const x = Math.min(0.86, Math.max(0.14, 0.5 + pan * 0.30 + (Math.random() - 0.5) * 0.14));
+  const y = 0.18 + pitch * 0.62 + (Math.random() - 0.5) * 0.06;
+  const p = pal();
+  const mixHi = Math.min(1, Math.max(0, (pitch - 0.35) * 1.1));
+  pushOrb({
+    kind: 'pluck', band: 1, x, y,
+    vx: (Math.random() - 0.5) * 0.024, vy: (pitch - 0.45) * 0.035,
+    rStart: 0.045, rEnd: 0.10 + strength * 0.08, radius: 0.05, softness: 2.35,
+    color: synColor(p.mid, 1, (pitch - 0.5) * 1.6 + (Math.random() - 0.5) * 0.6),
+    peakAlpha: Math.min(0.92, (0.45 + strength * 0.42) * P.pluck), alpha: 0.55,
+    age: 0, life: (0.42 + strength * 0.16) / Math.max(0.55, 0.6 + P.ephemeral * 0.4), seed: Math.random(), focusZ: 0.75,
+  });
+}
+
+function triggerHigh(strength = 1.0, pan = (Math.random() - 0.5) * 1.4, isClap = false) {
+  if (P.high <= 0.01) return;
+  // Aplausos/caja (1.2–5.5 kHz): un poco más amplios y centrados/medios; hi-hats (5–14 kHz): más altos y finos
+  const x = Math.min(0.90, Math.max(0.10, 0.5 + pan * (isClap ? 0.28 : 0.36) + (Math.random() - 0.5) * 0.12));
+  const y = isClap ? (0.48 + Math.random() * 0.28) : (0.68 + Math.random() * 0.24);
+  const p = pal();
+  const baseCol = isClap
+    ? synColor(p.high, 2, (Math.random() - 0.5) * 1.2)
+    : synColor(p.high, 2, (Math.random() - 0.5) * 1.6);
+  pushOrb({
+    kind: 'spark', band: 2, x, y,
+    vx: (Math.random() - 0.5) * (isClap ? 0.025 : 0.045),
+    vy: isClap ? 0.015 : (0.02 + Math.random() * 0.03),
+    rStart: isClap ? 0.065 : 0.038,
+    rEnd: (isClap ? 0.13 : 0.08) + strength * (isClap ? 0.06 : 0.04),
+    radius: isClap ? 0.065 : 0.038,
+    softness: isClap ? 2.25 : 2.85,
+    color: baseCol,
+    peakAlpha: Math.min(0.95, (isClap ? 0.88 : 0.78) * strength * P.high),
+    alpha: Math.min(0.95, (isClap ? 0.88 : 0.78) * strength * P.high), // Ataque instantáneo (0 ms lag)
+    age: 0, life: (isClap ? 0.24 : 0.20) / Math.max(0.55, 0.6 + P.ephemeral * 0.4),
+    seed: Math.random(), focusZ: 0.88,
+  });
+}
+
+function spawnTrail(src) {
+  if (P.trail <= 0.02 || src.alpha < 0.14) return;
+  pushOrb({
+    kind: 'trail', band: 3,
+    x: src.x, y: src.y, vx: 0, vy: 0.008,
+    rStart: src.radius * 0.86, rEnd: src.radius * 0.48, radius: src.radius * 0.86,
+    softness: src.softness * 0.88,
+    color: src.color.slice(),
+    peakAlpha: Math.min(0.55, src.alpha * 0.42 * P.trail), alpha: src.alpha * 0.35 * P.trail,
+    age: 0, life: (0.48 + P.trail * 0.22) / Math.max(0.6, 0.65 + P.ephemeral * 0.35),
+    seed: src.seed + Math.random() * 0.1, focusZ: 0.25,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Audio real local (Web Audio API: FFT L/C/R + correlación + microcortes)
+// ---------------------------------------------------------------------------
+function setupRealAudio(file) {
+  const el = document.getElementById('player');
+  if (!state.audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AC();
+    const src = ctx.createMediaElementSource(el);
+    const split = ctx.createChannelSplitter(2);
+    const anL = ctx.createAnalyser();
+    const anR = ctx.createAnalyser();
+    anL.fftSize = 1024; anR.fftSize = 1024;
+    // Baja latencia en FFT (0.15 en vez de 0.42) para que aplausos/hi-hats peguen sin input lag
+    anL.smoothingTimeConstant = 0.15; anR.smoothingTimeConstant = 0.15;
+    src.connect(split); split.connect(anL, 0); split.connect(anR, 1);
+    src.connect(ctx.destination);
+    state.audioCtx = ctx; state.anL = anL; state.anR = anR;
+    state.freqL = new Uint8Array(anL.frequencyBinCount);
+    state.freqR = new Uint8Array(anR.frequencyBinCount);
+    state.timeL = new Float32Array(anL.fftSize);
+    state.timeR = new Float32Array(anR.fftSize);
+  }
+  if (state.audioCtx.state === 'suspended') state.audioCtx.resume();
+  if (el._objUrl) URL.revokeObjectURL(el._objUrl);
+  el._objUrl = URL.createObjectURL(file);
+  el.src = el._objUrl; el.hidden = false;
+  el.play().catch(() => {});
+  state.useRealAudio = true;
+  state.bandCeil = [0.22, 0.22, 0.16];
+  state.recentEnergy = 0;
+  document.getElementById('audioName').textContent = file.name;
+  document.getElementById('trackTitle').textContent = file.name.replace(/\.[^.]+$/, '');
+  document.getElementById('badgeState').textContent = 'Audio real · L/C/R espectral';
+  document.getElementById('btnUseSynth').setAttribute('aria-pressed', 'false');
+}
+
+function sampleRealAudio(dt) {
+  const el = document.getElementById('player');
+  if (!state.anL || el.paused || el.ended) {
+    const d = Math.exp(-dt * 8);
+    state.low *= d; state.mid *= d; state.high *= d;
+    state.handC *= d; state.handL *= d; state.handR *= d;
+    return;
+  }
+  state.anL.getByteFrequencyData(state.freqL);
+  state.anR.getByteFrequencyData(state.freqR);
+  state.anL.getFloatTimeDomainData(state.timeL);
+  state.anR.getFloatTimeDomainData(state.timeR);
+
+  const sr = state.audioCtx.sampleRate || 48000;
+  const binHz = sr / state.anL.fftSize;
+  const nBins = state.freqL.length;
+
+  let subSum = 0, subN = 0, lowSum = 0, lowN = 0, midSum = 0, midN = 0, highSum = 0, highN = 0;
+  let clapSum = 0, clapN = 0, hatSum = 0, hatN = 0;
+  let sumL = 0, sumC = 0, sumR = 0, melN = 0;
+  let cNumL = 0, cDenL = 0, cNumC = 0, cDenC = 0, cNumR = 0, cDenR = 0;
+
+  for (let i = 1; i < nBins; i++) {
+    const hz = i * binHz;
+    const mL = state.freqL[i] / 255, mR = state.freqR[i] / 255;
+    const m = 0.5 * (mL + mR);
+    if (hz >= 35 && hz <= 105)     { subSum += m; subN++; }
+    if (hz >= 35 && hz <= 145)     { lowSum += m; lowN++; }
+    if (hz >= 280 && hz <= 3200)   { midSum += m; midN++; }
+    if (hz >= 1200 && hz <= 5200)  { clapSum += m; clapN++; } // Aplausos / caja / chasquidos
+    if (hz >= 5200 && hz <= 14000) { hatSum += m; hatN++; }   // Hi-hats / platillos
+    if (hz >= 3600 && hz <= 14000) { highSum += m; highN++; }
+    if (hz >= 220 && hz <= 4200) {
+      const common = Math.min(mL, mR);
+      const onlyL = Math.max(0, mL - mR);
+      const onlyR = Math.max(0, mR - mL);
+      const logF = Math.log2(hz / 220);
+      sumC += common; sumL += onlyL; sumR += onlyR; melN++;
+      cNumC += logF * common * common; cDenC += common * common;
+      cNumL += logF * onlyL  * onlyL;  cDenL += onlyL  * onlyL;
+      cNumR += logF * onlyR  * onlyR;  cDenR += onlyR  * onlyR;
+    }
+  }
+
+  const rawSub  = subN  ? subSum  / subN  : 0;
+  const rawClap = clapN ? clapSum / clapN : 0;
+  const rawHat  = hatN  ? hatSum  / hatN  : 0;
+  const rawB = [lowN ? lowSum / lowN : 0, midN ? midSum / midN : 0, highN ? highSum / highN : 0];
+  const floors = [0.14, 0.12, 0.08];
+  const norm = [0, 0, 0];
+  for (let b = 0; b < 3; b++) {
+    state.bandCeil[b] = Math.max(floors[b], state.bandCeil[b] * Math.exp(-dt / 12));
+    if (rawB[b] > state.bandCeil[b]) state.bandCeil[b] += (rawB[b] - state.bandCeil[b]) * (1 - Math.exp(-dt / 0.25));
+    norm[b] = Math.min(1, Math.pow(Math.min(1, rawB[b] / state.bandCeil[b]), 1.25));
+  }
+
+  let mSq = 0, sSq = 0, lSq = 0, rSq = 0, lrDot = 0;
+  const N = state.timeL.length;
+  for (let i = 0; i < N; i += 2) {
+    const L = state.timeL[i], R = state.timeR[i];
+    const M = 0.5 * (L + R), S = 0.5 * (L - R);
+    mSq += M * M; sSq += S * S; lSq += L * L; rSq += R * R; lrDot += L * R;
+  }
+  const mRms = Math.sqrt(mSq / (N / 2)), sRms = Math.sqrt(sSq / (N / 2));
+  const lRms = Math.sqrt(lSq / (N / 2)), rRms = Math.sqrt(rSq / (N / 2));
+  const corr = lrDot / (Math.sqrt(lSq * rSq) + 1e-6);
+  const panRaw = (rRms - lRms) / (rRms + lRms + 1e-4);
+
+  const ceilMid = Math.max(0.10, state.bandCeil[1]);
+  const avgC = melN ? sumC / melN : 0, avgL = melN ? sumL / melN : 0, avgR = melN ? sumR / melN : 0;
+  const chorusSplit = Math.min(1, Math.max(0, (0.45 - corr) / 0.55));
+  const rawHandC = Math.min(1, (avgC / ceilMid) * (1.0 - chorusSplit * 0.55));
+  const rawHandL = Math.min(1, ((avgL * 1.85) + avgC * chorusSplit * 0.65) / ceilMid);
+  const rawHandR = Math.min(1, ((avgR * 1.85) + avgC * chorusSplit * 0.65) / ceilMid);
+
+  // Microcorte sensible al slider cutSens
+  const instEnergy = Math.min(1, (mRms + sRms) * 3.2);
+  state.recentEnergy = Math.max(instEnergy, state.recentEnergy * Math.exp(-dt / 0.42));
+  const cutThreshHigh = Math.max(0.20, 0.50 - P.cutSens * 0.10);
+  const cutThreshLow  = 0.03 + P.cutSens * 0.03;
+  const isDropCut = P.cutSens > 0.05 && state.recentEnergy > cutThreshHigh && instEnergy < cutThreshLow;
+  if (isDropCut) {
+    state.cutGate += (0.04 - state.cutGate) * (1 - Math.exp(-dt * 75));
+  } else {
+    if (state.cutGate < 0.25 && instEnergy > 0.26) state.reentryBoost = 0.9;
+    state.cutGate += (1.0 - state.cutGate) * (1 - Math.exp(-dt * 28));
+  }
+
+  state.low  += (norm[0] - state.low)  * (1 - Math.exp(-dt * 14));
+  state.mid  += (norm[1] - state.mid)  * (1 - Math.exp(-dt * 13));
+  state.high += (norm[2] - state.high) * (1 - Math.exp(-dt * 16));
+  state.pan  += (Math.max(-1, Math.min(1, panRaw * 1.6)) - state.pan) * (1 - Math.exp(-dt * 8));
+
+  const relRate = 6.0 + P.ephemeral * 6.5;
+  const sm = (cur, tgt) => cur + (tgt - cur) * (1 - Math.exp(-dt * (tgt > cur ? 16.0 : relRate)));
+  state.handC = sm(state.handC, rawHandC);
+  state.handL = sm(state.handL, rawHandL);
+  state.handR = sm(state.handR, rawHandR);
+
+  const logSpan = Math.log2(4200 / 220);
+  const gainPitch = 4.2 * P.pitchMove;
+  const trackPitch = (num, den, bKey, pKey) => {
+    if (den <= 1e-4) return;
+    const raw = Math.min(1, Math.max(0, (num / den) / logSpan));
+    state[bKey] += (raw - state[bKey]) * (1 - Math.exp(-dt / 3.5));
+    const rel = Math.min(0.96, Math.max(0.04, 0.5 + (raw - state[bKey]) * gainPitch));
+    state[pKey] += (rel - state[pKey]) * (1 - Math.exp(-dt * 12.5));
+  };
+  trackPitch(cNumC, cDenC, 'pitchBaseC', 'pitchC');
+  trackPitch(cNumL, cDenL, 'pitchBaseL', 'pitchL');
+  trackPitch(cNumR, cDenR, 'pitchBaseR', 'pitchR');
+
+  const kickDelta = Math.max(0, rawSub - state.prevSub); state.prevSub = rawSub;
+  const midDelta = Math.max(0, rawB[1] - state.prevMidSpec); state.prevMidSpec = rawB[1];
+  const clapDelta = Math.max(0, rawClap - state.prevClap); state.prevClap = rawClap;
+  const hatDelta  = Math.max(0, rawHat  - state.prevHat);  state.prevHat  = rawHat;
+  state.kickCooldown = Math.max(0, state.kickCooldown - dt);
+  state.pluckCooldown = Math.max(0, state.pluckCooldown - dt);
+  state.highCooldown = Math.max(0, state.highCooldown - dt);
+
+  if (kickDelta > 0.042 && rawSub > 0.18 && state.kickCooldown <= 0) {
+    triggerKick(Math.min(1.35, 0.65 + kickDelta * 5.2));
+    state.kickCooldown = 0.14;
+  }
+  if (midDelta > 0.044 && norm[1] > 0.24 && state.pluckCooldown <= 0) {
+    const pPan = Math.abs(state.handL - state.handR) > 0.12 ? (state.handR - state.handL) * 1.4 : state.pan;
+    const pPitch = state.handL > state.handR + 0.12 ? state.pitchL : (state.handR > state.handL + 0.12 ? state.pitchR : state.pitchC);
+    triggerPluck(Math.min(1, norm[1] * 0.75 + midDelta * 4.0), pPan, pPitch);
+    state.pluckCooldown = 0.16;
+  }
+  // Destellos SOLO en ataques reales (aplausos/caja 1.2–5.2 kHz o hi-hat 5.2–14 kHz), nunca en nivel sostenido
+  if (state.highCooldown <= 0) {
+    if (clapDelta > 0.055 && rawClap > 0.16) {
+      triggerHigh(Math.min(1.2, 0.55 + clapDelta * 5.5), state.pan, true);
+      state.highCooldown = 0.085;
+    } else if (hatDelta > 0.045 && rawHat > 0.10) {
+      triggerHigh(Math.min(1.1, 0.45 + hatDelta * 6.0), state.pan + (Math.random() - 0.5) * 0.5, false);
+      state.highCooldown = 0.075;
+    }
+  }
+}
+
+function step(dt) {
+  state.t += dt;
+  state.pluckMeter *= Math.exp(-dt * 6);
+
+  if (state.useRealAudio) {
+    sampleRealAudio(dt);
+    if (state.cutTimer > 0) {
+      state.cutTimer = Math.max(0, state.cutTimer - dt);
+      state.cutGate += (0.04 - state.cutGate) * (1 - Math.exp(-dt * 75));
+      if (state.cutTimer === 0) state.reentryBoost = 0.9;
+    }
+    state.reentryBoost *= Math.exp(-dt * 5.5);
+  } else {
+    const inCut = state.cutTimer > 0;
+    if (inCut) {
+      state.cutTimer = Math.max(0, state.cutTimer - dt);
+      state.cutGate += (0.04 - state.cutGate) * (1 - Math.exp(-dt * 75));
+      if (state.cutTimer === 0) { state.reentryBoost = 1.0; triggerKick(1.2); }
+    } else {
+      state.cutGate += (1.0 - state.cutGate) * (1 - Math.exp(-dt * 28));
+      state.reentryBoost *= Math.exp(-dt * 5.5);
+    }
+    if (state.playing && !inCut) {
+      state.audioT += dt;
+      const beatDur = 60 / 108;
+      const beat = Math.floor(state.audioT / beatDur);
+      const eighth = Math.floor(state.audioT / (beatDur * 0.5));
+      const phase = (state.audioT % (beatDur * 4)) / (beatDur * 4);
+      if (beat !== state.lastBeat) {
+        state.lastBeat = beat;
+        if (beat % 2 === 0 || beat % 4 === 3) triggerKick(beat % 4 === 0 ? 1.0 : 0.78);
+        if (beat % 2 === 1) triggerPluck(0.8, Math.sin(state.audioT * 1.1) * 0.7, 0.5 + 0.35 * Math.cos(state.audioT));
+      }
+      if (eighth !== state.lastEighth) {
+        state.lastEighth = eighth;
+        if (eighth % 2 === 1) triggerHigh(0.75, Math.sin(state.audioT * 1.7));
+      }
+      const tLow  = 0.28 + 0.42 * Math.max(0, Math.sin(phase * Math.PI * 4)) + state.kickEnv * 0.35;
+      const tMid  = 0.35 + 0.48 * Math.max(0, Math.sin(state.audioT * 1.2 + Math.sin(state.audioT * 0.45)));
+      const tHigh = 0.16 + 0.50 * Math.pow(0.5 + 0.5 * Math.sin(state.audioT * 5.4), 3);
+      state.low  += (Math.min(1, tLow) - state.low) * (1 - Math.exp(-dt * 10));
+      state.mid  += (Math.min(1, tMid) - state.mid) * (1 - Math.exp(-dt * 10));
+      state.high += (Math.min(1, tHigh) - state.high) * (1 - Math.exp(-dt * 14));
+      state.pan   = Math.sin(state.audioT * 0.75) * 0.45;
+      state.handC = state.mid;
+      state.handL = state.mid * Math.max(0, Math.sin(state.audioT * 0.6)) * 0.75;
+      state.handR = state.mid * Math.max(0, -Math.sin(state.audioT * 0.6)) * 0.75;
+      const pAuto = 0.5 + 0.44 * Math.sin(state.audioT * 0.65) * Math.min(1.2, P.pitchMove);
+      state.pitchC = Math.min(0.96, Math.max(0.04, pAuto));
+      state.pitchL = Math.min(0.96, Math.max(0.04, pAuto + 0.14));
+      state.pitchR = Math.min(0.96, Math.max(0.04, pAuto - 0.14));
+    } else {
+      const dec = Math.exp(-dt * (inCut ? 55 : 6));
+      state.low *= dec; state.mid *= dec; state.high *= dec;
+      state.handC *= dec; state.handL *= dec; state.handR *= dec;
+    }
+  }
+
+  state.kickEnv *= Math.exp(-dt / 0.13);
+  state.duckEnv *= Math.exp(-dt / 0.10);
+
+  // Habituación perceptual en LOW: si el bajo se queda constante > ~0.7 s,
+  // lowFloor lo absorbe como "ruido de fondo" y la escena se relaja para resaltar
+  // CADA variación hacia arriba (cambios de ritmo/nota en el bajo).
+  state.lowFloor += (state.low - state.lowFloor) * (1 - Math.exp(-dt / 0.75));
+  const lowVariation = Math.max(0, state.low - state.lowFloor);
+  // 28% de base constante + 72% de variación rítmica real
+  const lowEffective = Math.min(1.25, state.low * 0.28 + lowVariation * 2.6 + state.kickEnv * 0.55);
+
+  // Floración vocal expresiva: en vez de un escalón brusco, detecta estabilidad de nota
+  // (el cantante sostiene la tonalidad con poca variación) y florece suavemente hacia
+  // blanco tintado de la paleta desde pitch > 0.48 (el "aaa" expresivo, agudo pero no extremo).
+  const pitchVel = Math.abs(state.pitchC - state.prevPitchC) / Math.max(0.004, dt);
+  state.prevPitchC = state.pitchC;
+  const isSteady = pitchVel < 1.15;
+  const highExpressive = state.handC > 0.30 && state.pitchC > 0.48 && isSteady
+    ? Math.min(1, (state.pitchC - 0.48) / 0.28)
+    : 0;
+  const lowExpressive = state.handC > 0.30 && state.pitchC < 0.38 && state.kickEnv < 0.35 && isSteady
+    ? Math.min(1, (0.38 - state.pitchC) / 0.24)
+    : 0;
+  state.vocalSustain = Math.min(1, Math.max(0, state.vocalSustain + (highExpressive > 0.1 ? dt * (0.65 + highExpressive * 0.65) : -dt * 1.5)));
+  state.lowSustain   = Math.min(1, Math.max(0, state.lowSustain   + (lowExpressive  > 0.1 ? dt * (0.60 + lowExpressive  * 0.55) : -dt * 1.4)));
+
+  // Dominancia + Profundidad Z (Mock D o slider depthZ)
+  const bassP = Math.max(state.kickEnv * 1.15, state.low * 0.95) * P.bass;
+  const midP  = state.handC * (1.0 + state.vocalSustain * 0.25 + state.lowSustain * 0.20) * P.voice;
+  const highP = state.high * 0.95 * P.high;
+  const rawLoad = bassP + midP + highP;
+  state.overload += (Math.min(1, Math.max(0, (rawLoad - 1.4) / 1.4)) - state.overload) * (1 - Math.exp(-dt * 7));
+  const dom = Math.max(0.01, bassP, midP, highP);
+  const gainFor = (lvl) => { const r = Math.min(1, lvl / dom); return 1.0 - state.overload * 0.18 * (1.0 - r * r); };
+  state.domGain.bass = gainFor(bassP);
+  state.domGain.mid  = gainFor(midP);
+  state.domGain.high = gainFor(highP);
+  const zFor = (lvl) => 0.5 + (Math.min(1, lvl / dom) - 0.5) * P.depthZ;
+  state.focusZ.bass = Math.min(1, Math.max(0, zFor(bassP)));
+  state.focusZ.mid  = Math.min(1, Math.max(0, zFor(midP)));
+  state.focusZ.high = Math.min(1, Math.max(0, zFor(highP)));
+
+  // Estela de frase (Mock B o slider trail)
+  state.trailTimer -= dt;
+  if (P.trail > 0.02 && state.trailTimer <= 0 && state.cutGate > 0.4) {
+    spawnTrail(state.voiceC);
+    state.trailTimer = 0.065;
+  }
+
+  const activePlay = state.useRealAudio ? !document.getElementById('player').paused : state.playing;
+  const ephFloor = 0.08 + P.ephemeral * 0.10;
+  const p = pal();
+
+  for (let i = state.orbs.length - 1; i >= 0; i--) {
+    const o = state.orbs[i];
+    if (o.kind === 'ambient') {
+      o.age = (o.age + dt) % o.life;
+      o.x += o.vx * dt; o.y += o.vy * dt;
+      if (o.x < 0.12 || o.x > 0.88) o.vx *= -1;
+      if (o.y < 0.16 || o.y > 0.84) o.vy *= -1;
+      const ph = Math.sin((o.age / o.life) * Math.PI);
+      o.radius = o.rStart + (o.rEnd - o.rStart) * (0.4 + 0.6 * ph);
+      const ambMul = activePlay ? Math.max(0.02, 0.12 - P.ephemeral * 0.08) : 1.0;
+      o.alpha = o.peakAlpha * (0.55 + 0.45 * ph) * ambMul * state.cutGate;
+      o.focusZ = 0.1;
+    } else if (o.kind === 'bassBed') {
+      const side = o.idx === 0 ? -1 : 1;
+      const drift = Math.sin(state.t * (0.45 + o.idx * 0.12) + o.idx * 2.1);
+      o.x += (((side < 0 ? 0.12 : 0.88) + drift * 0.06) - o.x) * (1 - Math.exp(-dt * 3.5));
+      o.y += ((0.18 + Math.cos(state.t * 0.38 + o.idx * 1.7) * 0.14 + state.low * 0.08) - o.y) * (1 - Math.exp(-dt * 3.5));
+      // Usa lowEffective (habituación perceptual): lo constante se relaja y cada variación rítmica resalta
+      const rawE = Math.min(1.25, Math.pow(Math.max(0, lowEffective - ephFloor * 0.55) / (1 - ephFloor * 0.55), 1.15) * 1.05);
+      const zScale = 1.0 + (0.5 - state.focusZ.bass) * 0.25 * P.depthZ;
+      const tR = (0.12 + rawE * 0.26) * zScale * (0.4 + 0.6 * state.cutGate);
+      const tA = Math.min(0.95, rawE * 0.84 * P.bass * state.domGain.bass * state.cutGate);
+      o.radius += (tR - o.radius) * (1 - Math.exp(-dt * (tR > o.radius ? 14 : 11)));
+      o.alpha  += (tA - o.alpha)  * (1 - Math.exp(-dt * (tA > o.alpha  ? 16 : 12)));
+      o.focusZ = state.focusZ.bass;
+      o.color = p.low;
+    } else if (o.kind === 'voice') {
+      const cutShrink = 0.38 + 0.62 * state.cutGate;
+      let lvl, pitch, tx, ty, baseR, roleGain;
+      if (o.role === 'C') {
+        lvl = state.handC; pitch = state.pitchC; roleGain = P.voice;
+        tx = 0.50 + state.pan * 0.14;
+        ty = 0.16 + pitch * 0.68;
+        baseR = (0.11 + lvl * 0.16 + state.lowSustain * 0.14 - state.vocalSustain * 0.03 + state.reentryBoost * 0.08) * cutShrink;
+        o.focusZ = state.focusZ.mid;
+      } else {
+        const sgn = o.role === 'L' ? -1 : 1;
+        lvl = o.role === 'L' ? state.handL : state.handR;
+        pitch = o.role === 'L' ? state.pitchL : state.pitchR;
+        roleGain = P.echoes;
+        tx = state.voiceC.x + sgn * (0.09 + lvl * 0.11);
+        ty = state.voiceC.y * 0.55 + (0.16 + pitch * 0.68) * 0.45;
+        baseR = (0.08 + lvl * 0.14) * cutShrink;
+        o.focusZ = Math.max(0.15, state.focusZ.mid - 0.3 * P.depthZ);
+      }
+      const zScale = 1.0 + (0.5 - o.focusZ) * 0.24 * P.depthZ;
+      o.x += (tx - o.x) * (1 - Math.exp(-dt * 8.5));
+      o.y += (ty - o.y) * (1 - Math.exp(-dt * 10.5));
+      o.radius += (baseR * zScale - o.radius) * (1 - Math.exp(-dt * (state.cutTimer > 0 ? 45 : 13)));
+      o.softness = o.role === 'C' ? (2.00 - state.lowSustain * 0.60 + state.vocalSustain * 0.55) : 1.72;
+
+      const gated = Math.max(0, (lvl - ephFloor) / Math.max(0.2, 1 - ephFloor));
+      const presence = Math.pow(gated, 1.15);
+      const sustainHold = o.role === 'C' ? Math.max(state.vocalSustain, state.lowSustain) : 0;
+      const boostC = o.role === 'C' ? (state.vocalSustain * 0.18 + state.lowSustain * 0.14 + state.reentryBoost * 0.18) : 0;
+      const maxA = o.role === 'C' ? 0.92 : 0.68;
+      const tA = Math.min(0.98, (presence * maxA + boostC) * roleGain * state.domGain.mid * state.cutGate);
+      const rel = sustainHold > 0.2 ? 6.0 : (9.0 + P.ephemeral * 6.5);
+      o.alpha += (tA - o.alpha) * (1 - Math.exp(-dt * (state.cutTimer > 0 ? 60 : (tA > o.alpha ? 15 : rel))));
+
+      if (o.role === 'C') {
+        // Blanco tintado de la paleta (ej. "blanquecino índigo") en notas sostenidas expresivas
+        const wh = Math.min(0.82, state.vocalSustain * 0.68 + state.reentryBoost * 0.24);
+        const lo = state.lowSustain * 0.78;
+        const base = [p.mid[0]*(1-lo)+p.low[0]*lo, p.mid[1]*(1-lo)+p.low[1]*lo, p.mid[2]*(1-lo)+p.low[2]*lo];
+        const tintWhite = [0.74 + p.mid[0]*0.26, 0.74 + p.mid[1]*0.26, 0.78 + p.mid[2]*0.22];
+        o.color = [
+          Math.min(1, base[0]*(1-wh) + tintWhite[0]*wh),
+          Math.min(1, base[1]*(1-wh) + tintWhite[1]*wh),
+          Math.min(1, base[2]*(1-wh) + tintWhite[2]*wh),
+        ];
+      } else {
+        const hi = Math.max(0, (pitch - 0.55) * 1.4);
+        o.color = [Math.min(1, p.mid[0]*(1-hi)+p.high[0]*hi), Math.min(1, p.mid[1]*(1-hi)+p.high[1]*hi), Math.min(1, p.mid[2]*(1-hi)+p.high[2]*hi)];
+      }
+    } else {
+      o.age += dt;
+      o.x += o.vx * dt; o.y += o.vy * dt;
+      if (o.age >= o.life) { state.orbs.splice(i, 1); continue; }
+      const prog = o.age / o.life;
+      if (o.kind === 'kick') {
+        o.radius = o.rStart + (o.rEnd - o.rStart) * (1 - Math.pow(1 - prog, 4.4));
+        o.alpha = o.peakAlpha * Math.pow(1 - prog, 1.65) * state.domGain.bass * state.cutGate;
+        o.focusZ = state.focusZ.bass;
+      } else if (o.kind === 'pluck') {
+        const env = prog < 0.10 ? prog / 0.10 : Math.pow(1 - (prog - 0.10) / 0.90, 2.2);
+        o.radius = o.rStart + (o.rEnd - o.rStart) * (1 - Math.pow(1 - prog, 2.6));
+        o.alpha = o.peakAlpha * env * state.domGain.mid * state.cutGate;
+        o.focusZ = Math.min(1, state.focusZ.mid + 0.15 * P.depthZ);
+      } else if (o.kind === 'trail') {
+        o.radius = o.rStart + (o.rEnd - o.rStart) * prog;
+        o.alpha = o.peakAlpha * Math.pow(1 - prog, 1.8) * state.cutGate;
+      } else {
+        // Ataque instantáneo en frame 0 (sin rampa de entrada = cero sensación de input lag en aplausos/hi-hats)
+        const env = Math.pow(1 - prog, 2.3);
+        o.radius = o.rStart + (o.rEnd - o.rStart) * (1 - Math.pow(1 - prog, 3.0));
+        o.alpha = o.peakAlpha * env * state.domGain.high * state.cutGate;
+        o.focusZ = state.focusZ.high;
+      }
+    }
+  }
+}
+
+function draw() {
+  // Pase 1: campo de pelusas -> fboA
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fboA.fb);
+  gl.viewport(0, 0, RW, RH);
+  gl.useProgram(prog);
+  gl.uniform1f(U.uTime, state.t);
+  gl.uniform1f(U.uAspect, RW / RH);
+  gl.uniform1f(U.uOrganic, P.organic);
+  gl.uniform1f(U.uTimbre, P.timbre);
+  gl.uniform1f(U.uPower, P.power);
+  gl.uniform1f(U.uDuck, state.duckEnv);
+  gl.uniform1f(U.uAdditive, state.varIdx === 4 ? 1.0 : 0.0);
+
+  const count = Math.min(MAX_ORBS, state.orbs.length);
+  for (let i = 0; i < count; i++) {
+    const o = state.orbs[i];
+    bufPos[i*4]  = o.x; bufPos[i*4+1]  = o.y; bufPos[i*4+2]  = o.radius; bufPos[i*4+3]  = o.softness;
+    bufCol[i*4]  = o.color[0]; bufCol[i*4+1]  = o.color[1]; bufCol[i*4+2]  = o.color[2]; bufCol[i*4+3]  = o.alpha;
+    bufMeta[i*4] = o.band; bufMeta[i*4+1] = o.kind === 'ambient' ? 1 : 0; bufMeta[i*4+2] = o.seed; bufMeta[i*4+3] = o.focusZ ?? 0.5;
+  }
+  gl.uniform1i(U.uOrbCount, count);
+  gl.uniform4fv(U.uOrbPos, bufPos);
+  gl.uniform4fv(U.uOrbCol, bufCol);
+  gl.uniform4fv(U.uOrbMeta, bufMeta);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  // Pase 2: blur óptico horizontal 13-tap dinámico con el bombo -> fboB (v4.6.2)
+  const dynBokeh = P.optBlur * (1.0 + state.duckEnv * 0.14);
+  const pxX = (dynBokeh * 1.65) / RW;
+  const pxY = (dynBokeh * 1.65) / RH;
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fboB.fb);
+  gl.useProgram(progBlur);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, fboA.tex);
+  gl.uniform1i(UB.tex, 0);
+  gl.uniform2f(UB.dir, pxX, 0.0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  // Pase 3: blur óptico vertical + compresión Reinhard + dither AMOLED -> pantalla
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, RW, RH);
+  gl.useProgram(progComp);
+  gl.bindTexture(gl.TEXTURE_2D, fboB.tex);
+  gl.uniform1i(UC.tex, 0);
+  gl.uniform2f(UC.dir, 0.0, pxY);
+  gl.uniform1f(UC.time, state.t);
+  gl.uniform1f(UC.ceiling, 0.94);
+  gl.uniform1f(UC.vibrance, 1.18);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// ---------------------------------------------------------------------------
+// UI + Mixer dinámico
+// ---------------------------------------------------------------------------
+const sliderRefs = {};
+const grid = document.getElementById('mixerGrid');
+for (const c of CONTROLS) {
+  const div = document.createElement('div');
+  div.className = 'ctrl';
+  div.innerHTML = `<div class="ctrlTop"><span>${c.label}</span><span id="v_${c.key}">${c.def.toFixed(2)}</span></div><input id="s_${c.key}" type="range" min="${c.min}" max="${c.max}" step="${c.step}" value="${c.def}">`;
+  grid.appendChild(div);
+  const inp = div.querySelector('input');
+  const val = div.querySelector(`#v_${c.key}`);
+  inp.addEventListener('input', () => {
+    P[c.key] = +inp.value;
+    val.textContent = P[c.key].toFixed(2);
+  });
+  sliderRefs[c.key] = { inp, val };
+}
+
+function applyVariation(idx) {
+  state.varIdx = idx;
+  const v = VARIATIONS[idx];
+  for (const k of Object.keys(v.preset)) {
+    P[k] = v.preset[k];
+    if (sliderRefs[k]) {
+      sliderRefs[k].inp.value = P[k];
+      sliderRefs[k].val.textContent = P[k].toFixed(2);
+    }
+  }
+  document.getElementById('badgeMode').textContent = v.badge;
+  document.getElementById('cardTitle').textContent = v.title;
+  document.getElementById('cardBody').innerHTML = v.body;
+  document.querySelectorAll('[data-var]').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.var === idx)));
+}
+
+function syncPalette() {
+  document.getElementById('coverSwatch').style.background = pal().css;
+  if (!state.useRealAudio) document.getElementById('trackTitle').textContent = pal().name;
+  document.querySelectorAll('[data-pal]').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.pal === state.palIdx)));
+}
+
+document.querySelectorAll('[data-var]').forEach(b => b.addEventListener('click', () => applyVariation(+b.dataset.var)));
+document.querySelectorAll('[data-pal]').forEach(b => b.addEventListener('click', () => { state.palIdx = +b.dataset.pal; seedCore(); syncPalette(); }));
+document.getElementById('btnReset').addEventListener('click', () => applyVariation(state.varIdx));
+document.getElementById('btnCopy').addEventListener('click', e => {
+  const txt = JSON.stringify({ variation: VARIATIONS[state.varIdx].badge, ...P });
+  navigator.clipboard?.writeText(txt).catch(() => {});
+  e.target.textContent = '¡Copiado!';
+  setTimeout(() => { e.target.textContent = 'Copiar valores'; }, 1200);
+});
+document.getElementById('btnPause').addEventListener('click', e => {
+  state.playing = !state.playing;
+  const el = document.getElementById('player');
+  if (state.useRealAudio) { if (state.playing) el.play().catch(()=>{}); else el.pause(); }
+  e.target.textContent = state.playing ? 'Pausar' : 'Reanudar';
+});
+document.getElementById('btnCut').addEventListener('click', () => { state.cutTimer = 0.24; });
+document.getElementById('fileInput').addEventListener('change', e => {
+  const f = e.target.files && e.target.files[0];
+  if (f) setupRealAudio(f);
+});
+document.getElementById('btnUseSynth').addEventListener('click', () => {
+  state.useRealAudio = false;
+  document.getElementById('player').pause();
+  document.getElementById('badgeState').textContent = '108 BPM · Sintética';
+  document.getElementById('btnUseSynth').setAttribute('aria-pressed', 'true');
+  syncPalette();
+});
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => {
+  e.preventDefault();
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f && f.type.startsWith('audio/')) setupRealAudio(f);
+});
+
+seedCore();
+applyVariation(4);
+syncPalette();
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, Math.max(0.004, (now - last) / 1000));
+  last = now;
+  step(dt);
+  draw();
+  document.getElementById('mKick').style.width  = (Math.min(1, state.kickEnv) * 100).toFixed(0) + '%';
+  document.getElementById('mLow').style.width   = (Math.min(1, state.low) * 100).toFixed(0) + '%';
+  document.getElementById('mHandL').style.width = (Math.min(1, state.handL) * 100).toFixed(0) + '%';
+  document.getElementById('mMid').style.width   = (Math.min(1, state.handC) * 100).toFixed(0) + '%';
+  document.getElementById('mHandR').style.width = (Math.min(1, state.handR) * 100).toFixed(0) + '%';
+  document.getElementById('mPluck').style.width = (Math.min(1, state.pluckMeter) * 100).toFixed(0) + '%';
+  document.getElementById('mHigh').style.width  = (Math.min(1, state.high) * 100).toFixed(0) + '%';
+  document.getElementById('mCut').style.width   = ((1 - state.cutGate) * 100).toFixed(0) + '%';
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

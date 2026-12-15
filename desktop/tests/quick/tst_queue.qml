@@ -170,7 +170,7 @@ FolderCase {
         tryCompare(itemNamed("queueClose"), "activeFocus", true)
         compare(drawer.width, 326)
         compare(drawer.x + drawer.width, win.width)
-        compare(drawer.y, Theme.titlebarHeight)
+        compare(drawer.y, 0)
         compare(drawer.y + drawer.height, win.height - Theme.footerHeight)
         const heading = itemNamed("queueHeading")
         verify(!heading.truncated && heading.text === "A continuación")

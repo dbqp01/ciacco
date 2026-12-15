@@ -51,6 +51,80 @@ struct RangeReader {
     pos: u64,
     chunk_start: u64,
     chunk: Vec<u8>,
+    prefetch: Option<PrefetchChunk>,
+}
+
+type RangeChunkResult = AudioResult<(u64, Vec<u8>)>;
+
+/// Next Range chunk fetched on the shared media runtime while the current one is
+/// being consumed, so the audio worker rarely waits on the network mid-playback.
+struct PrefetchChunk {
+    start: u64,
+    rx: Mutex<mpsc::Receiver<RangeChunkResult>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl PrefetchChunk {
+    fn wait(self) -> RangeChunkResult {
+        let rx = self.rx.lock().map_err(|_| {
+            AudioError::Message("HTTP Range prefetch receiver poisoned unexpectedly".into())
+        })?;
+        rx.recv().unwrap_or_else(|_| {
+            Err(AudioError::Message(
+                "HTTP Range prefetch worker cancelled unexpectedly".into(),
+            ))
+        })
+    }
+}
+
+impl Drop for PrefetchChunk {
+    fn drop(&mut self) {
+        // Seeking or abandoning the stream cancels in-flight prefetch work.
+        self.task.abort();
+    }
+}
+
+impl RangeReader {
+    fn next_chunk_span(&self) -> Option<(u64, u64)> {
+        if self.chunk.is_empty() {
+            return None;
+        }
+        let start = self.chunk_start.saturating_add(self.chunk.len() as u64);
+        if start >= self.total_len {
+            return None;
+        }
+        let end = start
+            .saturating_add(self.chunk_size as u64)
+            .saturating_sub(1)
+            .min(self.total_len.saturating_sub(1));
+        Some((start, end))
+    }
+
+    fn arm_prefetch(&mut self, url: &str, headers: &Arc<HeaderMap>, sanitized_url: &str) {
+        if self.prefetch.is_some() {
+            return;
+        }
+        let Some((start, end)) = self.next_chunk_span() else {
+            return;
+        };
+        let Ok(rt) = media_runtime() else {
+            return;
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let task_url = url.to_string();
+        let task_headers = Arc::clone(headers);
+        let task_sanitized = sanitized_url.to_string();
+        let task = rt.handle().spawn(async move {
+            let result =
+                fetch_range_chunk(task_url, task_headers, start, end, task_sanitized).await;
+            let _ = tx.send(result);
+        });
+        self.prefetch = Some(PrefetchChunk {
+            start,
+            rx: Mutex::new(rx),
+            task,
+        });
+    }
 }
 
 struct SequentialReader {
@@ -88,12 +162,17 @@ impl HttpRangeSource {
                 chunk,
             } => (
                 content_type,
-                SourceMode::Range(RangeReader {
-                    total_len,
-                    chunk_size,
-                    pos: 0,
-                    chunk_start,
-                    chunk,
+                SourceMode::Range({
+                    let mut reader = RangeReader {
+                        total_len,
+                        chunk_size,
+                        pos: 0,
+                        chunk_start,
+                        chunk,
+                        prefetch: None,
+                    };
+                    reader.arm_prefetch(url, &headers, &sanitized_url);
+                    reader
                 }),
             ),
             InitialFetch::Sequential {
@@ -148,19 +227,29 @@ impl Read for HttpRangeSource {
 
                 let cached_end = range.chunk_start.saturating_add(range.chunk.len() as u64);
                 if range.pos < range.chunk_start || range.pos >= cached_end {
-                    let fetch_end = range
-                        .pos
-                        .saturating_add(range.chunk_size as u64)
-                        .saturating_sub(1)
-                        .min(range.total_len.saturating_sub(1));
-                    let (start, bytes) = run_blocking_async(fetch_range_chunk(
-                        self.url.clone(),
-                        Arc::clone(&self.headers),
-                        range.pos,
-                        fetch_end,
-                        self.sanitized_url.clone(),
-                    ))
-                    .map_err(|err| io::Error::other(err.to_string()))?;
+                    let prefetched = range
+                        .prefetch
+                        .as_ref()
+                        .is_some_and(|prefetch| prefetch.start == range.pos);
+                    let fetched = if prefetched {
+                        range.prefetch.take().expect("checked above").wait()
+                    } else {
+                        range.prefetch = None;
+                        let fetch_end = range
+                            .pos
+                            .saturating_add(range.chunk_size as u64)
+                            .saturating_sub(1)
+                            .min(range.total_len.saturating_sub(1));
+                        run_blocking_async(fetch_range_chunk(
+                            self.url.clone(),
+                            Arc::clone(&self.headers),
+                            range.pos,
+                            fetch_end,
+                            self.sanitized_url.clone(),
+                        ))
+                    };
+                    let (start, bytes) =
+                        fetched.map_err(|err| io::Error::other(err.to_string()))?;
 
                     if bytes.is_empty() {
                         return Err(io::Error::new(
@@ -183,6 +272,7 @@ impl Read for HttpRangeSource {
                     }
                     range.chunk_start = start;
                     range.chunk = bytes;
+                    range.arm_prefetch(&self.url, &self.headers, &self.sanitized_url);
                 }
 
                 let offset = (range.pos - range.chunk_start) as usize;
@@ -247,6 +337,11 @@ impl Seek for HttpRangeSource {
                     ));
                 }
                 let next_pos = (target as u64).min(range.total_len);
+                let cached_end = range.chunk_start.saturating_add(range.chunk.len() as u64);
+                if next_pos < range.chunk_start || next_pos >= cached_end {
+                    // Drops (and aborts) any prefetch for the old read position.
+                    range.prefetch = None;
+                }
                 range.pos = next_pos;
                 Ok(next_pos)
             }
@@ -708,6 +803,8 @@ mod tests {
     #[derive(Clone, Copy)]
     enum MockBehavior {
         RangeWithAuth,
+        /// Same Range handling without auth, with an artificial per-request delay.
+        RangeWithDelay,
         FullBodyNoRange,
         Always404,
     }
@@ -777,9 +874,10 @@ mod tests {
                                 }
                             }
                         }
-                        MockBehavior::RangeWithAuth => {
-                            if headers.get("x-plugin-auth").map(String::as_str)
-                                != Some("test-secret")
+                        MockBehavior::RangeWithAuth | MockBehavior::RangeWithDelay => {
+                            if matches!(behavior, MockBehavior::RangeWithAuth)
+                                && headers.get("x-plugin-auth").map(String::as_str)
+                                    != Some("test-secret")
                             {
                                 let _ = write_half
                                     .write_all(
@@ -787,6 +885,9 @@ mod tests {
                                     )
                                     .await;
                                 return;
+                            }
+                            if matches!(behavior, MockBehavior::RangeWithDelay) {
+                                tokio::time::sleep(Duration::from_millis(120)).await;
                             }
 
                             if let Some(range_val) = headers.get("range") {
@@ -927,6 +1028,45 @@ mod tests {
             dec.seek(250).is_err(),
             "non-range 200 OK stream should reject seek cleanly"
         );
+    }
+
+    #[test]
+    fn http_range_prefetches_the_next_chunk_before_the_boundary() {
+        // 2.0s 44.1kHz stereo 16-bit PCM = 352,844 bytes, so the body spans two Range chunks.
+        let wav = build_pcm_wav(44_100, 2, 2.0, 440.0);
+        let server = spawn_mock_http_server(wav.clone(), MockBehavior::RangeWithDelay);
+        let url = format!("{}/audio/track.wav", server.addr);
+        let mut source =
+            HttpRangeSource::open(&url, &HttpStreamOptions::default()).expect("open range source");
+
+        // The second Range request must reach the origin while the consumer has not
+        // read a single byte yet; waiting for the reader to reach the boundary would
+        // expose the audio worker to the full request latency.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while server.range_requests.load(Ordering::Relaxed) < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "prefetch request was never issued"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Seeking away cancels the in-flight prefetch and refetches on demand.
+        assert_eq!(
+            source.seek(SeekFrom::Start(300_000)).expect("seek"),
+            300_000
+        );
+        let mut tail = Vec::new();
+        source.read_to_end(&mut tail).expect("read after seek");
+        assert_eq!(tail, &wav[300_000..]);
+
+        // Going back re-arms the prefetch and replays the whole body intact.
+        assert_eq!(source.seek(SeekFrom::Start(0)).expect("seek back"), 0);
+        let mut read_back = vec![0u8; wav.len()];
+        source
+            .read_exact(&mut read_back)
+            .expect("read body across prefetched chunk boundary");
+        assert_eq!(read_back, wav);
     }
 
     #[test]

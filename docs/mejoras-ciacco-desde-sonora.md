@@ -1,5 +1,9 @@
 # Funciones y mejoras aplicables a Ciacco a partir de Sonora
 
+> [!NOTE]
+> **Backlog candidato, no comprometido ni estado actual.** Sirve para priorizar ideas
+> compatibles con MIT; lo verificado vive en `docs/checklist-producto-1.0.md`.
+
 Fecha: 2026-12-13  
 Fuentes analizadas: `docs/informe-sonora-0.53.md`, repositorio oficial [`sonorahq/sonora`](https://github.com/sonorahq/sonora) (rama `main`) y estado actual de Ciacco v5 (`docs/checklist-producto-1.0.md`, `docs/sesiones-y-resonancia.md`, `crates/ciacco-core`, `cli`).
 

@@ -1,5 +1,11 @@
 # Plan de migración de Ciacco: Android Compose + escritorio Qt/Avalonia + core Rust
 
+> [!WARNING]
+> **Documento histórico de investigación.** Las decisiones vigentes están en
+> `docs/plan-core-desktop-devices.md` y el mapa actual en `docs/arquitectura.md`.
+> La app 4.6.2 (Tauri/Svelte) se conserva como referencia de producto y diseño; no
+> debe retirarse automáticamente.
+
 Estado: propuesta para decisión · 2026-12-12 · v4.6.2
 
 > **Actualizado 2026-12-13:** decisiones posteriores en

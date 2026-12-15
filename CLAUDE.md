@@ -1,31 +1,71 @@
-# Ciacco (Tauri 2 + Svelte 5 + Rust)
+# Ciacco — orientación para Claude Code
 
-## Comandos (Windows, Git Bash)
+La fuente de verdad del repositorio es `AGENTS.md` y el índice `docs/README.md`.
+Léelos antes de trabajar; este archivo solo resume lo imprescindible.
 
-- `npm run check` — svelte-check (línea base: 0 errores, 0 warnings).
-- `cargo check|test|clippy --manifest-path src-tauri/Cargo.toml`.
-- `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` (sin rustfmt.toml; defaults).
-- `npm run tauri ...` — CLI local 2.13.0. No usar `cargo tauri` (global 2.12.6, desactualizado).
-- Android: solo compila en GitHub Actions (`.github/workflows/android-apk.yml`, tags `v*`); localmente no hay JDK/SDK/NDK.
+## Rama y objetivo activo
 
-## Contrato IPC (4 capas a mano)
+- Rama activa: **v5** (`ciacco-core 5.0.0-alpha.0`).
+- v5 = Rust puro (`crates/ciacco-core`) + FFI (`desktop-ffi` con `cxx`,
+  `android-ffi` con UniFFI) + escritorio Qt 6.12.1/QML (`desktop/`) + Android Jetpack
+  Compose (`devices/`) + CLI/MCP (`cli/`).
+- `src/` y `src-tauri/` son la app pública **4.6.2** (Tauri 2 + Svelte 5) y la
+  **referencia de producto y diseño** de v5: el objetivo es un estilo similar o casi
+  idéntico, mejorado y con features nuevas. Consulta su UX, textos, flujos y capturas;
+  no copies su IPC Tauri/Svelte ni migres su SQLite, `localStorage` o protocolo sync.
+  Modifica 4.6.x solo si la tarea lo pide explícitamente.
 
-Cada comando existe en: `#[tauri::command]` + `generate_handler!` (`src-tauri/src/lib.rs`), wrapper `invoke` (`src/lib/api.ts`) y tipos en `src/lib/types.ts` / `src-tauri/src/models.rs`. Cambiar las 4 a la vez: un rename compila en ambos lados y falla en runtime. Args Rust snake_case ↔ claves camelCase en JS. En el preview web (`npm run dev`) no hay backend Tauri: guardar con `isTauriRuntime()`.
+## Dónde mirar
 
-## Svelte 5
+| Tema | Documento |
+|---|---|
+| Índice y estado | `docs/README.md` |
+| Arquitectura y flujos actuales | `docs/arquitectura.md` |
+| Plan maestro v5 | `docs/plan-core-desktop-devices.md` |
+| Estado verificado de producto | `docs/checklist-producto-1.0.md` |
+| Comandos y modos de comprobación | `docs/verificacion-v5.md` |
+| Qué sí, qué no y revisión visual | `docs/buenas-practicas.md` |
+| Plugins, sidecars y licencias | `docs/plugins.md` |
+| API/CLI/MCP para agentes | `docs/reglas-uso-agentico.md` |
+| Estándares de UI y rendimiento | `docs/estandares-skills-por-capa.md` |
 
-Solo runas y eventos modernos (`onclick`, nunca `on:click` ni `export let`). Listas grandes de librería con `$state.raw` + reasignación. Filtros con `$derived.by`; `$effect` solo para DOM/tema. Limpiar listeners y timers al desmontar. `src/lib/stores/app.svelte.ts` es el singleton de estado: no duplicar estado en componentes.
+## Reglas prácticas
 
-## CLI agéntica
+- Revisa `git status`; hay varios agentes trabajando y no debes revertir cambios
+  ajenos.
+- `ciacco-core` es puro: sin Tauri, Qt, QML, `HWND` ni JNI de Activities.
+- Contrato escritorio: QML (`desktop/qml/Store.qml`) → `CoreBridge`
+  (`desktop/src/core_bridge.*`) → `desktop-ffi` (`crates/desktop-ffi/src/lib.rs`) →
+  `CiaccoCore`. Cambia las capas afectadas a la vez.
+- No midas rendimiento con Debug: usa Release. No ejecutes builds Debug y Release a la
+  vez (comparten `target/cxxbridge`).
+- Las pruebas/CI usan perfiles temporales o fixtures sintéticos. Para medir
+  rendimiento local puedes copiar un perfil real a una ruta ignorada
+  (`desktop/build*/...` o `%TEMP%`), sin modificar el original ni versionar la
+  copia; no uses ni publiques `agent.json`, tokens o cookies. Ver
+  `docs/buenas-practicas.md`.
+- No hagas commits, ramas, instaladores ni releases salvo pedido explícito.
+- El smoke de Qt por defecto solo corre `desktop_smoke`; para `desktop_startup` y
+  `desktop_ui` hay que configurar `-DCIACCO_UI_TESTS=ON` (ver runbook).
 
-- `cli/` — binario `ciacco` y `ciacco mcp`; habla con la API loopback de la app (token en `agent.json`, nunca commitearlo). Uso y límites en `cli/README.md`.
-- Reglas para agentes: `docs/reglas-uso-agentico.md`.
-- Plugin/skill de Claude Code: `.claude-plugin/marketplace.json` y `plugins/ciacco/`.
+## Comandos rápidos
 
-## Release
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --locked -- -D warnings
+cargo test --workspace --locked
+```
 
-Usar la skill `release`. La versión vive en 3 archivos (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`). El remoto de publicación es `v2` (dbqp01/ciacco); pasar siempre `-R dbqp01/ciacco` a `gh release` / `gh run`.
+Escritorio, UI, smoke, empaquetado, Android, modelos y benches: usar
+`docs/verificacion-v5.md`. Benches: `bench/README.md`.
 
-## Archivos locales (no commitear)
+## Referencia 4.6.2 (diseño/UX; tocar solo en tareas explícitas de esa versión)
 
-`.claude/settings.local.json`, `.serena/project.local.yml`, `.serena/cache/`.
+- `npm run check`, `npm test`,
+  `cargo test --manifest-path src-tauri/Cargo.toml`.
+- Usar `npm run tauri`, no `cargo tauri`.
+- `.github/workflows/desktop-release.yml` y `android-apk.yml` son de 4.6.x; el gate
+  v5 es `.github/workflows/ci.yml`.
+- Remoto: `origin` (`dbqp01/ciacco`).
+- Archivos locales que no se commitean: `.claude/settings.local.json`,
+  `.serena/project.local.yml`, `.serena/cache/`.

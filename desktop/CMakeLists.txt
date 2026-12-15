@@ -8,6 +8,7 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS
     Quick
     QuickControls2
     QuickEffects
+    ShaderTools
     Widgets
     Network
     Svg
@@ -22,6 +23,8 @@ set(CIACCO_CORE_SOURCES
     src/core_bridge.cpp
     src/shell_controller.h
     src/shell_controller.cpp
+    src/synesthesia_pass.h
+    src/synesthesia_pass.cpp
 )
 
 qt_add_executable(ciacco_desktop src/main.cpp ${CIACCO_CORE_SOURCES})
@@ -55,6 +58,10 @@ set(CIACCO_QML_FILES
         qml/components/CoverArt.qml
         qml/components/ArtistPortrait.qml
         qml/components/GlassSurface.qml
+        qml/components/SoftShadow.qml
+        qml/components/RadialWash.qml
+        qml/components/LyricsSyncPreview.qml
+        qml/components/EqPreview.qml
         qml/components/ActionButton.qml
         qml/components/EqBandSlider.qml
         qml/components/ValueSlider.qml
@@ -74,6 +81,7 @@ set(CIACCO_QML_FILES
         qml/views/FoldersView.qml
         qml/views/PlaylistsView.qml
         qml/views/LyricsAiView.qml
+        qml/views/SourcesView.qml
         qml/views/SettingsView.qml
         qml/views/SearchView.qml
         qml/views/NowPlayingView.qml
@@ -95,7 +103,25 @@ qt_add_resources(ciacco_desktop "app_assets"
         assets/ciacco-mark.png
 )
 
-set(CIACCO_RUST_PROFILE "debug" CACHE STRING "Rust target profile directory (debug or release)")
+set(CIACCO_SYN_SHADERS
+    qml/effects/shaders/syn_orbs.vert
+    qml/effects/shaders/syn_orbs.frag
+    qml/effects/shaders/syn_blur.frag
+    qml/effects/shaders/syn_comp.frag
+)
+
+qt6_add_shaders(ciacco_desktop "synesthesia_shaders"
+    PREFIX "/qt/qml/Ciacco/Desktop"
+    FILES ${CIACCO_SYN_SHADERS}
+)
+
+# Match the C++ profile; a Release shell linked against the debug core is slow.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(_ciacco_default_rust_profile debug)
+else()
+    set(_ciacco_default_rust_profile release)
+endif()
+set(CIACCO_RUST_PROFILE "${_ciacco_default_rust_profile}" CACHE STRING "Rust target profile directory (debug or release)")
 set(CIACCO_RUST_TARGET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../target/${CIACCO_RUST_PROFILE}")
 
 if(MSVC)
@@ -154,6 +180,10 @@ if(BUILD_TESTING)
             OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/Ciacco/Desktop"
             NO_CACHEGEN NO_LINT NO_GENERATE_QMLTYPES
             QML_FILES ${CIACCO_QML_FILES}
+        )
+        qt6_add_shaders(ciacco_ui_tests "synesthesia_shaders_tests"
+            PREFIX "/qt/qml/Ciacco/Desktop"
+            FILES ${CIACCO_SYN_SHADERS}
         )
         ciacco_link_native(ciacco_ui_tests)
         target_include_directories(ciacco_ui_tests PRIVATE src)

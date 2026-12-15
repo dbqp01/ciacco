@@ -1,8 +1,10 @@
 # Checklist de producto — Ciacco v5.0
 
-Base: `docs/plan-core-desktop-devices.md` (actualizado al reinicio v5.0 del 2026-12-13). No busca paridad 1:1 con `4.6.2`; cada función refleja la arquitectura nueva (`ciacco-core` puro + `ciacco-desktop` Qt/QML Windows + `ciacco-devices` Jetpack Compose Android).
+Base: `docs/plan-core-desktop-devices.md` (actualizado al reinicio v5.0 del 2026-12-13). No busca copiar la arquitectura de `4.6.2`; busca un estilo y una experiencia similares o casi idénticos, mejorándolos y añadiendo features nuevas sobre la arquitectura nueva (`ciacco-core` puro + `ciacco-desktop` Qt/QML Windows + `ciacco-devices` Jetpack Compose Android).
 
-Estados: `[ ]` pendiente, `[x]` verificado. Plataformas: **C** = `ciacco-core` / `cli`, **D** = `ciacco-desktop` (Windows Qt/QML), **M** = `ciacco-devices` (Android Compose).
+Estados: `[ ]` **no verificado end-to-end** (puede haber código ya implementado), `[x]` verificado con evidencia ejecutada. Plataformas: **C** = `ciacco-core` / `cli`, **D** = `ciacco-desktop` (Windows Qt/QML), **M** = `ciacco-devices` (Android Compose).
+
+Este archivo es la única fuente de verdad del estado de producto. El mapa de código actual está en `docs/arquitectura.md`, los comandos y criterios en `docs/verificacion-v5.md`, y las reglas de plugins en `docs/plugins.md`. No marques `[x]` por compilar o por leer código: registra qué modo de verificación se ejecutó, en qué plataforma y con qué límites.
 
 ## Shell y navegación
 

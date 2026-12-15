@@ -37,8 +37,9 @@ pub use http_source::{HttpRangeSource, HttpStreamOptions};
 use resampler::Resampler;
 use ring_buffer::PcmRingBuffer;
 
-// ~2.7 s of stereo 48 kHz: rides out UI/GC stalls on phones without skewing position (counted at playback).
-const PCM_RING_CAPACITY: usize = 262_144;
+/// Ring capacity in interleaved samples (~2 MiB): ≈5.5 s stereo at 48 kHz and
+/// ≥1.36 s for up to 8 output channels, so multichannel output keeps headroom too.
+const PCM_RING_CAPACITY: usize = 524_288;
 const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 const DEFAULT_CHANNELS: usize = 2;
 const DEFAULT_VOLUME: f32 = 0.75;
@@ -1035,9 +1036,17 @@ fn open_output_stream(
 
     let stream_res = match sample_format {
         SampleFormat::F32 => build_stream::<f32>(&device, &config, Arc::clone(&shared), channels),
+        SampleFormat::F64 => build_stream::<f64>(&device, &config, Arc::clone(&shared), channels),
+        SampleFormat::I8 => build_stream::<i8>(&device, &config, Arc::clone(&shared), channels),
         SampleFormat::I16 => build_stream::<i16>(&device, &config, Arc::clone(&shared), channels),
+        SampleFormat::I32 => build_stream::<i32>(&device, &config, Arc::clone(&shared), channels),
+        SampleFormat::I64 => build_stream::<i64>(&device, &config, Arc::clone(&shared), channels),
+        SampleFormat::U8 => build_stream::<u8>(&device, &config, Arc::clone(&shared), channels),
         SampleFormat::U16 => build_stream::<u16>(&device, &config, Arc::clone(&shared), channels),
+        SampleFormat::U32 => build_stream::<u32>(&device, &config, Arc::clone(&shared), channels),
+        SampleFormat::U64 => build_stream::<u64>(&device, &config, Arc::clone(&shared), channels),
         other => {
+            // cpal's SampleFormat is non-exhaustive: format added in a future cpal release.
             log::warn!(
                 "[AudioEngine] Unsupported sample format {:?}, falling back to f32",
                 other
@@ -1207,12 +1216,44 @@ impl OutputFade {
     }
 }
 
+/// Master gain ramp (~10 ms) so volume drags and mute never zipper or click.
+/// Snaps to the first target it sees so a freshly opened stream starts at the real volume.
+struct MasterGain {
+    gain: f32,
+    step: f32,
+    initialized: bool,
+}
+
+impl MasterGain {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            gain: 0.0,
+            step: 1.0 / (sample_rate.max(1) as f32 * 0.010),
+            initialized: false,
+        }
+    }
+
+    #[inline]
+    fn next(&mut self, target: f32) -> f32 {
+        if !self.initialized {
+            self.gain = target;
+            self.initialized = true;
+        } else if self.gain < target {
+            self.gain = (self.gain + self.step).min(target);
+        } else if self.gain > target {
+            self.gain = (self.gain - self.step).max(target);
+        }
+        self.gain
+    }
+}
+
 struct CallbackState {
     eq: TenBandEq,
     eq_gen: u64,
     eq_reset_gen: u64,
     meter: BandMeter,
     fade: OutputFade,
+    master: MasterGain,
 }
 
 impl CallbackState {
@@ -1223,6 +1264,7 @@ impl CallbackState {
             eq_reset_gen: 0,
             meter: BandMeter::new(sample_rate),
             fade: OutputFade::new(sample_rate),
+            master: MasterGain::new(sample_rate),
         }
     }
 
@@ -1234,6 +1276,7 @@ impl CallbackState {
             eq_reset_gen: 0,
             meter: BandMeter::new(sample_rate),
             fade: OutputFade::at_full_gain(sample_rate),
+            master: MasterGain::new(sample_rate),
         }
     }
 }
@@ -1286,6 +1329,7 @@ fn fill_audio_callback<T>(
         eq_reset_gen: *eq_reset_gen,
         meter: BandMeter::new(rate),
         fade: OutputFade::at_full_gain(rate),
+        master: MasterGain::new(rate),
     };
     fill_audio_callback_with_meter(data, shared, channels, &mut dsp);
     *eq = dsp.eq;
@@ -1319,6 +1363,9 @@ fn fill_audio_callback_with_meter<T>(
         // The worker fades out before clearing this flag; snapping to zero here also
         // recovers from a timed-out fade so resume always ramps in from silence.
         dsp.fade.gain = 0.0;
+        // Snap the master gain on the next active callback: the output fade already
+        // starts from silence, so a volume drag during pause applies without a ramp.
+        dsp.master.initialized = false;
         for sample in data.iter_mut() {
             *sample = T::EQUILIBRIUM;
         }
@@ -1359,7 +1406,7 @@ fn fill_audio_callback_with_meter<T>(
         }
     };
     let muted = shared.is_muted.load(Ordering::Acquire);
-    let gain = if muted { 0.0_f32 } else { volume };
+    let gain_target = if muted { 0.0_f32 } else { volume };
     if !muted {
         dsp.eq.set_loudness_volume(volume);
     }
@@ -1401,10 +1448,11 @@ fn fill_audio_callback_with_meter<T>(
             let mut frame_sum = 0.0_f32;
             let mut left_s = 0.0_f32;
             let mut right_s = 0.0_f32;
+            let gain = dsp.master.next(gain_target) as f64;
             for (c, out_slot) in out_chunk[base..base + ch].iter_mut().enumerate() {
                 let raw = scratch[base + c];
                 let s = if raw.is_finite() {
-                    soft_clip(raw as f64 * gain as f64) * dsp.fade.gain
+                    soft_clip(raw as f64 * gain) * dsp.fade.gain
                 } else {
                     0.0
                 };
@@ -4396,6 +4444,226 @@ mod tests {
             .map(|w| (w[1] - w[0]).abs())
             .fold(0.0_f32, f32::max);
         assert!(max_step <= 0.5 / 192.0 + 1e-6);
+    }
+
+    #[test]
+    fn volume_changes_ramp_across_callbacks_without_a_step() {
+        let shared = SharedAudio::new();
+        shared.set_volume(1.0);
+        shared.is_playing.store(true, Ordering::Release);
+        let mut dsp = CallbackState::at_full_gain(48_000);
+        let dc = vec![0.5_f32; 960 * 2];
+        let mut out = vec![0.0_f32; 960 * 2];
+
+        shared.pcm_ring.push_slice(&dc, 2);
+        fill_audio_callback_with_meter(&mut out, &shared, 2, &mut dsp);
+        assert!(out.iter().all(|&s| (s - 0.5).abs() < 1e-4));
+
+        // Drop volume to half: the callback must ramp over ~10 ms (480 frames) instead of jumping.
+        shared.set_volume(0.5);
+        shared.pcm_ring.push_slice(&dc, 2);
+        out.fill(0.0);
+        fill_audio_callback_with_meter(&mut out, &shared, 2, &mut dsp);
+        let max_step = out
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_step <= 0.5 / 480.0 + 1e-6,
+            "volume change stepped {max_step} between frames"
+        );
+        assert!(
+            (out[2 * 240] - 0.25).abs() < 0.01,
+            "midpoint {}",
+            out[2 * 240]
+        );
+        assert!((out[out.len() - 1] - 0.25).abs() < 1e-4);
+
+        // Mute and unmute use the same ramp in both directions.
+        shared.set_volume(0.0);
+        shared.is_muted.store(true, Ordering::Release);
+        shared.pcm_ring.push_slice(&dc, 2);
+        out.fill(0.0);
+        fill_audio_callback_with_meter(&mut out, &shared, 2, &mut dsp);
+        assert_eq!(out[out.len() - 1], 0.0);
+        assert!(out[0] > 0.2, "mute jumped to silence: {}", out[0]);
+
+        shared.set_volume(0.5);
+        shared.is_muted.store(false, Ordering::Release);
+        shared.pcm_ring.push_slice(&dc, 2);
+        out.fill(0.0);
+        fill_audio_callback_with_meter(&mut out, &shared, 2, &mut dsp);
+        assert!(out[0] < 0.02, "unmute started hot: {}", out[0]);
+        assert!((out[out.len() - 1] - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn callback_pressure_full_dsp_chain_stays_finite_bounded_and_fast() {
+        let shared = Arc::new(SharedAudio::new());
+        shared.set_volume(0.82);
+        shared.is_playing.store(true, Ordering::Release);
+        let build_eq = || EqSettings {
+            enabled: true,
+            bands: [-12.0, 12.0, -6.0, 9.0, -12.0, 12.0, -10.0, 8.0, -4.0, 6.0],
+            parametric_bands: (0..MAX_PARAMETRIC_BANDS)
+                .map(|i| ParametricFilter {
+                    kind: [
+                        FilterKind::Peak,
+                        FilterKind::LowShelf,
+                        FilterKind::HighShelf,
+                        FilterKind::HighPass,
+                        FilterKind::LowPass,
+                    ][i % 5],
+                    frequency: 20.0 * 1.22_f32.powi(i as i32),
+                    gain_db: if i % 2 == 0 { 6.0 } else { -6.0 },
+                    q: 0.7 + (i % 4) as f32 * 0.8,
+                })
+                .collect(),
+            multiband: MultibandConfig {
+                enabled: true,
+                low_crossover_hz: 220.0,
+                high_crossover_hz: 2_800.0,
+                low: MultibandBandConfig {
+                    threshold_db: -20.0,
+                    ratio: 3.0,
+                    attack_ms: 8.0,
+                    release_ms: 90.0,
+                    makeup_db: 2.0,
+                },
+                mid: MultibandBandConfig {
+                    threshold_db: -18.0,
+                    ratio: 2.0,
+                    attack_ms: 10.0,
+                    release_ms: 120.0,
+                    makeup_db: 1.0,
+                },
+                high: MultibandBandConfig {
+                    threshold_db: -16.0,
+                    ratio: 2.5,
+                    attack_ms: 5.0,
+                    release_ms: 80.0,
+                    makeup_db: 0.5,
+                },
+            },
+            auto_eq: Some(crate::models::AutoEqProfile {
+                name: "pressure".into(),
+                preamp_db: -6.0,
+                filters: (0..MAX_AUTOEQ_FILTERS)
+                    .map(|i| ParametricFilter {
+                        kind: FilterKind::Peak,
+                        frequency: 40.0 * 1.3_f32.powi(i as i32),
+                        gain_db: if i % 2 == 0 { -4.0 } else { 4.0 },
+                        q: 1.2 + (i % 3) as f32,
+                    })
+                    .collect(),
+            }),
+            auto_eq_enabled: true,
+            bass_gain_db: 6.0,
+            bass_frequency_hz: 105.0,
+            balance: 0.35,
+            loudness: true,
+            ..Default::default()
+        };
+        let pub_shared = Arc::clone(&shared);
+        let stop = Arc::new(AtomicBool::new(false));
+        let pub_stop = Arc::clone(&stop);
+        let publisher = thread::spawn(move || {
+            let mut tick = 0_u32;
+            while !pub_stop.load(Ordering::Acquire) {
+                let _ = pub_shared.set_volume([0.0, 0.25, 0.75, 1.0][tick as usize % 4]);
+                if tick % 3 == 0 {
+                    let mut eq = build_eq();
+                    eq.balance = if tick % 6 == 0 { -0.4 } else { 0.4 };
+                    pub_shared.apply_equalizer(&eq);
+                }
+                pub_shared
+                    .meter_enabled
+                    .store(tick % 2 == 0, Ordering::Relaxed);
+                pub_shared.output_fade_target_bits.store(
+                    (if tick % 17 == 0 { 0.0_f32 } else { 1.0_f32 }).to_bits(),
+                    Ordering::Release,
+                );
+                tick = tick.wrapping_add(1);
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        // ~6.4 s of full-load audio: 10-band + 32 parametric + 20 AutoEQ + multiband,
+        // with volume, EQ, fade and meter gates changing concurrently.
+        let frames = 512usize;
+        let callbacks = 600usize;
+        let mut input = vec![0.0_f32; frames * 2];
+        let mut out = vec![0.0_f32; frames * 2];
+        let mut dsp = CallbackState::new(48_000);
+        let mut noise_state = 0x9e37_79b9_u32;
+        let mut frame_index = 0u64;
+        let started = Instant::now();
+        for iteration in 0..callbacks {
+            for f in 0..frames {
+                let t = (frame_index + f as u64) as f32 / 48_000.0;
+                noise_state = noise_state
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223);
+                let noise = ((noise_state >> 8) as f32 / (1_u32 << 24) as f32) * 2.0 - 1.0;
+                let signal = 0.35 * (2.0 * PI * 60.0 * t).sin()
+                    + 0.35 * (2.0 * PI * 440.0 * t).sin()
+                    + 0.2 * (2.0 * PI * 12_000.0 * t).sin()
+                    + 0.1 * noise
+                    + if f % 97 == 0 { 0.45 } else { 0.0 };
+                input[f * 2] = signal;
+                input[f * 2 + 1] = signal * 0.9;
+            }
+            if iteration % 50 == 0 {
+                input[7] = f32::NAN;
+                input[11] = f32::INFINITY;
+            }
+            shared.pcm_ring.push_slice(&input, 2);
+            fill_audio_callback_with_meter(&mut out, &shared, 2, &mut dsp);
+            for (i, &sample) in out.iter().enumerate() {
+                assert!(
+                    sample.is_finite(),
+                    "non-finite output at iteration {iteration} sample {i}"
+                );
+                assert!(
+                    sample.abs() <= 1.0 + 1e-6,
+                    "soft clip escaped bounds: {sample} at iteration {iteration}"
+                );
+            }
+            frame_index += frames as u64;
+        }
+        let elapsed = started.elapsed();
+        stop.store(true, Ordering::Release);
+        publisher.join().expect("publisher thread");
+
+        let m = shared.meters();
+        for (name, value) in [
+            ("level", m.level),
+            ("level_low", m.level_low),
+            ("level_mid", m.level_mid),
+            ("level_high", m.level_high),
+            ("kick", m.kick_impulse),
+            ("mid_level", m.mid_level),
+            ("side_level", m.side_level),
+            ("transient", m.transient_strength),
+            ("centroid", m.spectral_centroid),
+        ] {
+            assert!(
+                value.is_finite() && (0.0..=1.0).contains(&value),
+                "meter {name} out of range: {value}"
+            );
+        }
+        assert!(m.stereo_pan.is_finite() && (-1.0..=1.0).contains(&m.stereo_pan));
+        eprintln!(
+            "callback pressure: {} frames in {:?} ({:.1}x realtime, {})",
+            frame_index,
+            elapsed,
+            (frame_index as f32 / 48_000.0) / elapsed.as_secs_f32(),
+            if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            }
+        );
     }
 
     #[test]

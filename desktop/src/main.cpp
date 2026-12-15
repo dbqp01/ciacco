@@ -16,6 +16,7 @@
 #include "core_bridge.h"
 #include "desktop-ffi/src/lib.rs.h"
 #include "shell_controller.h"
+#include "synesthesia_pass.h"
 #include "startup_problem.h"
 
 namespace {
@@ -40,13 +41,13 @@ Options parseArguments(const QStringList &arguments)
         const QString argument = arguments.at(i);
         const bool hasNext = i + 1 < arguments.size();
         if (argument == QStringLiteral("--app-data") && hasNext) {
-            options.appData = arguments.at(++i);
+            options.appData = QFileInfo(arguments.at(++i)).absoluteFilePath();
         } else if (argument == QStringLiteral("--playlists") && hasNext) {
-            options.playlists = arguments.at(++i);
+            options.playlists = QFileInfo(arguments.at(++i)).absoluteFilePath();
         } else if (argument == QStringLiteral("--capture-dir") && hasNext) {
-            options.captureDir = arguments.at(++i);
+            options.captureDir = QFileInfo(arguments.at(++i)).absoluteFilePath();
         } else if (argument == QStringLiteral("--import") && hasNext) {
-            options.importFolder = arguments.at(++i);
+            options.importFolder = QFileInfo(arguments.at(++i)).absoluteFilePath();
         } else if (argument == QStringLiteral("--tray")) {
             options.tray = true;
         } else if (argument == QStringLiteral("--smoke")) {
@@ -142,6 +143,8 @@ int main(int argc, char *argv[])
 
     shell.setCoreBridge(&bridge);
     QObject::connect(&shell, &ShellController::openPathsRequested, &bridge, &CoreBridge::openPaths);
+
+    qmlRegisterType<SynesthesiaPass>("Ciacco.Desktop", 5, 0, "SynesthesiaPass");
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("core"), &bridge);

@@ -1,5 +1,11 @@
 # Plan: repo separado de streaming con plugins (`ciacco-stream`)
 
+> [!WARNING]
+> **Propuesta histórica (no normativa).** La arquitectura vigente es la de
+> `docs/plugins.md`: host embebido (`boa_engine`) + `HttpPluginAdapter` para sidecars
+> externos en repositorios aparte. Un daemon `streamd` puede existir como sidecar
+> opcional, pero no sustituye ni es requisito del host de plugins de Ciacco.
+
 Fecha: 2026-12-13  
 Estado: propuesta de arquitectura, sin código  
 Relacionado: `docs/plan-plugins.md`, `docs/mejoras-ciacco-desde-sonora.md`, `ROADMAP.md:264-268`
