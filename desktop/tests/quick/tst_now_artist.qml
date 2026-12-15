@@ -77,21 +77,27 @@ TestCase {
         profile.forceActiveFocus()
     }
 
+    function pressOn(action) {
+        frame.requestActivate()
+        tryCompare(frame, "active", true)
+        action.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(action, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+    }
+
     function test_real_credits_use_cache_and_explicit_refresh() {
         compare(profile.credits, ["Vera Norte", collaborator, "Dúo Luz"])
         compare(profile.artistName, "Vera Norte")
         compare(backend.loads, [])
         const second = item("nowArtistCredit-1")
         verify(second && second.width <= profile.width && second.text === collaborator)
-        second.forceActiveFocus(Qt.TabFocusReason)
-        keyClick(Qt.Key_Return)
+        pressOn(second)
         compare(profile.artistName, collaborator)
         compare(backend.loads, [[collaborator, false]])
         compare(item("nowArtistName").text, collaborator)
         verify(item("nowArtistBiography").text.includes("No hay una biografía"))
         const refresh = item("nowArtistRefresh")
-        refresh.forceActiveFocus(Qt.TabFocusReason)
-        keyClick(Qt.Key_Return)
+        pressOn(refresh)
         compare(backend.loads, [[collaborator, false], [collaborator, true]])
         backend.artistInfoLoading = collaborator
         keyClick(Qt.Key_Return)
@@ -107,19 +113,23 @@ TestCase {
         const more = item("nowArtistReadMore")
         tryCompare(more, "visible", true)
         const bio = item("nowArtistBiography")
+        tryCompare(bio, "lineCount", 6)
+        verify(waitForPolish(frame))
         const folded = bio.height
-        more.forceActiveFocus(Qt.TabFocusReason)
-        keyClick(Qt.Key_Return)
-        tryVerify(() => profile.expanded && bio.height > folded)
+        pressOn(more)
+        tryCompare(profile, "expanded", true)
+        tryVerify(() => bio.height > folded)
         verify(more.activeFocus)
-        keyClick(Qt.Key_Return)
-        tryVerify(() => !profile.expanded && bio.height === folded)
+        pressOn(more)
+        tryCompare(profile, "expanded", false)
+        tryVerify(() => bio.height === folded)
         const related = item("nowArtistRelated-0")
         verify(related)
         related.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(related, "activeFocus", true)
         tryVerify(() => related.mapToItem(profile, 0, 0).y + related.height <= profile.height)
         verify(related.width <= profile.width)
-        keyClick(Qt.Key_Return)
+        pressOn(related)
         compare(backend.visited, related.text)
     }
 

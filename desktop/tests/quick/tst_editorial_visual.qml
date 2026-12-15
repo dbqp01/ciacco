@@ -28,6 +28,8 @@ FolderCase {
     }
 
     function test_empty_inline() {
+        win.requestActivate()
+        tryCompare(win, "active", true)
         compare(app.queue.length, 0)
         const panel = createTemporaryObject(emptyInline, win.contentItem, {x: 16, y: 20, width: 344, height: 260, z: 100})
         verify(panel)
@@ -35,9 +37,12 @@ FolderCase {
         verify(findChild(panel, "queueEmpty").visible)
         compare(findChild(panel, "queueSaveToggle").visible, false)
         compare(app.queueOpen, false)
-        findChild(panel, "queueLibrary").forceActiveFocus(Qt.TabFocusReason)
+        const library = findChild(panel, "queueLibrary")
+        verify(library && library.enabled)
+        library.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(library, "activeFocus", true)
         keyClick(Qt.Key_Return)
-        compare(app.section, "library")
+        tryCompare(app, "section", "library")
         compare(app.queue.length, 0)
     }
 
