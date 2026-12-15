@@ -32,19 +32,47 @@ FolderCase {
         tryVerify(() => !!itemNamed("settingsAutoAnalyzeLibrary"))
         const toggle = itemNamed("settingsAutoAnalyzeLibrary")
         let viewport = toggle.parent
-        while (viewport && !(viewport instanceof Flickable)) viewport = viewport.parent
-        verify(viewport)
-        viewport.contentY = Math.max(0, Math.min(viewport.contentHeight - viewport.height,
-                            toggle.mapToItem(viewport.contentItem, 0, 0).y - 20))
+        let panels = null
+        while (viewport && !(viewport instanceof Flickable)) {
+            if (viewport instanceof Column) panels = viewport
+            viewport = viewport.parent
+        }
+        verify(viewport && panels)
+        // Opening this destination queues revealDestination() and animates
+        // the panel. A click sampled during that layout can hit another row.
+        tryCompare(itemNamed("collectionViewport"), "opacity", 1)
+        tryCompare(panels, "opacity", 1)
         verify(waitForPolish(viewport))
-        const position = toggle.mapToItem(viewport, 0, 0)
-        verify(position.y >= 0 && position.y + toggle.height <= viewport.height)
-        compare(toggle.checked, false)
-        mouseClick(toggle)
-        tryVerify(() => app.settings.autoAnalyzeLibrary === true)
-        compare(app.analysisJob, null)
-        mouseClick(toggle)
-        tryVerify(() => app.settings.autoAnalyzeLibrary === false)
+
+        for (const size of [[1280, 800], [960, 620]]) {
+            win.width = size[0]
+            win.height = size[1]
+            tryCompare(win, "width", size[0])
+            tryCompare(win, "height", size[1])
+            verify(waitForPolish(viewport))
+
+            mouseMove(toggle)
+            tryVerify(() => {
+                const p = toggle.mapToItem(viewport, 0, 0)
+                return toggle.enabled && toggle.visible && p.x >= 0 && p.y >= 0
+                        && p.x + toggle.width <= viewport.width
+                        && p.y + toggle.height <= viewport.height
+            })
+            compare(toggle.checked, false)
+            const hit = toggle.mapToItem(win.contentItem, toggle.width / 2, toggle.height / 2)
+            verify(hit.y > 56 && hit.y < win.height - 56)
+            mousePress(toggle)
+            mouseRelease(toggle)
+            tryCompare(toggle, "checked", true)
+            core.refreshAll()
+            compare(app.settings.autoAnalyzeLibrary, true)
+            compare(app.analysisJob, null)
+            mouseClick(toggle)
+            tryCompare(toggle, "checked", false)
+            core.refreshAll()
+            compare(app.settings.autoAnalyzeLibrary, false)
+            compare(app.analysisJob, null)
+        }
         compare(app.trackCount, 2)
     }
 }
