@@ -590,6 +590,8 @@ Item {
                         title: qsTr("Analizar pistas automáticamente")
                         subtitle: qsTr("Calcula Mood y canciones similares al terminar de escanear. Apagado por defecto; puedes analizar manualmente.")
                         ToggleSwitch {
+                            objectName: "settingsAutoAnalyzeLibrary"
+                            Accessible.name: qsTr("Analizar pistas automáticamente")
                             checked: root.store.settings.autoAnalyzeLibrary === true
                             onToggled: function (value) { root.store.setSetting("autoAnalyzeLibrary", value); }
                         }
