@@ -49,7 +49,7 @@ void main() {
         // while a short pressure front (uBody.x) ripples across the surface.
         uv.x += 0.045 * sin(uv.y * 6.3 + t * 0.8) + 0.021 * sin(uv.y * 14.0 - t * 0.6);
         uv.y += 0.051 * sin(uv.x * 7.2 - t * 0.73) + 0.016 * sin(uv.x * 14.0 + t)
-              + 0.019 * uBody.x * cos(uv.x * 19.0 - t);
+              + 0.019 * uBody.x * cos(uv.x * 19.0 - t) * smoothstep(0.40, 1.0, uv.y);
     }
 
     float root = lens(uv, uLens0);
@@ -64,7 +64,7 @@ void main() {
                   + uHigh.rgb * (second + 0.5 * flare)
                   + uPearl.rgb * (air + 0.5 * flare)) / max(0.001, density);
 
-    float cut = ink ? 0.655 : 0.68;
+    float cut = ink ? 0.76 : 0.86;
     float edge = density - cut;
     float pool = smoothstep(-0.155, 0.13, edge);
     float rim = exp(-abs(edge) * (ink ? 18.0 : 15.0));
@@ -78,7 +78,14 @@ void main() {
     hue += mix(pigment, uPearl.rgb, 0.34) * highlight;
 
     // Premultiplied coverage; no white additive clipping or opaque rectangle.
-    hue *= uGain * (0.43 + uSpace.w * 0.43 + uBody.x * 0.10 + uBody.z * 0.08);
+    // A sparse full-height convection wash behind the physical bulbs.
+    // Ink instead retains dark negative space around the silhouette.
+    if (!ink) {
+        float column = 0.5 + 0.5 * cos(uv.x * 5.2 + uv.y * 4.0 - t * 0.44);
+        hue += mix(uLow.rgb, uHigh.rgb, uv.y * uv.y) * (0.034 + 0.073 * column);
+    }
+    hue *= uGain * (ink ? (0.49 + uSpace.w * 0.37)
+                        : (0.43 + uSpace.w * 0.37 + uBody.y * 0.15));
     float glare = sqrt(dot(hue * hue, vec3(0.2126, 0.7152, 0.0722)));
     hue *= min(1.0, 0.40 / max(0.001, glare));
     if (ink) {

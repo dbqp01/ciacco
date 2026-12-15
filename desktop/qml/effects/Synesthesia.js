@@ -42,7 +42,7 @@ function audible(packet) {
 // describes brightness, not a pitch estimate; stereo width comes from M/S RMS.
 function createScore() {
     return { version: 1, pulse: 0, lift: 0, phrase: 0, air: 0, width: 0,
-             tone: .45, pan: 0, energy: 0, phase: 0 };
+             tone: .45, pan: 0, energy: 0, phase: 0, formX: 0, formY: 0 };
 }
 
 function follow(x, target, dt, attack, release) {
@@ -92,6 +92,10 @@ function createConductor() {
         velocity += ((pressure - score.lift) * 82 - velocity * 13) * dt;
         score.lift = unit(score.lift + velocity * dt);
         if (score.lift === 0 || score.lift === 1) velocity = 0;
+        // Two continuous musical axes. They move the whole silhouette slowly,
+        // leaving the individual regions free to react to faster events.
+        score.formX = follow(score.formX, unit(.94 * score.width + .76 * score.air), dt, .87, 1.13);
+        score.formY = follow(score.formY, unit(.68 * score.phrase + .85 * score.air), dt, .91, 1.18);
         score.phase += dt * speed * (.48 * score.energy + .51 * score.phrase + .56 * score.pulse);
         return onset;
     }
@@ -262,33 +266,52 @@ function buildAuroraColors(pal, isLight) {
 // Six analytic lenses, in normalised viewport coordinates. The QSB dissolves
 // their edges into a single fluid. Software paints the same landmarks directly.
 // In Rorschach x is the distance to the fold; each lens is stamped twice.
+// Folded lens poses: Totem, Manta, Mask and Crown. Every row keeps the same
+// anatomical role so intermediate poses remain coherent (and never pop).
+const inkPoses = [
+    [[.012,.49,.066,.27],[.071,.37,.074,.16],[.126,.59,.085,.11],[.044,.79,.067,.13],[.100,.20,.043,.12],[.175,.47,.037,.08]],
+    [[.016,.52,.084,.20],[.163,.37,.145,.098],[.300,.57,.101,.11],[.078,.75,.058,.085],[.302,.25,.058,.09],[.391,.44,.077,.075]],
+    [[.016,.53,.085,.19],[.125,.40,.106,.113],[.202,.61,.104,.142],[.099,.74,.115,.087],[.185,.28,.051,.090],[.279,.52,.058,.116]],
+    [[.018,.53,.085,.17],[.102,.44,.094,.14],[.227,.52,.108,.114],[.084,.69,.090,.078],[.193,.214,.061,.15],[.320,.333,.059,.109]]
+];
 function arrangeLenses(f) {
-    const a = f.lenses;
-    const s = f.score;
-    const t = s.phase;
-    const breath = Math.sin(t * .88);
-    const swell = Math.cos(t * .65);
-    const lift = s.lift;
-    const spread = s.width;
+    const a = f.lenses, s = f.score, t = s.phase;
     if (f.rorschach) {
-        const wing = .088 + .13 * spread;
-        const spine = .49 - .09 * (s.tone - .45);
-        a[0] = [.014, spine + .04, .058 + .046 * s.phrase, .19 + .13 * s.phrase];
-        a[1] = [wing, spine - .13 - .06 * spread, .085 + .039 * spread, .132 + .069 * s.phrase];
-        a[2] = [wing + .078, spine + .115 + .033 * swell, .074 + .046 * lift, .112 + .095 * lift];
-        a[3] = [.069 + .03 * spread, .78 - .097 * lift, .046 + .029 * s.pulse, .10 + .019 * swell];
-        a[4] = [wing + .083 + .02 * breath, .177 - .069 * s.air, .042 + .037 * s.air, .095 + .046 * s.air];
-        a[5] = [wing + .157, .48 + .045 * breath, .033 + .037 * spread, .038 + .077 * s.air];
+        const x = s.formX * s.formX * (3 - 2 * s.formX);
+        const y = s.formY * s.formY * (3 - 2 * s.formY);
+        for (let i = 0; i < 6; ++i) {
+            const lens = a[i] = new Array(4);
+            for (let k = 0; k < 4; ++k) {
+                const lo = inkPoses[0][i][k] * (1-x) + inkPoses[1][i][k] * x;
+                const hi = inkPoses[2][i][k] * (1-x) + inkPoses[3][i][k] * x;
+                lens[k] = lo + (hi - lo) * y;
+            }
+        }
+        // Spine and brows (mid envelope), jaw and roots (heat and kick),
+        // crown (treble), outer filaments (stereo width). Pan only lights a side.
+        a[0][3] += .084 * s.phrase;
+        a[1][1] -= .047 * s.phrase;
+        a[2][3] += .062 * s.lift;
+        a[3][2] += .065 * s.pulse;
+        a[4][1] -= .147 * s.air;
+        a[4][3] += .083 * s.air;
+        a[5][0] += .054 * s.width;
+        a[5][2] += .062 * s.width;
     } else {
-        const lean = s.pan * .098;
-        a[0] = [.38 + .14 * swell, 1.085 - .13 * lift, .58 + .108 * lift, .254 + .053 * s.pulse];
-        a[1] = [.27 + .09 * breath + lean, .77 - .59 * lift, .185 + .033 * lift, .23 + .113 * lift];
-        a[2] = [.711 - .087 * swell + lean, .52 + .16 * breath - .26 * s.phrase,
-                .161 + .054 * s.phrase, .235 + .09 * s.phrase];
-        a[3] = [.829 + .099 * swell, .89 - .27 * lift, .087 + .045 * lift, .178 + .02 * swell];
-        a[4] = [.47 + .124 * swell + 2 * lean, .228 + .081 * breath - .096 * s.air,
-                .051 + .029 * s.air, .074 + .042 * s.air];
-        a[5] = [.102 - .037 * breath, .291 + .14 * swell, .046 + .038 * spread, .08 + .05 * spread];
+        // Phased closed paths, all starting in a reservoir. The same bulbs
+        // ascend, cool, and return. The implicit field welds nearby edges.
+        const lean = s.pan * .103;
+        a[0] = [.50 + .11 * Math.sin(t * .6), 1.12 - .091 * s.lift, .79, .29 + .068 * s.pulse];
+        for (let i = 1; i < 5; ++i) {
+            const p = t * (.91 - i * .105) + (i-1)*1.54;
+            const warm = .5 - .5*Math.cos(p);
+            const centre = [.18,.38,.63,.83][i-1];
+            a[i] = [centre + .105*Math.sin(p) + (i === 1 ? lean : lean * .43),
+                    1.04 - warm * (.90 + .23 * s.lift),
+                    .112 + .070 * warm + .044 * s.lift,
+                    .17 + .100 * warm + .075 * s.lift];
+        }
+        a[5] = [.59 + .23 * Math.sin(t * .39) + lean, -.14 + .11 * s.air, .70, .27 + .046 * s.air];
     }
 }
 

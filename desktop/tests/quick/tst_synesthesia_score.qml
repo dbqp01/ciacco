@@ -109,6 +109,49 @@ TestCase {
         }
     }
 
+    function test_ink_four_poses_and_local_attack() {
+        const base = {low:.12, midLevel:.10, kick:0}
+        const wide = {midLevel:.08, sideLevel:.13, kick:0}
+        const mid = {mid:.15, midLevel:.14, kick:0}
+        const bright = {high:.16, midLevel:.07, kick:0}
+        const scenes = [base, wide, mid, bright].map(packet => {
+            const s = scene("rorschach")
+            play(s, packet, 0, 300)
+            compare(s.frame.score.pulse, 0)
+            return s
+        })
+        const a = scenes.map(s => s.frame.lenses.map(l => l.slice()))
+        verify(a[1][5][0] - a[0][5][0] > .17)
+        verify(a[2][0][3] - a[0][0][3] > .02)
+        verify(a[3][4][1] < a[0][4][1] - .04)
+        verify(a[0][2][3] > a[1][2][3] + .025)
+        for (let i = 0; i < 4; ++i)
+            for (let j = 0; j < i; ++j)
+                verify(a[i].some((l, k) => l.some((v, n) => Math.abs(v - a[j][k][n]) > .035)))
+
+        const s = scenes[2]
+        play(s, {mid:.15, midLevel:.14, low:.14, kick:.90}, 300, 301)
+        verify(s.frame.lenses[3][2] - a[2][3][2] > .04)
+        for (const i of [0,1,2,4,5])
+            for (let j = 0; j < 4; ++j)
+                verify(Math.abs(s.frame.lenses[i][j] - a[2][i][j]) < .012)
+    }
+
+    function test_lava_roundtrip() {
+        const s = scene("lava")
+        let min = 1, max = 0, rose = false, returned = false
+        for (let i = 0; i < 1700; ++i) {
+            play(s, {low:.13, kick:0}, i, i+1)
+            const y = s.frame.lenses[1][1]
+            min = Math.min(min, y)
+            max = Math.max(max, y)
+            if (y < .24) rose = true
+            if (rose && y > .9) returned = true
+            compare(s.frame.score.pulse, 0)
+        }
+        verify(min < .24 && max > .9 && returned)
+    }
+
     function test_bokeh_does_not_invent_attacks() {
         const s = scene("bokeh")
         play(s, hit, 0, 40)
