@@ -361,6 +361,7 @@ Item {
                             anchors.fill: parent
                             visible: !!root.track && !!root.track.artworkId
                             originalSource: root.sceneOpen && root.store.originalArtworkAvailable === true
+                                            && root.track && !!root.track.artworkId
                                             && root.track.id > 0 && !root.temporarySource
                                             ? "image://listening-cover/" + root.track.id : ""
                             // Quantize the decode against maximum resting size,

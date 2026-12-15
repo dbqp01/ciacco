@@ -9,7 +9,7 @@ Item {
     property url source: ""
     property url originalSource: ""
     property int originalPixels: 0
-    readonly property size decodedOriginal: original.status === Image.Ready ? original.sourceSize : Qt.size(0, 0)
+    readonly property size decodedOriginal: original.status === Image.Ready ? original.nativeSize : Qt.size(0, 0)
     readonly property bool showingOriginal: original.status === Image.Ready
     property string title: ""
     property real radius: Theme.coverRadius
@@ -82,13 +82,13 @@ Item {
                     color: Qt.hsla((root.seedHue(root.title) + 0.08) % 1.0, 0.20, Theme.dark ? 0.10 : 0.74, 1.0)
                 }
             }
-            visible: cover.status !== Image.Ready
+            visible: cover.status !== Image.Ready && !root.showingOriginal
         }
 
         Text {
             anchors.centerIn: parent
             text: root.initials
-            visible: cover.status !== Image.Ready
+            visible: cover.status !== Image.Ready && !root.showingOriginal
             color: Theme.textSecondary
             font.family: Theme.font
             font.pixelSize: Math.round(Math.max(12, Math.min(root.height * 0.3, 64)))
@@ -114,7 +114,7 @@ Item {
             }
         }
 
-        // This Loader-free binding is empty for every library thumbnail: no
+        // The original loader stays inactive for every library thumbnail: no
         // request or decode at all unless the focal listening stage opts in.
         Loader {
             active: String(root.originalSource).length > 0 && root.originalPixels > 0
@@ -136,7 +136,8 @@ Item {
         QtObject {
             id: original
             readonly property int status: originalLoader.item?.status ?? Image.Null
-            readonly property size sourceSize: originalLoader.item?.sourceSize ?? Qt.size(0,0)
+            readonly property size nativeSize: originalLoader.item
+                ? Qt.size(originalLoader.item.implicitWidth, originalLoader.item.implicitHeight) : Qt.size(0, 0)
         }
 
         Item {
