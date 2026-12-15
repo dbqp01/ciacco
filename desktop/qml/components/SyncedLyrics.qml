@@ -63,10 +63,21 @@ Item {
     property real anchorAt: 0
     property bool positioned: false
 
+    // Presentation only. List geometry and the player clock remain independent
+    // of the focusing lens and the slight lag on the painted verse.
+    readonly property bool highContrast: Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast
+    readonly property bool stageMotion: listeningLayout && visible && motion
+    readonly property bool depthEnabled: stageMotion && canMask && !highContrast
+    property int followedLine: -1
+    property real verseTravel: 0
+    property real versePhase: 1
+    property double jumpAt: 0
+
     function sample(snap) {
         const now = Date.now();
         const predicted = anchorMs + (now - anchorAt);
         const error = positionMs - predicted;
+        if (listeningLayout && !snap && clockActive && Math.abs(error) > 400) jumpAt = now;
         if (snap || !clockActive || Math.abs(error) > 400) {
             anchorMs = smoothMs = positionMs;
         } else {
@@ -144,6 +155,9 @@ Item {
         resumeAfterReveal = false;
         viewportOnHide = null;
         scroll.stop();
+        versePhase = 1;
+        followedLine = -1;
+        jumpAt = 0;
         positioned = false;
         Qt.callLater(positionInstantly);
     }
@@ -152,12 +166,18 @@ Item {
         if (!visible || manualScrollPaused) return;
         plainView.contentY = 0;
         if (!synced) return;
+        if (listeningLayout) {
+            scroll.stop();
+            versePhase = 1;
+        }
         list.forceLayout();
         if (activeLineIndex < 0) {
+            followedLine = -1;
             list.positionViewAtBeginning();
             return;
         }
         list.positionViewAtIndex(activeLineIndex, ListView.Center);
+        followedLine = activeLineIndex;
         positioned = true;
         // An offscreen delegate is positioned before Flow has measured all
         // wrapped rows. Correct the estimate after its first layout.
@@ -179,22 +199,40 @@ Item {
     function follow() {
         if (!visible || !synced || manualScrollPaused) return;
         scroll.stop();
+        versePhase = 1;
         const line = list.itemAtIndex(activeLineIndex);
-        if (!positioned || !motion || !line) {
+        if (!positioned || !motion || !line ||
+            (listeningLayout && Math.abs(activeLineIndex - followedLine) > 2)) {
             positionInstantly();
             return;
         }
-        scroll.to = Math.max(list.originY, lineOffset(line));
+        travel.to = Math.max(list.originY, lineOffset(line));
+        if (stageMotion) {
+            const delta = travel.to - list.contentY;
+            // Only a forward, adjacent hand-off during playback makes the
+            // verses trail. Seeks, resize and a return from manual reading
+            // are positional operations, not an invitation to replay it.
+            verseTravel = playing && activeLineIndex === followedLine + 1 && delta > 0
+                && Date.now() - jumpAt > 450
+                ? Math.min(18, delta * 0.30) : 0;
+            if (Math.abs(delta) < 0.5) {
+                followedLine = activeLineIndex;
+                return;
+            }
+        }
+        followedLine = activeLineIndex;
         scroll.start();
     }
 
     function pauseFollow() {
         scroll.stop();
+        versePhase = 1;
         resumeTimer.restart();
     }
 
     function seek(ms) {
         resumeTimer.stop();
+        if (listeningLayout) jumpAt = Date.now();
         seekRequested(ms);
         Qt.callLater(follow);
     }
@@ -204,12 +242,27 @@ Item {
         interval: 3000
         onTriggered: Qt.callLater(root.follow)
     }
-    NumberAnimation {
+    ParallelAnimation {
         id: scroll
-        target: list
-        property: "contentY"
-        duration: 360
-        easing.type: Easing.OutCubic
+        NumberAnimation {
+            id: travel
+            target: list
+            property: "contentY"
+            duration: root.listeningLayout ? (root.verseTravel > 0 ? 408 : 284) : 360
+            easing.type: root.listeningLayout ? Easing.OutQuart : Easing.OutCubic
+        }
+        NumberAnimation {
+            target: root
+            property: "versePhase"
+            from: root.verseTravel > 0 ? 0 : 1
+            to: 1
+            duration: root.verseTravel > 0 ? 408 : 0
+        }
+    }
+    onMotionChanged: if (!motion && listeningLayout) {
+        scroll.stop();
+        versePhase = 1;
+        Qt.callLater(settlePosition);
     }
     onPositionMsChanged: sample(false)
     onClockActiveChanged: sample(true)
@@ -224,6 +277,7 @@ Item {
                               y: list.contentY, plainY: plainView.contentY, track: trackKey};
             resumeTimer.stop();
             scroll.stop();
+            versePhase = 1;
         } else {
             const saved = viewportOnHide;
             viewportOnHide = null;
@@ -320,10 +374,40 @@ Item {
                 readonly property bool near: Math.abs(index - root.activeLineIndex) === 1
                 readonly property bool past: index < root.activeLineIndex
                 readonly property bool rtl: /^[^A-Za-zÀ-ɏ⺀-鿿]*[\u0590-\u08ff]/.test(modelData.text)
+                readonly property int indexDistance: Math.abs(index - root.activeLineIndex)
+                readonly property real viewportY: y - list.contentY
+                readonly property bool inViewport: viewportY < list.height && viewportY + height > 0
+                readonly property bool reading: pointer.containsMouse || activeFocus
+                                                || list.moving || root.manualScrollPaused
+                // Use the measured center of the row, including wrapped
+                // verses, and cap the lens at six neighbors + the live line.
+                readonly property real lensDistance: Math.min(1, 0.24 + 0.76
+                    * Math.abs(viewportY + height / 2 - (root.focusBand + 14))
+                    / Math.max(88, list.height * 0.43))
+                property real focusWeight: active ? 1 : 0
+                Behavior on focusWeight {
+                    enabled: root.stageMotion
+                    NumberAnimation { duration: 264; easing.type: Easing.InOutSine }
+                }
+                readonly property real blurAmount: root.depthEnabled && inViewport && indexDistance <= 3
+                    && !reading ? lensDistance * (1 - focusWeight) : 0
+                readonly property real verseDrift: {
+                    if (!root.stageMotion || !root.playing || reading || root.versePhase >= 1 || !inViewport || indexDistance > 3) return 0;
+                    const lag = Math.min(0.15, indexDistance * 0.044);
+                    const t = Math.max(0, (root.versePhase - lag) / (1 - lag));
+                    return root.verseTravel * 2.2 * Math.sin(t * 5.15) * (1 - t) * (1 - t);
+                }
                 readonly property real emphasis: {
+                    if (root.listeningLayout) {
+                        if (reading) return active || activeFocus || pointer.containsMouse ? 1 : 0.82;
+                        const depth = 1 - lensDistance;
+                        const quiet = root.highContrast ? 0.85
+                            : root.depthEnabled ? (indexDistance > 3 ? 0.20 : 0.36 + 0.30 * depth)
+                            : 0.43 + 0.28 * depth;
+                        return root.stageMotion ? quiet + (1 - quiet) * focusWeight : (active ? 1 : quiet);
+                    }
                     if (active) return 1;
-                    if (pointer.containsMouse || activeFocus) return root.listeningLayout ? 0.9 : 0.78;
-                    if (root.listeningLayout) return near ? 0.54 : 0.36;
+                    if (pointer.containsMouse || activeFocus) return 0.78;
                     if (past) return near ? 0.44 : 0.30;
                     return near ? 0.56 : 0.38;
                 }
@@ -360,98 +444,124 @@ Item {
                     anchors.rightMargin: 24
                     anchors.topMargin: 4
                     anchors.bottomMargin: 4
-                    scale: line.active ? 1.015 : 1
+                    scale: root.listeningLayout ? 1 : (line.active ? 1.015 : 1)
                     transformOrigin: line.rtl ? Item.Right : Item.Left
+                    transform: Translate { y: line.verseDrift }
                     property real ink: line.emphasis
                     opacity: ink * line.edge
-                    Behavior on ink { NumberAnimation { duration: root.motion ? 360 : 0; easing.type: Easing.OutQuart } }
+                    Behavior on ink {
+                        enabled: !root.listeningLayout
+                        NumberAnimation { duration: root.motion ? 360 : 0; easing.type: Easing.OutQuart }
+                    }
                     Behavior on scale { NumberAnimation { duration: root.motion ? 380 : 0; easing.type: Easing.OutQuart } }
 
-                    Text {
-                        id: unbroken
-                        visible: !line.words.length
-                        width: parent.width
-                        font: metrics.font
-                        color: Theme.text
-                        text: visible ? (line.modelData.text || "♪") : ""
-                        textFormat: Text.PlainText
-                        lineHeightMode: Text.FixedHeight
-                        lineHeight: root.listeningLayout ? Math.ceil(metrics.font.pixelSize * 1.3) : 32
-                        wrapMode: Text.Wrap
-                    }
+                    // Only the text is sampled, with 12 px of transparent
+                    // padding on each edge so descenders and long rows do not
+                    // clip. Fixed shader shape: only the radius varies.
+                    Item {
+                        anchors.fill: parent
+                        anchors.margins: -12
+                        layer.enabled: line.blurAmount > 0.012
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 12
+                            blur: line.blurAmount
+                            autoPaddingEnabled: false
+                        }
+                        Item {
+                            anchors.fill: parent
+                            anchors.margins: 12
 
-                    Flow {
-                        id: flow
-                        width: parent.width
-                        layoutDirection: line.rtl ? Qt.RightToLeft : Qt.LeftToRight
-                        Repeater {
-                            model: line.words
-                            delegate: Item {
-                                id: token
-                                required property var modelData
-                                required property int index
-                                readonly property var next: line.words[index + 1]
-                                readonly property bool current: line.active && index === root.activeWordIndex
-                                readonly property bool dim: line.active && index >= root.activeWordIndex
-                                                            && !(current && !root.motion)
-                                readonly property real gap: next && root.needsGap(modelData.text, next.text)
-                                                             ? metrics.advanceWidth(" ") : 0
-                                width: Math.min(flow.width, base.implicitWidth + gap)
-                                height: Math.max(32, base.implicitHeight)
-                                objectName: "lyricWord-" + line.index + "-" + index
+                            Text {
+                                id: unbroken
+                                visible: !line.words.length
+                                width: parent.width
+                                font: metrics.font
+                                color: Theme.text
+                                text: visible ? (line.modelData.text || "♪") : ""
+                                textFormat: Text.PlainText
+                                lineHeightMode: Text.FixedHeight
+                                lineHeight: root.listeningLayout ? Math.ceil(metrics.font.pixelSize * 1.3) : 32
+                                wrapMode: Text.Wrap
+                            }
 
-                                Text {
-                                    id: base
-                                    x: line.rtl ? token.gap : 0
-                                    width: Math.max(1, token.width - token.gap)
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: token.modelData.text
-                                    textFormat: Text.PlainText
-                                    font: metrics.font
-                                    wrapMode: Text.WrapAnywhere
-                                    color: Theme.text
-                                    opacity: token.dim ? (Theme.dark ? 0.44 : 0.61) : 1
-                                }
+                            Flow {
+                                id: flow
+                                width: parent.width
+                                layoutDirection: line.rtl ? Qt.RightToLeft : Qt.LeftToRight
+                                Repeater {
+                                    model: line.words
+                                    delegate: Item {
+                                        id: token
+                                        required property var modelData
+                                        required property int index
+                                        readonly property var next: line.words[index + 1]
+                                        readonly property bool current: line.active && index === root.activeWordIndex
+                                        readonly property bool dim: line.active && index >= root.activeWordIndex
+                                                                    && !(current && !root.motion)
+                                        readonly property real gap: next && root.needsGap(modelData.text, next.text)
+                                                                     ? metrics.advanceWidth(" ") : 0
+                                        width: Math.min(flow.width, base.implicitWidth + gap)
+                                        height: Math.max(32, base.implicitHeight)
+                                        objectName: "lyricWord-" + line.index + "-" + index
 
-                                // Only the sung word has a moving layer, not every
-                                // glyph of every row kept in the ListView cache.
-                                Loader {
-                                    active: token.current && root.motion && root.visible
-                                    x: base.x
-                                    width: base.width
-                                    height: token.height
-                                    sourceComponent: Component {
-                                        WordSweep {
-                                            word: token.modelData
-                                            rtl: line.rtl
-                                            // A queued sweep can outlive its ListView row
-                                            // while a new track replaces the lyric model.
-                                            nextMs: token.next?.timeMs
-                                                    ?? (line ? root.lines[line.index + 1]?.timeMs : null)
-                                                    ?? word.timeMs + 600
+                                        Text {
+                                            id: base
+                                            x: line.rtl ? token.gap : 0
+                                            width: Math.max(1, token.width - token.gap)
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: token.modelData.text
+                                            textFormat: Text.PlainText
+                                            font: metrics.font
+                                            wrapMode: Text.WrapAnywhere
+                                            color: Theme.text
+                                            opacity: !token.dim ? 1
+                                                        : root.listeningLayout ? (Theme.dark ? 0.66 : 0.74)
+                                                        : (Theme.dark ? 0.44 : 0.61)
+                                        }
+
+                                        // Only the sung word has a moving layer, not every
+                                        // glyph of every row kept in the ListView cache.
+                                        Loader {
+                                            active: token.current && root.motion && root.visible
+                                            x: base.x
+                                            width: base.width
+                                            height: token.height
+                                            sourceComponent: Component {
+                                                WordSweep {
+                                                    word: token.modelData
+                                                    rtl: line.rtl
+                                                    // A queued sweep can outlive its ListView row
+                                                    // while a new track replaces the lyric model.
+                                                    nextMs: token.next?.timeMs
+                                                            ?? (line ? root.lines[line.index + 1]?.timeMs : null)
+                                                            ?? word.timeMs + 600
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    MouseArea {
-                        id: pointer
-                        anchors.fill: parent
-                        anchors.topMargin: -4
-                        anchors.bottomMargin: -4
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: root.pauseFollow()
-                        onClicked: function(mouse) {
-                            const p = mapToItem(flow, mouse.x, mouse.y);
-                            const token = flow.childAt(p.x, p.y);
-                            const word = token && token.modelData;
-                            const onText = word && (line.rtl ? p.x >= token.x + token.gap
-                                                             : p.x < token.x + token.width - token.gap);
-                            root.seek(onText && !word.synthetic ? word.timeMs : line.modelData.timeMs);
-                        }
+                MouseArea {
+                    id: pointer
+                    anchors.fill: parent
+                    anchors.leftMargin: 24
+                    anchors.rightMargin: 24
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onPressed: root.pauseFollow()
+                    onClicked: function(mouse) {
+                        const p = mapToItem(flow, mouse.x, mouse.y);
+                        const token = flow.childAt(p.x, p.y);
+                        const word = token && token.modelData;
+                        const onText = word && (line.rtl ? p.x >= token.x + token.gap
+                                                         : p.x < token.x + token.width - token.gap);
+                        root.seek(onText && !word.synthetic ? word.timeMs : line.modelData.timeMs);
                     }
                 }
             }
