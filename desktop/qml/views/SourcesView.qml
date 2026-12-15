@@ -405,7 +405,7 @@ Item {
                 }
             }
 
-            // Consent for session-only external catalogs (Audius).
+            // Consent for session-only external catalogs.
             Rectangle {
                 width: parent.width
                 visible: !card.installed && card.manifest.sessionOnly === true
@@ -681,7 +681,7 @@ Item {
 
                     Text {
                         width: parent.width
-                        text: qsTr("Radio por internet, Audius y plugins para buscar, escuchar en streaming o importar tus listas.")
+                        text: qsTr("Radio por internet y plugins para buscar, escuchar en streaming o importar tus listas.")
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 13

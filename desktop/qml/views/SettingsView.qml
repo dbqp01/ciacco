@@ -1775,7 +1775,7 @@ Item {
                 Card {
                     width: parent.width
                     heading: qsTr("Fuentes y plugins")
-                    detail: qsTr("Radio por internet, Audius y plugins de la comunidad en un solo lugar, con permisos en lenguaje claro y configuración guiada.")
+                    detail: qsTr("Radio por internet y plugins de la comunidad en un solo lugar, con permisos en lenguaje claro y configuración guiada.")
 
                     Row {
                         width: parent.width
@@ -1791,7 +1791,7 @@ Item {
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - 140
-                            text: qsTr("Incluye radio y Audius listos para instalar con un clic.")
+                            text: qsTr("Internet Radio está incluida y lista para instalar en un clic.")
                             color: Theme.muted
                             font.family: Theme.font
                             font.pixelSize: 12

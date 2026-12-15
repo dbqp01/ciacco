@@ -25,22 +25,13 @@ impl BundledPlugin {
     }
 }
 
-pub static BUNDLED_PLUGINS: &[BundledPlugin] = &[
-    BundledPlugin {
-        manifest_json: include_str!("../../../../plugins/internet-radio/manifest.json"),
-        files: &[BundledFile {
-            path: "index.js",
-            contents: include_str!("../../../../plugins/internet-radio/index.js"),
-        }],
-    },
-    BundledPlugin {
-        manifest_json: include_str!("../../../../plugins/audius/manifest.json"),
-        files: &[BundledFile {
-            path: "index.js",
-            contents: include_str!("../../../../plugins/audius/index.js"),
-        }],
-    },
-];
+pub static BUNDLED_PLUGINS: &[BundledPlugin] = &[BundledPlugin {
+    manifest_json: include_str!("../../../../plugins/internet-radio/manifest.json"),
+    files: &[BundledFile {
+        path: "index.js",
+        contents: include_str!("../../../../plugins/internet-radio/index.js"),
+    }],
+}];
 
 pub fn catalog() -> CoreResult<Vec<PluginManifest>> {
     BUNDLED_PLUGINS

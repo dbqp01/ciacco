@@ -34,7 +34,7 @@ sin implementar. No marques `[x]` por compilar: hace falta evidencia del recorri
 | Escritorio | `desktop/` | Shell Qt 6.12.1 / QML / C++17 |
 | Android v5 | `devices/` | App Jetpack Compose + Kotlin |
 | CLI y MCP | `cli/` | Cliente HTTP loopback y modo one-shot |
-| Plugins de ejemplo | `plugins/` | `internet-radio` (limpio), `audius` (piloto opt-in) |
+| Plugins de ejemplo | `plugins/` | `internet-radio` (incluido), `audius` (histórico, no incluido) |
 | Bench | `bench/` | Arnés de rendimiento y prototipos; ver `bench/README.md` |
 | Scripts | `scripts/` | Quick tests QML, empaquetado, chequeo APK, utilidades |
 

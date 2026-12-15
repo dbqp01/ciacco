@@ -31,12 +31,12 @@ FolderCase {
         app.go("sources")
         tryVerify(() => itemNamed("sourcesView") !== null)
         const view = itemNamed("sourcesView")
-        tryVerify(() => view.bundled.length >= 2)
+        tryVerify(() => view.bundled.length === 1)
         const ids = view.bundled.map(plugin => plugin.id)
         verify(ids.includes("internet-radio"), ids.join(","))
-        verify(ids.includes("audius"), ids.join(","))
+        verify(!ids.includes("audius"), ids.join(","))
         verify(withText("Internet Radio") !== null)
-        verify(withText("Audius") !== null)
+        verify(itemNamed("pluginInstall-audius") === null)
         // The catalog is embedded; opening the hub never touches registries.
         compare(app.marketplacePlugins.length, 0)
         compare(app.marketplaceLoading, false)
@@ -51,27 +51,5 @@ FolderCase {
         const displayed = label.text.replace(/\\/g, "/")
         compare(displayed, base + "/downloads")
         verify(itemNamed("pluginDownloadsNotice").visible)
-    }
-
-    function test_session_only_source_needs_consent() {
-        app.go("sources")
-        tryVerify(() => itemNamed("sourcesView") !== null)
-        const view = itemNamed("sourcesView")
-        tryVerify(() => view.bundled.some(plugin => plugin.id === "audius"))
-        const audius = view.bundled.find(plugin => plugin.id === "audius")
-        compare(audius.sessionOnly, true)
-        waitForPolish(win)
-        const install = itemNamed("pluginInstall-audius")
-        verify(install !== null)
-        // Audius refuses to install until the consent switch is turned on.
-        compare(install.enabled, false)
-        install.triggerAction()
-        tryCompare(app, "pluginInstalling", false)
-        compare(app.plugins.some(info => info.manifest && info.manifest.id === "audius" && info.enabled), false)
-        const consent = itemNamed("pluginConsent-audius")
-        verify(consent !== null)
-        mouseClick(consent)
-        tryCompare(consent, "checked", true)
-        tryCompare(install, "enabled", true)
     }
 }

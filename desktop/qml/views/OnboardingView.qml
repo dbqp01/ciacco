@@ -449,7 +449,7 @@ Rectangle {
                                     { icon: "library", title: qsTr("Biblioteca local"), sub: qsTr("FLAC, MP3, Opus y más") },
                                     { icon: "eq", title: qsTr("Audio DSP real"), sub: qsTr("EQ 10 bandas y AutoEQ") },
                                     { icon: "lyrics", title: qsTr("Letras a tiempo"), sub: qsTr("Alineado local y Studio") },
-                                    { icon: "radio", title: qsTr("Fuentes y LAN"), sub: qsTr("Radio, Audius y sync") }
+                                    { icon: "radio", title: qsTr("Fuentes y LAN"), sub: qsTr("Radio y sincronización") }
                                 ]
 
                                 Rectangle {
@@ -1049,7 +1049,7 @@ Rectangle {
                             width: parent.width
                             spacing: 6
 
-                            Text { text: qsTr("Fuentes incluidas"); color: Theme.muted; font.family: Theme.font; font.pixelSize: 11; font.weight: 600 }
+                            Text { text: qsTr("Fuente incluida"); color: Theme.muted; font.family: Theme.font; font.pixelSize: 11; font.weight: 600 }
 
                             Rectangle {
                                 width: parent.width
@@ -1108,109 +1108,6 @@ Rectangle {
                                                 root.store.installBundledPlugin("internet-radio");
                                             } else if (typeof root.store.setPluginEnabled === "function") {
                                                 root.store.setPluginEnabled("internet-radio", true);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                width: parent.width
-                                height: audiusRow.implicitHeight + 16
-                                radius: Theme.radiusMd
-                                color: Theme.glassCard
-                                border.width: 1
-                                border.color: Theme.glassBorder
-
-                                Column {
-                                    id: audiusRow
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 6
-
-                                    Item {
-                                        width: parent.width
-                                        height: Math.max(audiusCopy.implicitHeight, audiusButton.height)
-
-                                        Column {
-                                            id: audiusCopy
-                                            anchors.left: parent.left
-                                            anchors.right: audiusButton.left
-                                            anchors.rightMargin: 10
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            spacing: 1
-
-                                            Text {
-                                                text: qsTr("Audius")
-                                                color: Theme.text
-                                                font.family: Theme.font
-                                                font.pixelSize: 13
-                                                font.weight: 600
-                                            }
-                                            Text {
-                                                width: parent.width
-                                                text: qsTr("Catálogo público, solo en esta sesión.")
-                                                color: Theme.textSecondary
-                                                font.family: Theme.font
-                                                font.pixelSize: 11
-                                                wrapMode: Text.WordWrap
-                                            }
-                                        }
-
-                                        ActionButton {
-                                            id: audiusButton
-                                            anchors.right: parent.right
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            small: true
-                                            visible: !audiusConsent.visible
-                                            primary: !root.sourceInstalled("audius")
-                                            text: root.sourceInstalled("audius")
-                                                  ? (root.sourceEnabled("audius") ? qsTr("Listo") : qsTr("Activar"))
-                                                  : qsTr("Ver")
-                                            enabled: !root.store.pluginInstalling
-                                            onClicked: {
-                                                if (!root.sourceInstalled("audius")) audiusConsent.visible = true;
-                                                else if (typeof root.store.setPluginEnabled === "function")
-                                                    root.store.setPluginEnabled("audius", true);
-                                            }
-                                        }
-                                    }
-
-                                    Column {
-                                        id: audiusConsent
-                                        visible: false
-                                        width: parent.width
-                                        spacing: 6
-
-                                        Text {
-                                            width: parent.width
-                                            text: qsTr("Audius es un catálogo externo: las búsquedas consultan api.audius.co y nada se guarda al cerrar Ciacco.")
-                                            color: Theme.textSecondary
-                                            font.family: Theme.font
-                                            font.pixelSize: 11
-                                            wrapMode: Text.WordWrap
-                                        }
-
-                                        Row {
-                                            spacing: 8
-
-                                            ActionButton {
-                                                small: true
-                                                primary: true
-                                                text: qsTr("Activar Audius")
-                                                enabled: !root.store.pluginInstalling
-                                                onClicked: {
-                                                    audiusConsent.visible = false;
-                                                    root.store.installBundledPlugin("audius");
-                                                }
-                                            }
-                                            ActionButton {
-                                                small: true
-                                                text: qsTr("Cancelar")
-                                                onClicked: audiusConsent.visible = false
                                             }
                                         }
                                     }

@@ -1,6 +1,6 @@
-# Audius para Ciacco · piloto voluntario de Windows Desktop
+# Audius para Ciacco · piloto histórico de Windows
 
-Solo para una compilación de desarrollo de **Ciacco v5 para Windows** y por instalación manual. No se activa por defecto, no se publica en el Marketplace y no está habilitado para Android en este piloto.
+Este código se conserva como referencia, fuera del binario y del catálogo incluido de Ciacco v5. No se desinstalan las copias que ya existan. Las instrucciones de abajo son para probar el adaptador manualmente en un perfil temporal; no es una fuente recomendada ni publicada en el Marketplace.
 
 Consulta el catálogo público de Audius desde **Buscar** y reproduce en línea los temas que Audius autoriza para acceso anónimo. No importa canciones, no descarga archivos y no inicia sesión. No es una integración de YouTube Music ni un reproductor oficial de Audius.
 

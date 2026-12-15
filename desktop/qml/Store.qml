@@ -329,7 +329,7 @@ Item {
         { id: "eq", title: "Ecualizador", subtitle: "Abrir el ecualizador" },
         { id: "nowplaying", title: "Ahora suena", subtitle: "Abrir la pista actual con letras" },
         { id: "lyrics", title: "Letras e IA", subtitle: "Motores de letras sincronizadas y análisis local" },
-        { id: "sources", title: "Fuentes", subtitle: "Radio, Audius y plugins" },
+        { id: "sources", title: "Fuentes", subtitle: "Radio y plugins" },
         { id: "settings", title: "Ajustes", subtitle: "Abrir los ajustes" },
         { id: "library", title: "Biblioteca", subtitle: "Abrir la biblioteca" }
     ]

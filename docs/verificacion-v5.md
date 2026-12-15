@@ -228,7 +228,8 @@ reproducción en segundo plano, autonomía, TalkBack ni sync entre dos equipos.
 - El host de plugins y sus contratos se cubren en **M1** (`cargo test --workspace`).
 - `desktop_smoke` de **M2** incluye `--smoke-radio` con el plugin
   `plugins/internet-radio`.
-- Prueba del piloto Audius con perfiles temporales y respuestas HTTP simuladas:
+- Prueba histórica del adaptador Audius, ya no incluido, con perfiles temporales
+  y respuestas HTTP simuladas:
   `python scripts/test-audius.py -v` (usa la CLI de depuración del repo o
   `CIACCO_CLI`; debe ejecutarse con una compilación que aplique `sessionOnly`).
 - Los sidecars externos (por ejemplo `ciacco-ytm-bridge`, fuera de este repo) se

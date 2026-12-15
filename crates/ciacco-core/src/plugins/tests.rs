@@ -1606,28 +1606,115 @@ fn normal_js_plugin_errors_keep_the_existing_diagnostics() {
 }
 
 #[test]
+fn retired_audius_does_not_restore_session_rows_or_remove_manual_install() {
+    use crate::contracts::{CoreBootConfig, QueueItem};
+    use crate::models::Track;
+
+    for installed in [false, true] {
+        let env = TestEnv::new("retired_audius");
+        let plugin_path = env.paths.plugins_dir().join("audius");
+        if installed {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/audius");
+            let info = env.plugins.install_from_dir(&source).unwrap();
+            assert!(info.manifest.session_only);
+            env.plugins.set_enabled("audius", false).unwrap();
+        }
+        let manifest_before = fs::read(plugin_path.join("manifest.json")).ok();
+        let js_before = fs::read(plugin_path.join("index.js")).ok();
+
+        let local = |slot: &str| {
+            let path = env.root.join(format!("{slot}.wav"));
+            fs::write(&path, build_wav_bytes(8_000, 1, 2.0)).unwrap();
+            let mut item = QueueItem::from(&Track {
+                path: path.to_string_lossy().into_owned(),
+                title: slot.into(),
+                duration_ms: 2_000,
+                ..Track::default()
+            });
+            item.entry_id = slot.into();
+            item
+        };
+        let a = local("A");
+        let c = local("C");
+        let mut b = QueueItem::from(&Track {
+            path: "plugin://audius/old-live-item".into(),
+            title: "Old Audius session item".into(),
+            duration_ms: 2_000,
+            ..Track::default()
+        });
+        b.entry_id = "old-live".into();
+        let legacy_rows = vec![a.clone(), b.clone(), c.clone()];
+        fs::write(
+            env.paths.session_path(),
+            serde_json::to_vec(&json!({
+                "queue": legacy_rows,
+                "originalQueue": legacy_rows,
+                "queueIndex": 1,
+                "currentPath": b.path,
+                "positionMs": 700,
+                "shuffle": true,
+                "loopMode": "off",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let config = CoreBootConfig {
+            enable_audio: false,
+            enable_agent_api: false,
+            enable_sync: false,
+        };
+        for _ in 0..2 {
+            let core =
+                crate::CiaccoCore::boot_desktop(env.paths.clone(), config, Arc::new(NullEventSink))
+                    .unwrap();
+            let catalog = core.plugins.bundled_catalog().unwrap();
+            assert_eq!(catalog.len(), 1);
+            assert_eq!(catalog[0].id, "internet-radio");
+            assert!(core.plugins.install_bundled("audius").is_err());
+            assert_eq!(core.plugins.get_plugin("audius").is_ok(), installed);
+            if installed {
+                let plugin = core.plugins.get_plugin("audius").unwrap();
+                assert!(plugin.manifest.session_only);
+                assert!(!plugin.enabled);
+            }
+            assert_eq!(
+                fs::read(plugin_path.join("manifest.json")).ok(),
+                manifest_before
+            );
+            assert_eq!(fs::read(plugin_path.join("index.js")).ok(), js_before);
+
+            let queue = core.player.queue();
+            assert_eq!(queue, vec![a.clone(), c.clone()]);
+            let snapshot = core.snapshot();
+            assert!(snapshot.paused);
+            assert_eq!(snapshot.queue_index, 1);
+            assert_eq!(snapshot.position_ms, 0);
+            core.shutdown();
+            assert!(!fs::read_to_string(env.paths.session_path())
+                .unwrap()
+                .contains("plugin://audius/"));
+        }
+    }
+}
+
+#[test]
 fn bundled_plugins_install_without_network_and_keep_state() {
     let env = TestEnv::new("bundled");
     let catalog = env.plugins.bundled_catalog().expect("catalog");
-    assert_eq!(catalog.len(), 2);
+    assert_eq!(catalog.len(), 1);
+    assert!(env.plugins.list_plugins().unwrap().is_empty());
     assert!(catalog.iter().any(|m| m.id == "internet-radio"
         && !m.description.is_empty()
         && m.license.as_deref() == Some("MIT")));
-    assert!(catalog.iter().any(|m| m.id == "audius" && m.session_only));
 
     let radio = env
         .plugins
         .install_bundled("internet-radio")
         .expect("install radio");
     assert_eq!(radio.manifest.id, "internet-radio");
-    assert!(
-        env.plugins
-            .install_bundled("audius")
-            .expect("install audius")
-            .manifest
-            .session_only
-    );
-    assert!(env.plugins.session_only_sources().contains("audius"));
+    assert!(env.plugins.install_bundled("audius").is_err());
+    assert!(env.plugins.get_plugin("audius").is_err());
     assert!(env.plugins.install_bundled("missing").is_err());
 
     env.plugins
@@ -1644,7 +1731,7 @@ fn bundled_plugins_install_without_network_and_keep_state() {
         .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
         .count();
     assert_eq!(leftovers, 0);
-    assert_eq!(env.plugins.list_plugins().expect("list").len(), 2);
+    assert_eq!(env.plugins.list_plugins().expect("list").len(), 1);
 
     let mut cursor = Cursor::new(Vec::new());
     {

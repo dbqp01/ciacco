@@ -223,7 +223,7 @@ Item {
                         id: hintText
                         width: parent.width - hintIcon.width - hintButton.width - 20
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("¿Buscas radio, Audius o más catálogos? Añade fuentes desde Fuentes.")
+                        text: qsTr("¿Buscas radio u otros catálogos? Añade plugins desde Fuentes.")
                         textFormat: Text.PlainText
                         color: Theme.textSecondary
                         font.family: Theme.font

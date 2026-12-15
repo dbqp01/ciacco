@@ -74,9 +74,8 @@ no hay un segundo pipeline de audio.
 
 - `description`, `author`, `license`, `homepage` (opcionales): metadatos que la UI de
   Fuentes muestra en cada tarjeta (licencia, autor, enlaces legales).
-- Catálogo incluido en el binario (`bundled.rs`, vía `include_str!`): `internet-radio`
-  y `audius` se instalan sin red con `install_bundled`; la UI de Fuentes pide
-  consentimiento explícito antes de activar fuentes `sessionOnly` como Audius.
+- El catálogo del binario incluye solamente `internet-radio`, que se instala sin red
+  con `install_bundled`. Las fuentes incluidas que usen `sessionOnly` requieren consentimiento explícito.
 - Instalación local desde carpeta o `.zip` (`install_from_path`) además de URL/SHA-256.
 
 ## Seguridad y sesión
@@ -101,11 +100,13 @@ no hay un segundo pipeline de audio.
   `plugins/tests.rs`.
 - Plugins de referencia en `plugins/`:
   - `internet-radio`: limpio, MIT, `search` + `stream`, usado por el smoke de Qt.
-  - `audius`: piloto opt-in de Windows, `sessionOnly`, sin descarga ni importación.
+  - `audius`: piloto histórico, fuera del binario y del catálogo incluido. No se
+    desinstala si ya está presente. Su identificador conserva la política
+    `sessionOnly` para no restaurar referencias antiguas.
 - UI escritorio:
   - **Fuentes** (`desktop/qml/views/SourcesView.qml`, ruta lateral `sources`): hub
-    único con las fuentes incluidas (Internet Radio y Audius con consentimiento
-    opt-in), estado, permisos en lenguaje llano, licencia, activar/desactivar,
+    único para Internet Radio y los plugins instalados, con estado, permisos,
+    licencia, activar/desactivar,
     configuración, buscar, importar Me gustos y desinstalar con confirmación armada.
   - **Avanzado** dentro de Fuentes: instalar `.zip` local, URL + SHA-256 y registros
     comunitarios con catálogo cacheado.

@@ -195,7 +195,9 @@ impl PluginManager {
             registry_cache_dir,
             db,
             settings,
-            session_only: Mutex::new(HashSet::new()),
+            // Audius was distributed as session-only. Preserve that policy
+            // for old queue rows even when its manifest is no longer installed.
+            session_only: Mutex::new(HashSet::from(["audius".to_owned()])),
         };
         manager.remember_installed_session_only();
         manager
