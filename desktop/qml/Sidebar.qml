@@ -376,6 +376,7 @@ Item {
         width: parent.width
         height: Math.max(0, fixedFooter.y - y)
         clip: true
+        WheelFlow { id: railWheel; view: viewport }
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: navigation.y + navigation.height + 8
@@ -393,7 +394,7 @@ Item {
             contentItem: Rectangle {
                 radius: 1
                 color: Theme.textSecondary
-                opacity: railScrollbar.hovered || railScrollbar.pressed || viewport.moving ? .74 : .33
+                opacity: railScrollbar.hovered || railScrollbar.pressed || viewport.moving || railWheel.flight.running ? .74 : .33
                 Behavior on opacity { NumberAnimation { duration: Theme.motion ? 130 : 0 } }
             }
         }

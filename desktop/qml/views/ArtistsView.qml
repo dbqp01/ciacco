@@ -262,6 +262,7 @@ Item {
     ListView {
         id: details
         objectName: "artistDetails"
+        WheelFlow { view: details }
         anchors.left: directory.right
         anchors.right: parent.right
         height: parent.height

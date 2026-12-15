@@ -178,6 +178,7 @@ Rectangle {
         width: parent.width - 17
         height: parent.height - y
         model: root.count ? root.directory.rows.length : 0
+        WheelFlow { view: list }
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         keyNavigationEnabled: false

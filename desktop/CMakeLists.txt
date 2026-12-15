@@ -64,6 +64,7 @@ set(CIACCO_QML_FILES
         qml/components/Toast.qml
         qml/components/CoverArt.qml
         qml/components/ArtistPortrait.qml
+        qml/components/WheelFlow.qml
         qml/components/GlassSurface.qml
         qml/components/SoftShadow.qml
         qml/components/RadialWash.qml

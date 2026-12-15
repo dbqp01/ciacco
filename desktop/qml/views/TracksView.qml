@@ -533,6 +533,7 @@ Item {
         anchors.bottom: parent.bottom
         clip: true
         cacheBuffer: 6 * 56
+        WheelFlow { view: list }
         boundsBehavior: Flickable.StopAtBounds
         model: root.songs.length
         ScrollBar.vertical: ScrollBar { policy: list.contentHeight > list.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
