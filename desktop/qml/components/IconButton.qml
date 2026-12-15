@@ -416,7 +416,7 @@ Item {
         }
     }
 
-    ToolTip.visible: pointer.containsMouse && tooltip.length > 0
+    ToolTip.visible: pointer.containsMouse && !root.surfaceOpen && tooltip.length > 0
     ToolTip.text: tooltip
     ToolTip.delay: 480
 }
