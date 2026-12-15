@@ -192,10 +192,12 @@ Item {
         visible: root.available && width > 30
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
-        text: root.stateLabel || (width > 147 ? qsTr("Asistente de letras") : qsTr("Asistente"))
+        text: width <= 164 && root.processing ? qsTr("En curso")
+              : width <= 164 && root.searching ? qsTr("Buscando…")
+              : root.stateLabel || (width > 164 ? qsTr("Asistente de letras") : qsTr("Asistente"))
         Accessible.name: qsTr("Asistente de letras")
         Accessible.description: root.phaseLabel || root.stateLabel || qsTr("Buscar, generar o ajustar la letra de esta pista")
-        ToolTip.visible: hovered && (width <= 147 || !!root.stateLabel)
+        ToolTip.visible: hovered && (width <= 164 || !!root.stateLabel)
         ToolTip.text: root.stateLabel ? qsTr("Asistente de letras · %1").arg(root.stateLabel) : qsTr("Asistente de letras")
         ToolTip.delay: 500
         Keys.onReturnPressed: clicked()

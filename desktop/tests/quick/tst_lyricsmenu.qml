@@ -161,7 +161,7 @@ Item {
             const clock = findChild(player, "lyricsElapsedClock")
             mock.lyricsAligning = true
             mock.lyricsAlignmentState = "running"
-            tryCompare(trigger, "text", "Procesando letra…")
+            tryCompare(trigger, "text", trigger.width <= 164 ? "En curso" : "Procesando letra…")
             compare(clock.running, false)
             stable()
             openPopup(true)
