@@ -208,6 +208,11 @@ FolderCase {
         const keyboardReason = volume.focusReason
         const cue = findChild(volume, "keyboardCue")
         verify(cue?.visible && cue.height >= 2 && cue.width <= 14)
+        // Exercise the stronger indicator without changing the host OS theme.
+        volume.strongFocusCue = true
+        compare(cue.height, 3)
+        compare(cue.color, Theme.focusRing)
+        volume.strongFocusCue = Qt.binding(() => Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast)
         const keyboardVolume = app.player.volume
         keyClick(Qt.Key_Right)
         tryVerify(() => app.player.volume >= keyboardVolume + 0.04)

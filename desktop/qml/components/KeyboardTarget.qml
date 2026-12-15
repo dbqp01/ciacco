@@ -11,7 +11,7 @@ T.Control {
     hoverEnabled: false
     readonly property bool keyboardFocus: activeFocus && !pointerInput
         && (keyboardInput || visualFocus || focusReason === Qt.OtherFocusReason)
-    readonly property bool strongFocusCue: Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast
+    property bool strongFocusCue: Qt.styleHints.accessibility?.contrastPreference === Qt.HighContrast
     readonly property real focusCueHeight: strongFocusCue ? 3 : 2
     property bool pointerInput: false
     property bool keyboardInput: false
