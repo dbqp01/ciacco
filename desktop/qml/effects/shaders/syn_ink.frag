@@ -78,6 +78,20 @@ void main() {
     float pearl = 0.5 + 0.5 * cos(current);
     float strata = pow(0.5 + 0.5 * cos(density * (ink ? 42.0 : 25.0) + current * 0.45), 5.0);
     float veins = strata * (ink ? 0.32 : 0.19) * pool * (0.45 + 0.55 * pearl);
+    if (ink) {
+        // Dark pigment, not illuminated fog. Solid dye carries the silhouette;
+        // light occupies only folded ridges and the meniscus.
+        float side = 2.0 * smoothstep(0.41, 0.59, qt_TexCoord0.x) - 1.0;
+        float angle = 1.0 - 0.36 * (abs(uSpace.y) - side * uSpace.y);
+        float glint = clamp(rim * (0.20 + 0.32 * pearl) + veins * 1.36, 0.0, 0.61) * angle;
+        vec3 dye = vec3(0.027, 0.031, 0.044) + pigment * 0.15;
+        vec3 sheen = mix(dye, pigment, 0.67);
+        vec3 tint = min(vec3(0.238), mix(dye, sheen, glint));
+        float strength = (uInk > 1.5 ? 0.40 : 0.82) * uGain * (0.71 + 0.29 * uSpace.w);
+        float coverage = strength * clamp(0.91 * pool + 0.46 * rim + 0.035 * glow, 0.0, 1.0);
+        fragColor = qt_Opacity * vec4(tint * coverage, coverage);
+        return;
+    }
     float highlight = rim * (0.22 + 0.52 * pearl) + veins;
     vec3 hue = pigment * (0.23 * glow + (0.35 + 0.17 * pearl) * pool + 0.11 * density);
     hue += mix(pigment, uPearl.rgb, 0.34) * highlight;

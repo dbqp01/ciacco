@@ -97,7 +97,7 @@ Item {
         if (ink) {
             const s = f.score;
             const colors = f.auroraCur;
-            fluid.uInk = f.rorschach ? 1 : 0;
+            fluid.uInk = f.rorschach ? (field.light ? 2 : 1) : 0;
             fluid.uPhase = s.phase;
             fluid.uGain = f.auroraOpacity;
             fluid.uBody = Qt.vector4d(s.pulse, s.lift, s.phrase, s.air);
@@ -135,6 +135,7 @@ Item {
         }
         if (lite) {
             moving = false;
+            if (rorschach) { scene.begin(clock.elapsedMs, field); scene.still(tuning); }
             surface.requestPaint();
             return;
         }
@@ -356,13 +357,14 @@ Item {
             xScale: field.width / surface.width
             yScale: field.height / surface.height
         }
-        opacity: !field.lite ? 1 : (field.light ? (field.immersive ? 0.24 : 0.16)
-                                                : (field.immersive ? 0.56 : 0.34))
+        opacity: (field.rorschach && field.light ? 0.39 : 1)
+                 * (!field.lite ? 1 : (field.light ? (field.immersive ? 0.24 : 0.16)
+                                                  : (field.immersive ? 0.56 : 0.34)))
         onAvailableChanged: if (available) recompose.start()
         onPaint: {
             if (!field.sceneEnabled || !field.scene) return;
             const ctx = getContext("2d");
-            if (field.lite) {
+            if (field.lite && !field.rorschach) {
                 Syn.paintWash(ctx, width, height, field.lowColor, field.midColor, field.highColor);
             } else if (field.scene.frame.light !== undefined) {
                 Syn.paint(ctx, width, height, field.scene.frame);

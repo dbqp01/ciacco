@@ -109,33 +109,44 @@ TestCase {
         }
     }
 
-    function test_ink_ten_poses_without_repeat_or_clock() {
+    function test_ink_changes_with_texture_not_elapsed_time() {
         const cycle = Syn.createInkCycle()
-        compare(Syn.inkFamilyCount(), 10)
-        for (let i = 0; i < 18000; ++i)
-            cycle.step(.017, {energy:0, formX:1, formY:1, pulse:1})
-        compare(cycle.cue.to, 0)
-        const reached = [0]
-        let last = 0
-        let complete = 1
-        for (let i = 0; i < 7600 && reached.length < 11; ++i) {
-            const t = i * .017
-            const cue = cycle.cue
-            cycle.step(.017, {energy:.72+.22*Math.sin(t*.35), formX:.5+.48*Math.sin(t*.21),
-                              formY:.5+.48*Math.cos(t*.17), pulse:i % 157 === 0 ? .9 : 0})
-            if (cue.to !== last) {
-                compare(cue.progress, 0)
-                verify(complete >= 1)
-                if (reached.length === 10) verify(cue.to !== last)
-                else verify(!reached.includes(cue.to))
-                reached.push(cue.to)
-                last = cue.to
-            } else {
-                verify(cue.progress - complete <= .021)
-            }
-            complete = cue.progress
+        compare(Syn.inkFamilyCount(),10)
+        const a={energy:.77,width:.14,tone:.27,phrase:.23,lift:.83,air:.15,pulse:0}
+        const b={energy:.76,width:.89,tone:.82,phrase:.29,lift:.13,air:.86,pulse:0}
+        const c={energy:.76,width:.31,tone:.52,phrase:.93,lift:.1,air:.31,pulse:0}
+        const rest={energy:0,width:0,tone:0,phrase:0,lift:0,air:0,pulse:0}
+        const advance=(p,seconds)=> {
+            for(let i=0;i<Math.round(seconds*60);++i) cycle.step(1/60,p)
         }
-        compare(reached.length, 11)
+        advance(a,27)
+        compare(cycle.cue.to,0)
+        advance(b,.18)
+        advance(a,2.7)
+        compare(cycle.cue.to,0)
+        advance(b,6)
+        const mid=cycle.cue.to
+        verify(mid!==0)
+        compare(cycle.cue.progress,1)
+        advance(b,19)
+        compare(cycle.cue.to,mid)
+        advance(c,6)
+        const next=cycle.cue.to
+        verify(next!==mid && next!==0)
+        advance(rest,12)
+        compare(cycle.cue.to,next)
+        advance(a,6)
+        compare(cycle.cue.to,0)
+        advance(b,6)
+        compare(cycle.cue.to,mid)
+    }
+
+    function test_ink_palette_never_follows_cover_brightness() {
+        const rgb = l => Syn.buildInkColors([{h:333,s:.12,l,w:1}])
+        compare(rgb(.995), rgb(.05))
+        const neutral=Syn.buildInkColors([{h:0,s:0,l:1,w:1}])
+        verify(neutral.every(c=>Math.max.apply(null,c)<.50))
+        verify(rgb(.995).some(c=>c[0]>c[1]))
     }
 
     function test_ink_local_attack() {
@@ -151,8 +162,11 @@ TestCase {
 
     function test_ink_retains_stage_at_rest() {
         const s = scene("rorschach")
-        for (let i=0; i<480; ++i)
-            s.advance(i*17, i%91===0 ? hit : stereo, tuning)
+        for (let i=0; i<480; ++i) {
+            const packet=i<200?{low:.15,midLevel:.14,kick:0,centroid:.14}
+                              :{sideLevel:.16,high:.24,midLevel:.05,kick:0,centroid:.93}
+            s.advance(i*17,packet,tuning)
+        }
         const snapshot = JSON.stringify(s.frame.inkCue)
         verify(s.frame.inkCue.to !== 0)
         s.begin(9000,{immersive:true,playing:false,rorschach:true,light:false,subtle:false,reduced:true})

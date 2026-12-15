@@ -263,6 +263,19 @@ function buildAuroraColors(pal, isLight) {
     ];
 }
 
+// Cover chroma and warmth tint the pigment; cover brightness is explicitly
+// excluded. Low-chroma art remains slate with warm or cool undertones.
+function buildInkColors(pal) {
+    const ranges = [.235,.282,.337,.393];
+    const anchor = pal[0] || {h:245,s:0};
+    return ranges.map((l,i) => {
+        const role = pal[i] || anchor;
+        const sat = unit(role.s);
+        const h = sat < .017 ? [246,252,217,305][i] : role.h;
+        return hslToRgb01(h, .115 + .51 * sat, l);
+    });
+}
+
 // Six analytic lenses, in normalised viewport coordinates. The QSB dissolves
 // their edges into a single fluid. Software paints the same landmarks directly.
 // In Rorschach x is the distance to the fold; each lens is stamped twice.
@@ -292,41 +305,67 @@ const inkAffinities = [[.28,.36],[.46,.32],[.61,.58],[.15,.71],[.92,.24],
 
 function createInkCycle() {
     const cue = { from: 0, to: 0, progress: 1 };
-    let used, exposure, flux, previous;
-    function reset() {
-        cue.from = cue.to = 0;
-        cue.progress = 1;
-        used = 1;
-        exposure = flux = previous = 0;
+    let heard, elapsed, evidence, profile, home, learned, attack;
+    const weights = [.25,.20,.15,.15,.12,.08,.05];
+    function gap(a,b) {
+        let d=0;
+        for (let i=0;i<weights.length;++i) d += weights[i]*Math.abs(a[i]-b[i]);
+        return d;
     }
-    function step(dt, score) {
-        if (score.energy < .018) return;
-        if (cue.progress < 1) {
-            cue.progress = unit(cue.progress + dt * (.65 + .24 * score.energy));
+    function reset() {
+        cue.from=cue.to=0; cue.progress=1;
+        elapsed=evidence=attack=0; heard=1; profile=home=null;
+        learned=Array(10).fill(null);
+    }
+    function step(dt, s) {
+        if (s.energy < .035) { evidence=Math.max(0,evidence-dt*.84); return; }
+        elapsed+=dt;
+        attack=follow(attack,unit(s.pulse),dt,.29,1.17);
+        const obs=[unit(s.width),unit(s.tone),unit(s.phrase),unit(s.lift),
+                   unit(s.air),unit(s.energy),attack];
+        if (!profile) profile=obs.slice();
+        for (let i=0;i<weights.length;++i) profile[i]=follow(profile[i],obs[i],dt,.64,.86);
+        if (!home) home=profile.slice();
+        if (cue.progress<1) {
+            cue.progress=unit(cue.progress+dt*(.68+.23*s.energy));
             return;
         }
-        // How long ink holds is measured in musical energy, not wall time.
-        // At a phrase shift it can move sooner; legato slowly fills the budget.
-        const shape = score.formX * .51 + score.formY * .49;
-        flux += Math.abs(shape - previous);
-        previous = shape;
-        exposure += dt * (.15 + .85 * score.energy);
-        if (exposure < 2.05 || (exposure < 4.55 && flux < .23 && score.pulse < .50)) return;
-        if (used === 1023) used = 1 << cue.to;
-        let best = -1, rank = -Infinity;
-        for (let i = 0; i < inkPoses.length; ++i) {
-            if (used & (1 << i)) continue;
-            const [x,y] = inkAffinities[i];
-            const before = inkAffinities[cue.to];
-            const jump = Math.abs(x-before[0]) + Math.abs(y-before[1]);
-            const fit = .36 * jump - Math.abs(x-score.formX) - Math.abs(y-score.formY);
-            if (fit > rank) { rank = fit; best = i; }
+        const d=gap(profile,home);
+        // Stable texture does not spend a clock. Small drifts move the reference.
+        if (elapsed<2.05 || d<.098) {
+            if (d<.115 || elapsed<1.32)
+                for (let i=0;i<weights.length;++i) home[i]=follow(home[i],profile[i],dt,.73,.73);
+            evidence=Math.max(0,evidence-dt*1.65);
+            return;
         }
-        cue.from = cue.to;
-        cue.to = best;
-        cue.progress = 0;
-        used |= 1 << best;
-        exposure = flux = 0;
+        const entry=.146+Math.max(0,.39-s.energy)*.065;
+        if (d>=entry) evidence+=dt;
+        else if (d<.121) evidence=Math.max(0,evidence-dt*1.25);
+        if (evidence<1.16) return;
+        // A returned texture can return to its remembered ink; new forms
+        // explore unseen families with similar geometry before reusing them.
+        learned[cue.to]=home.slice();
+        let best=-1, similar=.100;
+        for (let i=0;i<learned.length;++i) {
+            if (i===cue.to || !learned[i]) continue;
+            const delta=gap(profile,learned[i]);
+            if (delta<similar) { similar=delta; best=i; }
+        }
+        if (best<0) {
+            if (heard===1023) heard=1<<cue.to;
+            const x=unit(.86*profile[0]+.48*profile[4]);
+            const y=unit(.64*profile[2]+.62*profile[4]+.37*profile[1]-.25*profile[3]);
+            let bestFit=-Infinity;
+            for (let i=0;i<inkPoses.length;++i) {
+                if (heard & (1<<i)) continue;
+                const f=inkAffinities[i], prev=inkAffinities[cue.to];
+                const jump=Math.abs(f[0]-prev[0])+Math.abs(f[1]-prev[1]);
+                const fit=.25*jump-Math.abs(f[0]-x)-Math.abs(f[1]-y);
+                if (fit>bestFit) {bestFit=fit;best=i;}
+            }
+        }
+        cue.from=cue.to; cue.to=best; cue.progress=0; heard|=1<<best;
+        home=profile.slice(); elapsed=evidence=0;
     }
     reset();
     return { cue, step, reset };
@@ -528,9 +567,12 @@ function createScene(palette, randomSource) {
         isPlaying = mode.playing;
         full = mode.immersive && !userSubtle;
         const nextStyle = mode.rorschach ? "rorschach" : mode.lava ? "aurora" : "bokeh";
-        if (style !== nextStyle) { resetEntry(); inkCycle.reset(); }
+        if (style !== nextStyle) {
+            resetEntry(); inkCycle.reset();
+            if (nextStyle === "rorschach") auroraCur = buildInkColors(palette);
+        }
         style = nextStyle;
-        auroraTarget = buildAuroraColors(palette, isLight);
+        auroraTarget = style === "rorschach" ? buildInkColors(palette) : buildAuroraColors(palette, isLight);
         // A settled scene has no next tick to consume an updated palette.
         if (seenPaletteVersion !== paletteVersion && !mode.reduced) tintOrbs();
         if (orbs.length === 0 || !isPlaying || !full) seedAmbientOrbs();
@@ -587,7 +629,7 @@ function createScene(palette, randomSource) {
             lastReducedPaletteVersion = paletteVersion;
             for (const orb of orbs) orb.color = pickSynestheticColor(palette, orb.band, 0);
         }
-        auroraCur = buildAuroraColors(palette, isLight);
+        auroraCur = style === "rorschach" ? buildInkColors(palette) : buildAuroraColors(palette, isLight);
         drawScene(0, 0, isPlaying ? 0.85 : (full ? .82 : .78), 0, 0, 0, 0, 0, tuning.vibrance, tuning.separation);
         frame.settled = true;
     }
@@ -1172,7 +1214,7 @@ function createScene(palette, randomSource) {
         lastTs = now;
         if (seenPaletteVersion !== paletteVersion) {
             seenPaletteVersion = paletteVersion;
-            auroraTarget = buildAuroraColors(palette, isLight);
+            auroraTarget = style === "rorschach" ? buildInkColors(palette) : buildAuroraColors(palette, isLight);
             tintOrbs();
         }
         packet = isPlaying && packet ? packet : {};
@@ -1285,11 +1327,21 @@ function paintInk(ctx, width, height, frame) {
         const limit = Math.min(1, .53 / Math.max(.001, Math.sqrt(.2126*r*r + .7152*g*g + .0722*b*b)));
         const pigment = a => Qt.rgba(r, g, b, a * gain * limit);
         const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-        grad.addColorStop(0, pigment(.68));
-        grad.addColorStop(.4, pigment(.47));
-        grad.addColorStop(.52, pigment(.73));
-        grad.addColorStop(.57, pigment(.27));
-        grad.addColorStop(1, pigment(0));
+        if (fold) {
+            const coverage = (frame.light ? .41 : .69) * (.71 + .29 * s.energy);
+            const dark = Qt.rgba(.040 + r*.17,.04 + g*.17,.05 + b*.17,coverage);
+            grad.addColorStop(0, dark);
+            grad.addColorStop(.40, dark);
+            grad.addColorStop(.52, pigment(.44));
+            grad.addColorStop(.62, pigment(.075));
+            grad.addColorStop(1, pigment(0));
+        } else {
+            grad.addColorStop(0, pigment(.68));
+            grad.addColorStop(.4, pigment(.47));
+            grad.addColorStop(.52, pigment(.73));
+            grad.addColorStop(.57, pigment(.27));
+            grad.addColorStop(1, pigment(0));
+        }
         const angle = .29 * Math.sin(s.phase * .72 + n * 1.8) + (fold ? .35 : 0);
         for (let side = fold ? -1 : 1; side <= 1; side += 2) {
             ctx.save();
