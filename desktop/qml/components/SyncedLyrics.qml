@@ -18,6 +18,7 @@ Item {
     // lyrics surfaces keep their original first-row and centering rules.
     property bool listeningLayout: false
     property bool retainViewport: false
+    property bool showSourceBadge: true
     property bool resumeAfterReveal: false
     property var viewportOnHide: null
     readonly property real focusBand: Math.floor(list.height * 0.34)
@@ -71,6 +72,12 @@ Item {
     property int followedLine: -1
     property real verseTravel: 0
     property real versePhase: 1
+    property real followFrom: 0
+    property real followTo: 0
+    property real followSpeed: 0
+    property int followDuration: 0
+    property bool applyingFollow: false
+    readonly property real apertureY: Math.min(list.height - 1, focusBand + 14)
     property double jumpAt: 0
 
     function sample(snap) {
@@ -154,8 +161,7 @@ Item {
         resumeTimer.stop();
         resumeAfterReveal = false;
         viewportOnHide = null;
-        scroll.stop();
-        versePhase = 1;
+        stopFollow();
         followedLine = -1;
         jumpAt = 0;
         positioned = false;
@@ -166,10 +172,7 @@ Item {
         if (!visible || manualScrollPaused) return;
         plainView.contentY = 0;
         if (!synced) return;
-        if (listeningLayout) {
-            scroll.stop();
-            versePhase = 1;
-        }
+        if (listeningLayout) stopFollow();
         list.forceLayout();
         if (activeLineIndex < 0) {
             followedLine = -1;
@@ -191,42 +194,81 @@ Item {
     }
 
     function settlePosition() {
-        if (!visible || !synced || manualScrollPaused || scroll.running) return;
+        if (!visible || !synced || manualScrollPaused || scroll.running || applyingFollow) return;
         const line = list.itemAtIndex(activeLineIndex);
         if (line) list.contentY = Math.max(list.originY, lineOffset(line));
     }
 
-    function follow() {
-        if (!visible || !synced || manualScrollPaused) return;
+    function stopFollow() {
+        applyingFollow = false;
+        glide.stop();
         scroll.stop();
         versePhase = 1;
+    }
+
+    function followVelocity(t) {
+        const tangent = followDuration * followSpeed;
+        return followDuration > 0
+            ? ((followTo - followFrom) * 6 * t * (1 - t) + tangent * (1 - t) * (1 - 3 * t)) / followDuration
+            : 0;
+    }
+
+    onVersePhaseChanged: {
+        if (!applyingFollow) return;
+        // One finite Hermite flight: inherit the incoming velocity when a
+        // nearby rapid cue retargets, and always reach the destination at rest.
+        const t = versePhase;
+        const rest = 1 - t;
+        list.contentY = followFrom + (followTo - followFrom) * t * t * (3 - 2 * t)
+                       + followDuration * followSpeed * t * rest * rest;
+    }
+
+    function follow() {
+        if (!visible || !synced || manualScrollPaused) return;
         const line = list.itemAtIndex(activeLineIndex);
         if (!positioned || !motion || !line ||
-            (listeningLayout && Math.abs(activeLineIndex - followedLine) > 2)) {
+            (listeningLayout && Math.abs(activeLineIndex - followedLine) > 4)) {
             positionInstantly();
             return;
         }
-        travel.to = Math.max(list.originY, lineOffset(line));
-        if (stageMotion) {
-            const delta = travel.to - list.contentY;
-            // Only a forward, adjacent hand-off during playback makes the
-            // verses trail. Seeks, resize and a return from manual reading
-            // are positional operations, not an invitation to replay it.
-            verseTravel = playing && activeLineIndex === followedLine + 1 && delta > 0
-                && Date.now() - jumpAt > 450
-                ? Math.min(18, delta * 0.30) : 0;
-            if (Math.abs(delta) < 0.5) {
-                followedLine = activeLineIndex;
-                return;
-            }
+        const targetY = Math.max(list.originY, lineOffset(line));
+        if (!listeningLayout) {
+            scroll.stop();
+            scroll.to = targetY;
+            scroll.start();
+            followedLine = activeLineIndex;
+            return;
         }
+        const fromY = list.contentY;
+        const delta = targetY - fromY;
+        if (Math.abs(delta) < 0.5) {
+            if (!applyingFollow) followedLine = activeLineIndex;
+            return;
+        }
+        if (applyingFollow && Math.abs(targetY - followTo) < 0.5) return;
+        const passing = playing && activeLineIndex > followedLine && delta > 0 && Date.now() - jumpAt > 450;
+        const speed = applyingFollow ? followVelocity(versePhase) : 0;
+        const retained = [];
+        for (const row of list.contentItem.children) {
+            if (row.driftCarry !== undefined) retained.push([row, row.verseDrift]);
+        }
+        stopFollow();
+        followFrom = fromY;
+        followTo = targetY;
+        followDuration = passing ? 440 : 282;
+        // A same-direction tangent within these bounds cannot overshoot.
+        const direction = Math.sign(delta);
+        followSpeed = direction * Math.max(0, Math.min(speed * direction, 2.7 * Math.abs(delta) / followDuration));
+        verseTravel = passing ? Math.min(15, delta * 0.26) : 0;
+        for (const pair of retained) pair[0].driftCarry = pair[1];
         followedLine = activeLineIndex;
-        scroll.start();
+        versePhase = 0;
+        applyingFollow = true;
+        glide.start();
     }
 
     function pauseFollow() {
-        scroll.stop();
-        versePhase = 1;
+        stopFollow();
         resumeTimer.restart();
     }
 
@@ -242,26 +284,24 @@ Item {
         interval: 3000
         onTriggered: Qt.callLater(root.follow)
     }
-    ParallelAnimation {
+    NumberAnimation {
         id: scroll
-        NumberAnimation {
-            id: travel
-            target: list
-            property: "contentY"
-            duration: root.listeningLayout ? (root.verseTravel > 0 ? 408 : 284) : 360
-            easing.type: root.listeningLayout ? Easing.OutQuart : Easing.OutCubic
-        }
-        NumberAnimation {
-            target: root
-            property: "versePhase"
-            from: root.verseTravel > 0 ? 0 : 1
-            to: 1
-            duration: root.verseTravel > 0 ? 408 : 0
-        }
+        target: list
+        property: "contentY"
+        duration: 360
+        easing.type: Easing.OutCubic
+    }
+    NumberAnimation {
+        id: glide
+        target: root
+        property: "versePhase"
+        from: 0
+        to: 1
+        duration: root.followDuration
+        onFinished: root.applyingFollow = false
     }
     onMotionChanged: if (!motion && listeningLayout) {
-        scroll.stop();
-        versePhase = 1;
+        stopFollow();
         Qt.callLater(settlePosition);
     }
     onPositionMsChanged: sample(false)
@@ -276,8 +316,7 @@ Item {
             viewportOnHide = {line: activeLineIndex, width: list.width, height: list.height,
                               y: list.contentY, plainY: plainView.contentY, track: trackKey};
             resumeTimer.stop();
-            scroll.stop();
-            versePhase = 1;
+            stopFollow();
         } else {
             const saved = viewportOnHide;
             viewportOnHide = null;
@@ -288,7 +327,7 @@ Item {
             }
             if (saved && saved.track === trackKey && saved.width === list.width && saved.height === list.height
                       && (manualScrollPaused || saved.line === activeLineIndex)) {
-                scroll.stop();
+                stopFollow();
                 Qt.callLater(function() {
                     if (!visible || trackKey !== saved.track || list.width !== saved.width || list.height !== saved.height) return;
                     if (synced) {
@@ -374,36 +413,47 @@ Item {
                 readonly property bool near: Math.abs(index - root.activeLineIndex) === 1
                 readonly property bool past: index < root.activeLineIndex
                 readonly property bool rtl: /^[^A-Za-zÀ-ɏ⺀-鿿]*[\u0590-\u08ff]/.test(modelData.text)
-                readonly property int indexDistance: Math.abs(index - root.activeLineIndex)
-                readonly property real viewportY: y - list.contentY
+                readonly property real layoutY: y - list.contentY
+                readonly property real viewportY: layoutY + verseDrift
                 readonly property bool inViewport: viewportY < list.height && viewportY + height > 0
                 readonly property bool reading: pointer.containsMouse || activeFocus
                                                 || list.moving || root.manualScrollPaused
-                // Use the measured center of the row, including wrapped
-                // verses, and cap the lens at six neighbors + the live line.
-                readonly property real lensDistance: Math.min(1, 0.24 + 0.76
-                    * Math.abs(viewportY + height / 2 - (root.focusBand + 14))
-                    / Math.max(88, list.height * 0.43))
+                function distanceAt(center) {
+                    const delta = center - root.apertureY;
+                    const span = delta < 0 ? root.apertureY : list.height - root.apertureY;
+                    const depth = Math.min(1, Math.abs(delta) / Math.max(1, span));
+                    return 0.18 + 0.82 * depth * (1.5 - depth * 0.5);
+                }
+                // Optical depth follows painted geometry and is never keyed
+                // to delegate count or index. Every intersecting row far
+                // enough from the aperture retains blur until it leaves.
+                readonly property real lensDistance: distanceAt(viewportY + height / 2)
                 property real focusWeight: active ? 1 : 0
                 Behavior on focusWeight {
                     enabled: root.stageMotion
-                    NumberAnimation { duration: 264; easing.type: Easing.InOutSine }
+                    NumberAnimation { duration: 298; easing.type: Easing.InOutSine }
                 }
-                readonly property real blurAmount: root.depthEnabled && inViewport && indexDistance <= 3
-                    && !reading ? lensDistance * (1 - focusWeight) : 0
+                readonly property real blurAmount: root.depthEnabled && inViewport && !reading
+                    ? lensDistance * (1 - focusWeight) : 0
+                property real driftCarry: 0
                 readonly property real verseDrift: {
-                    if (!root.stageMotion || !root.playing || reading || root.versePhase >= 1 || !inViewport || indexDistance > 3) return 0;
-                    const lag = Math.min(0.15, indexDistance * 0.044);
-                    const t = Math.max(0, (root.versePhase - lag) / (1 - lag));
-                    return root.verseTravel * 2.2 * Math.sin(t * 5.15) * (1 - t) * (1 - t);
+                    if (!root.applyingFollow || !root.stageMotion || reading || layoutY > list.height + 18
+                        || layoutY + height < -18) return 0;
+                    const phase = root.versePhase;
+                    const lag = distanceAt(layoutY + height / 2) * 0.14;
+                    const t = Math.max(0, (phase - lag) / (1 - lag));
+                    const rest = 1 - t;
+                    // Neither launch nor landing has a velocity step. Ease
+                    // out the captured offset if a cue arrives mid-flight.
+                    const pulse = 34 * t * t * rest * rest * (1 - 2.0 * t);
+                    return driftCarry * (1 - phase * phase * (3 - 2 * phase)) + root.verseTravel * pulse;
                 }
                 readonly property real emphasis: {
                     if (root.listeningLayout) {
                         if (reading) return active || activeFocus || pointer.containsMouse ? 1 : 0.82;
                         const depth = 1 - lensDistance;
                         const quiet = root.highContrast ? 0.85
-                            : root.depthEnabled ? (indexDistance > 3 ? 0.20 : 0.36 + 0.30 * depth)
-                            : 0.43 + 0.28 * depth;
+                            : root.depthEnabled ? 0.38 + 0.25 * depth : 0.43 + 0.28 * depth;
                         return root.stageMotion ? quiet + (1 - quiet) * focusWeight : (active ? 1 : quiet);
                     }
                     if (active) return 1;
@@ -412,7 +462,8 @@ Item {
                     return near ? 0.56 : 0.38;
                 }
                 readonly property real edge: {
-                    if (root.canMask) return 1;
+                    if (root.canMask) return !root.listeningLayout ? 1
+                        : Math.max(0, Math.min(1, (viewportY + height) / 12, (list.height - viewportY) / 12));
                     const center = y + height / 2 - list.contentY;
                     if (root.listeningLayout && (line.activeFocus || line.active)) return 1;
                     return Math.max(0, Math.min(1, center / 24, (list.height - center) / (list.height * 0.14)));
@@ -684,7 +735,7 @@ Item {
         anchors.bottom: parent.bottom
         anchors.rightMargin: root.manualScrollPaused ? 20 : 16
         anchors.bottomMargin: root.manualScrollPaused ? 12 : 8
-        visible: root.hasText
+        visible: root.showSourceBadge && root.hasText
         width: Math.min(root.width * (root.manualScrollPaused ? 0.9 : 0.72), caption.implicitWidth + 14)
         height: root.manualScrollPaused ? 26 : 21
         radius: root.manualScrollPaused ? 8 : 5
