@@ -737,6 +737,28 @@ impl Database {
         Ok(())
     }
 
+    /// Remote caches must not replace newer studio edits or local generation,
+    /// even if they were saved between the lookup and the cache write.
+    pub(crate) fn cache_lrclib_lyrics(
+        &self,
+        audio_hash: &str,
+        track_path: &str,
+        lrc: &str,
+    ) -> DbResult<bool> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "INSERT INTO Lyrics (AudioHash, TrackPath, Lrc, Source, UpdatedAt)
+             VALUES (?1, ?2, ?3, 'lrclib', ?4)
+             ON CONFLICT(AudioHash) DO UPDATE SET
+                 TrackPath = excluded.TrackPath,
+                 Lrc = excluded.Lrc,
+                 UpdatedAt = excluded.UpdatedAt
+             WHERE Lyrics.Source = 'lrclib'",
+            params![audio_hash, safe_path(track_path), lrc, now_millis()],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn get_lyrics_by_hash(&self, audio_hash: &str) -> DbResult<Option<StoredLyrics>> {
         self.get_app_lyrics(audio_hash)
     }

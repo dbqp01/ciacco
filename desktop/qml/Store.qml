@@ -466,10 +466,14 @@ Item {
         }
 
         function onLyricsSaved(trackId, savedPath) {
+            // A response queued before a manual save must not replace that edit.
+            store.forgetLyricsFetch(trackId)
             store.showToast(savedPath.length > 0
                             ? "Letra guardada en " + savedPath
                             : "Letra guardada en la biblioteca");
             if (store.currentId === trackId) {
+                store.lyricsLoading = false
+                store.lyricsError = ""
                 const next = Object.assign({}, store.lyricsCache);
                 delete next[trackId];
                 store.lyricsCache = next;
