@@ -23,6 +23,38 @@ Window {
     property bool smokeDone: false
     property Item focusBeforeSearch: null
     property var collectionBeforeSearch: null
+    property var localSearchReturn: null
+    readonly property bool canReturnToSearchResults: !!localSearchReturn && !app.searchOpen
+        && (localSearchReturn.kind === "album"
+            ? app.section === "library" && app.libraryTab === "albums" && app.selectedAlbumKey === localSearchReturn.key
+            : app.section === "artists" && app.selectedArtist === localSearchReturn.key)
+
+    onCanReturnToSearchResultsChanged: if (!canReturnToSearchResults && localSearchReturn?.entered)
+        localSearchReturn = null
+
+    function openLocalSearchResult(kind, key, state) {
+        localSearchReturn = null;
+        const origin = {
+            kind: kind, key: key, state: state, section: app.previousSection,
+            location: collectionBeforeSearch, focus: focusBeforeSearch
+        };
+        if (kind === "album") app.openAlbum(key);
+        else app.openArtist(key);
+        localSearchReturn = Object.assign(origin, { entered: true });
+    }
+
+    function returnToSearchResults() {
+        if (!canReturnToSearchResults) return;
+        const origin = localSearchReturn;
+        localSearchReturn = null;
+        app.searchQuery = "";
+        app.openSearch();
+        app.previousSection = origin.section;
+        collectionBeforeSearch = origin.location;
+        focusBeforeSearch = origin.focus ?? null;
+        viewLoader.item?.restoreResultLocation(origin.state);
+        sidebar.focusSearch(false);
+    }
 
     readonly property bool searchAvailable: !app.onboardingOpen && !app.studioOpen
                                             && !app.eqOpen && !app.queueOpen && !app.similarOpen
@@ -578,15 +610,18 @@ Window {
             objectName: "windowCornerBack"
             anchors.left: parent.left
             anchors.top: parent.top
-            text: qsTr("Atrás")
+            text: win.canReturnToSearchResults ? qsTr("Volver a resultados") : qsTr("Atrás")
+            ToolTip.visible: hovered && win.canReturnToSearchResults
+            ToolTip.text: text
             glyph: "arrow-left"
             visible: !app.onboardingOpen && !app.studioOpen && !app.eqOpen
                      && !app.queueOpen && !app.similarOpen
-                     && (app.nowPlayingOpen || app.searchOpen || app.section === "settings")
+                     && (app.nowPlayingOpen || app.searchOpen || app.section === "settings" || win.canReturnToSearchResults)
             onClicked: {
                 if (app.nowPlayingOpen) win.leavePlayer();
                 else if (app.searchOpen && app.pluginDetail) app.closePluginDetail();
                 else if (app.searchOpen) win.closeSearchAndRestoreFocus();
+                else if (win.canReturnToSearchResults) win.returnToSearchResults();
                 else if (app.section === "settings") app.toggleSettings();
             }
         }
@@ -1362,6 +1397,7 @@ Window {
             else if (app.searchOpen && app.pluginDetail && !win.editorFocused)
                 app.closePluginDetail();
             else if (app.searchOpen) win.closeSearchAndRestoreFocus();
+            else if (win.canReturnToSearchResults) win.returnToSearchResults();
             else if (app.section === "settings") app.toggleSettings();
         }
     }

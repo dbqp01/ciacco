@@ -96,6 +96,57 @@ Item {
                 && !store.pluginDetail) detailFromCombined = false;
     }
 
+    property real pendingResultY: -1
+
+    function restoreResultLocation(state) {
+        choose(state.provider, state.libraryOnly);
+        kindFilter = state.kind;
+        store.searchQuery = state.query;
+        pendingResultY = state.y;
+        restoreResultTimer.restart();
+        Qt.callLater(restoreResultScroll);
+    }
+
+    // Local results lay out in more than one polish pass on compact windows.
+    // Wait until the previous scroll coordinate actually fits; if results
+    // were removed meanwhile, clamp after giving the view time to build.
+    function restoreResultScroll(clampToEnd) {
+        if (pendingResultY < 0 || !scroller.visible) return;
+        const bottom = Math.max(0, scroller.contentHeight - scroller.height);
+        if (!clampToEnd && pendingResultY > bottom) return;
+        const y = Math.min(pendingResultY, bottom);
+        cancelResultScroll();
+        scroller.contentY = y;
+    }
+
+    function cancelResultScroll() {
+        pendingResultY = -1;
+        restoreResultTimer.stop();
+    }
+
+    Timer {
+        id: restoreResultTimer
+        interval: 500
+        onTriggered: root.restoreResultScroll(true)
+    }
+
+    Connections {
+        target: root.store
+        ignoreUnknownSignals: true
+        function onSearchQueryChanged() { root.cancelResultScroll(); }
+    }
+
+    function openLocalDetail(kind, key) {
+        const host = root.Window.window;
+        if (host && typeof host.openLocalSearchResult === "function") {
+            host.openLocalSearchResult(kind, key, {
+                query: store.searchQuery, provider: providerFilter, libraryOnly: libraryOnly,
+                kind: kindFilter, y: scroller.contentY
+            });
+        } else if (kind === "album") store.openAlbum(key);
+        else store.openArtist(key);
+    }
+
     function fromUnified(row, item, kind, origin) {
         if (!row) return;
         if (kind === "track" && row.localMatch && row.preferLocalMatch !== false) {
@@ -113,9 +164,9 @@ Item {
                 const index = list.findIndex(track => track.id === localTrack.id);
                 store.playTracksList(index >= 0 ? list : [localTrack], Math.max(0, index));
             } else if (kind === "album") {
-                store.openAlbum(row.media.albumKey);
+                openLocalDetail("album", row.media.albumKey);
             } else if (kind === "artist") {
-                store.openArtist(row.media.name);
+                openLocalDetail("artist", row.media.name);
             }
             return;
         }
@@ -801,6 +852,8 @@ Item {
         id: scroller
         objectName: "searchResultsScroll"
         visible: !root.remote
+        onContentHeightChanged: if (root.pendingResultY >= 0) Qt.callLater(root.restoreResultScroll)
+        onMovementStarted: root.cancelResultScroll()
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.bottom
