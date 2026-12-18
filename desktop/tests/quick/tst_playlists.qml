@@ -233,6 +233,9 @@ FolderCase {
         compare(page.currentKey, "disco")
         compare(ids(page.songs), "4,2,4,3")
         compare(child(page,"playlistSummary").text, "4 CANCIONES, LISTAS")
+        // Switching to an external list replaces the header actions. Let the
+        // Row finish positioning them before sending pointer coordinates.
+        verify(waitForPolish(win))
         for (const name of ["playlistDelete-2","playlistPickerToggle","playlistRename","playlistRemove-0"])
             compare(visibleItem(i => i.objectName === name, page), null)
         mouseClick(child(page,"playlistPlay"))
