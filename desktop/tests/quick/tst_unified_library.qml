@@ -123,8 +123,11 @@ FolderCase {
         compare(app.pluginHomeFor(peer).feed.shelves[0].items[0].remoteId,"record")
         app.go("sources")
         tryVerify(() => !!itemNamed("sourceRetry-" + peer))
+        compare(itemNamed("sourceStatus-" + peer).text, "Sin respuesta")
+        compare(itemNamed("sourceStatus-" + primary).text, "Activa")
         const retry = itemNamed("sourceRetry-" + peer)
         reveal(retry)
+        capture("fuentes-fallo-reintentable")
         mouseClick(retry)
         tryVerify(() => !app.pluginHomeFor(peer).error && !app.pluginHomeFor(peer).loading, 9000)
         verify(!itemNamed("sourceProblem-" + peer))
@@ -198,6 +201,11 @@ FolderCase {
         verify(itemNamed("sourceProblem-" + peer).text.startsWith("El servicio local "))
         verify(!itemNamed("sourceProblem-" + primary))
         verify(itemNamed("sourceRetry-" + peer).enabled)
+        verify(app.setSetting("internetEnabled", false))
+        tryVerify(() => !!itemNamed("sourcesOfflineHint"))
+        verify(!itemNamed("sourceRetry-" + peer).enabled
+            && !itemNamed("pluginExplore-" + primary).enabled)
+        verify(app.setSetting("internetEnabled", true))
 
         enterQuery("Primer")
         tryVerify(() => app.catalogRecord(primary)?.phase === "ready"
