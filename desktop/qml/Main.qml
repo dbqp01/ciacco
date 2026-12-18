@@ -816,6 +816,14 @@ Window {
         sourceComponent: QueuePanel {
             objectName: "queueDrawerBody"
             store: app
+            onSearchRequested: {
+                // Do not send a previous library-only query to a provider.
+                app.searchQuery = "";
+                if (app.searchOpen && viewLoader.item)
+                    viewLoader.item.choose("", false);
+                app.clearSourceResults();
+                win.focusSearch();
+            }
         }
         property bool openedByPointer: false
         property Item previousFocus: null

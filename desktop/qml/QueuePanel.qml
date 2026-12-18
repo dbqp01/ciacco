@@ -8,6 +8,7 @@ FocusScope {
     objectName: "queueDrawer"
     required property var store
     property bool savingPlaylist: false
+    signal searchRequested()
     readonly property Item entryFocus: saveForm.visible ? playlistName : closeAction
     readonly property bool daylight: Theme.light && Theme.accent === Theme.defaultAccent
     readonly property color tint: daylight ? "#2563eb" : Theme.accent
@@ -411,26 +412,69 @@ FocusScope {
     }
 
     Column {
+        id: emptyQueue
+        readonly property bool hasLocal: root.store.trackCount > 0
+        readonly property bool canSearch: root.store.canFindStreamableMusic
+        readonly property bool canBrowse: root.store.canBrowseStreamableMusic
+        readonly property bool showSources: !canSearch && !canBrowse && !hasLocal
         visible: root.store.queue.length === 0
         anchors.top: queueList.top; anchors.topMargin: 32
         anchors.horizontalCenter: queueList.horizontalCenter
         width: queueList.width - 32; spacing: 14
+
         Text {
             objectName: "queueEmpty"
             width: parent.width
-            text: qsTr("No hay nada a continuación. Reproduce cualquier canción o álbum para llenarla.")
+            text: emptyQueue.canSearch || emptyQueue.canBrowse
+                ? qsTr("Elige música de tus fuentes para empezar la cola.")
+                : emptyQueue.hasLocal ? qsTr("Reproduce una canción para empezar la cola.")
+                : root.store.scanning ? qsTr("Buscando canciones en tu carpeta…")
+                : root.store.internetEnabled
+                    ? qsTr("Conecta una fuente para escuchar o añade música de tu equipo.")
+                    : qsTr("Internet está desactivado. Puedes añadir música de tu equipo.")
             color: root.subdued
             font.family: Theme.font; font.pixelSize: 13
             lineHeight: 1.15; wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
         }
-        TextAction {
-            objectName: "queueLibrary"
+
+        ActionButton {
+            objectName: "queueDiscover"
             anchors.horizontalCenter: parent.horizontalCenter
-            glyph: "list"; text: qsTr("Ver biblioteca"); tooltip: text
+            visible: emptyQueue.canSearch || emptyQueue.canBrowse || emptyQueue.showSources
+            primary: root.store.internetEnabled
+            icon: emptyQueue.canSearch ? "search" : emptyQueue.canBrowse ? "home" : "radio"
+            text: emptyQueue.canSearch ? qsTr("Buscar música")
+                : emptyQueue.canBrowse ? qsTr("Explorar música") : qsTr("Ver fuentes")
             onClicked: {
                 root.store.queueOpen = false;
-                root.store.go("library");
+                if (emptyQueue.canSearch) root.searchRequested();
+                else root.store.go(emptyQueue.canBrowse ? "home" : "sources");
+            }
+        }
+
+        ActionButton {
+            objectName: "queueLibrary"
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: emptyQueue.hasLocal
+            primary: !emptyQueue.canSearch && !emptyQueue.canBrowse
+            icon: "list"; text: qsTr("Ver canciones")
+            onClicked: {
+                root.store.queueOpen = false;
+                root.store.setLibraryTab("songs");
+            }
+        }
+
+        ActionButton {
+            objectName: "queueAddFolder"
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: !emptyQueue.hasLocal && !root.store.scanning
+            primary: !root.store.internetEnabled
+            icon: "folder"; text: qsTr("Añadir carpeta de música")
+            onClicked: {
+                root.store.queueOpen = false;
+                root.store.setLibraryTab("songs");
+                root.store.requestMusicFolder();
             }
         }
     }

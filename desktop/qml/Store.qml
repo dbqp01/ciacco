@@ -353,6 +353,13 @@ Item {
         && (p.manifest.capabilities || []).includes("home")).map(p => p.manifest)
     readonly property var streamingSources: (plugins || []).filter(p => pluginServiceConnected(p) && p.manifest
         && (p.manifest.capabilities || []).some(c => c === "home" || c === "search" || c === "stream" || c === "download" || c === "import_playlists" || c === "import_likes" || c === "import_subscriptions")).map(p => p.manifest)
+    // Being connected is not enough: a catalogue must expose a way to find
+    // music and grant streaming independently of downloads or imports.
+    readonly property bool canFindStreamableMusic: isReady && internetEnabled
+        && typeof core.searchPluginCatalog === "function"
+        && searchSources.some(source => (source.capabilities || []).includes("stream"))
+    readonly property bool canBrowseStreamableMusic: isReady && internetEnabled
+        && homeSources.some(source => (source.capabilities || []).includes("stream"))
     readonly property var streamingCatalog: buildStreamingCatalog()
     readonly property var likesImportSources: (plugins || []).filter(p => pluginServiceConnected(p) && p.manifest
         && (p.manifest.capabilities || []).includes("import_likes")).map(p => p.manifest)
