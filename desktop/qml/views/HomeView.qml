@@ -287,6 +287,7 @@ Item {
     Flickable {
         id: scroller
         objectName: "homeScroll"
+        WheelFlow { view: scroller; pixelsPerLine: 40 }
         anchors.fill: parent
         contentWidth: width
         contentHeight: pageColumn.y + pageColumn.height + (root.empty ? 40 : 24)

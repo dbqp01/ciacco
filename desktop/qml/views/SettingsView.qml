@@ -1006,7 +1006,7 @@ Item {
     Flickable {
         id: content
         objectName: "settingsContent"
-        WheelFlow { view: content }
+        WheelFlow { view: content; pixelsPerLine: 40 }
         x: root.inset
         y: rail.y + rail.height + Math.max(3, (root.height < 560 ? 12 : 26) - (root.topInset - 25))
         width: Math.max(1, parent.width - 2 * x)

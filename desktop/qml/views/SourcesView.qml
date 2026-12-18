@@ -1053,6 +1053,11 @@ Item {
     Flickable {
         id: sourcesScroll
         objectName: "sourcesScroll"
+        WheelFlow {
+            view: sourcesScroll
+            pixelsPerLine: 40
+            onStepped: root.pendingReturn = null
+        }
         anchors.fill: parent
         anchors.topMargin: root.chromeClearance
         onContentHeightChanged: if (root.pendingReturn) Qt.callLater(root.restoreLocation)
