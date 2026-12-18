@@ -54,6 +54,21 @@ jobs:
             if ($test -notin $tests) { throw "Missing native desktop test: $test" }
           }
           ctest --test-dir desktop/build --output-on-failure --no-tests=error
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            foreach ($report in 'desktop-startup-results.txt', 'desktop-ui-results.txt') {
+              $path = Join-Path 'desktop/build' $report
+              Write-Host "Qt Test report: $report"
+              if (Test-Path -LiteralPath $path -PathType Leaf) {
+                $hits = Get-Content -LiteralPath $path | Select-String -Pattern '^FAIL!|^QFATAL|^Totals:|^\s*Loc:'
+                if ($hits) { $hits | ForEach-Object { Write-Host $_.Line } }
+                else { Write-Host 'No failure, location or summary lines; report may be incomplete.' }
+              } else {
+                Write-Host 'Report missing; Qt Test may have exited before writing it.'
+              }
+            }
+          }
+          exit $testExit
       - run: python -I scripts/test-quick.py
       - name: Audit linked Qt modules and QML imports
         shell: pwsh
