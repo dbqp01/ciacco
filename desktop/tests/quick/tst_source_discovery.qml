@@ -81,15 +81,31 @@ FolderCase {
         tryVerify(() => !app.searchOpen && app.section === "home")
     }
 
-    function test_sources_uses_explicit_explore_and_returns() {
+    function test_sources_uses_explicit_explore_and_returns_data() {
+        return [{tag: "compact", w: 960, h: 620}, {tag: "wide", w: 1400, h: 850}]
+    }
+
+    function test_sources_uses_explicit_explore_and_returns(data) {
+        win.width = data.w
+        win.height = data.h
         enableSource()
         app.go("sources")
-        tryVerify(() => !!itemNamed("pluginExplore-" + sourceId))
-        itemNamed("pluginExplore-" + sourceId).triggerAction()
+        const name = "pluginExplore-" + sourceId
+        tryVerify(() => !!itemNamed(name))
+        const action = itemNamed(name)
+        waitForRendering(action, 500)
+        const scroll = itemNamed("sourcesScroll")
+        const y = action.mapToItem(scroll.contentItem, 0, 0).y
+        scroll.contentY = Math.max(scroll.originY, Math.min(y - 22, scroll.contentHeight - scroll.height))
+        const origin = scroll.contentY
+        action.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
         tryVerify(() => !!entry("record"))
         verify(!app.pluginSearching && app.pluginSearchQuery === "")
         keyClick(Qt.Key_Escape)
         tryVerify(() => !app.searchOpen && app.section === "sources")
+        tryCompare(itemNamed("sourcesScroll"), "contentY", origin)
+        tryVerify(() => itemNamed(name)?.activeFocus)
     }
 
     function test_discover_nested_back_and_capabilities() {

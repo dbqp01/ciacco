@@ -376,6 +376,7 @@ Item {
             catalogDebounce.stop();
             if (searchLocalOnly) searchQuery = "";
             searchLocalOnly = false;
+            searchExplicitSource = false;
             searchCatalogSourceId = "";
             clearSourceResults();
             clearCatalogSearch();
@@ -411,6 +412,11 @@ Item {
     property string catalogKind: "all"
     property string catalogBrowseKind: ""
     property bool searchLocalOnly: false
+    property bool searchExplicitSource: false
+    onSearchExplicitSourceChanged: if (searchExplicitSource) {
+        catalogDebounce.stop();
+        clearCatalogSearch();
+    }
     property string searchCatalogSourceId: ""
     readonly property var catalogSources: searchCatalogSourceId
         ? searchSources.filter(source => source.id === searchCatalogSourceId) : searchSources
@@ -434,7 +440,7 @@ Item {
     }
 
     function canAutoCatalogSearch() {
-        return searchOpen && !searchLocalOnly && internetEnabled && !!trimmedQuery
+        return searchOpen && !searchLocalOnly && !searchExplicitSource && internetEnabled && !!trimmedQuery
             && !commandQuery && !/^(?:artist|album|genre):/i.test(trimmedQuery)
             && encodeURIComponent(trimmedQuery).replace(/%[0-9A-F]{2}/gi, "x").length <= 512
             && catalogSources.length > 0
@@ -1768,9 +1774,10 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         similarOpen = false;
     }
 
-    function openPluginSource(pluginId) {
+    function openPluginSource(pluginId, searchOnly = false) {
+        if (!internetEnabled) return false;
         const hasSearch = searchSources.some(p => p.id === pluginId);
-        const hasHome = homeSources.some(p => p.id === pluginId);
+        const hasHome = !searchOnly && homeSources.some(p => p.id === pluginId);
         if (!hasSearch && !hasHome) return false;
         searchQuery = "";
         clearSourceResults();

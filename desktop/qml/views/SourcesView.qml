@@ -82,11 +82,50 @@ Item {
         return capabilities || [];
     }
 
-    function openSearchFor(pluginId) {
-        const app = root.store;
-        app.searchQuery = "";
-        app.openSearch();
-        app.searchPlugin(pluginId, "", "track", 0);
+    signal catalogueRequested(string pluginId, bool browse, bool keyboard)
+    property var pendingReturn: null
+
+    function rememberBrowsing(pluginId, keyboard) {
+        return { fromSources: true, pane: pane, y: sourcesScroll.contentY,
+                 pluginId: pluginId || "", keyboard: keyboard === true };
+    }
+
+    function resumeBrowsing(location) {
+        if (!location?.fromSources) return false;
+        pane = location.pane;
+        pendingReturn = location;
+        returnTimer.restart();
+        Qt.callLater(restoreLocation);
+        return !!location.pluginId;
+    }
+
+    function restoreLocation(clampToEnd) {
+        const location = pendingReturn;
+        if (!location) return;
+        const bottom = Math.max(sourcesScroll.originY,
+            sourcesScroll.originY + sourcesScroll.contentHeight - sourcesScroll.height);
+        if (!clampToEnd && location.y > bottom) return;
+        pendingReturn = null;
+        returnTimer.stop();
+        sourcesScroll.contentY = Math.max(sourcesScroll.originY, Math.min(location.y, bottom));
+        if (!location.pluginId) return;
+        for (const cards of [includedCards, otherCards]) {
+            for (let i = 0; i < cards.count; ++i) {
+                const card = cards.itemAt(i);
+                if (card?.manifest.id !== location.pluginId) continue;
+                if (card.catalogueAction.enabled && card.catalogueAction.visible) {
+                    card.catalogueAction.forceActiveFocus(location.keyboard ? Qt.TabFocusReason : Qt.MouseFocusReason);
+                    return;
+                }
+            }
+        }
+        installedTab.forceActiveFocus(Qt.TabFocusReason);
+    }
+
+    Timer {
+        id: returnTimer
+        interval: 500
+        onTriggered: root.restoreLocation(true)
     }
 
     component Badge: Rectangle {
@@ -173,6 +212,7 @@ Item {
         readonly property bool busy: installingThis
             || (root.store.pluginConnecting === true && root.store.pluginConnectingId === manifest.id)
         readonly property var capabilities: manifest.capabilities || []
+        readonly property alias catalogueAction: browseAction
         readonly property var domains: manifest.allowedDomains || []
         readonly property var configSchema: manifest.configSchema || []
         readonly property var currentConfig: info ? (info.config || ({})) : ({})
@@ -708,6 +748,7 @@ Item {
                 }
 
                 ActionButton {
+                    id: browseAction
                     objectName: "pluginExplore-" + card.manifest.id
                     readonly property bool hasHome: card.capabilities.includes("home")
                     visible: card.installed && (hasHome || card.capabilities.includes("search"))
@@ -715,10 +756,7 @@ Item {
                     icon: "search"
                     small: true
                     enabled: root.internetEnabled && card.serviceConnected && !root.store.pluginSearching
-                    onClicked: {
-                        if (hasHome) root.store.openPluginSource(card.manifest.id);
-                        else root.openSearchFor(card.manifest.id);
-                    }
+                    onClicked: root.catalogueRequested(card.manifest.id, hasHome, visualFocus)
                 }
 
                 ActionButton {
@@ -1014,8 +1052,11 @@ Item {
 
     Flickable {
         id: sourcesScroll
+        objectName: "sourcesScroll"
         anchors.fill: parent
         anchors.topMargin: root.chromeClearance
+        onContentHeightChanged: if (root.pendingReturn) Qt.callLater(root.restoreLocation)
+        onMovementStarted: root.pendingReturn = null
         contentWidth: width
         contentHeight: body.y + body.height + 26
         clip: true
@@ -1103,6 +1144,7 @@ Item {
                 spacing: 8
 
                 ActionButton {
+                    id: installedTab
                     objectName: "sourcesInstalledTab"
                     text: qsTr("Instaladas")
                     icon: "library"
@@ -1299,6 +1341,7 @@ Item {
                     spacing: 16
 
                     Repeater {
+                        id: otherCards
                         model: root.pane === "installed" ? root.extraInstalled() : []
 
                         PluginCard {
@@ -1343,6 +1386,7 @@ Item {
                     spacing: 16
 
                     Repeater {
+                        id: includedCards
                         model: root.pane === "installed" ? root.bundled : []
 
                         PluginCard {

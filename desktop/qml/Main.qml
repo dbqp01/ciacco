@@ -72,6 +72,14 @@ Window {
         sidebar.focusSearch(true);
     }
 
+    function browseSourceCatalogue(pluginId, browse, keyboard) {
+        const location = viewLoader.item?.rememberBrowsing(pluginId, keyboard);
+        if (!app.openPluginSource(pluginId, !browse) || !app.searchOpen) return;
+        collectionBeforeSearch = location;
+        focusBeforeSearch = null;
+        if (!browse) sidebar.focusSearch(false);
+    }
+
     function closeSearchAndRestoreFocus() {
         if (!app.searchOpen || !searchAvailable || app.nowPlayingOpen) return;
         const previous = focusBeforeSearch;
@@ -82,8 +90,8 @@ Window {
         Qt.callLater(function () {
             if (app.searchOpen || !win.searchAvailable || app.nowPlayingOpen) return;
             const page = viewLoader.item;
-            if (location && typeof page?.resumeBrowsing === "function")
-                page.resumeBrowsing(location);
+            if (location && typeof page?.resumeBrowsing === "function" && page.resumeBrowsing(location))
+                return;
             if (previous && previous.visible && previous.enabled) {
                 previous.forceActiveFocus(Qt.TabFocusReason);
             } else if (sidebar.activeEntry && sidebar.activeEntry.active) {
@@ -691,7 +699,15 @@ Window {
     Component { id: artistsViewComponent; ArtistsView { store: app } }
     Component { id: genresViewComponent; GenresView { store: app } }
     Component { id: lyricsAiViewComponent; LyricsAiView { store: app } }
-    Component { id: sourcesViewComponent; SourcesView { chromeClearance: Math.max(0, titleBar.height - viewLoader.y); store: app; appDataDir: shell.appDataDir } }
+    Component {
+        id: sourcesViewComponent
+        SourcesView {
+            chromeClearance: Math.max(0, titleBar.height - viewLoader.y)
+            store: app
+            appDataDir: shell.appDataDir
+            onCatalogueRequested: (pluginId, browse, keyboard) => win.browseSourceCatalogue(pluginId, browse, keyboard)
+        }
+    }
     Component { id: settingsViewComponent; SettingsView { topInset: Math.max(25, titleBar.height + 4 - viewLoader.y); store: app } }
 
     Item {

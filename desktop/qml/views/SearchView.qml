@@ -200,6 +200,8 @@ Item {
             providerFilter = "";
         }
     }
+    onSelectedIdChanged: if (store.searchExplicitSource !== undefined)
+        store.searchExplicitSource = !!selectedId
     onProviderFilterChanged: if (store.searchCatalogSourceId !== undefined)
         store.searchCatalogSourceId = providerFilter
     onLibraryOnlyChanged: if (store.searchLocalOnly !== undefined && store.searchLocalOnly !== libraryOnly)
