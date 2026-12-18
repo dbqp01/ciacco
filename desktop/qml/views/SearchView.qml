@@ -28,6 +28,8 @@ Item {
     property bool libraryOnly: false
     readonly property string explicitId: store.pluginSearchPluginId || ""
     readonly property var services: store.searchSources || []
+    readonly property bool online: store.internetEnabled !== false
+    readonly property var selectedProvider: services.find(s => s.id === providerFilter)
     readonly property bool localFilter: /^(artist|album|genre):/i.test(store.trimmedQuery || "")
     readonly property bool remote: !!sources.source && !store.commandQuery && !localFilter
     readonly property string serviceName: sources.source?.name || sourceId
@@ -138,9 +140,17 @@ Item {
         libraryOnly = false;
     }
     onServicesChanged: {
-        if (selectedId && !services.some(s => s.id === selectedId)) selectedId = "";
-        if (providerFilter && !services.some(s => s.id === providerFilter)) providerFilter = "";
+        if (selectedId && !services.some(s => s.id === selectedId)) {
+            store.searchQuery = "";
+            selectedId = "";
+        }
+        if (providerFilter && !services.some(s => s.id === providerFilter)) {
+            store.searchQuery = "";
+            providerFilter = "";
+        }
     }
+    onProviderFilterChanged: if (store.searchCatalogSourceId !== undefined)
+        store.searchCatalogSourceId = providerFilter
     onLibraryOnlyChanged: if (store.searchLocalOnly !== undefined && store.searchLocalOnly !== libraryOnly)
         store.searchLocalOnly = libraryOnly
     Component.onCompleted: {
@@ -149,6 +159,9 @@ Item {
     }
 
     function choose(target, local) {
+        // A query typed for the library must not be replayed to a provider
+        // just because the listener changes the scope.
+        if (libraryOnly && !local) store.searchQuery = "";
         if (remote) {
             selectedId = target;
             providerFilter = "";
@@ -163,6 +176,7 @@ Item {
             return;
         }
         selectedId = "";
+        if (local) libraryOnly = true;
         providerFilter = target || "";
         libraryOnly = local === true;
     }
@@ -591,15 +605,18 @@ Item {
         Text {
             width: parent.width
             visible: !root.remote
+            objectName: "searchScopeCaption"
             text: root.store.commandQuery ? qsTr("Elige un comando para ejecutarlo")
-                : root.combined && (root.services.length > 0 || root.store.trackCount > 0)
-                    ? qsTr("Tu biblioteca y tus fuentes activas en una sola lista, con preferencia por lossless.")
-                : qsTr("Filtra con artist:, album: o genre:   /   Escribe > para ver los comandos")
+                : root.libraryOnly || root.localFilter || !root.online || !root.services.length
+                    ? qsTr("Solo se busca en tu biblioteca.")
+                : root.selectedProvider
+                    ? qsTr("Buscar en %1.").arg(root.selectedProvider.name || root.selectedProvider.id)
+                    : qsTr("Buscar en tu biblioteca y tus fuentes.")
             color: Theme.textSecondary
             font.family: Theme.font
             font.pixelSize: 13
             textFormat: Text.PlainText
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
         }
 
         Column {
@@ -620,8 +637,15 @@ Item {
                 Choice {
                     objectName: root.remote ? "pluginLocalLibrary" : "catalogAllSources"
                     text: qsTr("Todo")
+                    enabled: root.online
                     selected: root.combined && !root.providerFilter
                     onClicked: root.choose("", false)
+                }
+                Choice {
+                    objectName: "searchLibraryScope"
+                    text: qsTr("Biblioteca")
+                    selected: root.libraryOnly
+                    onClicked: root.choose("", true)
                 }
                 Repeater {
                     model: root.services
@@ -633,7 +657,7 @@ Item {
                             : (root.combined && root.providerFilter === modelData.id)
                         text: root.remote && root.store.trimmedQuery && (!selected || browser.typing)
                             ? qsTr("Buscar en %1").arg(label) : label
-                        enabled: !(root.remote && root.store.pluginSearching && selected)
+                        enabled: root.online && !(root.remote && root.store.pluginSearching && selected)
                         onClicked: root.choose(modelData.id)
                     }
                 }
@@ -775,6 +799,7 @@ Item {
 
     Flickable {
         id: scroller
+        objectName: "searchResultsScroll"
         visible: !root.remote
         anchors.left: parent.left
         anchors.right: parent.right

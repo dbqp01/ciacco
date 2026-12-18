@@ -116,7 +116,7 @@ Item {
         height: 40
         padding: 0
         visible: root.compact
-        Accessible.name: qsTr("Buscar en la biblioteca")
+        Accessible.name: qsTr("Buscar música")
         ToolTip.visible: hovered || visualFocus
         ToolTip.text: qsTr("Buscar (Ctrl+K)")
         ToolTip.delay: 420
@@ -202,7 +202,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             height: parent.height
             placeholderText: root.compact ? qsTr("Buscar canciones, álbumes, artistas…") : qsTr("Buscar")
-            Accessible.name: qsTr("Buscar en la biblioteca")
+            Accessible.name: qsTr("Buscar música")
             color: Theme.text
             placeholderTextColor: root.secondary
             selectionColor: Theme.accent

@@ -374,7 +374,9 @@ Item {
     onSearchOpenChanged: {
         if (!searchOpen) {
             catalogDebounce.stop();
+            if (searchLocalOnly) searchQuery = "";
             searchLocalOnly = false;
+            searchCatalogSourceId = "";
             clearSourceResults();
             clearCatalogSearch();
             catalogBrowseKind = "";
@@ -385,6 +387,7 @@ Item {
     onSearchLocalOnlyChanged: {
         if (searchLocalOnly) {
             catalogDebounce.stop();
+            clearCatalogSearch();
         } else if (searchOpen && canAutoCatalogSearch()) {
             catalogDebounce.restart();
         }
@@ -408,6 +411,14 @@ Item {
     property string catalogKind: "all"
     property string catalogBrowseKind: ""
     property bool searchLocalOnly: false
+    property string searchCatalogSourceId: ""
+    readonly property var catalogSources: searchCatalogSourceId
+        ? searchSources.filter(source => source.id === searchCatalogSourceId) : searchSources
+    onSearchCatalogSourceIdChanged: {
+        if (searchOpen && !searchLocalOnly && catalogQuery === trimmedQuery)
+            reconcileCatalogSources();
+        else if (canAutoCatalogSearch()) catalogDebounce.restart();
+    }
     property var catalogSearchRecords: ({})
     property var catalogSearchRequests: ({})
     property var catalogSearchCache: ({})
@@ -426,7 +437,7 @@ Item {
         return searchOpen && !searchLocalOnly && internetEnabled && !!trimmedQuery
             && !commandQuery && !/^(?:artist|album|genre):/i.test(trimmedQuery)
             && encodeURIComponent(trimmedQuery).replace(/%[0-9A-F]{2}/gi, "x").length <= 512
-            && searchSources.length > 0
+            && catalogSources.length > 0
             && typeof core.searchPluginCatalog === "function";
     }
 
@@ -506,8 +517,8 @@ Item {
             catalogSearchRequests = pending;
         }
         if (searchOpen && catalogQuery && catalogQuery === trimmedQuery) {
-            const source = searchSources.find(p => p.id === pluginId);
-            if (source) {
+            const source = catalogSources.find(p => p.id === pluginId);
+            if (source && !searchLocalOnly) {
                 setCatalogRecord(pluginId, queuedCatalogRecord(source, catalogQuery, catalogKind));
                 drainCatalogRequests();
             }
@@ -526,10 +537,10 @@ Item {
     }
 
     function reconcileCatalogSources() {
-        if (!internetEnabled || !catalogQuery || !searchOpen) return;
+        if (!internetEnabled || !catalogQuery || !searchOpen || searchLocalOnly) return;
         const records = {};
         const valid = new Set();
-        for (const source of searchSources) {
+        for (const source of catalogSources) {
             const key = "@" + source.id;
             valid.add(key);
             records[key] = catalogSearchRecords[key] || queuedCatalogRecord(source, catalogQuery, catalogKind);
@@ -546,7 +557,7 @@ Item {
     function beginCatalogSearch(raw, kind) {
         const query = String(raw || "").trim();
         const type = ["all", "main", "track", "album", "artist", "playlist"].includes(kind) ? kind : "all";
-        if (!internetEnabled || !query || /^(>|(?:artist|album|genre):)/i.test(query)
+        if (!internetEnabled || !query || searchLocalOnly || /^(>|(?:artist|album|genre):)/i.test(query)
                 || encodeURIComponent(query).replace(/%[0-9A-F]{2}/gi, "x").length > 512
                 || typeof core.searchPluginCatalog !== "function") return false;
         if (catalogQuery === query && catalogKind === type && Object.keys(catalogSearchRecords).length) return false;
@@ -554,7 +565,7 @@ Item {
         catalogKind = type;
         const records = {};
         catalogSearchRequests = ({});
-        for (const source of searchSources) {
+        for (const source of catalogSources) {
             records["@" + source.id] = queuedCatalogRecord(source, query, type);
         }
         catalogSearchRecords = records;
@@ -563,10 +574,10 @@ Item {
     }
 
     function drainCatalogRequests() {
-        if (!internetEnabled || !catalogQuery || !searchOpen) return;
+        if (!internetEnabled || !catalogQuery || !searchOpen || searchLocalOnly) return;
         let pending = Object.assign({}, catalogSearchRequests);
         let budget = 4 - Object.keys(pending).length;
-        for (const source of searchSources) {
+        for (const source of catalogSources) {
             if (budget <= 0) break;
             const key = "@" + source.id;
             const record = catalogSearchRecords[key];
@@ -594,7 +605,7 @@ Item {
         delete pending[key];
         catalogSearchRequests = pending;
         const record = catalogRecord(pluginId);
-        const active = record?.request === request && searchSources.some(p => p.id === pluginId)
+        const active = record?.request === request && !searchLocalOnly && catalogSources.some(p => p.id === pluginId)
             && searchOpen && catalogQuery === job.query && trimmedQuery === job.query;
         if (active) {
             if (error && job.kind === "all" && !record.fallbackTried) {
@@ -4933,7 +4944,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
             return slot;
         };
 
-        if (kind !== "playlist") {
+        if (kind !== "playlist" && !providerFilter) {
             const localList = kind === "track" ? searchTrackResults
                 : kind === "album" ? searchAlbumResults : searchArtistResults;
             const localLimit = Math.min((localList || []).length, 12);
