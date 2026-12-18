@@ -1805,6 +1805,13 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
         section = previousSection;
     }
 
+    signal lyricsTabRequested()
+
+    function openNowPlayingLyrics() {
+        openNowPlaying();
+        if (nowPlayingOpen) lyricsTabRequested();
+    }
+
     function openNowPlaying() {
         if (!currentTrack) {
             showToast("Reproduce una pista para verla en reproducción.");

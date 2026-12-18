@@ -935,6 +935,9 @@ Window {
         function onEqOpenChanged() { win.focusLayer(equalizerLoader, app.eqOpen); }
         function onQueueOpenChanged() { win.focusLayer(queuePanel, app.queueOpen, queuePanel.entryFocus); }
         function onNowPlayingOpenChanged() { win.focusLayer(nowPlayingLoader, app.nowPlayingOpen); }
+        function onLyricsTabRequested() {
+            if (nowPlayingLoader.item) nowPlayingLoader.item.tab = 0;
+        }
     }
 
     // EqualizerModal in 4.6.2 covers the collection and the player, with
@@ -1449,10 +1452,7 @@ Window {
         sequences: ["L", "Shift+L"]
         autoRepeat: false
         enabled: win.playbackKeys
-        onActivated: {
-            if (!app.nowPlayingOpen) app.openNowPlaying();
-            if (app.nowPlayingOpen && nowPlayingLoader.item) nowPlayingLoader.item.tab = 0;
-        }
+        onActivated: app.openNowPlayingLyrics()
     }
     Shortcut {
         sequence: "Shift+Right"

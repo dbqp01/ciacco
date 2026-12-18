@@ -183,6 +183,7 @@ Item {
     }
 
     Flickable {
+        objectName: "lyricsHubViewport"
         anchors.fill: parent
         contentWidth: width
         contentHeight: body.height + 48
@@ -200,9 +201,10 @@ Item {
             // ----- Editorial Masthead -----
             Item {
                 width: parent.width
-                height: 82
+                height: Math.max(82, masthead.height + 14)
 
                 Column {
+                    id: masthead
                     anchors.left: parent.left
                     anchors.right: statusCol.left
                     anchors.rightMargin: 16
@@ -228,12 +230,13 @@ Item {
                     }
 
                     Text {
+                        objectName: "lyricsHubIntro"
                         width: parent.width
-                        text: qsTr("Alinea una letra existente o créala desde el audio, gestiona los modelos locales y analiza el ánimo de tu biblioteca.")
+                        text: qsTr("Lee la letra de la canción que suena o usa las herramientas de sincronización y edición.")
                         color: Theme.textSecondary
                         font.family: Theme.font
                         font.pixelSize: 13
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                     }
                 }
 
@@ -269,6 +272,41 @@ Item {
                         font.pixelSize: 18
                         font.italic: true
                     }
+                }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 8
+                ActionButton {
+                    objectName: "lyricsHubRead"
+                    visible: !!root.store.currentTrack
+                    text: qsTr("Ver letra de la canción actual")
+                    icon: "lyrics"
+                    primary: true
+                    onClicked: root.store.openNowPlayingLyrics()
+                }
+                Text {
+                    objectName: "lyricsHubNoTrack"
+                    width: parent.width
+                    visible: !root.store.currentTrack
+                    text: qsTr("Reproduce una canción para leer su letra aquí, si está disponible.")
+                    color: Theme.textSecondary
+                    font.family: Theme.font
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+                CollectionDiscoveryButton {
+                    id: discovery
+                    store: root.store
+                    allowed: !root.store.currentTrack
+                }
+                ActionButton {
+                    objectName: "lyricsHubSources"
+                    visible: !root.store.currentTrack && !discovery.available
+                    text: qsTr("Ver fuentes")
+                    icon: "cloud"
+                    onClicked: root.store.go("sources")
                 }
             }
 
@@ -312,7 +350,7 @@ Item {
                         }
                         Text {
                             width: parent.width
-                            text: qsTr("En otros sistemas puedes seguir usando el pipeline externo del proyecto.")
+                            text: qsTr("Puedes leer letras y corregir sus tiempos manualmente sin instalar el motor.")
                             color: Theme.textSecondary
                             font.family: Theme.font
                             font.pixelSize: 12
@@ -324,6 +362,8 @@ Item {
 
             // ----- 2x2 Engine Selector Grid -----
             Column {
+                objectName: "lyricsHubEngineChoices"
+                visible: root.supported
                 width: parent.width
                 spacing: 12
 
@@ -527,6 +567,7 @@ Item {
 
             // ----- Engine & installation card -----
             Rectangle {
+                visible: root.supported
                 width: parent.width
                 implicitHeight: installCol.implicitHeight + 36
                 radius: Theme.radiusLg
@@ -1044,7 +1085,7 @@ Item {
                                 text: root.store.lyricsAligning ? qsTr("Alineando pista…") : qsTr("Alinear pista actual")
                                 icon: "sparkle"
                                 primary: true
-                                enabled: root.store.currentTrack !== null && !root.store.lyricsAligning
+                                enabled: root.ready && root.store.currentTrack !== null && !root.store.lyricsAligning
                                 onClicked: root.store.requestAlignment()
                             }
 
