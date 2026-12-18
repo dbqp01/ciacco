@@ -15,6 +15,37 @@ FolderCase {
         verify(edit && edit.enabled, "The lyric menu should offer manual editing")
         mouseClick(edit)
         tryVerify(() => !!itemNamed("studioTrackTitle"), 2000, "Studio should open from the lyric menu")
+        // The menu is in the window Overlay, above Studio even while closing.
+        tryCompare(options, "visible", false, 2000, "The assistant should close before interacting with Studio")
+        return options
+    }
+
+    function togglePrecision(studio, precision, options) {
+        const events = []
+        const record = name => () => events.push([name, precision.pressed, precision.checked, studio.advanced])
+        const listeners = [
+            [precision.pressedChanged, record("pressed")], [precision.released, record("released")],
+            [precision.canceled, record("canceled")], [precision.toggled, record("toggled")],
+            [precision.clicked, record("clicked")], [studio.advancedChanged, record("advanced")]
+        ]
+        const focusName = () => win.activeFocusItem?.objectName || "unnamed"
+        const center = precision.mapToItem(win.contentItem, precision.width / 2, precision.height / 2)
+        verify(center.x >= 0 && center.y >= 0 && center.x < win.width && center.y < win.height,
+               "Precision click center must be in Main: " + JSON.stringify([center.x, center.y, win.width, win.height]))
+        const before = [win.active, focusName(), options.visible, studio.arrival, precision.enabled,
+                        precision.checked, studio.advanced]
+        listeners.forEach(([signal, listener]) => signal.connect(listener))
+        try {
+            mouseClick(precision)
+            const detail = " center=" + JSON.stringify([center.x, center.y])
+                + " before(active,focus,menu,arrival,enabled,checked,advanced)=" + JSON.stringify(before)
+                + " after=" + JSON.stringify([win.active, focusName(), options.visible, studio.arrival,
+                                                precision.enabled, precision.checked, studio.advanced])
+                + " events(name,pressed,checked,advanced)=" + JSON.stringify(events)
+            tryCompare(studio, "advanced", !before[6], 2000, "Clicking Precision should toggle it without a model." + detail)
+        } finally {
+            listeners.forEach(([signal, listener]) => signal.disconnect(listener))
+        }
     }
 
     function test_long_title_and_manual_controls_without_engine() {
@@ -50,7 +81,7 @@ FolderCase {
         const selection = app.queue[app.currentQueueIndex].entryId
         const position = app.positionMs
 
-        openStudio()
+        const closedAssistant = openStudio()
         const title = itemNamed("studioTrackTitle")
         tryVerify(() => !!itemNamed("lyricsStudio").line, 2000, "Studio should load the timed lyric fixture")
         compare(title.text, song.title)
@@ -68,8 +99,10 @@ FolderCase {
         verify(precision.mapToItem(viewport, 0, precision.height).y <= 0,
                "Precision must not be inside the scrolling notices")
         capture("studio-titulo-largo")
-        mouseClick(precision)
-        tryCompare(studio, "advanced", true, 2000, "Clicking Precision should open it without a model")
+        verify(!studio.advanced, "Precision should be closed on first entry")
+        tryCompare(studio, "arrival", 1)
+        togglePrecision(studio, precision, closedAssistant)
+        compare(studio.advanced, true)
         tryVerify(() => {
             const step = itemNamed("studioNudge10")
             if (!step?.enabled) return false
@@ -83,8 +116,8 @@ FolderCase {
         tryCompare(studio, "selectedTime", selected)
         verify(!studio.dirty)
 
-        mouseClick(itemNamed("studioAdvanced"))
-        tryCompare(studio, "advanced", false)
+        togglePrecision(studio, precision, closedAssistant)
+        compare(studio.advanced, false)
         verify(!itemNamed("studioNudge10"))
         mouseClick(close)
         tryCompare(app, "studioOpen", false)
