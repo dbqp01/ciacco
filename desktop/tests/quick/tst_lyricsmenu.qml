@@ -249,7 +249,7 @@ Item {
                 [words, "repair", "repair"],
                 [words, "generate", "regenerate"],
                 [timed, "sync", "align"],
-                [empty, "generate", "align"]
+                [empty, "generate", "regenerate"]
             ]
             for (const motion of [true, false]) {
                 for (const keyboard of [true, false]) {
