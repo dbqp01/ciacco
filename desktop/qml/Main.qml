@@ -776,8 +776,8 @@ Window {
                 pageMotion.finish();
                 return;
             }
-            const order = ["home", "highlights", "albums", "artists", "songs", "genres",
-                           "folders", "playlists", "lyrics", "favorites", "sources"];
+            const order = ["home", "highlights", "sources", "albums", "artists", "songs", "genres",
+                           "folders", "playlists", "lyrics", "favorites"];
             const direction = order.indexOf(route) >= order.indexOf(previous) ? 1 : -1;
             const search = route === "search" || previous === "search";
             const settings = route === "settings" || previous === "settings";

@@ -437,6 +437,13 @@ Item {
                 onClicked: root.store.go("highlights")
             }
 
+            Destination {
+                route: "sources"
+                text: qsTr("Fuentes")
+                glyph: "radio"
+                onClicked: root.store.go("sources")
+            }
+
             Heading { text: qsTr("Tu música") }
 
             Destination {
@@ -495,13 +502,6 @@ Item {
                 text: qsTr("Favoritas")
                 glyph: "heart"
                 onClicked: root.store.setLibraryTab("favorites")
-            }
-
-            Destination {
-                route: "sources"
-                text: qsTr("Fuentes")
-                glyph: "radio"
-                onClicked: root.store.go("sources")
             }
 
             // In compact mode the Listas destination still exposes the full collection.
