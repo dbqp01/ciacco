@@ -207,12 +207,16 @@ FolderCase {
         const lookup = itemNamed("settingsLyricsLookup")
         verify(lookup && !lookup.checked && !lookup.enabled)
         const link = itemNamed("settingsLyricsInternet")
+        const region = itemNamed("settingsContent")
+        // A static offscreen view need not repaint. Wait for settled hit
+        // geometry, then let the real click prove this link can be used.
+        waitForPolish(region)
         tryVerify(() => {
-            const region = itemNamed("settingsContent")
             const point = link.mapToItem(region, 0, 0)
-            return point.y >= 0 && point.y + link.height <= region.height
-        }, 2000, "Internet link must be visible at 960×620")
-        verify(waitForRendering(link), "wait for the current Settings page after previous layout tests")
+            return link.visible && link.enabled && !region.moving && link.width > 0 && link.height > 0
+                && point.x >= 0 && point.x + link.width <= region.width
+                && point.y >= 0 && point.y + link.height <= region.height
+        }, 2000, "Internet link should be fully clickable at 960×620")
         mouseClick(link)
         tryCompare(app, "settingsTab", 6)
         tryVerify(() => !!itemNamed("settingsInternetEnabled"))
