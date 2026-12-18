@@ -56,4 +56,26 @@ FolderCase {
             fuzzyCompare(v.contentY, initial + distance, 1)
         }
     }
+
+    function test_pending_settings_navigation_yields_to_wheel() {
+        app.openSettings(1)
+        tryVerify(() => !!itemNamed("settingsPanel-1") && !!itemNamed("settingsPanel-2"))
+        const v = itemNamed("settingsContent")
+        tryVerify(() => v.contentHeight > v.height + 120)
+        const lines = Application.styleHints.wheelScrollLines
+        if (lines <= 0) skip("System wheel scrolling disabled")
+        // Queue placement within the already mounted Audio group, then
+        // scroll before the defer runs, as can happen when a panel appears.
+        app.openSettings(2)
+        app.openSettings(1)
+        v.contentY = v.originY
+        mouseWheel(v, 3, 130, 0, -120, Qt.NoButton, Qt.NoModifier, 0)
+        const target = v.originY + Math.min(40 * lines, v.height, v.contentHeight - v.height)
+        tryVerify(() => Math.abs(v.contentY - target) < 1)
+        wait(200)
+        fuzzyCompare(v.contentY, target, 1)
+        // Later deliberate navigation still reveals its requested destination.
+        mouseClick(itemNamed("settingsTab-1"))
+        tryCompare(v, "contentY", v.originY)
+    }
 }

@@ -159,7 +159,7 @@ Item {
     Component.onCompleted: {
         lastGroup = activeGroup;
         portDraft = String(settings.syncPort || 47823);
-        Qt.callLater(root.revealDestination);
+        root.requestDestinationReveal();
     }
 
     Connections {
@@ -170,7 +170,7 @@ Item {
         }
         function onSettingsTabChanged() {
             root.pairingVisible = false;
-            Qt.callLater(root.revealDestination);
+            root.requestDestinationReveal();
         }
     }
 
@@ -182,6 +182,20 @@ Item {
         else store.settingsTab = groups[index].start;
     }
 
+    // Initial/deep-link placement is asynchronous; never take the viewport
+    // back from someone who has already begun scrolling this destination.
+    property bool destinationOverridden: false
+    function holdViewport() {
+        destinationOverridden = true;
+        waitingSettingsDestination = -1;
+    }
+    function requestDestinationReveal() {
+        destinationOverridden = false;
+        Qt.callLater(root.finishDestinationReveal);
+    }
+    function finishDestinationReveal() {
+        if (!destinationOverridden) root.revealDestination();
+    }
     property int waitingSettingsDestination: -1
     property Item waitingKeyboardTab: null
     readonly property bool settingsContentReady: panels.children[store.settingsTab]?.status === Loader.Ready
@@ -207,6 +221,7 @@ Item {
     }
 
     function revealDestination() {
+        destinationOverridden = false;
         content.cancelFlick();
         panels.forceLayout();
         const target = panels.children[store.settingsTab];
@@ -998,7 +1013,7 @@ Item {
                 Qt.callLater(root.finishPanelFocus, slot, destination);
             if (root.waitingSettingsDestination === destination) {
                 root.waitingSettingsDestination = -1;
-                Qt.callLater(root.revealDestination);
+                Qt.callLater(root.finishDestinationReveal);
             }
         }
     }
@@ -1006,7 +1021,8 @@ Item {
     Flickable {
         id: content
         objectName: "settingsContent"
-        WheelFlow { view: content; pixelsPerLine: 40 }
+        WheelFlow { view: content; pixelsPerLine: 40; onStepped: root.holdViewport() }
+        onMovementStarted: root.holdViewport()
         x: root.inset
         y: rail.y + rail.height + Math.max(3, (root.height < 560 ? 12 : 26) - (root.topInset - 25))
         width: Math.max(1, parent.width - 2 * x)
@@ -1015,7 +1031,10 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: panels.y + panels.height + 40
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+            onPressedChanged: if (pressed) root.holdViewport()
+        }
         Text {
             x: 2
             y: 8
