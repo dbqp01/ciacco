@@ -2200,31 +2200,35 @@ impl WorkerContext {
         }
         self.shared.is_playing.store(false, Ordering::Release);
 
-        if self.pending_gapless_track.is_some() {
-            let displayed = self
-                .state
+        // A is still audible, but B already owns the decoder. Stage the seek
+        // on a fresh A decoder; a failed seek must leave B and its DSP intact.
+        let displayed = self.pending_gapless_track.as_ref().and_then(|_| {
+            self.state
                 .lock()
                 .ok()
-                .and_then(|guard| guard.current_track.clone());
-            if let Some(track) = displayed {
-                match SymphoniaDecoder::open(&track.path) {
-                    Ok(dec) => {
-                        self.resampler
-                            .reconfigure(dec.sample_rate(), dec.channels());
-                        self.decoder = Some(dec);
-                        self.replay_gain = ReplayGainValues::from_track(&track);
-                        self.current_track_duration_ms = track.duration_ms;
-                    }
-                    Err(err) => {
-                        self.fade_output_in();
-                        self.shared.is_playing.store(was_playing, Ordering::Release);
-                        return Err(err);
-                    }
+                .and_then(|guard| guard.current_track.clone())
+        });
+        let actual_ms = if let Some(track) = displayed {
+            match SymphoniaDecoder::open(&track.path).and_then(|mut dec| {
+                let reached = dec.seek(target_ms)?;
+                Ok((dec, reached))
+            }) {
+                Ok((dec, reached)) => {
+                    self.resampler
+                        .reconfigure(dec.sample_rate(), dec.channels());
+                    self.decoder = Some(dec);
+                    self.replay_gain = ReplayGainValues::from_track(&track);
+                    self.current_track_duration_ms = track.duration_ms;
+                    self.decoder_eof = false;
+                    reached
+                }
+                Err(err) => {
+                    self.fade_output_in();
+                    self.shared.is_playing.store(was_playing, Ordering::Release);
+                    return Err(err);
                 }
             }
-        }
-
-        let actual_ms = if let Some(dec) = self.decoder.as_mut() {
+        } else if let Some(dec) = self.decoder.as_mut() {
             let seeked = match dec.seek(target_ms) {
                 Ok(ms) => ms,
                 Err(err) => {
@@ -3305,6 +3309,38 @@ mod tests {
             path: path.to_string_lossy().into_owned(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn failed_seek_before_audible_gapless_swap_preserves_next_decoder() {
+        let mut ctx = test_worker_context();
+        let a = write_test_wav("failed_seek_gapless_old", 32_000, 1, 0.05, 300.0);
+        let b = write_test_wav("failed_seek_gapless_next", 48_000, 2, 0.2, 500.0);
+        let mut old = preload_track(&a);
+        old.duration_ms = 10_000; // cached duration exceeds the real file's end
+        let mut next = preload_track(&b);
+        next.duration_ms = 200;
+        {
+            let mut s = ctx.state.lock().unwrap();
+            s.duration_ms = old.duration_ms;
+            s.current_track = Some(old);
+        }
+        ctx.pending_gapless_track = Some(next.clone());
+        ctx.decoder = Some(SymphoniaDecoder::open(&next.path).unwrap());
+        ctx.current_track_duration_ms = next.duration_ms;
+        let err = ctx.handle_seek(9_000).unwrap_err();
+        assert!(err.to_string().contains("Seek failed"), "{err}");
+        let live_rate = ctx.decoder.as_ref().map(|d| d.sample_rate());
+        let live_duration = ctx.current_track_duration_ms;
+        drop(ctx);
+        fs::remove_file(a).unwrap();
+        fs::remove_file(b).unwrap();
+        assert_eq!(
+            live_rate,
+            Some(48_000),
+            "failed seek must preserve the staged incoming track"
+        );
+        assert_eq!(live_duration, 200);
     }
 
     #[test]
