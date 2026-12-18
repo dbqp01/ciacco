@@ -7,6 +7,8 @@ FolderCase {
     function initTestCase() {
         win.store.finishOnboarding()
         Theme.motion = false
+        win.requestActivate()
+        tryCompare(win, "active", true)
     }
 
     function test_empty_queue_routes_from_installed_sources() {
