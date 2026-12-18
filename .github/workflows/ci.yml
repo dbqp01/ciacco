@@ -18,6 +18,8 @@ jobs:
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.12.1'
+          # Qt 6.11+ splits Windows metadata by toolchain; aqt 3.3.0 cannot read it.
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b'
           arch: win64_mingw
           modules: qtshadertools qtimageformats
           tools: tools_mingw1510
