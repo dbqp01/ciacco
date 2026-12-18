@@ -66,12 +66,15 @@ Item {
     readonly property bool canAlign: !!store.currentTrack
         && ((store.currentTrack.id || 0) > 0
             || (remote && String(store.currentTrack.path || "").startsWith("plugin://")))
-    readonly property bool canGenerate: canAlign
+    readonly property bool canGenerate: canAlign && install.supported !== false
     readonly property bool timed: store.hasSyncedLyrics === true
     readonly property bool words: store.lyricsData?.hasWordTiming === true
+    // Keep the bridge's original error for diagnostics; its category is
+    // not part of the message a listener needs to act on.
+    readonly property string fetchError: String(store.lyricsError || "").replace(/^conflict: /, "")
     readonly property string errorText: alignState === "failed"
         ? (store.lyricsAlignmentError || store.lyricsAlignmentStatus || qsTr("No se pudo procesar la letra."))
-        : (store.lyricsError || "")
+        : fetchError
     readonly property var install: store.localAlignStatus || ({})
     readonly property bool installing: store.localAlignPreparing === true || install.state === "downloading" || install.state === "extracting"
     readonly property bool needsModel: install.supported === true && install.ready !== true
@@ -187,23 +190,30 @@ Item {
         }
     }
 
+    // Match Store.openLyricsSearch's effective scope, not merely the
+    // global Internet toggle. An enabled source may not provide lyrics.
+    readonly property bool searchOnline: online && (remote ? remoteComparison : canAlign)
+    readonly property string searchLabel: searchOnline
+        ? (hasReference ? qsTr("Buscar mejor letra") : qsTr("Buscar letra en línea"))
+        : remote ? (plugin && store.internetEnabled !== false ? qsTr("Actualizar letra de la fuente") : "")
+                 : canAlign ? qsTr("Actualizar letra local") : ""
+    readonly property string missingHint: !available || hasReference || searchLabel ? ""
+        : remote && store.internetEnabled === false
+            ? qsTr("Internet está desactivado en Ciacco. Puedes seguir escuchando la pista si ya está cargada.")
+        : remote && remoteComparison && !online
+            ? qsTr("La búsqueda de letras en línea está desactivada. Puedes activarla en Ajustes → Biblioteca y Letras → Letras.")
+        : remote ? (store.pluginLyricsUnavailableMessage || qsTr("La fuente no ofrece letra para esta pista.")) : ""
+
     readonly property var actions: {
         const result = [];
-        const search = {
-            id: "search",
-            icon: "search",
-            label: online
-                ? qsTr("Buscar mejor letra")
-                : (plugin ? qsTr("Actualizar letra de la fuente") : qsTr("Actualizar letra local"))
-        };
-        if (canAlign && !words && hasReference && (!remote || timed))
+        if (canGenerate && !words && hasReference && (!remote || timed))
             result.push({id: "sync", icon: "sparkle", label: qsTr("Sincronizar letra")});
         if (timed)
             result.push({id: "studio", icon: "edit", label: qsTr("Ajustar tiempos en Studio")});
-        if (words && canAlign)
+        if (words && canGenerate)
             result.push({id: "repair", icon: "sparkle", label: qsTr("Corregir sincronización con el motor")});
-        result.push(search);
-        if (online && (remote ? remoteComparison : canAlign))
+        if (searchLabel) result.push({id: "search", icon: "search", label: searchLabel});
+        if (searchOnline)
             result.push({id: "lrclib", icon: "search", label: qsTr("Ver versiones en LRCLIB")});
         if (canGenerate)
             result.push({id: "generate", icon: "sparkle", label: hasReference
@@ -288,7 +298,7 @@ Item {
         objectName: "lyricsAssistantTrigger"
         anchors.fill: parent
         enabled: root.available
-        visible: root.available && width > 30
+        visible: root.available && width > 30 && (!!root.stateLabel || root.offeredActions.length > 0)
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         text: root.width <= 164 && root.processing ? qsTr("En curso")
@@ -471,7 +481,7 @@ Item {
             height: 25
             readonly property var proposal: root.store.studioProposals?.[root.store.currentLyricsAlignment?.requestId]
             readonly property bool discardable: root.processing && !!proposal && !proposal.discarded
-            visible: discardable || (root.phase ? root.modelManagement.length > 0 : !!root.errorText)
+            visible: discardable || (root.phase ? root.modelManagement.length > 0 : !!root.errorText && root.offeredActions.length > 0)
             padding: 4
             text: discardable ? qsTr("Descartar propuesta") : root.phase ? qsTr("Modelo") : qsTr("Opciones")
             hoverEnabled: true

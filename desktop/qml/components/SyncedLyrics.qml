@@ -16,6 +16,7 @@ Item {
     property bool lineOnly: false
     property string emptyText: ""
     property bool refreshAvailable: true
+    property string refreshLabel: qsTr("Buscar de nuevo")
     property bool motion: Theme.motion
     // The listening stage has room for a quiet lead-in; the existing compact
     // lyrics surfaces keep their original first-row and centering rules.
@@ -917,6 +918,7 @@ Item {
         }
         Text {
             width: parent.width
+            objectName: "lyricsEmptyMessage"
             text: root.loading ? qsTr("Buscando la letra…")
                                : !root.trackKey ? qsTr("Reproduce una pista para ver su letra.")
                                                 : (root.emptyText || qsTr("No encontramos la letra de esta canción."))
@@ -929,7 +931,7 @@ Item {
         ActionButton {
             objectName: "retryLyrics"
             anchors.horizontalCenter: parent.horizontalCenter
-            text: qsTr("Buscar de nuevo")
+            text: root.refreshLabel
             small: true
             visible: root.refreshAvailable && !root.loading && !!root.trackKey
             icon: "refresh"

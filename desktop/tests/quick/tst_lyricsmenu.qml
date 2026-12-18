@@ -501,7 +501,7 @@ Item {
             openPopup(true)
             compare(assistant.offeredActions.map(item => item.id).join(","),
                     "search,lrclib,generate")
-            compare(row("search").text, "Buscar mejor letra")
+            compare(row("search").text, "Buscar letra en línea")
             verify(row("lrclib").text.includes("LRCLIB"))
             row("lrclib").clicked()
             compare(mock.command, "compare-draft")
@@ -552,6 +552,30 @@ Item {
             activate(trigger)
             keyClick(Qt.Key_Escape)
             tryCompare(assistant, "detailsExpanded", false)
+        }
+
+        function test_unavailable_lyrics_actions_are_not_offered() {
+            mock.currentTrack = {id: 0, path: "plugin://fixture/entry", title: "Fuente"}
+            mock.pluginLyricsTrack = true
+            mock.pluginLyricsSupported = false
+            mock.canCompareRemoteLyrics = true
+            mock.localAlignStatus = {supported: false}
+            mock.settings = Object.assign({}, mock.settings, {downloadLyricsOnline: false})
+            const missing = findChild(player, "lyricsEmptyMessage")
+            const retry = findChild(player, "retryLyrics")
+            tryVerify(() => missing.visible && missing.text.includes("búsqueda de letras en línea está desactivada"))
+            verify(!retry.visible)
+            verify(!trigger.visible)
+            compare(assistant.actions.length, 0)
+            mock.pluginLyricsSupported = true
+            tryVerify(() => retry.visible)
+            compare(retry.text, "Actualizar letra de la fuente")
+            mouseClick(retry)
+            compare(mock.command, "local")
+            mock.internetEnabled = false
+            tryVerify(() => missing.text.includes("Internet está desactivado en Ciacco"))
+            verify(!retry.visible)
+            compare(assistant.actions.length, 0)
         }
 
         function cleanup() {

@@ -1362,14 +1362,15 @@ Item {
                     lineOnly: root.lyricLineOnly
                     playing: root.store.playing && !root.store.studioOpen
                     heuristic: root.store.settings.karaokeHeuristic !== false
-                    refreshAvailable: true
-                    emptyText: root.store.lyricsError || ""
+                    refreshAvailable: lyricsAssistant.searchLabel.length > 0
+                    refreshLabel: lyricsAssistant.searchLabel
+                    emptyText: lyricsAssistant.fetchError || lyricsAssistant.missingHint
                     onSeekRequested: function(ms) {
                         const target = Math.max(0, ms - root.lyricPreviewOffsetMs);
                         const duration = root.store.durationMs;
                         root.store.seekTo(duration > 0 ? Math.min(duration, target) : target);
                     }
-                    onRefreshRequested: root.store.openLyricsSearch()
+                    onRefreshRequested: lyricsAssistant.runAction("search")
                 }
             }
 

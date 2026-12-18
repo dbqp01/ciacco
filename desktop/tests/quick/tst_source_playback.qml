@@ -148,6 +148,17 @@ FolderCase {
         tryVerify(() => app.currentQueueIndex === 2 && !app.pluginNextPending && app.playing, 10000)
         compare(app.currentTrack.path, "plugin://native-qa/last")
         verify(!itemNamed("pluginHomeCancelNext"))
+        clickButton("dockTitle")
+        tryCompare(app, "nowPlayingOpen", true)
+        tryVerify(() => !app.lyricsLoading && !!itemNamed("lyricsEmptyMessage") && !!itemNamed("retryLyrics"), 8000)
+        verify(!app.lyricsData.text)
+        compare(itemNamed("retryLyrics").text, "Actualizar letra de la fuente")
+        compare(itemNamed("lyricsEmptyMessage").text, "La letra no corresponde a esta pista")
+        capture("letras-fuente-sin-letra")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.nowPlayingOpen && app.section === "home")
+        verify(app.playing)
+        compare(app.currentQueueIndex, 2)
         // The last remote row extends the queue from the provider's radio,
         // without duplicating the seed track or mutating the played prefix.
         tryVerify(() => app.queue.length >= 5 && queueIds().startsWith(recoveredQueue + "|"), 10000)
