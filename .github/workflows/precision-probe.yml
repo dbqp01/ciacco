@@ -1,0 +1,91 @@
+name: Precision probe (Windows)
+on:
+  push:
+    branches: ['ci/precision-probe']
+permissions:
+  contents: read
+concurrency:
+  group: precision-probe-windows
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v6
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          # Qt 6.11+ splits Windows metadata by toolchain; aqt 3.3.0 cannot read it.
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b'
+          arch: win64_mingw
+          modules: qtshadertools qtimageformats
+          tools: tools_mingw1510
+          cache: true
+      - name: Match the Qt and Rust MinGW toolchains
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:QT_ROOT_DIR '../../Tools/mingw1510_64/bin' -Resolve
+          $bin >> $env:GITHUB_PATH
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup override set stable-x86_64-pc-windows-gnu
+      - name: Identify the Rust compiler
+        id: compiler
+        shell: pwsh
+        run: |
+          $v = rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'rustc version check failed' }
+          $line = $v | Select-String '^commit-hash: [0-9a-f]+$'
+          if (-not $line) { throw 'Missing Rust compiler hash' }
+          "revision=$($line.Line.Split(' ')[1])" >> $env:GITHUB_OUTPUT
+      - name: Restore only this probe's Rust build cache
+        uses: actions/cache/restore@v5
+        id: cargo_cache
+        with:
+          path: target/release
+          key: precision-gnu-qt6121-mingw1510-${{ runner.arch }}-${{ steps.compiler.outputs.revision }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            precision-gnu-qt6121-mingw1510-${{ runner.arch }}-${{ steps.compiler.outputs.revision }}-${{ hashFiles('Cargo.lock') }}-
+      - name: Build the Rust bridge used by the test
+        id: bridge
+        run: cargo build --locked --release -p desktop-ffi
+      - name: Configure the Windows QML test harness
+        run: cmake -S desktop -B desktop/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCIACCO_UI_TESTS=ON
+      - name: Build only the UI test executable
+        run: cmake --build desktop/build --parallel 2 --target ciacco_ui_tests
+      - name: Run only Studio Precision on both Windows backends
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $env:QT_QUICK_BACKEND = 'software'
+          $env:QT_QPA_FONTDIR = Join-Path $env:WINDIR 'Fonts'
+          $failed = $false
+          Push-Location desktop/build
+          try {
+            foreach ($platform in 'offscreen:configfile=ciacco-test-screen.json', 'windows') {
+              $env:QT_QPA_PLATFORM = $platform
+              $kind = $platform.Split(':')[0]
+              $output = Join-Path $env:RUNNER_TEMP "precision-$kind.txt"
+              Write-Host "Running Precision with $platform"
+              python -I ../tests/fixtures/run_native_ui.py ./ciacco_ui_tests.exe `
+                CompactLyricsStudio::test_long_title_and_manual_controls_without_engine -o "$output,txt"
+              $code = $LASTEXITCODE
+              if (Test-Path -LiteralPath $output) {
+                Get-Content -LiteralPath $output
+                $ran = Select-String -LiteralPath $output -Quiet -Pattern '^(PASS|FAIL!)\s*:.*CompactLyricsStudio::test_long_title_and_manual_controls_without_engine\('
+                if (-not $ran) { $failed = $true }
+              } else { $failed = $true }
+              if ($code -ne 0) { $failed = $true }
+            }
+          } finally { Pop-Location }
+          if ($failed) { exit 1 }
+          exit 0
+      - name: Save the Rust build cache after a successful bridge build
+        if: always() && steps.bridge.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: target/release
+          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}

@@ -1,5 +1,8 @@
 name: Native v5
-on: [push, pull_request]
+on:
+  push:
+    branches-ignore: ['ci/precision-probe']
+  pull_request:
 permissions:
   contents: read
 concurrency:
