@@ -80,6 +80,11 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $linked -match $bad) { throw 'Check Qt DLL imports' }
       - name: Verify isolated Windows deployment without publishing
         run: python -I scripts/windows/package.py desktop/build/ciacco_desktop.exe --verify-only
+      - name: Smoke-test an unsigned native installer
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        timeout-minutes: 12
+        run: ./scripts/windows/test-install.ps1 -Executable desktop/build/ciacco_desktop.exe
 
   v5-publication-blocked:
     name: Native v5 publication is disabled
