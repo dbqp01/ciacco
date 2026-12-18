@@ -2730,7 +2730,7 @@ fn render_anchored_lrc(lines: &[RefLine], anchors: &[Option<Anchor>]) -> Result<
             continue;
         }
         let mut rendered = format!("[{}]", lrc_time(starts[index].unwrap()));
-        for offset in 0..count {
+        for (offset, token) in line.tokens.iter().enumerate() {
             let current = index + offset;
             if offset > 0 {
                 rendered.push(' ');
@@ -2738,7 +2738,7 @@ fn render_anchored_lrc(lines: &[RefLine], anchors: &[Option<Anchor>]) -> Result<
             rendered.push_str(&format!(
                 "<{}>{}<{}>",
                 lrc_time(starts[current].unwrap()),
-                line.tokens[offset],
+                token,
                 lrc_time(ends[current].unwrap())
             ));
         }
