@@ -39,6 +39,12 @@ TestCase {
                 property var providerLyricCalls: []
                 property var lyricComparisons: []
                 property var appliedLyricVersions: []
+                property var savedRemote: []
+                function saveRemoteLyrics(path, lrc, source) {
+                    savedRemote = savedRemote.concat([{path, lrc, source}])
+                    const text = lrc.slice(lrc.indexOf("]") + 1)
+                    return {text, isSynced: true, lines: [{timeMs: 0, text}]}
+                }
                 function requestPluginLyrics(pluginId, remoteId) {
                     providerLyricCalls = providerLyricCalls.concat([{ pluginId, remoteId }])
                     return providerLyricCalls.length
@@ -119,6 +125,42 @@ TestCase {
             anchors.fill: parent
             store: qa.app
         }
+    }
+
+    Component {
+        id: studio
+        LyricsStudio { anchors.fill: parent; store: qa.app }
+    }
+
+    function test_generated_remote_draft_without_baseline_reviews_before_save() {
+        select(1)
+        app.openNowPlaying()
+        verify(!app.lyricsData.text)
+        app.alignForStudio(false, true)
+        compare(app.lyricsAlignmentState, "running")
+        select(2)
+        api.lyricsResponse(101, 0, "align", synced("Verso de otra pista"), "")
+        verify(!app.studioOpen && !app.stagedLyricVersion && api.savedRemote.length === 0)
+
+        select(1)
+        app.alignForStudio(false, true)
+        api.lyricsResponse(102, 0, "align", synced("Primer verso de prueba"), "")
+        tryCompare(app, "studioOpen", true)
+        const overlay = createTemporaryObject(studio, frame.contentItem)
+        tryVerify(() => overlay.line?.text === "Primer verso de prueba")
+        verify(overlay.estimatedDraft && overlay.dirty && overlay.editable)
+        verify(!app.lyricsData.text)
+        compare(api.savedRemote.length, 0)
+
+        const save = findChild(overlay, "studioSave")
+        verify(waitForRendering(save))
+        mouseClick(save)
+        tryCompare(app, "studioOpen", false)
+        compare(api.savedRemote.length, 1)
+        compare(api.savedRemote[0].path, "plugin://fixture/Ab2")
+        compare(api.savedRemote[0].lrc, "[00:00.00]Primer verso de prueba")
+        compare(app.lyricsData.text, "Primer verso de prueba")
+        overlay.destroy()
     }
 
     function init() {

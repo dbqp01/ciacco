@@ -29,7 +29,7 @@ FocusScope {
     readonly property string trackKey: !track || (!remoteTrack && track.id <= 0) ? ""
         : (remoteTrack ? "p:" + String(track.path || "") : "i:" + track.id)
     readonly property bool loaded: !!trackKey && (remoteTrack
-        ? store.lyricsTrackId === 0 && store.pluginLyricPath === track.path && !!store.lyricsData?.text
+        ? store.lyricsTrackId === 0 && store.pluginLyricPath === track.path
         : track.id === store.lyricsTrackId)
     readonly property bool busy: store.lyricsLoading || store.lyricsAligning
     readonly property bool editable: loaded && trackKey === draftKey && !busy && !stale
