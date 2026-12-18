@@ -36,12 +36,18 @@ FolderCase {
                         precision.checked, studio.advanced]
         listeners.forEach(([signal, listener]) => signal.connect(listener))
         try {
-            mouseClick(precision)
+            let pointerTrace
+            fixture.beginPointerTrace(precision)
+            try {
+                mouseClick(precision)
+            } finally {
+                pointerTrace = fixture.endPointerTrace()
+            }
             const detail = " center=" + JSON.stringify([center.x, center.y])
                 + " before(active,focus,menu,arrival,enabled,checked,advanced)=" + JSON.stringify(before)
                 + " after=" + JSON.stringify([win.active, focusName(), options.visible, studio.arrival,
                                                 precision.enabled, precision.checked, studio.advanced])
-                + " events(name,pressed,checked,advanced)=" + JSON.stringify(events)
+                + " events(name,pressed,checked,advanced)=" + JSON.stringify(events) + " pointer=" + pointerTrace
             tryCompare(studio, "advanced", !before[6], 2000, "Clicking Precision should toggle it without a model." + detail)
         } finally {
             listeners.forEach(([signal, listener]) => signal.disconnect(listener))

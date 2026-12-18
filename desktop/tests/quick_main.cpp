@@ -13,7 +13,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMouseEvent>
 #include <QPointingDevice>
+#include <QPointer>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -22,6 +24,84 @@
 #include <QtQuickTest/quicktest.h>
 #include <QtTest/QTest>
 #include <QWheelEvent>
+#include <algorithm>
+
+// Trace only a single opted-in integration-test click. Do not change delivery.
+class UiTestApplication final : public QApplication
+{
+public:
+    using QApplication::QApplication;
+
+    void beginPointerTrace(QQuickItem *item)
+    {
+        m_window = item ? item->window() : nullptr;
+        m_trace = {};
+        m_events = {};
+        if (!m_window) return;
+        const QPointF center = item->mapToScene({item->width() / 2, item->height() / 2});
+        QJsonArray candidates;
+        findMouseTargets(m_window->contentItem(), center, candidates);
+        m_trace = {{"platform", platformName()}, {"dpr", m_window->devicePixelRatio()},
+                   {"center", point(center)}, {"targetLocal", point(item->mapFromScene(center))},
+                   {"modal", label(modalWindow())}, {"mouseTargetsByZ", candidates}};
+    }
+
+    QString endPointerTrace()
+    {
+        m_window = nullptr;
+        m_trace.insert("events", m_events);
+        return QString::fromUtf8(QJsonDocument(m_trace).toJson(QJsonDocument::Compact));
+    }
+
+    bool notify(QObject *receiver, QEvent *event) override
+    {
+        if (!m_window || (event->type() != QEvent::MouseButtonPress
+                          && event->type() != QEvent::MouseButtonRelease))
+            return QApplication::notify(receiver, event);
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        QJsonObject entry {{"event", event->type() == QEvent::MouseButtonPress ? "press" : "release"},
+                           {"receiver", label(receiver)}, {"expectedWindow", receiver == m_window.data()},
+                           {"local", point(mouse->position())}, {"global", point(mouse->globalPosition())},
+                           {"grabBefore", label(mouse->exclusivePointGrabber())}};
+        const bool notified = QApplication::notify(receiver, event);
+        entry.insert("notified", notified);
+        entry.insert("accepted", event->isAccepted());
+        entry.insert("grabAfter", label(mouse->exclusivePointGrabber()));
+        if (m_window) entry.insert("mouseGrabber", label(m_window->mouseGrabberItem()));
+        if (m_events.size() < 24) m_events.append(entry);
+        return notified;
+    }
+
+private:
+    static QJsonArray point(const QPointF &p) { return {p.x(), p.y()}; }
+
+    static QString label(const QObject *object)
+    {
+        if (!object) return {};
+        auto name = QString::fromLatin1(object->metaObject()->className());
+        if (!object->objectName().isEmpty()) name += ':' + object->objectName();
+        return name;
+    }
+
+    static void findMouseTargets(QQuickItem *item, const QPointF &scene, QJsonArray &targets)
+    {
+        if (targets.size() >= 12 || !item->isVisible() || !item->isEnabled()) return;
+        const auto local = item->mapFromScene(scene);
+        const bool contains = item->contains(local);
+        if (item->clip() && !contains) return;
+        auto children = item->childItems();
+        std::stable_sort(children.begin(), children.end(), [](auto *a, auto *b) { return a->z() < b->z(); });
+        for (auto i = children.crbegin(); i != children.crend(); ++i)
+            findMouseTargets(*i, scene, targets);
+        if (targets.size() < 12 && contains && item->acceptedMouseButtons().testFlag(Qt::LeftButton))
+            targets.append(QJsonObject{{"item", label(item)}, {"parent", label(item->parentItem())},
+                                      {"z", item->z()}, {"local", point(local)}, {"opacity", item->opacity()}});
+    }
+
+    QPointer<QQuickWindow> m_window;
+    QJsonObject m_trace;
+    QJsonArray m_events;
+};
 
 // This runner never claims the desktop instance or opens a user profile. The
 // production QML and bridge run together against a short silent PCM fixture.
@@ -31,6 +111,16 @@ class UiSetup final : public QObject
     Q_PROPERTY(QUrl openedFolder READ openedFolder NOTIFY openedFolderChanged)
 
 public:
+    Q_INVOKABLE void beginPointerTrace(QQuickItem *item) const
+    {
+        static_cast<UiTestApplication *>(qApp)->beginPointerTrace(item);
+    }
+
+    Q_INVOKABLE QString endPointerTrace() const
+    {
+        return static_cast<UiTestApplication *>(qApp)->endPointerTrace();
+    }
+
     QUrl openedFolder() const { return m_openedFolder; }
 
     // The Quick Test case owns Main, not the separate no-focus tool window.
@@ -506,7 +596,7 @@ int main(int argc, char **argv)
 {
     QTEST_SET_MAIN_SOURCE_PATH
     QCoreApplication::setAttribute(Qt::AA_DisableShaderDiskCache);
-    QApplication app(argc, argv);
+    UiTestApplication app(argc, argv);
     QApplication::setQuitOnLastWindowClosed(false);
     UiSetup setup;
     return quick_test_main_with_setup(argc, argv, "ciacco_ui", QUICK_TEST_SOURCE_DIR, &setup);
