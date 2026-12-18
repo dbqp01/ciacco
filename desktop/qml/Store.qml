@@ -2396,10 +2396,7 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
     }
 
     function completeOnboarding() {
-        if (!finishOnboarding()) return;
-        if (trackCount === 0 && !pluginHomeSourceId) {
-            openSettings(0);
-        }
+        if (finishOnboarding()) go("home");
     }
 
     // WASAPI enumeration blocks the UI thread; cache it until the user asks.
