@@ -951,11 +951,11 @@ impl Player {
     }
 
     fn remote_next_index(state: &PlayerState) -> Option<usize> {
-        let (index, current) = state.queue_index.zip(state.current_item())?;
+        let index = state.queue_index?;
+        state.current_item()?;
         match plan_next(
             true,
             state.sleep_timer_mode,
-            current.track_id,
             index,
             state.queue.len(),
             state.loop_mode,
@@ -1795,7 +1795,6 @@ impl Player {
             let plan = plan_next(
                 manual,
                 state.sleep_timer_mode,
-                current.track_id,
                 idx,
                 state.queue.len(),
                 state.loop_mode,
@@ -3688,6 +3687,35 @@ mod tests {
         assert_eq!(stopped.queue_index, 1);
         assert!(!stopped.playing);
         assert!(!stopped.paused);
+        assert_eq!(stopped.sleep_timer_mode, SleepTimerMode::Off);
+    }
+
+    #[test]
+    fn sleep_timer_end_of_track_stops_after_a_plugin_row_without_a_library_id() {
+        let env = setup_env("sleep-eot-plugin");
+        let local = insert_db_tracks(&env, 1);
+        let remote = Track {
+            path: "plugin://fixture/one".into(),
+            title: "Remote fixture".into(),
+            duration_ms: 120_000,
+            ..Track::default()
+        };
+        {
+            let mut state = env.player.lock_state();
+            state.queue = vec![queue_item(&remote), queue_item(&local[0])];
+            state.queue_index = Some(0);
+            state.playing = true;
+            state.duration_ms = remote.duration_ms;
+        }
+        env.player
+            .dispatch(PlayerCommand::SetSleepTimer {
+                mode: SleepTimerMode::EndOfTrack,
+            })
+            .unwrap();
+
+        let stopped = env.player.handle_eof().unwrap();
+        assert_eq!(stopped.queue_index, 0);
+        assert!(!stopped.playing);
         assert_eq!(stopped.sleep_timer_mode, SleepTimerMode::Off);
     }
 
