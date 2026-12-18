@@ -60,7 +60,7 @@ jobs:
               $path = Join-Path 'desktop/build' $report
               Write-Host "Qt Test report: $report"
               if (Test-Path -LiteralPath $path -PathType Leaf) {
-                $hits = Get-Content -LiteralPath $path | Select-String -Pattern '^FAIL!|^QFATAL|^Totals:|^\s*Loc:'
+                $hits = Get-Content -LiteralPath $path | Select-String -Pattern '^FAIL!|^QFATAL|^Totals:|^\s*Loc:|\bfailure location\b'
                 if ($hits) { $hits | ForEach-Object { Write-Host $_.Line } }
                 else { Write-Host 'No failure, location or summary lines; report may be incomplete.' }
               } else {
