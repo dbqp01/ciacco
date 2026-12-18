@@ -73,7 +73,7 @@ mod desktop {
 
     enum DiscordCommand {
         Update {
-            activity: PreparedActivity,
+            activity: Box<PreparedActivity>,
             captured_at: SystemTime,
         },
         Clear,
@@ -300,7 +300,7 @@ mod desktop {
             let Some(track) = track else {
                 return self.queue_command(
                     DiscordCommand::Update {
-                        activity: PreparedActivity::idle(options),
+                        activity: Box::new(PreparedActivity::idle(options)),
                         captured_at,
                     },
                     true,
@@ -349,7 +349,7 @@ mod desktop {
 
             self.queue_command(
                 DiscordCommand::Update {
-                    activity,
+                    activity: Box::new(activity),
                     captured_at,
                 },
                 true,
@@ -720,7 +720,7 @@ mod desktop {
         let mut connected = false;
         let mut last_connect_attempt: Option<Instant> = None;
         let mut last_applied_captured_at: Option<SystemTime> = None;
-        let mut last_activity: Option<PreparedActivity> = None;
+        let mut last_activity: Option<Box<PreparedActivity>> = None;
 
         loop {
             let mut cmd = match rx.recv_timeout(HEARTBEAT) {
@@ -1104,7 +1104,7 @@ mod desktop {
         #[test]
         fn clear_is_never_coalesced_away_by_a_queued_update() {
             let update = |secs| DiscordCommand::Update {
-                activity: PreparedActivity::idle(DiscordOptions::default()),
+                activity: Box::new(PreparedActivity::idle(DiscordOptions::default())),
                 captured_at: UNIX_EPOCH + Duration::from_secs(secs),
             };
 
