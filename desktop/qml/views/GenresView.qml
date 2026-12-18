@@ -313,6 +313,8 @@ Item {
             }
         }
         Column {
+            id: emptyGenres
+            readonly property bool hasSongs: root.store.tracks.length > 0
             visible: indexList.count === 0
             y: 118; width: parent.width; spacing: 10
             AppIcon {
@@ -329,25 +331,31 @@ Item {
                     : root.store.scanning ? qsTr("Buscando música…") : qsTr("Todavía no hay géneros")
             }
             LabelText {
+                objectName: "genreEmptyExplanation"
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: 145; lineHeight: 1.1; horizontalAlignment: Text.AlignHCenter
-                color: Theme.textSecondary; wrapMode: Text.WordWrap; maximumLineCount: 4
+                width: parent.width - 30; lineHeight: 1.1; horizontalAlignment: Text.AlignHCenter
+                color: Theme.textSecondary; wrapMode: Text.WordWrap
                 text: root.query ? qsTr("Prueba con otro género.")
-                    : root.store.folderFeedback || (root.store.tracks.length > 0
-                        ? qsTr("Ninguna pista tiene etiqueta de género; se muestran todos los álbumes.")
+                    : root.store.folderFeedback || (emptyGenres.hasSongs
+                        ? qsTr("Tus canciones no tienen una etiqueta de género. Puedes escucharlas en Canciones.")
                         : qsTr("Agrega una carpeta de música y Ciacco agrupará tus canciones por género."))
                 ToolTip.visible: truncated && help.hovered
                 ToolTip.text: text
                 HoverHandler { id: help }
             }
             Solid {
-                objectName: root.query ? "genreClearFilter" : "genreAddFolder"
+                objectName: root.query ? "genreClearFilter" : emptyGenres.hasSongs ? "genreShowSongs" : "genreAddFolder"
                 anchors.horizontalCenter: parent.horizontalCenter
                 height: 32; size: 13
-                visible: !!root.query || !root.store.scanning
-                glyph: root.query ? "close" : "folder"
-                text: root.query ? qsTr("Quitar filtro") : qsTr("Agregar carpeta de música")
-                onClicked: if (root.query) root.closeFilter(); else root.store.requestMusicFolder()
+                visible: !!root.query || emptyGenres.hasSongs || !root.store.scanning
+                glyph: root.query ? "close" : emptyGenres.hasSongs ? "music" : "folder"
+                text: root.query ? qsTr("Quitar filtro")
+                    : emptyGenres.hasSongs ? qsTr("Ver canciones") : qsTr("Agregar carpeta de música")
+                onClicked: {
+                    if (root.query) root.closeFilter();
+                    else if (emptyGenres.hasSongs) root.store.setLibraryTab("songs");
+                    else root.store.requestMusicFolder();
+                }
             }
         }
     }

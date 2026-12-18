@@ -449,20 +449,26 @@ Item {
                 font.pixelSize: 16; font.weight: Font.DemiBold
             }
             LabelText {
-                visible: !root.store.scanning
+                visible: !root.store.scanning || discovery.visible
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 font.pixelSize: 13
                 color: Theme.textSecondary
-                text: qsTr("Agrega una carpeta de música para explorar tus álbumes.")
+                text: discovery.visible ? qsTr("Busca un álbum en tus fuentes o añade música de tu equipo.")
+                    : qsTr("Agrega una carpeta de música para explorar tus álbumes.")
+            }
+            CollectionDiscoveryButton {
+                id: discovery
+                store: root.store
+                anchors.horizontalCenter: parent.horizontalCenter
             }
             AlbumAction {
                 objectName: "albumAddFolder"
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: !root.store.scanning
                 enabled: visible
-                primary: true
+                primary: !discovery.visible
                 glyph: "folder"
                 width: 202; height: 34
                 text: qsTr("Agregar carpeta de música")

@@ -94,6 +94,64 @@ FolderCase {
         compare(app.normalizeSearchText("  Canción (feat. Otra) [Remastered 2011] "), "cancion")
         compare(app.searchFieldRank("primer pulso", "primer"), 10)
 
+        // Library-only text never sends, including when a scope chip is pressed.
+        const local = itemNamed("searchLibraryScope")
+        verify(local && local.text === "Biblioteca")
+        mouseClick(local)
+        tryCompare(app, "searchLocalOnly", true)
+        typeQuery("Privado")
+        wait(350) // Beyond the catalogue debounce.
+        compare(app.catalogQuery, "")
+        compare(Object.keys(app.catalogSearchRecords).length, 0)
+        mouseClick(itemNamed("pluginSelect-" + peer))
+        tryCompare(app, "searchLocalOnly", false)
+        compare(app.trimmedQuery, "")
+        compare(app.searchCatalogSourceId, peer)
+        wait(350)
+        compare(app.catalogQuery, "")
+        compare(Object.keys(app.catalogSearchRecords).length, 0)
+
+        typeQuery("Primer")
+        tryVerify(() => app.catalogRecord(peer)?.phase === "ready", 6000)
+        compare(app.catalogRecord(primary), null)
+        verify(itemNamed("pluginSelect-" + peer).selected)
+
+        // Navigating to another section and back also must not reuse private text.
+        mouseClick(itemNamed("searchLibraryScope"))
+        tryCompare(app, "searchLocalOnly", true)
+        typeQuery("Reservado")
+        app.go("home")
+        tryCompare(app, "searchOpen", false)
+        win.focusSearch()
+        tryCompare(app, "searchOpen", true)
+        compare(app.trimmedQuery, "")
+        wait(350)
+        compare(Object.keys(app.catalogSearchRecords).length, 0)
+
+        // A source's Buscar opens the editor, not a remote search for blank text.
+        app.go("sources")
+        const open = "pluginExplore-" + peer
+        tryVerify(() => !!itemNamed(open))
+        const button = itemNamed(open)
+        compare(button.text, "Buscar")
+        button.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryCompare(app, "pluginSearchPluginId", peer)
+        tryVerify(() => itemNamed("railSearchField")?.activeFocus)
+        compare(app.pluginSearchQuery, "")
+        verify(!app.pluginSearching)
+        typeQuery("Primer")
+        wait(350) // In a source's own search, typing is not submission.
+        compare(Object.keys(app.catalogSearchRecords).length, 0)
+        compare(app.pluginSearchQuery, "")
+        keyClick(Qt.Key_Return)
+        tryCompare(app, "pluginSearchQuery", "Primer")
+        tryCompare(app, "pluginSearching", false, 9000)
+        verify(app.pluginSearchResults.length > 0)
+        keyClick(Qt.Key_Escape)
+        tryCompare(app, "section", "sources")
+        tryVerify(() => itemNamed(open)?.activeFocus)
+
         // One active source is still a single unified library, even with no local tracks.
         verify(app.setPluginEnabled(peer, false))
         tryVerify(() => app.searchSources.length === 1, 6000)

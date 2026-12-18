@@ -394,7 +394,7 @@ ListView {
                             icon: "lyrics"
                             text: qsTr("Ver letra")
                             small: jacket.slim
-                            onClicked: browser.store.openNowPlaying()
+                            onClicked: browser.store.openNowPlayingLyrics()
                         }
                         ActionButton {
                             objectName: "pluginImportPlaylist"

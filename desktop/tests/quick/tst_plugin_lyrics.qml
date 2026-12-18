@@ -39,6 +39,13 @@ TestCase {
                 property var providerLyricCalls: []
                 property var lyricComparisons: []
                 property var appliedLyricVersions: []
+                property var localAlignStatus: ({})
+                property var savedRemote: []
+                function saveRemoteLyrics(path, lrc, source) {
+                    savedRemote = savedRemote.concat([{path, lrc, source}])
+                    const text = lrc.slice(lrc.indexOf("]") + 1)
+                    return {text, isSynced: true, lines: [{timeMs: 0, text}]}
+                }
                 function requestPluginLyrics(pluginId, remoteId) {
                     providerLyricCalls = providerLyricCalls.concat([{ pluginId, remoteId }])
                     return providerLyricCalls.length
@@ -119,6 +126,104 @@ TestCase {
             anchors.fill: parent
             store: qa.app
         }
+    }
+
+    Component {
+        id: studio
+        LyricsStudio { anchors.fill: parent; store: qa.app }
+    }
+
+    Component {
+        id: lyricsTools
+        LyricsAiView { anchors.fill: parent; store: qa.app }
+    }
+
+    function test_windows_model_catalog_keeps_the_actual_name_and_full_requirement() {
+        const reason = "Este modelo necesita más memoria gráfica de la que está libre. Cierra las aplicaciones que usan la GPU o elige otro modelo de transcripción. También puedes abrir otra canción mientras revisas este ajuste sin modificar la letra guardada ni cambiar tu perfil."
+        api.settings = Object.assign({}, api.settings, {localSyncPlan: "basic"})
+        api.localAlignStatus = {supported: true, ready: false, state: "idle", whisperModels: [
+            {id: "fixture-small", label: "Whisper compacto simulado", selected: true, downloaded: false,
+             allowed: true, sizeBytes: 110000000},
+            {id: "fixture-large", label: "Whisper de transcripción alta (simulación)", selected: false,
+             downloaded: false, allowed: false, sizeBytes: 2200000000, reason}
+        ]}
+        frame.width = 960
+        frame.height = 620
+        frame.color = Theme.bg
+        const tools = createTemporaryObject(lyricsTools, frame.contentItem)
+        tryVerify(() => !!findChild(tools, "lyricsModel-fixture-large"))
+        const current = findChild(tools, "lyricsHubSelectedModel")
+        const model = findChild(tools, "lyricsModel-fixture-large")
+        const name = findChild(model, "lyricsModelName")
+        const blocked = findChild(model, "lyricsModelStatus")
+        compare(blocked.text, reason)
+        tryVerify(() => blocked.lineCount > 1)
+        verify(model.height >= blocked.height + 8)
+        compare(current.text, "Seleccionado: Whisper compacto simulado")
+        compare(name.text, "Whisper de transcripción alta (simulación)")
+        compare(blocked.text, reason)
+        verify(!name.truncated && !blocked.truncated && !model.interactive)
+        const panel = findChild(tools, "lyricsHubViewport")
+        panel.contentY = current.mapToItem(panel.contentItem, 0, 0).y - 30
+        if (captureDir.length > 0) {
+            wait(80)
+            verify(shell.captureWindow(frame, captureDir + "/simulacion-catalogo-modelos.png"))
+        }
+        tools.destroy()
+        frame.width = 1280
+        frame.height = 800
+    }
+
+    function test_audio_capability_and_discarded_generation() {
+        select(1)
+        app.openNowPlaying()
+        verify(!app.lyricsSourceHasAudio)
+        api.plugins = [{id: "fixture", enabled: true,
+                       manifest: {id: "fixture", name: "Fixture", capabilities: ["lyrics"]}}]
+        verify(!app.lyricsSourceHasAudio)
+        api.plugins = [{id: "fixture", enabled: true,
+                       manifest: {id: "fixture", name: "Fixture", capabilities: ["stream"]}}]
+        verify(app.lyricsSourceHasAudio)
+        app.alignForStudio(false, true)
+        tryCompare(app, "lyricsAlignmentState", "running")
+        app.discardAlignmentProposal()
+        api.lyricsResponse(101, 0, "align", synced("No debe guardarse"), "")
+        compare(app.lyricsAlignmentState, "idle")
+        verify(!app.studioOpen && !app.stagedLyricVersion && api.savedRemote.length === 0)
+        api.plugins = [{id: "fixture", enabled: false,
+                       manifest: {id: "fixture", name: "Fixture", capabilities: ["stream"]}}]
+        verify(!app.lyricsSourceHasAudio)
+    }
+
+    function test_generated_remote_draft_without_baseline_reviews_before_save() {
+        select(1)
+        app.openNowPlaying()
+        verify(!app.lyricsData.text)
+        app.alignForStudio(false, true)
+        compare(app.lyricsAlignmentState, "running")
+        select(2)
+        api.lyricsResponse(101, 0, "align", synced("Verso de otra pista"), "")
+        verify(!app.studioOpen && !app.stagedLyricVersion && api.savedRemote.length === 0)
+
+        select(1)
+        app.alignForStudio(false, true)
+        api.lyricsResponse(102, 0, "align", synced("Primer verso de prueba"), "")
+        tryCompare(app, "studioOpen", true)
+        const overlay = createTemporaryObject(studio, frame.contentItem)
+        tryVerify(() => overlay.line?.text === "Primer verso de prueba")
+        verify(overlay.estimatedDraft && overlay.dirty && overlay.editable)
+        verify(!app.lyricsData.text)
+        compare(api.savedRemote.length, 0)
+
+        const save = findChild(overlay, "studioSave")
+        verify(waitForRendering(save))
+        mouseClick(save)
+        tryCompare(app, "studioOpen", false)
+        compare(api.savedRemote.length, 1)
+        compare(api.savedRemote[0].path, "plugin://fixture/Ab2")
+        compare(api.savedRemote[0].lrc, "[00:00.00]Primer verso de prueba")
+        compare(app.lyricsData.text, "Primer verso de prueba")
+        overlay.destroy()
     }
 
     function init() {

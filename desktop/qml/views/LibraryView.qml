@@ -430,6 +430,7 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.verticalCenter: parent.verticalCenter
                 icon: "heart"
+                discoveryStore: root.store
                 title: qsTr("Todavía no hay favoritas")
                 body: qsTr("Marca una canción con el corazón y aparecerá aquí.")
                 actionText: qsTr("Ver canciones")

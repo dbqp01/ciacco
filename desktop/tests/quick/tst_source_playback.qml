@@ -91,6 +91,19 @@ FolderCase {
         compare(app.lyricLines[1].words[1].timeMs, 2400)
         compare(queueIds(), before)
         capture("source-lyrics")
+        clickButton("nowFloat")
+        const slot = findChild(win, "floatingPlayerSlot")
+        tryVerify(() => !!slot.item?.visible)
+        const mini = slot.item
+        const miniToggle = findChild(mini.contentItem, "floatingLyricsToggle")
+        verify(waitForRendering(miniToggle))
+        verify(fixture.clickFloatingControl(miniToggle))
+        tryCompare(mini, "showLyric", true)
+        tryCompare(mini, "hasTimedLyrics", true)
+        const miniClock = findChild(mini.contentItem, "floatingTime")
+        verify(miniClock.visible)
+        win.requestActivate()
+        tryCompare(win, "active", true)
         keyClick(Qt.Key_Escape)
         tryVerify(() => !app.nowPlayingOpen && app.searchOpen && !!entry("gap"))
         verify(app.playing)
@@ -117,6 +130,12 @@ FolderCase {
         compare(app.currentQueueIndex, 1)
         tryVerify(() => entry("gap").current && !itemNamed("pluginPlaybackRetry"))
         capture("source-recovered")
+        tryCompare(findChild(mini.contentItem, "floatingTrackTitle"), "text", "Segundo pulso")
+        tryVerify(() => !app.lyricsLoading && !mini.hasTimedLyrics, 5000)
+        compare(findChild(mini.contentItem, "floatingLyricLine").text, "Sin letra sincronizada.")
+        verify(miniClock.visible)
+        verify(fixture.clickFloatingControl(findChild(mini.contentItem, "floatingClose")))
+        tryCompare(mini, "visible", false)
 
         // The delayed final track lets the user cancel without losing the
         // current song. A late reply must not replace the playing queue.
@@ -148,6 +167,17 @@ FolderCase {
         tryVerify(() => app.currentQueueIndex === 2 && !app.pluginNextPending && app.playing, 10000)
         compare(app.currentTrack.path, "plugin://native-qa/last")
         verify(!itemNamed("pluginHomeCancelNext"))
+        clickButton("dockTitle")
+        tryCompare(app, "nowPlayingOpen", true)
+        tryVerify(() => !app.lyricsLoading && !!itemNamed("lyricsEmptyMessage") && !!itemNamed("retryLyrics"), 8000)
+        verify(!app.lyricsData.text)
+        compare(itemNamed("retryLyrics").text, "Actualizar letra de la fuente")
+        compare(itemNamed("lyricsEmptyMessage").text, "La letra no corresponde a esta pista")
+        capture("letras-fuente-sin-letra")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.nowPlayingOpen && app.section === "home")
+        verify(app.playing)
+        compare(app.currentQueueIndex, 2)
         // The last remote row extends the queue from the provider's radio,
         // without duplicating the seed track or mutating the played prefix.
         tryVerify(() => app.queue.length >= 5 && queueIds().startsWith(recoveredQueue + "|"), 10000)
@@ -177,5 +207,35 @@ FolderCase {
         compare(app.trackCount, 0)
         compare(queueIds(), extendedQueue)
         verify(!app.playing)
+
+        // Same queue, one file and one source. A repeated local track remains a
+        // distinct occurrence, and the native transport crosses both directions.
+        verify(app.addFolder(musicFolder))
+        tryCompare(app, "trackCount", 1, 10000)
+        const disk = app.tracks[0]
+        const network = { _unifiedRemote: true, _pluginId: sourceId, remoteId: "first",
+            title: "Primer pulso", artists: ["Fixture Artist"], durationMs: 8000 }
+        verify(app.playUnifiedTracks([disk, network, disk], 0))
+        tryVerify(() => app.playing && app.currentId === disk.id)
+        compare(app.currentQueueIndex, 0)
+        compare(app.queue.length, 3)
+        const mixed = queueIds()
+        clickButton("dockQueue")
+        tryVerify(() => !!itemNamed("queueTrackOrigin-1"))
+        const local = itemNamed("queueTrackOrigin-0")
+        const remote = itemNamed("queueTrackOrigin-1")
+        verify(local.text.startsWith("En tu equipo · "))
+        verify(remote.text.startsWith("Synthetic Source · "))
+        compare(itemNamed("queueTrack-1").Accessible.description, remote.text)
+        verify(local.width > 0 && remote.width > 0)
+        verify(itemNamed("queueTrackOrigin-2").text.startsWith("En tu equipo · "))
+        capture("cola-mixta")
+        clickButton("dockNext")
+        tryVerify(() => app.playing && app.currentTrack?.path === "plugin://native-qa/first", 10000)
+        compare(app.currentQueueIndex, 1)
+        compare(queueIds(), mixed)
+        clickButton("dockNext")
+        tryVerify(() => app.playing && app.currentId === disk.id && app.currentQueueIndex === 2, 8000)
+        compare(queueIds(), mixed)
     }
 }

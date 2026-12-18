@@ -11,6 +11,10 @@ import Ciacco.Desktop
 MouseArea {
     id: wheel
     required property Flickable view
+    // Compact lists keep the native-sized detent. Roomier reading pages opt
+    // into a larger line while still respecting the system line count.
+    property int pixelsPerLine: 24
+    signal stepped()
     parent: view.contentItem
     x: view.contentX
     y: view.contentY
@@ -49,8 +53,8 @@ MouseArea {
             event.accepted = false;
             return;
         }
-        // Match the normal 72 px detent at three system scroll lines.
-        const step = -delta / 120 * Math.min(24 * lines, view.height);
+        // This only affects discrete wheel detents, never pixel or phased events.
+        const step = -delta / 120 * Math.min(pixelsPerLine * lines, view.height);
         // Wheel packets can arrive faster than animation ticks. Advance
         // unfinished travel to this packet before restarting the segment,
         // or a fast wheel can look frozen until it is released.
@@ -68,6 +72,7 @@ MouseArea {
             return;
         }
         event.accepted = true;
+        stepped();
         view.cancelFlick();
         if (!animate) {
             move(goal);

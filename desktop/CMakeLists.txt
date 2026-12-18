@@ -74,6 +74,7 @@ set(CIACCO_QML_FILES
         qml/components/SettingRow.qml
         qml/components/SectionLabel.qml
         qml/components/EmptyState.qml
+        qml/components/CollectionDiscoveryButton.qml
         qml/components/Toast.qml
         qml/components/CoverArt.qml
         qml/components/ArtistPortrait.qml

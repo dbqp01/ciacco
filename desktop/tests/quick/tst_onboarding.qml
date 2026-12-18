@@ -114,11 +114,16 @@ FolderCase {
         tryCompare(app, "onboardingOpen", false)
     }
 
-    function test_skip_closes_tour() {
+    function test_listen_goes_to_home_without_setup() {
+        app.openSettings(3)
         openTour()
-        press("Skip")
+        waitForRendering(itemNamed("onboardingListen"), 500)
+        press("Listen")
         tryCompare(app, "onboardingOpen", false)
         compare(app.settings.onboardingVersion, 1)
+        compare(app.section, "home")
+        verify(!app.playing && app.trackCount === 0)
+        tryVerify(() => itemNamed("homeDiscoverMusic") !== null)
     }
 
     function test_agent_rejects_untrusted_fields_without_partial_changes() {

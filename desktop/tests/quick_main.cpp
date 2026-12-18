@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QDataStream>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -12,10 +13,15 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointingDevice>
+#include <QQuickItem>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtQuickTest/quicktest.h>
+#include <QtTest/QTest>
+#include <QWheelEvent>
 
 // This runner never claims the desktop instance or opens a user profile. The
 // production QML and bridge run together against a short silent PCM fixture.
@@ -27,6 +33,36 @@ class UiSetup final : public QObject
 public:
     QUrl openedFolder() const { return m_openedFolder; }
 
+    // The Quick Test case owns Main, not the separate no-focus tool window.
+    Q_INVOKABLE bool clickFloatingControl(QObject *target) const
+    {
+        auto *item = qobject_cast<QQuickItem *>(target);
+        auto *window = item ? item->window() : nullptr;
+        if (!window || window->objectName() != QStringLiteral("floatingPlayer")
+            || !window->isVisible() || !item->isVisible() || !item->isEnabled())
+            return false;
+        const QPoint point = item->mapToScene({item->width() / 2, item->height() / 2}).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
+        return true;
+    }
+
+    // QA-only adapter: exercise Qt's pixel/phase path rather than an angle-only wheel.
+    Q_INVOKABLE bool precisionPacket(QQuickItem *target, int x, int y, int phase) const
+    {
+        if (!target || !target->window() || phase < Qt::ScrollBegin || phase > Qt::ScrollEnd)
+            return false;
+        const auto pos = target->mapToScene(QPointF(target->width() / 2, target->height() / 2));
+        static QPointingDevice pad(QStringLiteral("precision-qa"), 12345, QInputDevice::DeviceType::TouchPad,
+                                   QPointingDevice::PointerType::Finger,
+                                   QInputDevice::Capability::Position | QInputDevice::Capability::PixelScroll,
+                                   2, 0);
+        const auto global = target->window()->mapToGlobal(pos);
+        QWheelEvent ev(pos, global, QPoint(x, y), QPoint(x, y), Qt::NoButton, Qt::NoModifier,
+                       static_cast<Qt::ScrollPhase>(phase), false, Qt::MouseEventSynthesizedBySystem, &pad);
+        ev.setTimestamp(QDateTime::currentMSecsSinceEpoch());
+        QCoreApplication::sendEvent(target->window(), &ev);
+        return true;
+    }
     // Tests can inspect bytes only for this engine's own silent fixture.
     Q_INVOKABLE QString studioFixtureSidecarHex(bool backup) const
     {
@@ -37,6 +73,11 @@ public:
 
     Q_INVOKABLE QUrl createHighlightsFixture() const { return createAlbumFixture(false); }
     Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
+    Q_INVOKABLE QUrl createLongTitleFixture() const
+    {
+        return createAlbumFixture(false, "Horizonte de estudio: segunda toma de madrugada con las ventanas abiertas, "
+                                         "el último tren que pasa junto al río y la ciudad al fondo");
+    }
 
     // No provider, network, paths or executable code supplied by QML. This
     // fixture exists only in ciacco_ui_tests, under its current temporary root.
@@ -323,7 +364,7 @@ public:
 
 private:
     // Opt into mixed tags in a separate directory, never on the shared WAV.
-    QUrl createAlbumFixture(bool withGenres) const
+    QUrl createAlbumFixture(bool withGenres, const QByteArray &firstTitle = "Umbral") const
     {
         if (!m_profiles.isValid() || m_run < 1)
             return {};
@@ -351,7 +392,7 @@ private:
             };
             field("IART", "Darsena");
             field("IPRD", "Par de estudio");
-            field("INAM", track == 1 ? "Umbral" : "Amanecer");
+            field("INAM", track == 1 ? firstTitle : QByteArray("Amanecer"));
             field("IPRT", QByteArray::number(track));
             if (withGenres)
                 field("IGNR", track == 1 ? "Ambient;Jazz;jAzZ" : "Ambient;Soul");
