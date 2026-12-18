@@ -259,7 +259,8 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/run_native_ui.py"
                 "$<TARGET_FILE:ciacco_ui_tests>"
-                -o "${CMAKE_CURRENT_BINARY_DIR}/desktop-ui-results.txt,txt")
+                -o "${CMAKE_CURRENT_BINARY_DIR}/desktop-ui-results.txt,txt"
+                -o -,txt)
         # Allow the full suite on loaded CI hosts without changing per-case deadlines.
         set_tests_properties(desktop_ui PROPERTIES
             ENVIRONMENT "${CIACCO_TEST_ENV}"
