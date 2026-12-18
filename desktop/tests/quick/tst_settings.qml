@@ -162,6 +162,7 @@ FolderCase {
         const originalLookup = app.settings.downloadLyricsOnline === true
         verify(app.setSetting("downloadLyricsOnline", false))
         verify(app.setSetting("internetEnabled", false))
+        tryCompare(win, "active", true)
         openSettings(4)
         tryVerify(() => !!itemNamed("settingsLyricsInternet"))
         const lookup = itemNamed("settingsLyricsLookup")
@@ -172,6 +173,7 @@ FolderCase {
             const point = link.mapToItem(region, 0, 0)
             return point.y >= 0 && point.y + link.height <= region.height
         }, 2000, "Internet link must be visible at 960×620")
+        verify(waitForRendering(link), "wait for the current Settings page after previous layout tests")
         mouseClick(link)
         tryCompare(app, "settingsTab", 6)
         tryVerify(() => !!itemNamed("settingsInternetEnabled"))
