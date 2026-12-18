@@ -4800,6 +4800,18 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wasapi_device_enumeration_survives_owner_thread_exit() {
+        // Enumerating needs no physical device. The first thread's COM
+        // apartment is gone before the next thread asks WASAPI for devices.
+        for _ in 0..2 {
+            thread::spawn(list_output_devices)
+                .join()
+                .expect("device enumeration thread");
+        }
+    }
+
     #[test]
     fn output_device_callback_receives_the_resolved_name() {
         let ctx = test_worker_context();
