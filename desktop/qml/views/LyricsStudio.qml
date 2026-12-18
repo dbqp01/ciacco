@@ -562,14 +562,23 @@ FocusScope {
         anchors.fill: parent
         color: Qt.rgba(0, 0, 0, 0.66 * root.arrival)
         MouseArea {
+            id: outsidePress
             anchors.fill: parent
-            onClicked: root.requestClose()
+            property bool startedOutside: false
+            function isOutside(mouse) {
+                return !panel.contains(panel.mapFromItem(outsidePress, mouse.x, mouse.y));
+            }
+            // Keep one catcher below all controls. Inert panel space still
+            // blocks clicks to the player, but only an outside tap dismisses.
+            onPressed: mouse => { startedOutside = isOutside(mouse); }
+            onClicked: mouse => { if (startedOutside && isOutside(mouse)) root.requestClose(); }
             onWheel: function(event) { event.accepted = true; }
         }
     }
 
     Rectangle {
         id: panel
+        z: 1
         anchors.centerIn: parent
         transformOrigin: root.store.nowPlayingOpen ? Item.TopRight : Item.Center
         scale: 1 - .035 * studioTravel.remaining
@@ -585,10 +594,10 @@ FocusScope {
         border.color: Theme.borderStrong
         Accessible.role: Accessible.Dialog
         Accessible.name: qsTr("Corregir tiempos de la letra")
-        MouseArea { anchors.fill: parent }
 
         Item {
             id: header
+            z: 1
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
