@@ -8,6 +8,7 @@ Item {
     property string title: ""
     property string body: ""
     property string actionText: ""
+    property string actionObjectName: ""
     property var discoveryStore: null
     readonly property bool offersDiscovery: discovery.available
 
@@ -59,6 +60,7 @@ Item {
         }
 
         ActionButton {
+            objectName: root.actionObjectName
             anchors.horizontalCenter: parent.horizontalCenter
             visible: root.actionText.length > 0
             primary: !root.offersDiscovery

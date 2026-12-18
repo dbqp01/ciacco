@@ -361,7 +361,11 @@ FolderCase {
         const listId = page.currentKey
         verify(listId.length > 0)
         compare(page.songs.length, 0)
-        mouseClick(itemNamed("playlistPickerToggle"))
+        const toggle = itemNamed("playlistPickerToggle")
+        verify(!!toggle && toggle.enabled)
+        waitForRendering(toggle, 500)
+        mouseClick(toggle)
+        tryVerify(() => !!itemNamed("playlistSearch"), 1500)
         const filter = itemNamed("playlistSearch")
         const expected = []
         for (const title of ["Sur","Luz"]) {
