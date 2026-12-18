@@ -39,7 +39,14 @@ Item {
         property string lyricsAlignmentState: "idle"
         property string lyricsAlignmentStatus: ""
         property bool lyricsAligning: false
-        property var localAlignStatus: ({})
+        property var localAlignStatus: ({supported: true, ready: true})
+        property bool lyricsSourceHasAudio: true
+        property int alignmentStarts: 0
+        property var studioProposals: ({})
+        function discardAlignmentProposal() {
+            studioProposals = {1: {discarded: true}}
+            command = "discard"
+        }
         property bool internetEnabled: true
         property bool localAlignPreparing: false
         property string localAlignDownloadSize: "~470 MB"
@@ -60,6 +67,7 @@ Item {
         property string command: ""
         function formatTime(ms) { return ms ? "0:04" : "0:00" }
         function requestAlignment(repair, regenerate) {
+            alignmentStarts++
             command = repair ? "repair" : regenerate ? "regenerate" : "align"
         }
         function requestLyrics(alsoAlign) { command = alsoAlign ? "implicitAlign" : settings.downloadLyricsOnline ? "search" : "local" }
@@ -578,6 +586,94 @@ Item {
             compare(assistant.actions.length, 0)
         }
 
+        function captureGeneration(label) {
+            if (captureDir.length === 0) return
+            const target = player.Window.window
+            verify(!!target)
+            wait(70)
+            verify(shell.captureWindow(target, captureDir + "/simulacion-" + label + ".png"))
+        }
+
+        function test_primary_generation_is_direct_and_requires_consent_to_download() {
+            player.width = 960
+            player.height = 620
+            mock.lyricsData = empty
+            mock.localAlignStatus = {supported: true, ready: false, whisperModels: [
+                {selected: true, allowed: true, sizeBytes: 100 * 1024 * 1024}
+            ]}
+            mock.command = ""
+            const action = findChild(player, "nowGenerationAction")
+            const hint = findChild(player, "nowGenerationHint")
+            const models = findChild(player, "nowGenerationModels")
+            tryVerify(() => action.visible && models.visible)
+            compare(action.text, "Descargar motor")
+            verify(hint.text.includes("100 MB") && hint.text.includes("puede necesitar más espacio"))
+            compare(mock.command, "")
+            captureGeneration("motor-sin-instalar")
+            waitForPolish(player)
+            mouseClick(action)
+            compare(mock.command, "download")
+            tryCompare(action, "text", "Cancelar descarga")
+            mock.localAlignStatus = {supported: true, ready: false, state: "downloading",
+                                     totalBytes: 100, downloadedBytes: 30}
+            tryVerify(() => hint.text.includes("30 %"))
+            mouseClick(action)
+            compare(mock.command, "cancel")
+            mock.localAlignStatus = {supported: true, ready: false, state: "idle"}
+            mock.localAlignActionError = "Disco lleno."
+            tryCompare(action, "text", "Reintentar descarga")
+            verify(hint.text.includes("Disco lleno."))
+            mock.internetEnabled = false
+            tryCompare(action, "text", "Revisar acceso a Internet")
+            mouseClick(action)
+            compare(mock.command, "internet")
+
+            mock.localAlignStatus = {supported: true, ready: true}
+            tryCompare(action, "text", "Generar letra")
+            captureGeneration("motor-listo")
+            mouseClick(action)
+            compare(mock.command, "regenerate")
+            compare(mock.alignmentStarts, 1)
+            mock.studioProposals = {1: {discarded: false}}
+            mock.lyricsAlignmentState = "running"
+            mock.lyricsAligning = true
+            tryCompare(action, "text", "Descartar resultado")
+            verify(hint.text.includes("borrador"))
+            mouseClick(action)
+            compare(mock.command, "discard")
+            verify(!action.visible && hint.text.includes("No se guardará"))
+            mock.lyricsAligning = false
+            mock.lyricsAlignmentState = "failed"
+            mock.lyricsAlignmentError = "No se pudo leer el archivo."
+            tryCompare(action, "text", "Reintentar generación")
+            verify(hint.text.includes("leer el archivo"))
+            verify(!mock.playing)
+        }
+
+        function test_generation_needs_audio_for_a_source_and_respects_permission() {
+            mock.currentTrack = {id: 0, path: "plugin://fixture/entry", title: "Fuente"}
+            mock.pluginLyricsTrack = true
+            mock.lyricsSourceHasAudio = false
+            mock.lyricsData = empty
+            mock.localAlignStatus = {supported: true, ready: true}
+            const action = findChild(player, "nowGenerationAction")
+            const hint = findChild(player, "nowGenerationHint")
+            tryVerify(() => hint.visible && hint.text.includes("no tiene acceso al audio"))
+            verify(!action.visible && !assistant.canGenerate)
+            mock.lyricsSourceHasAudio = true
+            mock.internetEnabled = false
+            tryCompare(action, "text", "Revisar acceso a Internet")
+            verify(!assistant.canGenerate)
+            mock.internetEnabled = true
+            tryCompare(action, "text", "Generar letra")
+            mouseClick(action)
+            compare(mock.command, "regenerate")
+            mock.lyricsAlignmentState = "failed"
+            mock.lyricsAlignmentError = "La fuente de audio respondió 403 al preparar la letra"
+            tryCompare(action, "text", "Reintentar generación")
+            verify(hint.text.includes("403"))
+        }
+
         function cleanup() {
             if (menu.visible) menu.close()
             Theme.light = false
@@ -588,8 +684,12 @@ Item {
             mock.canCompareRemoteLyrics = false
             mock.lyricsAligning = false
             mock.lyricsLoading = false
-            mock.localAlignStatus = ({})
+            mock.localAlignStatus = ({supported: true, ready: true})
+            mock.localAlignActionError = ""
             mock.localAlignPreparing = false
+            mock.lyricsSourceHasAudio = true
+            mock.alignmentStarts = 0
+            mock.studioProposals = ({})
             mock.internetEnabled = true
             mock.lyricsAlignmentState = "idle"
             mock.lyricsAlignmentStatus = ""

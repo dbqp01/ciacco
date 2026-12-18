@@ -228,6 +228,12 @@ Item {
     readonly property bool remoteLyricsUnavailable: false
     readonly property var pluginLyricRef: pluginWithoutLyrics(currentTrack) ? pluginReferenceForPath(currentTrack.path) : null
     readonly property bool pluginLyricsTrack: pluginLyricRef !== null
+    // The host can attempt to resolve audio only for an active streaming
+    // source. A source can still refuse a specific track at request time.
+    readonly property bool lyricsSourceHasAudio: {
+        const info = pluginLyricRef ? pluginById(pluginLyricRef.pluginId) : null;
+        return !!info?.enabled && !!info.manifest?.capabilities?.includes("stream");
+    }
     readonly property bool canCompareRemoteLyrics: pluginLyricsTrack
         && !!currentTrack?.title?.trim() && currentTrack?.durationMs >= 1000
         && Array.from(currentTrack.artists || []).concat(currentTrack.albumArtists || [])
@@ -1128,9 +1134,9 @@ onPluginHomeSourceIdChanged: Qt.callLater(reconcilePluginHomeSource)
                 const key = found.key;
                 const job = found.job;
                 const jobTrackId = store.alignmentTrackId(key);
-                store.setLyricsAlignment(key, requestId, error ? "failed" : "succeeded", error,
-                                         job.path || "");
                 const proposal = store.studioProposals[requestId];
+                store.setLyricsAlignment(key, requestId, proposal?.discarded ? "idle" : error ? "failed" : "succeeded",
+                                         proposal?.discarded ? "" : error, job.path || "");
                 if (proposal) {
                     const jobs = Object.assign({}, store.studioProposals);
                     delete jobs[requestId];

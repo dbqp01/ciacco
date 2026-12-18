@@ -132,6 +132,27 @@ TestCase {
         LyricsStudio { anchors.fill: parent; store: qa.app }
     }
 
+    function test_audio_capability_and_discarded_generation() {
+        select(1)
+        app.openNowPlaying()
+        verify(!app.lyricsSourceHasAudio)
+        api.plugins = [{id: "fixture", enabled: true,
+                       manifest: {id: "fixture", name: "Fixture", capabilities: ["lyrics"]}}]
+        verify(!app.lyricsSourceHasAudio)
+        api.plugins = [{id: "fixture", enabled: true,
+                       manifest: {id: "fixture", name: "Fixture", capabilities: ["stream"]}}]
+        verify(app.lyricsSourceHasAudio)
+        app.alignForStudio(false, true)
+        tryCompare(app, "lyricsAlignmentState", "running")
+        app.discardAlignmentProposal()
+        api.lyricsResponse(101, 0, "align", synced("No debe guardarse"), "")
+        compare(app.lyricsAlignmentState, "idle")
+        verify(!app.studioOpen && !app.stagedLyricVersion && api.savedRemote.length === 0)
+        api.plugins = [{id: "fixture", enabled: false,
+                       manifest: {id: "fixture", name: "Fixture", capabilities: ["stream"]}}]
+        verify(!app.lyricsSourceHasAudio)
+    }
+
     function test_generated_remote_draft_without_baseline_reviews_before_save() {
         select(1)
         app.openNowPlaying()

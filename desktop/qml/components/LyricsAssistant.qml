@@ -66,7 +66,11 @@ Item {
     readonly property bool canAlign: !!store.currentTrack
         && ((store.currentTrack.id || 0) > 0
             || (remote && String(store.currentTrack.path || "").startsWith("plugin://")))
-    readonly property bool canGenerate: canAlign && install.supported !== false
+    readonly property bool sourceHasAudio: !remote || store.lyricsSourceHasAudio === true
+    readonly property bool needsInternetForAudio: remote && store.internetEnabled === false
+    readonly property var selectedModel: Array.from(install.whisperModels || []).find(model => model.selected) || null
+    readonly property bool canGenerate: canAlign && install.supported === true && sourceHasAudio
+        && !needsInternetForAudio && selectedModel?.allowed !== false
     readonly property bool timed: store.hasSyncedLyrics === true
     readonly property bool words: store.lyricsData?.hasWordTiming === true
     // Keep the bridge's original error for diagnostics; its category is
@@ -89,6 +93,67 @@ Item {
         const progress = Math.floor(100 * Math.max(0, Math.min(1, (install.downloadedBytes || 0) / install.totalBytes)));
         return qsTr("Descargando el modelo · %1 %").arg(progress);
     }
+    readonly property bool generationRequested: lastAction?.track === trackKey && lastAction.id === "generate"
+    readonly property var runningProposal: store.studioProposals?.[store.currentLyricsAlignment?.requestId]
+    readonly property string generationState: {
+        if (!available || !canAlign) return "";
+        if (processing) return generationRequested ? (runningProposal?.discarded ? "discarded" : "running") : "";
+        if (install.supported === false) return "unsupported";
+        if (install.supported !== true) return "checking";
+        if (!sourceHasAudio) return "no-audio";
+        if (installing) return "installing";
+        if (needsInternetForAudio || (needsModel && store.internetEnabled === false)) return "offline";
+        if (selectedModel?.allowed === false) return "incompatible";
+        if (needsModel) return (store.localAlignActionError || install.error) ? "install-error" : "install";
+        return generationRequested && alignState === "failed" ? "generation-error" : "ready";
+    }
+    readonly property string generationAction: {
+        switch (generationState) {
+        case "ready": return qsTr("Generar letra");
+        case "generation-error": return qsTr("Reintentar generación");
+        case "install": return qsTr("Descargar motor");
+        case "install-error": return qsTr("Reintentar descarga");
+        case "installing": return qsTr("Cancelar descarga");
+        case "offline": return qsTr("Revisar acceso a Internet");
+        case "running": return runningProposal ? qsTr("Descartar resultado") : "";
+        default: return "";
+        }
+    }
+    readonly property string generationHint: {
+        switch (generationState) {
+        case "unsupported": return qsTr("La generación automática está disponible solo en Windows.");
+        case "checking": return qsTr("Comprobando si puedes generar la letra…");
+        case "no-audio": return qsTr("Ciacco no tiene acceso al audio de esta fuente para generar la letra.");
+        case "incompatible": return qsTr("El modelo elegido no es compatible con este equipo. Puedes elegir otro en Modelos y ajustes.");
+        case "offline": return needsInternetForAudio
+            ? qsTr("Necesitas Internet para obtener el audio de esta fuente.")
+            : qsTr("Activa Internet para descargar el motor. Después podrás generar letras de tus archivos sin conexión.");
+        case "install": {
+            const size = Number(selectedModel?.sizeBytes || 0);
+            return size > 0
+                ? qsTr("Descarga el motor una vez. El modelo seleccionado ocupa %1 MB; el motor puede necesitar más espacio.")
+                    .arg(Math.ceil(size / (1024 * 1024)))
+                : qsTr("Descarga el motor una vez para generar letras desde el audio.");
+        }
+        case "install-error": return qsTr("No se pudo preparar el motor. %1").arg(store.localAlignActionError || install.error);
+        case "installing": return installLabel || qsTr("Preparando la descarga…");
+        case "running": return phaseLabel || qsTr("Generando un borrador de la letra…");
+        case "discarded": return qsTr("No se guardará el resultado. El trabajo puede tardar un poco en terminar.");
+        case "generation-error": return errorText;
+        case "ready": return qsTr("Crea un borrador desde el audio. Puedes revisarlo antes de guardarlo.");
+        default: return "";
+        }
+    }
+    function runGenerationAction() {
+        switch (generationState) {
+        case "ready": case "generation-error": runAction("generate"); break;
+        case "install": case "install-error": store.prepareLocalAlignModel(); break;
+        case "installing": store.cancelLocalAlignDownload(); break;
+        case "offline": store.openInternetSettings(); break;
+        case "running": if (runningProposal) store.discardAlignmentProposal(); break;
+        }
+    }
+
     readonly property string alignToken: trackKey + ":" + String(store.currentLyricsAlignment?.requestId ?? "")
     readonly property string phaseToken: {
         if (processing) return "align:" + alignToken + ":" + reportedPhase;
@@ -279,7 +344,7 @@ Item {
             break;
         case "sync": align(false, false); break;
         case "repair": align(true, false); break;
-        case "generate": align(false, hasReference || words); break;
+        case "generate": align(false, true); break;
         }
     }
 

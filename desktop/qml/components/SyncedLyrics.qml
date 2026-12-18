@@ -17,6 +17,7 @@ Item {
     property string emptyText: ""
     property bool refreshAvailable: true
     property string refreshLabel: qsTr("Buscar de nuevo")
+    property Component emptyActions: null
     property bool motion: Theme.motion
     // The listening stage has room for a quiet lead-in; the existing compact
     // lyrics surfaces keep their original first-row and centering rules.
@@ -927,6 +928,13 @@ Item {
             color: Theme.textSecondary
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
+        }
+        Loader {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: parent.width
+            active: !!root.emptyActions && !root.loading && !!root.trackKey
+            visible: active
+            sourceComponent: root.emptyActions
         }
         ActionButton {
             objectName: "retryLyrics"
