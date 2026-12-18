@@ -461,6 +461,8 @@ Item {
                 sourceComponent: Item {
                     id: emptyHome
                     objectName: "homeEmpty"
+                    readonly property bool canSearch: root.store.canFindStreamableMusic === true
+                    readonly property bool online: root.store.internetEnabled !== false
                     readonly property real innerWidth: Math.max(0, width - 48)
                     readonly property bool beside: copy.width + notes.width + 56 <= innerWidth
                     readonly property real blockHeight: beside ? Math.max(copy.height, notes.height)
@@ -485,7 +487,7 @@ Item {
 
                         Text {
                             width: parent.width
-                            text: qsTr("Tu música, tu biblioteca")
+                            text: qsTr("Empieza a escuchar")
                             color: Theme.text
                             font.family: "Segoe UI"
                             font.pixelSize: 32
@@ -500,7 +502,9 @@ Item {
 
                         Text {
                             width: parent.width
-                            text: qsTr("Indícale a Ciacco las carpetas donde vive tu música. Lee las etiquetas que ya tienes, arma las portadas y guarda la cola donde la dejaste.")
+                            text: emptyHome.canSearch ? qsTr("Busca en tus fuentes sin tener que importar archivos.")
+                                : emptyHome.online ? qsTr("Conecta una fuente para escuchar o añade música de tu equipo.")
+                                : qsTr("Internet está desactivado. Puedes escuchar la música de tu equipo.")
                             color: Theme.textSecondary
                             font.family: "Segoe UI"
                             font.pixelSize: 15
@@ -514,49 +518,26 @@ Item {
                         Flow {
                             width: parent.width
                             spacing: 10
-                            GestureButton {
-                                id: chooseFolder
+                            ActionButton {
+                                objectName: "homeDiscoverMusic"
+                                visible: emptyHome.online
+                                primary: true
+                                height: 44
+                                icon: emptyHome.canSearch ? "search" : "radio"
+                                text: emptyHome.canSearch ? qsTr("Buscar música") : qsTr("Ver fuentes")
+                                onClicked: {
+                                    if (emptyHome.canSearch) root.openSearch(root.Window.window);
+                                    else root.store.go("sources");
+                                }
+                            }
+                            ActionButton {
                                 objectName: "homeAddFolder"
+                                primary: !emptyHome.online
+                                icon: "folder"
                                 text: root.store.scanning ? qsTr("Escaneando…") : qsTr("Agregar carpeta de música")
                                 enabled: !root.store.scanning
-                                hoverEnabled: true
-                                focusPolicy: Qt.StrongFocus
                                 height: 44
-                                padding: 0
-                                horizontalPadding: 28
-                                opacity: enabled ? 1 : 0.6
-                                textCue: false
-                                Keys.onReturnPressed: clicked()
-                                Keys.onEnterPressed: clicked()
-                                Keys.onShortcutOverride: function(event) {
-                                    if (event.key === Qt.Key_Space) event.accepted = true;
-                                }
                                 onClicked: root.store.requestMusicFolder()
-                                background: Rectangle {
-                                    color: chooseFolder.hovered ? Qt.lighter(Theme.accent, 1.07) : Theme.accent
-                                    radius: Theme.radiusSm
-                                    border.width: chooseFolder.visualFocus ? 2 : 0
-                                    border.color: Theme.accentText
-                                }
-                                contentItem: Row {
-                                    spacing: 8
-                                    AppIcon {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        name: "folder"
-                                        gesture: chooseFolder.gesture
-                                        width: 16
-                                        height: 16
-                                        color: Theme.accentText
-                                    }
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: chooseFolder.text
-                                        font.family: "Segoe UI"
-                                        font.pixelSize: 15
-                                        font.weight: 600
-                                        color: Theme.accentText
-                                    }
-                                }
                             }
                             ActionButton {
                                 objectName: "homeRetry"
