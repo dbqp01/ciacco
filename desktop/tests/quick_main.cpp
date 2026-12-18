@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QDataStream>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -12,6 +13,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointingDevice>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -19,6 +21,7 @@
 #include <QTemporaryDir>
 #include <QtQuickTest/quicktest.h>
 #include <QtTest/QTest>
+#include <QWheelEvent>
 
 // This runner never claims the desktop instance or opens a user profile. The
 // production QML and bridge run together against a short silent PCM fixture.
@@ -43,6 +46,23 @@ public:
         return true;
     }
 
+    // QA-only adapter: exercise Qt's pixel/phase path rather than an angle-only wheel.
+    Q_INVOKABLE bool precisionPacket(QQuickItem *target, int x, int y, int phase) const
+    {
+        if (!target || !target->window() || phase < Qt::ScrollBegin || phase > Qt::ScrollEnd)
+            return false;
+        const auto pos = target->mapToScene(QPointF(target->width() / 2, target->height() / 2));
+        static QPointingDevice pad(QStringLiteral("precision-qa"), 12345, QInputDevice::DeviceType::TouchPad,
+                                   QPointingDevice::PointerType::Finger,
+                                   QInputDevice::Capability::Position | QInputDevice::Capability::PixelScroll,
+                                   2, 0);
+        const auto global = target->window()->mapToGlobal(pos);
+        QWheelEvent ev(pos, global, QPoint(x, y), QPoint(x, y), Qt::NoButton, Qt::NoModifier,
+                       static_cast<Qt::ScrollPhase>(phase), false, Qt::MouseEventSynthesizedBySystem, &pad);
+        ev.setTimestamp(QDateTime::currentMSecsSinceEpoch());
+        QCoreApplication::sendEvent(target->window(), &ev);
+        return true;
+    }
     // Tests can inspect bytes only for this engine's own silent fixture.
     Q_INVOKABLE QString studioFixtureSidecarHex(bool backup) const
     {
