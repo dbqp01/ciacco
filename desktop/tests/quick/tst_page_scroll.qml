@@ -26,14 +26,25 @@ FolderCase {
         return ["home", "sources", "settings"].map(tab => ({tag:tab, tab}))
     }
     function test_reading_page_detent(d) {
+        if (d.tab === "home") {
+            // The empty welcome screen may fit without scrolling on a
+            // different font or display. Use a real, populated reading page.
+            verify(app.setSetting("downloadLyricsOnline", false))
+            verify(app.setSetting("downloadArtistInformation", false))
+            const folder = fixture.createHighlightsFixture()
+            verify(folder && app.addFolder(folder), "Add the synthetic Home album")
+            tryCompare(app, "trackCount", 2, 10000)
+        }
         const rail = itemNamed("collectionRail")
         const button = itemNamed("rail-" + d.tab)
         rail.reveal(button)
         waitForPolish(win)
         mouseClick(button)
         const id = ({sources:"sourcesScroll",home:"homeScroll",settings:"settingsContent"})[d.tab]
-        tryVerify(() => !!itemNamed(id))
+        tryVerify(() => !!itemNamed(id), 2000, "Missing scroll surface: " + id)
         const v = itemNamed(id)
+        if (d.tab === "home")
+            tryVerify(() => !!itemNamed("homeLead"), 2000, "Populated Home did not finish loading")
         if (d.tab === "settings") {
             tryVerify(() => !!itemNamed("settingsTab-1"))
             mouseClick(itemNamed("settingsTab-1"))
@@ -42,7 +53,8 @@ FolderCase {
         waitForPolish(win)
         const lines = Application.styleHints.wheelScrollLines
         if (lines <= 0) skip("System wheel scrolling disabled")
-        tryVerify(() => v.contentHeight - v.height >= 120)
+        tryVerify(() => v.contentHeight - v.height >= 120, 2000,
+                  d.tab + " needs at least 120 px of real content overflow")
         // Send through the window: check both the page margin and the content.
         for (const x of [3, Math.round(v.width * 0.46)]) {
             v.cancelFlick()
@@ -51,9 +63,9 @@ FolderCase {
             const initial = v.contentY
             const distance = Math.min(40 * lines, v.height, v.contentHeight - v.height)
             mouseWheel(v, x, Math.min(v.height - 5, 130), 0, -120, Qt.NoButton, Qt.NoModifier, 0)
-            tryVerify(() => v.contentY > initial)
+            tryVerify(() => v.contentY > initial, 2000, d.tab + " ignored its wheel detent at x=" + x)
             wait(250)
-            fuzzyCompare(v.contentY, initial + distance, 1)
+            fuzzyCompare(v.contentY, initial + distance, 1, d.tab + " wheel distance at x=" + x)
         }
     }
 
