@@ -9,6 +9,13 @@ FocusScope {
     required property var store
     property bool savingPlaylist: false
     signal searchRequested()
+
+    function sourceId(entry) {
+        return typeof store.pluginReferenceForPath === "function"
+            ? store.pluginReferenceForPath(entry.path)?.pluginId || "" : "";
+    }
+
+    readonly property bool showsOrigins: (store.queue || []).some(entry => !!sourceId(entry))
     readonly property Item entryFocus: saveForm.visible ? playlistName : closeAction
     readonly property bool daylight: Theme.light && Theme.accent === Theme.defaultAccent
     readonly property color tint: daylight ? "#2563eb" : Theme.accent
@@ -257,12 +264,24 @@ FocusScope {
             readonly property bool current: root.store.currentQueueIndex === index
             readonly property bool focused: activeFocus || up.activeFocus || down.activeFocus || remove.activeFocus
             readonly property string song: modelData.title || String(modelData.path || "").split(/[\\/]/).pop()
+            readonly property string providerId: root.sourceId(modelData)
+            readonly property string origin: {
+                if (!root.showsOrigins) return "";
+                if (!providerId) return qsTr("En tu equipo");
+                const plugin = typeof root.store.pluginById === "function"
+                    ? root.store.pluginById(providerId) : null;
+                return plugin?.manifest?.name || providerId;
+            }
+            readonly property string metadata: {
+                const artist = modelData.artist || qsTr("Artista desconocido");
+                return origin ? qsTr("%1 · %2").arg(origin).arg(artist) : artist;
+            }
             width: queueList.width
             height: 48; radius: 4
             activeFocusOnTab: true
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Reproducir %1").arg(song)
-            Accessible.description: modelData.artist || ""
+            Accessible.description: root.showsOrigins ? metadata : modelData.artist || ""
             Accessible.onPressAction: root.store.playQueueIndex(index)
             Keys.onPressed: function (event) {
                 if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -346,13 +365,19 @@ FocusScope {
                     elide: Text.ElideRight
                 }
                 Text {
+                    id: metaText
+                    objectName: "queueTrackOrigin-" + queueRow.index
                     width: parent.width; height: 19
-                    text: queueRow.modelData.artist || qsTr("Artista desconocido")
+                    text: queueRow.metadata
                     textFormat: Text.PlainText
                     color: root.secondary
                     font.family: Theme.font; font.pixelSize: 13
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
+                    HoverHandler { id: metaHover }
+                    ToolTip.visible: metaText.truncated && metaHover.hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: metaText.text
                 }
             }
             Text {

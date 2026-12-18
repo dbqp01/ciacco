@@ -177,5 +177,35 @@ FolderCase {
         compare(app.trackCount, 0)
         compare(queueIds(), extendedQueue)
         verify(!app.playing)
+
+        // Same queue, one file and one source. A repeated local track remains a
+        // distinct occurrence, and the native transport crosses both directions.
+        verify(app.addFolder(musicFolder))
+        tryCompare(app, "trackCount", 1, 10000)
+        const disk = app.tracks[0]
+        const network = { _unifiedRemote: true, _pluginId: sourceId, remoteId: "first",
+            title: "Primer pulso", artists: ["Fixture Artist"], durationMs: 8000 }
+        verify(app.playUnifiedTracks([disk, network, disk], 0))
+        tryVerify(() => app.playing && app.currentId === disk.id)
+        compare(app.currentQueueIndex, 0)
+        compare(app.queue.length, 3)
+        const mixed = queueIds()
+        clickButton("dockQueue")
+        tryVerify(() => !!itemNamed("queueTrackOrigin-1"))
+        const local = itemNamed("queueTrackOrigin-0")
+        const remote = itemNamed("queueTrackOrigin-1")
+        verify(local.text.startsWith("En tu equipo · "))
+        verify(remote.text.startsWith("Synthetic Source · "))
+        compare(itemNamed("queueTrack-1").Accessible.description, remote.text)
+        verify(local.width > 0 && remote.width > 0)
+        verify(itemNamed("queueTrackOrigin-2").text.startsWith("En tu equipo · "))
+        capture("cola-mixta")
+        clickButton("dockNext")
+        tryVerify(() => app.playing && app.currentTrack?.path === "plugin://native-qa/first", 10000)
+        compare(app.currentQueueIndex, 1)
+        compare(queueIds(), mixed)
+        clickButton("dockNext")
+        tryVerify(() => app.playing && app.currentId === disk.id && app.currentQueueIndex === 2, 8000)
+        compare(queueIds(), mixed)
     }
 }
