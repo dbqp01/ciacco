@@ -1735,13 +1735,24 @@ Item {
                     Preference {
                         width: parent.width
                         title: qsTr("Buscar letras en línea")
-                        subtitle: qsTr("Consulta LRCLIB si no encuentra letra local.")
+                        subtitle: qsTr("Consulta LRCLIB si falta una letra sincronizada. No cambia las letras que ofrece cada fuente.")
 
                         ToggleSwitch {
+                            objectName: "settingsLyricsLookup"
                             label: qsTr("Buscar letras en línea")
                             checked: root.settings.downloadLyricsOnline === true
+                            enabled: root.store.internetEnabled !== false
                             onToggled: function (value) { root.save("downloadLyricsOnline", value); }
                         }
+                    }
+
+                    ActionButton {
+                        objectName: "settingsLyricsInternet"
+                        visible: !root.store.internetEnabled
+                        text: qsTr("Revisar acceso a Internet")
+                        icon: "settings"
+                        small: true
+                        onClicked: root.store.openInternetSettings()
                     }
 
                     Preference {

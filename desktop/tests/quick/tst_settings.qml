@@ -157,6 +157,37 @@ FolderCase {
         app.marketplaceError = ""
     }
 
+    function test_lyrics_lookup_explains_blocked_internet_without_changing_consent() {
+        const originalInternet = app.settings.internetEnabled !== false
+        const originalLookup = app.settings.downloadLyricsOnline === true
+        verify(app.setSetting("downloadLyricsOnline", false))
+        verify(app.setSetting("internetEnabled", false))
+        openSettings(4)
+        tryVerify(() => !!itemNamed("settingsLyricsInternet"))
+        const lookup = itemNamed("settingsLyricsLookup")
+        verify(lookup && !lookup.checked && !lookup.enabled)
+        const link = itemNamed("settingsLyricsInternet")
+        tryVerify(() => {
+            const region = itemNamed("settingsContent")
+            const point = link.mapToItem(region, 0, 0)
+            return point.y >= 0 && point.y + link.height <= region.height
+        }, 2000, "Internet link must be visible at 960×620")
+        mouseClick(link)
+        tryCompare(app, "settingsTab", 6)
+        tryVerify(() => !!itemNamed("settingsInternetEnabled"))
+        verify(!itemNamed("settingsInternetEnabled").checked)
+        verify(!app.settings.downloadLyricsOnline)
+        verify(!app.internetEnabled)
+
+        verify(app.setSetting("internetEnabled", true))
+        openSettings(4)
+        tryVerify(() => !!itemNamed("settingsLyricsLookup")?.enabled)
+        verify(!itemNamed("settingsLyricsLookup").checked)
+        verify(!itemNamed("settingsLyricsInternet"))
+        verify(app.setSetting("downloadLyricsOnline", originalLookup))
+        verify(app.setSetting("internetEnabled", originalInternet))
+    }
+
     function test_examples_follow_settings_without_starting_services() {
         openSettings(2)
         const levels = itemNamed("settingsLevelPair")
