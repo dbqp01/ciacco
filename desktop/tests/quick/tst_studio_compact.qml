@@ -7,14 +7,14 @@ FolderCase {
     name: "CompactLyricsStudio"
 
     function openStudio() {
-        tryVerify(() => !!itemNamed("lyricsAssistantTrigger"))
+        tryVerify(() => !!itemNamed("lyricsAssistantTrigger"), 2000, "Now Playing should offer lyric actions")
         mouseClick(itemNamed("lyricsAssistantTrigger"))
         const options = findChild(win, "lyricsAssistantPanel")
         tryCompare(options, "opened", true)
         const edit = findChild(options.contentItem, "lyricsAssistantAction-studio")
-        verify(edit && edit.enabled)
+        verify(edit && edit.enabled, "The lyric menu should offer manual editing")
         mouseClick(edit)
-        tryVerify(() => !!itemNamed("studioTrackTitle"))
+        tryVerify(() => !!itemNamed("studioTrackTitle"), 2000, "Studio should open from the lyric menu")
     }
 
     function test_long_title_and_manual_controls_without_engine() {
@@ -52,11 +52,11 @@ FolderCase {
 
         openStudio()
         const title = itemNamed("studioTrackTitle")
-        tryVerify(() => !!itemNamed("lyricsStudio").line)
+        tryVerify(() => !!itemNamed("lyricsStudio").line, 2000, "Studio should load the timed lyric fixture")
         compare(title.text, song.title)
         tryVerify(() => title.lineCount > 1 && !title.truncated, 1800, "Studio should wrap the full fixture title")
         const close = itemNamed("studioClose")
-        verify(title.mapToItem(close, title.width, 0).x <= 0)
+        verify(title.mapToItem(close, title.width, 0).x <= 0, "Wrapped title must not overlap Close")
         if (app.localAlignStatus.supported === false) {
             verify(!itemNamed("studioAlign"))
             verify(itemNamed("studioEngineHint").text.includes("manualmente"))
@@ -64,7 +64,7 @@ FolderCase {
         verify(itemNamed("studioAdvanced").enabled)
         capture("studio-titulo-largo")
         mouseClick(itemNamed("studioAdvanced"))
-        tryVerify(() => !!itemNamed("studioNudge10"))
+        tryVerify(() => !!itemNamed("studioNudge10"), 2000, "Precision controls should open without a model")
         mouseClick(close)
         tryCompare(app, "studioOpen", false)
         verify(app.nowPlayingOpen && app.paused)

@@ -75,8 +75,10 @@ public:
     Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
     Q_INVOKABLE QUrl createLongTitleFixture() const
     {
+        // Still spans two lines under narrow UI fonts at the 960 px viewport.
         return createAlbumFixture(false, "Horizonte de estudio: segunda toma de madrugada con las ventanas abiertas, "
-                                         "el último tren que pasa junto al río y la ciudad al fondo");
+                                         "las luces del puerto encendidas, el último tren que pasa junto al río, "
+                                         "el rumor de la lluvia y la ciudad al fondo");
     }
 
     // No provider, network, paths or executable code supplied by QML. This
