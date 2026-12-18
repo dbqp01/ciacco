@@ -45,6 +45,7 @@ jobs:
         run: cmake -S desktop -B desktop/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCIACCO_UI_TESTS=ON
       - run: cmake --build desktop/build --parallel 2
       - name: Run native desktop integration tests
+        id: native_ui
         shell: pwsh
         run: |
           $plan = ctest --test-dir desktop/build --show-only=json-v1
@@ -69,6 +70,29 @@ jobs:
             }
           }
           exit $testExit
+      - name: Compare the Precision click using native qwindows
+        if: failure() && steps.native_ui.outcome == 'failure' && github.event_name == 'pull_request'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $report = 'desktop/build/desktop-ui-results.txt'
+          if (-not (Test-Path -LiteralPath $report) -or
+              -not (Select-String -LiteralPath $report -Quiet -Pattern '^FAIL!.*CompactLyricsStudio::test_long_title_and_manual_controls_without_engine')) {
+            exit 0
+          }
+          $output = Join-Path $env:RUNNER_TEMP 'desktop-ui-qwindows-results.txt'
+          $env:QT_QPA_PLATFORM = 'windows'
+          $env:QT_QUICK_BACKEND = 'software'
+          python -I desktop/tests/fixtures/run_native_ui.py desktop/build/ciacco_ui_tests.exe `
+            CompactLyricsStudio::test_long_title_and_manual_controls_without_engine -o "$output,txt"
+          $probeExit = $LASTEXITCODE
+          Write-Host "Native qwindows comparison exit: $probeExit"
+          if (Test-Path -LiteralPath $output) {
+            Select-String -LiteralPath $output -Pattern '^(PASS|FAIL!|QFATAL|Totals:)|\bfailure location\b' |
+              ForEach-Object { Write-Host $_.Line }
+          }
+          # Offscreen CTest remains the required result.
+          exit 0
       - run: python -I scripts/test-quick.py
       - name: Audit linked Qt modules and QML imports
         shell: pwsh
