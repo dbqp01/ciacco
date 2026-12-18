@@ -14,17 +14,21 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMouseEvent>
+#include <QLoggingCategory>
 #include <QPointingDevice>
 #include <QPointer>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtQuickTest/quicktest.h>
 #include <QtTest/QTest>
 #include <QWheelEvent>
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 
 // Trace only a single opted-in integration-test click. Do not change delivery.
 class UiTestApplication final : public QApplication
@@ -37,17 +41,46 @@ public:
         m_window = item ? item->window() : nullptr;
         m_trace = {};
         m_events = {};
+        m_qtMessages = {};
+        m_pathAddresses.clear();
         if (!m_window) return;
         const QPointF center = item->mapToScene({item->width() / 2, item->height() / 2});
         QJsonArray candidates;
+        QJsonArray targetPath;
+        for (auto *ancestor = item; ancestor && targetPath.size() < 20; ancestor = ancestor->parentItem()) {
+            const QPointF local = ancestor->mapFromScene(center);
+            targetPath.append(QJsonObject{{"item", label(ancestor)}, {"local", point(local)},
+                                          {"origin", point(ancestor->mapToScene({0, 0}))},
+                                          {"size", QJsonArray{ancestor->width(), ancestor->height()}},
+                                          {"bounds", ancestor->boundingRect().contains(local)},
+                                          {"contains", ancestor->contains(local)}, {"clip", ancestor->clip()},
+                                          {"visible", ancestor->isVisible()}, {"enabled", ancestor->isEnabled()},
+                                          {"z", ancestor->z()}, {"opacity", ancestor->opacity()}});
+            m_pathAddresses.append(QString::number(reinterpret_cast<quintptr>(ancestor), 16));
+        }
         findMouseTargets(m_window->contentItem(), center, candidates);
         m_trace = {{"platform", platformName()}, {"dpr", m_window->devicePixelRatio()},
                    {"center", point(center)}, {"targetLocal", point(item->mapFromScene(center))},
-                   {"modal", label(modalWindow())}, {"mouseTargetsByZ", candidates}};
+                   {"modal", label(modalWindow())}, {"mouseTargetsByZ", candidates}, {"targetPath", targetPath}};
+        if (qEnvironmentVariableIntValue("CIACCO_QA_PRECISION_QT_TRACE") == 1) {
+            s_activeTrace = this;
+            s_previousHandler.store(qInstallMessageHandler(recordQtMessage));
+            // Enable only for this click and keep the output in its failure detail.
+            QLoggingCategory::setFilterRules(QStringLiteral(
+                "qt.quick.pointer.localization.debug=true\n"
+                "qt.quick.effectiveclip.debug=true\n"
+                "qt.quick.mouse.target.debug=true"));
+        }
     }
 
     QString endPointerTrace()
     {
+        if (s_activeTrace == this) {
+            QLoggingCategory::setFilterRules({});
+            qInstallMessageHandler(s_previousHandler.load());
+            s_activeTrace = nullptr;
+            m_trace.insert("qtPathMessages", m_qtMessages);
+        }
         m_window = nullptr;
         m_trace.insert("events", m_events);
         return QString::fromUtf8(QJsonDocument(m_trace).toJson(QJsonDocument::Compact));
@@ -73,6 +106,30 @@ public:
     }
 
 private:
+    static void recordQtMessage(QtMsgType type, const QMessageLogContext &context, const QString &message)
+    {
+        const QByteArrayView category(context.category ? context.category : "");
+        auto *trace = s_activeTrace;
+        if (trace && type == QtDebugMsg && (category == "qt.quick.pointer.localization"
+                    || category == "qt.quick.effectiveclip" || category == "qt.quick.mouse.target")) {
+            static const QRegularExpression addresses(QStringLiteral("\\b0x([0-9a-fA-F]+)\\b"));
+            auto matches = addresses.globalMatch(message);
+            while (matches.hasNext()) {
+                if (trace->m_pathAddresses.contains(matches.next().captured(1), Qt::CaseInsensitive)) {
+                    if (trace->m_qtMessages.size() < 24) {
+                        auto clean = message;
+                        clean.replace(addresses, QStringLiteral("<item>"));
+                        trace->m_qtMessages.append(clean.left(240));
+                    }
+                    break;
+                }
+            }
+            return;
+        }
+        if (auto handler = s_previousHandler.load()) handler(type, context, message);
+        else std::fprintf(stderr, "%s\n", qPrintable(qFormatLogMessage(type, context, message)));
+    }
+
     static QJsonArray point(const QPointF &p) { return {p.x(), p.y()}; }
 
     static QString label(const QObject *object)
@@ -101,6 +158,10 @@ private:
     QPointer<QQuickWindow> m_window;
     QJsonObject m_trace;
     QJsonArray m_events;
+    QJsonArray m_qtMessages;
+    QStringList m_pathAddresses;
+    inline static thread_local UiTestApplication *s_activeTrace = nullptr;
+    inline static std::atomic<QtMessageHandler> s_previousHandler = nullptr;
 };
 
 // This runner never claims the desktop instance or opens a user profile. The

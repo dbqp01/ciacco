@@ -60,6 +60,7 @@ jobs:
         timeout-minutes: 12
         run: |
           $env:QT_QUICK_BACKEND = 'software'
+          $env:CIACCO_QA_PRECISION_QT_TRACE = '1'
           $env:QT_QPA_FONTDIR = Join-Path $env:WINDIR 'Fonts'
           $failed = $false
           Push-Location desktop/build
