@@ -292,13 +292,16 @@ Rectangle {
     }
 
     EmptyState {
+        id: emptyArtists
+        discoveryStore: root.store
         x: 12; y: list.y
         width: parent.width - 25
         height: list.height
         visible: !root.count
         icon: "artists"
         title: root.store.scanning ? qsTr("Buscando música…") : qsTr("Todavía no hay artistas")
-        body: root.store.scanning ? "" : qsTr("Agrega una carpeta de música para explorar tus artistas.")
+        body: emptyArtists.offersDiscovery ? qsTr("Busca un artista en tus fuentes o añade música de tu equipo.")
+            : root.store.scanning ? "" : qsTr("Agrega una carpeta de música para explorar tus artistas.")
         actionText: root.store.scanning ? "" : qsTr("Añadir música")
         onAction: root.store.requestMusicFolder()
     }

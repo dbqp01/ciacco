@@ -8,6 +8,8 @@ Item {
     property string title: ""
     property string body: ""
     property string actionText: ""
+    property var discoveryStore: null
+    readonly property bool offersDiscovery: discovery.available
 
     signal action()
 
@@ -50,10 +52,16 @@ Item {
             wrapMode: Text.WordWrap
         }
 
+        CollectionDiscoveryButton {
+            id: discovery
+            anchors.horizontalCenter: parent.horizontalCenter
+            store: root.discoveryStore
+        }
+
         ActionButton {
             anchors.horizontalCenter: parent.horizontalCenter
             visible: root.actionText.length > 0
-            primary: true
+            primary: !root.offersDiscovery
             text: root.actionText
             onClicked: root.action()
         }

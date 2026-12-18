@@ -763,11 +763,19 @@ Item {
             font.pixelSize: 13; color: Theme.textSecondary
             text: root.query ? qsTr("Prueba con otro título, artista, álbum o género.")
                 : root.folder ? "" : root.store.folderFeedback
-                  || qsTr("Agrega una carpeta de música para escanear e indexar tu colección.")
+                  || (discovery.visible ? qsTr("Busca una canción en tus fuentes o añade música de tu equipo.")
+                      : qsTr("Añade una carpeta con canciones de tu equipo."))
             ToolTip.visible: truncated && help.hovered
             ToolTip.text: text
             HoverHandler { id: help }
         }
+        CollectionDiscoveryButton {
+            id: discovery
+            store: root.store
+            allowed: !root.query && !root.folder
+            anchors.horizontalCenter: parent.horizontalCenter
+        }
+
         TrackButton {
             id: addFolder
             textCue: false
@@ -789,12 +797,14 @@ Item {
                     }
                     LabelText {
                         id: addLabel; text: addFolder.text; font.pixelSize: 13; font.weight: Font.Medium
-                        color: Theme.readableInk(root.accent)
+                        color: discovery.visible ? Theme.text : Theme.readableInk(root.accent)
                     }
                 }
             }
             background: Rectangle {
-                radius: Theme.radiusSm; color: addFolder.hovered ? Qt.lighter(root.accent, 1.08) : root.accent
+                radius: Theme.radiusSm
+                color: discovery.visible ? (addFolder.hovered ? Theme.glassCardHover : Theme.glassCard)
+                    : (addFolder.hovered ? Qt.lighter(root.accent, 1.08) : root.accent)
                 border.width: addFolder.visualFocus ? 2 : 0; border.color: addLabel.color
             }
             onClicked: {
