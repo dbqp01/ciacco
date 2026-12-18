@@ -39,6 +39,7 @@ TestCase {
                 property var providerLyricCalls: []
                 property var lyricComparisons: []
                 property var appliedLyricVersions: []
+                property var localAlignStatus: ({})
                 property var savedRemote: []
                 function saveRemoteLyrics(path, lrc, source) {
                     savedRemote = savedRemote.concat([{path, lrc, source}])
@@ -130,6 +131,47 @@ TestCase {
     Component {
         id: studio
         LyricsStudio { anchors.fill: parent; store: qa.app }
+    }
+
+    Component {
+        id: lyricsTools
+        LyricsAiView { anchors.fill: parent; store: qa.app }
+    }
+
+    function test_windows_model_catalog_keeps_the_actual_name_and_full_requirement() {
+        const reason = "Este modelo necesita más memoria gráfica de la que está libre. Cierra las aplicaciones que usan la GPU o elige otro modelo de transcripción. También puedes abrir otra canción mientras revisas este ajuste sin modificar la letra guardada ni cambiar tu perfil."
+        api.settings = Object.assign({}, api.settings, {localSyncPlan: "basic"})
+        api.localAlignStatus = {supported: true, ready: false, state: "idle", whisperModels: [
+            {id: "fixture-small", label: "Whisper compacto simulado", selected: true, downloaded: false,
+             allowed: true, sizeBytes: 110000000},
+            {id: "fixture-large", label: "Whisper de transcripción alta (simulación)", selected: false,
+             downloaded: false, allowed: false, sizeBytes: 2200000000, reason}
+        ]}
+        frame.width = 960
+        frame.height = 620
+        frame.color = Theme.bg
+        const tools = createTemporaryObject(lyricsTools, frame.contentItem)
+        tryVerify(() => !!findChild(tools, "lyricsModel-fixture-large"))
+        const current = findChild(tools, "lyricsHubSelectedModel")
+        const model = findChild(tools, "lyricsModel-fixture-large")
+        const name = findChild(model, "lyricsModelName")
+        const blocked = findChild(model, "lyricsModelStatus")
+        compare(blocked.text, reason)
+        tryVerify(() => blocked.lineCount > 1)
+        verify(model.height >= blocked.height + 8)
+        compare(current.text, "Seleccionado: Whisper compacto simulado")
+        compare(name.text, "Whisper de transcripción alta (simulación)")
+        compare(blocked.text, reason)
+        verify(!name.truncated && !blocked.truncated && !model.interactive)
+        const panel = findChild(tools, "lyricsHubViewport")
+        panel.contentY = current.mapToItem(panel.contentItem, 0, 0).y - 30
+        if (captureDir.length > 0) {
+            wait(80)
+            verify(shell.captureWindow(frame, captureDir + "/simulacion-catalogo-modelos.png"))
+        }
+        tools.destroy()
+        frame.width = 1280
+        frame.height = 800
     }
 
     function test_audio_capability_and_discarded_generation() {

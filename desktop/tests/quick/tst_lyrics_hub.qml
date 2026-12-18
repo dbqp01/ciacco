@@ -27,7 +27,19 @@ FolderCase {
         const intro = itemNamed("lyricsHubIntro")
         verify(!intro.truncated)
         verify(!itemNamed("lyricsHubRead"))
-        if (app.localAlignStatus.supported === false) verify(!itemNamed("lyricsHubEngineChoices"))
+        if (app.localAlignStatus.supported === false) {
+            const details = itemNamed("lyricsHubModelRequirements")
+            verify(details && !itemNamed("lyricsHubEngineChoices"))
+            verify(waitForRendering(details))
+            mouseClick(details)
+            tryVerify(() => !!itemNamed("lyricsHubModelProfiles"))
+            for (const profile of ["Lite", "Turbo", "Studio", "Smart"])
+                verify(visibleItem(it => it.text?.startsWith(profile + " · "), itemNamed("lyricsHubModelProfiles")))
+            verify(!itemNamed("lyricsHubEngineChoices") && !app.localAlignPreparing)
+            capture("linux-modelos-informativos-sin-motor")
+            mouseClick(details)
+            tryVerify(() => !itemNamed("lyricsHubModelProfiles"))
+        }
         mouseClick(itemNamed("lyricsHubSources"))
         tryCompare(app, "section", "sources")
 
