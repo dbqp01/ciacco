@@ -48,6 +48,9 @@ FocusScope {
 
     readonly property bool needsModel: store.localAlignSupported === true && !store.localAlignReady
     readonly property bool downloading: store.localAlignPreparing === true || store.localAlignBusy === true
+    readonly property bool alignmentEligible: store.localAlignSupported === true && editable && !!line
+    readonly property bool alignmentOffline: needsModel && store.internetEnabled === false
+    readonly property string trackTitle: track ? track.title || track.fileName || "" : qsTr("Sin pista")
     property bool advanced: false
     property bool estimatedDraft: false
     property bool editingEnd: false
@@ -579,23 +582,30 @@ FocusScope {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            height: 78
-            Caption {
+            height: Math.max(78, heading.height + 28)
+            Column {
                 id: heading
                 x: 19
-                y: 18
-                text: qsTr("Corregir letra")
-                color: Theme.text
-                font.pixelSize: 17
-                font.weight: 700
-                font.letterSpacing: -0.2
-            }
-            Caption {
-                x: heading.x
-                y: 44
-                width: actions.x - x - 16
-                text: (root.track ? root.track.title || root.track.fileName || "" : qsTr("Sin pista"))
-                      + qsTr(" · %1 líneas").arg(root.draft.length)
+                width: Math.max(1, actions.x - x - 16)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 3
+                Caption {
+                    text: qsTr("Corregir letra")
+                    color: Theme.text
+                    font.pixelSize: 17
+                    font.weight: 700
+                    font.letterSpacing: -0.2
+                }
+                Caption {
+                    objectName: "studioTrackTitle"
+                    width: parent.width
+                    text: root.trackTitle
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 3
+                    HoverHandler { id: titleHover }
+                    ToolTip.visible: titleHover.hovered && truncated
+                    ToolTip.text: text
+                }
             }
             Row {
                 id: actions
@@ -749,40 +759,48 @@ FocusScope {
                     wrapMode: Text.Wrap
                 }
                 Caption {
+                    objectName: "studioEmptyMessage"
                     width: parent.width
                     visible: !root.line
-                    text: root.store.lyricsLoading ? qsTr("Cargando letra…")
-                          : qsTr("Esta canción no tiene una letra sincronizada que corregir.")
+                    text: !root.track ? qsTr("Reproduce una canción para corregir su letra.")
+                          : root.store.lyricsLoading ? qsTr("Cargando letra…")
+                          : root.store.lyricsAligning ? qsTr("Preparando los tiempos de la letra…")
+                          : qsTr("Aquí solo se editan letras que ya tienen tiempos. Si quieres leer o buscar la letra, vuelve a En reproducción → Letra.")
                     wrapMode: Text.Wrap
                     font.pixelSize: 14
                     color: root.secondary
                 }
                 Tool {
                     objectName: "studioAlign"
-                    visible: root.needsModel || !root.store.lyricsData.hasWordTiming || root.store.lyricsAligning
-                    enabled: root.needsModel || (root.editable && !root.dirty)
+                    visible: root.downloading || (root.alignmentEligible && !root.alignmentOffline
+                        && (root.needsModel || !root.store.lyricsData?.hasWordTiming))
+                    enabled: root.downloading || (root.alignmentEligible && !root.alignmentOffline
+                        && (root.needsModel || !root.dirty))
                     text: root.downloading ? qsTr("Cancelar descarga")
-                        : root.needsModel ? (root.store.internetEnabled === false ? qsTr("Abrir ajustes de Internet")
-                            : qsTr("Descargar motor (%1)").arg(root.store.localAlignDownloadSize || ""))
-                        : root.store.lyricsAligning ? qsTr("Alineando…") : qsTr("Alinear a la palabra")
+                        : root.needsModel ? qsTr("Descargar motor (%1)").arg(root.store.localAlignDownloadSize || "")
+                        : qsTr("Alinear por palabra")
                     symbol: "sparkle"
                     subtle: true
                     onClicked: {
                         if (root.downloading) root.store.cancelLocalAlignDownload();
                         else if (!root.needsModel) root.store.alignForStudio(true, false);
-                        else if (root.store.internetEnabled === false) root.store.openInternetSettings();
                         else root.store.prepareLocalAlignModel();
                     }
                 }
                 Caption {
-                    visible: root.needsModel
+                    objectName: "studioEngineHint"
+                    visible: !!root.line && (root.needsModel || root.store.localAlignSupported === false)
                     width: parent.width
                     wrapMode: Text.Wrap
-                    text: root.store.localAlignActionError || (root.downloading
+                    text: root.store.localAlignSupported === false
+                        ? qsTr("El motor automático solo está disponible en Windows. Puedes corregir los tiempos manualmente.")
+                        : root.store.localAlignActionError || (root.downloading
                         ? (root.store.localAlignState === "extracting" ? qsTr("Instalando el motor…")
                         : root.store.localAlignStatus?.totalBytes > 0 ? qsTr("Descargando: %1 %").arg(Math.floor(root.store.localAlignProgress * 100))
                         : qsTr("Preparando descarga…"))
-                        : qsTr("Opcional. Se guarda en los datos de Ciacco. Puedes editar sin instalarlo."))
+                        : root.alignmentOffline
+                            ? qsTr("Para descargar el motor, activa Internet en Ajustes → Conexiones y Sistema → Integraciones. Puedes seguir editando sin instalarlo.")
+                            : qsTr("El motor es opcional. Puedes editar sin instalarlo."))
                 }
 
                 Caption {

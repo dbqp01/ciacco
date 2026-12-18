@@ -37,6 +37,11 @@ public:
 
     Q_INVOKABLE QUrl createHighlightsFixture() const { return createAlbumFixture(false); }
     Q_INVOKABLE QUrl createGenreFixture() const { return createAlbumFixture(true); }
+    Q_INVOKABLE QUrl createLongTitleFixture() const
+    {
+        return createAlbumFixture(false, "Horizonte de estudio: segunda toma de madrugada con las ventanas abiertas, "
+                                         "el último tren que pasa junto al río y la ciudad al fondo");
+    }
 
     // No provider, network, paths or executable code supplied by QML. This
     // fixture exists only in ciacco_ui_tests, under its current temporary root.
@@ -323,7 +328,7 @@ public:
 
 private:
     // Opt into mixed tags in a separate directory, never on the shared WAV.
-    QUrl createAlbumFixture(bool withGenres) const
+    QUrl createAlbumFixture(bool withGenres, const QByteArray &firstTitle = "Umbral") const
     {
         if (!m_profiles.isValid() || m_run < 1)
             return {};
@@ -351,7 +356,7 @@ private:
             };
             field("IART", "Darsena");
             field("IPRD", "Par de estudio");
-            field("INAM", track == 1 ? "Umbral" : "Amanecer");
+            field("INAM", track == 1 ? firstTitle : QByteArray("Amanecer"));
             field("IPRT", QByteArray::number(track));
             if (withGenres)
                 field("IGNR", track == 1 ? "Ambient;Jazz;jAzZ" : "Ambient;Soul");
