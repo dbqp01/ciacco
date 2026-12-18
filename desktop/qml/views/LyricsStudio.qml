@@ -404,6 +404,16 @@ FocusScope {
         else store.studioOpen = false;
     }
 
+    function revealPrecision() {
+        if (!advanced || !line || !store.studioOpen) return;
+        editor.cancelFlick();
+        precision.forceLayout();
+        stack.forceLayout();
+        const lower = precision.mapToItem(editor.contentItem, 0, precision.height).y;
+        editor.contentY = Math.min(Math.max(0, editor.contentHeight - editor.height),
+            Math.max(editor.contentY, lower + 8 - editor.height));
+    }
+
     function showStudio() {
         if (!store.studioOpen) return;
         // Studio can open directly from Settings, without visiting Now Playing.
@@ -484,7 +494,7 @@ FocusScope {
         ToolTip.delay: 450
         background: Rectangle {
             radius: control.rounding
-            color: control.primary ? root.accent : control.hovered ? Theme.hover
+            color: control.primary ? root.accent : (control.checked || control.hovered) ? Theme.hover
                  : control.subtle ? "transparent" : Theme.bg
             border.width: control.visualFocus ? 2 : 1
             border.color: control.visualFocus ? Theme.focusRing : control.primary ? "transparent" : Theme.border
@@ -613,6 +623,20 @@ FocusScope {
                 anchors.rightMargin: 19
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 8
+                // Manual precision stays reachable even when model notices,
+                // draft text or validation grow inside the scrolling editor.
+                Tool {
+                    objectName: "studioAdvanced"
+                    visible: !!root.line
+                    text: qsTr("Precisión")
+                    tip: qsTr("Ajustar tiempos por milisegundos")
+                    checkable: true
+                    checked: root.advanced
+                    onClicked: {
+                        root.advanced = checked;
+                        if (root.advanced) Qt.callLater(root.revealPrecision);
+                    }
+                }
                 IconButton {
                     id: more
                     objectName: "studioMore"
@@ -729,6 +753,7 @@ FocusScope {
 
         Flickable {
             id: editor
+            objectName: "studioEditorViewport"
             anchors.top: header.bottom
             anchors.left: divider.right
             anchors.leftMargin: 22
@@ -822,7 +847,6 @@ FocusScope {
                     Accessible.name: text
                 }
                 Flow {
-                    id: guidedActions
                     width: parent.width
                     spacing: 6
                     visible: !!root.line
@@ -846,21 +870,6 @@ FocusScope {
                         onClicked: {
                             exportCopy.expectedTrack = root.trackKey;
                             exportCopy.open();
-                        }
-                    }
-                    Tool {
-                        objectName: "studioAdvanced"
-                        text: root.advanced ? qsTr("Ocultar precisión") : qsTr("Ajustes de precisión")
-                        onClicked: {
-                            root.advanced = !root.advanced;
-                            if (root.advanced) Qt.callLater(() => {
-                                if (!root.advanced) return;
-                                guidedActions.forceLayout();
-                                stack.forceLayout();
-                                const lower = precision.mapToItem(editor.contentItem, 0, precision.height).y;
-                                editor.contentY = Math.min(Math.max(0, editor.contentHeight - editor.height),
-                                    Math.max(editor.contentY, lower + 8 - editor.height));
-                            });
                         }
                     }
                 }

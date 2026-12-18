@@ -61,10 +61,31 @@ FolderCase {
             verify(!itemNamed("studioAlign"))
             verify(itemNamed("studioEngineHint").text.includes("manualmente"))
         }
-        verify(itemNamed("studioAdvanced").enabled)
+        const studio = itemNamed("lyricsStudio")
+        const viewport = itemNamed("studioEditorViewport")
+        const precision = itemNamed("studioAdvanced")
+        verify(precision && precision.enabled)
+        verify(precision.mapToItem(viewport, 0, precision.height).y <= 0,
+               "Precision must not be inside the scrolling notices")
         capture("studio-titulo-largo")
+        mouseClick(precision)
+        tryCompare(studio, "advanced", true, 2000, "Clicking Precision should open it without a model")
+        tryVerify(() => {
+            const step = itemNamed("studioNudge10")
+            if (!step?.enabled) return false
+            const y = step.mapToItem(viewport, 0, 0).y
+            return y >= 0 && y + step.height <= viewport.height
+        }, 2000, "The precision control must scroll fully into view")
+        const selected = studio.selectedTime
+        mouseClick(itemNamed("studioNudge10"))
+        tryCompare(studio, "selectedTime", selected + 10)
+        mouseClick(itemNamed("studioNudge-10"))
+        tryCompare(studio, "selectedTime", selected)
+        verify(!studio.dirty)
+
         mouseClick(itemNamed("studioAdvanced"))
-        tryVerify(() => !!itemNamed("studioNudge10"), 2000, "Precision controls should open without a model")
+        tryCompare(studio, "advanced", false)
+        verify(!itemNamed("studioNudge10"))
         mouseClick(close)
         tryCompare(app, "studioOpen", false)
         verify(app.nowPlayingOpen && app.paused)
