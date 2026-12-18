@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import QtQuick.Controls
 import QtQuick.Effects
 import Ciacco.Desktop
 
@@ -26,10 +27,14 @@ Window {
     property int baseHeight: 112
     readonly property bool useGlass: !store.settings.liteMode
         && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown
+    // Distinct songs from sources share ID 0. Never show a verse from
+    // the previous source track while the new one is still resolving.
+    readonly property bool hasTimedLyrics: !!track && store.lyricsTrackId === track.id
+        && (track.id !== 0 || store.pluginLyricPath === track.path)
+        && store.hasSyncedLyrics && store.lyricLines.length > 0
     readonly property string lyric: {
-        if (!showLyric || !track || store.lyricsTrackId !== track.id) return "";
+        if (!showLyric || !hasTimedLyrics) return "";
         const lines = store.lyricLines;
-        if (!store.hasSyncedLyrics || !lines?.length) return "";
         let start = 0, end = lines.length;
         while (start < end) {
             const mid = (start + end) >> 1;
@@ -134,6 +139,7 @@ Window {
                 anchors.right: parent.right
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
+                objectName: "floatingClose"
                 icon: "close"
                 tooltip: qsTr("Cerrar reproductor flotante")
                 buttonSize: 20
@@ -167,8 +173,13 @@ Window {
             spacing: 2
 
             Text {
+                objectName: "floatingTrackTitle"
                 width: parent.width
-                text: root.track ? root.track.title : qsTr("Nada en reproducción")
+                text: root.track ? root.track.title || root.track.fileName || "" : qsTr("Nada en reproducción")
+                textFormat: Text.PlainText
+                HoverHandler { id: trackTitleHover }
+                ToolTip.visible: trackTitleHover.hovered && truncated
+                ToolTip.text: text
                 color: Theme.text
                 font.family: Theme.font
                 font.pixelSize: 13
@@ -179,6 +190,10 @@ Window {
             Text {
                 width: parent.width
                 text: root.track ? (root.track.artists || []).join(", ") : ""
+                textFormat: Text.PlainText
+                HoverHandler { id: artistHover }
+                ToolTip.visible: artistHover.hovered && truncated
+                ToolTip.text: text
                 color: Theme.textSecondary
                 font.family: Theme.font
                 font.pixelSize: 11
@@ -187,14 +202,20 @@ Window {
 
             SeekBar {
                 width: parent.width
+                enabled: !!root.track && root.store.durationMs > 0
                 height: 12
                 value: root.store.progressFraction
                 onSeeked: function (fraction) { root.store.seekFraction(fraction); }
             }
 
             Text {
+                objectName: "floatingTime"
                 width: parent.width
-                visible: !root.showLyric
+                visible: !!root.track
+                elide: Text.ElideRight
+                HoverHandler { id: clockHover }
+                ToolTip.visible: clockHover.hovered && truncated
+                ToolTip.text: text
                 text: root.store.formatTime(root.store.positionMs)
                       + qsTr(" / ") + root.store.formatTime(root.store.durationMs)
                 color: Theme.faint
@@ -259,7 +280,9 @@ Window {
             }
 
             IconButton {
+                objectName: "floatingLyricsToggle"
                 icon: "lyrics"
+                active: root.showLyric
                 tooltip: root.showLyric ? qsTr("Ocultar letra flotante") : qsTr("Mostrar letra flotante")
                 buttonSize: 26
                 iconSize: 13
@@ -268,8 +291,9 @@ Window {
             }
 
             IconButton {
+                objectName: "floatingExpand"
                 icon: "expand"
-                tooltip: qsTr("Abrir la app")
+                tooltip: qsTr("Volver a Ciacco")
                 buttonSize: 26
                 iconSize: 13
                 anchors.verticalCenter: parent.verticalCenter
@@ -279,6 +303,7 @@ Window {
             }
         }
         Text {
+            objectName: "floatingLyricLine"
             visible: root.showLyric
             anchors.left: parent.left
             anchors.right: parent.right
@@ -290,8 +315,12 @@ Window {
             font.family: Theme.font
             font.pixelSize: 14
             font.weight: 600
-            text: root.lyric || (root.store.lyricsLoading ? qsTr("Buscando letra…")
-                                                         : qsTr("Sin verso sincronizado"))
+            textFormat: Text.PlainText
+            text: !root.track ? qsTr("Reproduce una canción para ver su letra.")
+                 : root.lyric || (root.store.lyricsLoading ? qsTr("Buscando letra…")
+                    : root.hasTimedLyrics
+                        ? qsTr("La letra empieza más adelante.")
+                        : qsTr("Sin letra sincronizada."))
         }
     }
 

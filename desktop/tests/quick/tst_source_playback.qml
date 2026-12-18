@@ -91,6 +91,19 @@ FolderCase {
         compare(app.lyricLines[1].words[1].timeMs, 2400)
         compare(queueIds(), before)
         capture("source-lyrics")
+        clickButton("nowFloat")
+        const slot = findChild(win, "floatingPlayerSlot")
+        tryVerify(() => !!slot.item?.visible)
+        const mini = slot.item
+        const miniToggle = findChild(mini.contentItem, "floatingLyricsToggle")
+        verify(waitForRendering(miniToggle))
+        verify(fixture.clickFloatingControl(miniToggle))
+        tryCompare(mini, "showLyric", true)
+        tryCompare(mini, "hasTimedLyrics", true)
+        const miniClock = findChild(mini.contentItem, "floatingTime")
+        verify(miniClock.visible)
+        win.requestActivate()
+        tryCompare(win, "active", true)
         keyClick(Qt.Key_Escape)
         tryVerify(() => !app.nowPlayingOpen && app.searchOpen && !!entry("gap"))
         verify(app.playing)
@@ -117,6 +130,12 @@ FolderCase {
         compare(app.currentQueueIndex, 1)
         tryVerify(() => entry("gap").current && !itemNamed("pluginPlaybackRetry"))
         capture("source-recovered")
+        tryCompare(findChild(mini.contentItem, "floatingTrackTitle"), "text", "Segundo pulso")
+        tryVerify(() => !app.lyricsLoading && !mini.hasTimedLyrics, 5000)
+        compare(findChild(mini.contentItem, "floatingLyricLine").text, "Sin letra sincronizada.")
+        verify(miniClock.visible)
+        verify(fixture.clickFloatingControl(findChild(mini.contentItem, "floatingClose")))
+        tryCompare(mini, "visible", false)
 
         // The delayed final track lets the user cancel without losing the
         // current song. A late reply must not replace the playing queue.

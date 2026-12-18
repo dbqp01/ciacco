@@ -1612,6 +1612,7 @@ Item {
                         subtitle: qsTr("Sigue la pista actual sin abrir la ventana principal.")
 
                         ToggleSwitch {
+                            objectName: "settingsFloatingPlayer"
                             label: qsTr("Reproductor flotante")
                             checked: root.settings.floatingPlayerEnabled === true
                             onToggled: function (value) {

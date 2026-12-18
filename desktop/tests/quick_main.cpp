@@ -12,10 +12,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QQuickItem>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtQuickTest/quicktest.h>
+#include <QtTest/QTest>
 
 // This runner never claims the desktop instance or opens a user profile. The
 // production QML and bridge run together against a short silent PCM fixture.
@@ -26,6 +29,19 @@ class UiSetup final : public QObject
 
 public:
     QUrl openedFolder() const { return m_openedFolder; }
+
+    // The Quick Test case owns Main, not the separate no-focus tool window.
+    Q_INVOKABLE bool clickFloatingControl(QObject *target) const
+    {
+        auto *item = qobject_cast<QQuickItem *>(target);
+        auto *window = item ? item->window() : nullptr;
+        if (!window || window->objectName() != QStringLiteral("floatingPlayer")
+            || !window->isVisible() || !item->isVisible() || !item->isEnabled())
+            return false;
+        const QPoint point = item->mapToScene({item->width() / 2, item->height() / 2}).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
+        return true;
+    }
 
     // Tests can inspect bytes only for this engine's own silent fixture.
     Q_INVOKABLE QString studioFixtureSidecarHex(bool backup) const
