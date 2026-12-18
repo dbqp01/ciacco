@@ -52,9 +52,12 @@ Item {
     // Never expose a saved token (including its QR) merely by visiting Settings.
     property bool pairingVisible: false
     readonly property string pairingToken: sync.token || settings.syncToken || ""
-    onVisibleChanged: if (!visible) {
-        pairingVisible = false;
-        waitingKeyboardTab = null;
+    onVisibleChanged: {
+        if (visible) scheduleDestinationReveal();
+        else {
+            pairingVisible = false;
+            waitingKeyboardTab = null;
+        }
     }
     onPairingVisibleChanged: ensureSyncQr()
     property string syncQr: ""
@@ -178,7 +181,7 @@ Item {
         const item = sectionTabs.itemAt(index);
         if (!item) return;
         item.forceActiveFocus(pointer ? Qt.MouseFocusReason : Qt.TabFocusReason);
-        if (store.settingsTab === groups[index].start) revealDestination();
+        if (store.settingsTab === groups[index].start) requestDestinationReveal();
         else store.settingsTab = groups[index].start;
     }
 
@@ -187,16 +190,14 @@ Item {
     property bool destinationOverridden: false
     function holdViewport() {
         destinationOverridden = true;
-        waitingSettingsDestination = -1;
     }
     function requestDestinationReveal() {
         destinationOverridden = false;
-        Qt.callLater(root.finishDestinationReveal);
+        scheduleDestinationReveal();
     }
-    function finishDestinationReveal() {
-        if (!destinationOverridden) root.revealDestination();
+    function scheduleDestinationReveal() {
+        if (visible && !destinationOverridden) Qt.callLater(root.revealDestination);
     }
-    property int waitingSettingsDestination: -1
     property Item waitingKeyboardTab: null
     readonly property bool settingsContentReady: panels.children[store.settingsTab]?.status === Loader.Ready
 
@@ -221,14 +222,16 @@ Item {
     }
 
     function revealDestination() {
-        destinationOverridden = false;
-        content.cancelFlick();
-        panels.forceLayout();
+        if (!visible || destinationOverridden) return;
+        const groupStart = store.settingsTab === groups[activeGroup].start;
         const target = panels.children[store.settingsTab];
-        waitingSettingsDestination = target && !target.item ? store.settingsTab : -1;
-        const top = !target || store.settingsTab === groups[activeGroup].start
-                  ? 0 : panels.y + target.y;
-        content.contentY = Math.max(0, Math.min(top, content.contentHeight - content.height));
+        if (!groupStart && target?.status !== Loader.Ready) return;
+        const top = groupStart ? 0 : Math.floor(panels.y + target.y);
+        const offset = Math.max(0, Math.min(top, content.contentHeight - content.height));
+        if (content.contentY !== offset) {
+            content.cancelFlick();
+            content.contentY = offset;
+        }
     }
 
     // React only to keyboard traversal. A pointer may be dragging a
@@ -247,9 +250,13 @@ Item {
         if (!ancestor) return;
         const y = item.mapToItem(content.contentItem, 0, 0).y;
         const bottom = y + item.height;
-        if (y < content.contentY) content.contentY = Math.max(0, y - 8);
-        else if (bottom > content.contentY + content.height)
+        if (y < content.contentY) {
+            holdViewport();
+            content.contentY = Math.max(0, y - 8);
+        } else if (bottom > content.contentY + content.height) {
+            holdViewport();
             content.contentY = Math.min(content.contentHeight - content.height, bottom - content.height + 8);
+        }
     }
 
     // Local ambient wash so every card blurs real color instead of flat black.
@@ -973,7 +980,7 @@ Item {
             onClicked: {
                 const next = sectionHeading.jump;
                 const viaKeys = visualFocus;
-                if (root.store.settingsTab === next) root.revealDestination();
+                if (root.store.settingsTab === next) root.requestDestinationReveal();
                 else root.store.settingsTab = next;
                 if (viaKeys) Qt.callLater(function () {
                     const panel = panels.children[next]?.item;
@@ -1011,10 +1018,7 @@ Item {
             populated = true;
             if (root.waitingKeyboardTab && destination === root.store.settingsTab)
                 Qt.callLater(root.finishPanelFocus, slot, destination);
-            if (root.waitingSettingsDestination === destination) {
-                root.waitingSettingsDestination = -1;
-                Qt.callLater(root.finishDestinationReveal);
-            }
+            if (destination === root.store.settingsTab) root.scheduleDestinationReveal();
         }
     }
 
@@ -1031,6 +1035,8 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: panels.y + panels.height + 40
+        onContentHeightChanged: root.scheduleDestinationReveal()
+        onHeightChanged: root.scheduleDestinationReveal()
         ScrollBar.vertical: ScrollBar {
             policy: ScrollBar.AsNeeded
             onPressedChanged: if (pressed) root.holdViewport()
@@ -1052,6 +1058,8 @@ Item {
             columns: root.paired && root.activeGroup !== 0 ? 2 : 1
             columnSpacing: root.gutter
             rowSpacing: 25
+            // A section above the selected one may settle after its Loader.
+            onPositioningComplete: root.scheduleDestinationReveal()
             opacity: 1 - .18 * panelIn.remaining
             transform: Translate {
                 x: 18 * root.groupDirection * panelIn.remaining

@@ -157,6 +157,45 @@ FolderCase {
         app.marketplaceError = ""
     }
 
+    function test_updates_link_stays_visible_when_previous_row_finishes_layout() {
+        openSettings(6)
+        const content = itemNamed("settingsContent")
+        const earlier = itemNamed("settingsPanel-6")
+        app.openSettings(7)
+        tryVerify(() => !!itemNamed("settingsPanel-7"))
+        const updates = itemNamed("settingsPanel-7")
+        const destinationVisible = () => {
+            const y = updates.mapToItem(content, 0, 0).y
+            return y >= 0 && y + 28 <= content.height
+        }
+        tryVerify(destinationVisible, 1800, "Updates must start in the viewport")
+        const start = updates.mapToItem(content.contentItem, 0, 0).y
+        // Emulate an earlier section growing after Updates was placed.
+        const block = Qt.createQmlObject('import QtQuick; Item { width: 1 }', earlier, "lateSettingsBlock")
+        verify(block)
+        try {
+            block.height = content.height + 180
+            tryVerify(() => updates.mapToItem(content.contentItem, 0, 0).y > start + content.height)
+            tryVerify(destinationVisible, 1800, "Actualizaciones must stay visible after late layout")
+
+            const aligned = content.contentY
+            mouseWheel(content, 2, content.height / 2, 0, 120, Qt.NoButton, Qt.NoModifier, 0)
+            tryVerify(() => content.contentY < aligned)
+            tryCompare(content, "moving", false)
+            const manual = content.contentY
+            const afterFirstLayout = updates.mapToItem(content.contentItem, 0, 0).y
+            block.height += 180
+            tryVerify(() => updates.mapToItem(content.contentItem, 0, 0).y > afterFirstLayout + 150)
+            // Flush the queued reveal without waiting for a now-clipped item to render.
+            let settled = false
+            Qt.callLater(() => { settled = true })
+            tryVerify(() => settled)
+            compare(content.contentY, manual, "A later reflow must not undo deliberate scrolling")
+        } finally {
+            block.destroy()
+        }
+    }
+
     function test_lyrics_lookup_explains_blocked_internet_without_changing_consent() {
         const originalInternet = app.settings.internetEnabled !== false
         const originalLookup = app.settings.downloadLyricsOnline === true
