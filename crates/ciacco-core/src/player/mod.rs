@@ -2585,9 +2585,16 @@ impl Player {
     }
 
     fn resolve_track(&self, item: &QueueItem) -> Track {
+        let mut fallback_id = item.track_id;
         if item.track_id > 0 {
             if let Ok(Some(track)) = self.inner.db.get_track_by_id(item.track_id) {
-                return track;
+                if item.path.is_empty() || queue_path_key(&track.path) == queue_path_key(&item.path)
+                {
+                    return track;
+                }
+                // The library can recycle deleted IDs. Keep the queued path
+                // authoritative and don't apply another track's settings.
+                fallback_id = 0;
             }
         }
         if item.path.starts_with("plugin://") {
@@ -2601,7 +2608,7 @@ impl Player {
             }
         }
         Track {
-            id: item.track_id,
+            id: fallback_id,
             path: item.path.clone(),
             file_name: Path::new(&item.path)
                 .file_name()
@@ -3549,7 +3556,7 @@ mod tests {
     }
 
     #[test]
-    fn skipping_a_removed_queue_row_does_not_count_against_its_recycled_id() {
+    fn removed_queue_row_cannot_resolve_or_count_against_its_recycled_id() {
         let env = setup_env("stats-reused-id");
         let old = insert_db_tracks(&env, 1).remove(0);
         env.player.play_queue(vec![old.clone()], 0).unwrap();
@@ -3562,6 +3569,24 @@ mod tests {
         let replacement = env.db.get_tracks(None).unwrap().remove(0);
         assert_eq!(replacement.id, old.id);
         assert_ne!(replacement.path, old.path);
+
+        let row = env.player.queue().remove(0);
+        let missing = env.player.resolve_track(&row);
+        assert_eq!(missing.path, old.path);
+        assert_eq!(missing.id, 0);
+
+        write_test_wav(
+            Path::new(&folder.path),
+            Path::new(&old.path).file_name().unwrap().to_str().unwrap(),
+            0.2,
+        );
+        crate::db::Indexer::new().index_all_sync(&env.db).unwrap();
+        let reindexed = env.db.get_track_by_path(&old.path).unwrap().unwrap();
+        assert_ne!(reindexed.id, replacement.id);
+        let resolved = env.player.resolve_track(&row);
+        assert_eq!(resolved.path, reindexed.path);
+        assert_eq!(resolved.id, reindexed.id);
+
         env.player.dispatch(PlayerCommand::Next).unwrap();
 
         let current = env.db.get_track_by_id(replacement.id).unwrap().unwrap();
